@@ -22,7 +22,7 @@ from dbt_charts.core.column_types import (
     literal_schema,
     map_to_json,
 )
-from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_COLUMN_TYPE
+from dbt_charts.core.diagnostics.codes import ERR_RESULT_COLUMN_TYPE
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.duckdb_types import duckdb_column_type
 from dbt_charts.core.execute.env import build_exec_env

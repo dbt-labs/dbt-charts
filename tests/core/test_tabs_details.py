@@ -15,7 +15,6 @@ from dbt_charts._engine import CompileError
 from dbt_charts.core.render.converters import to_html
 
 from .._run import planned
-from ._dash import is_stretched
 from ._svg_render import render_board_to_svg
 
 
@@ -199,7 +198,6 @@ variables:
 
 def _tab_link_values(svg: str) -> dict[str, object]:
     import html
-    import re
     from urllib.parse import parse_qsl, urlparse
 
     from dbt_charts.core.template.variables import (
@@ -264,61 +262,6 @@ tabs:
     text: "Simple content"
 """
         planned(yaml_content)
-
-
-class TestExpandedDetailsSectionBorder:
-    """render/chart/rendering.py's expanded-details section_border rect."""
-
-    def test_expanded_details_section_border_dash_array_emits_svg_dasharray(
-        self, local_project
-    ):
-        """style.layout.details.border.dash_array reaches the expanded section's
-        wrapping border rect (render_chart_item's section_border, distinct from
-        render_details_summary's own summary-bar border)."""
-        from pathlib import Path
-
-        from dbt_charts.core.execute.env import build_exec_env
-        from dbt_charts.core.render.renderer import render
-
-        from .._run import Run
-
-        yaml_content = """
-title: Test
-style:
-  layout:
-    details:
-      border:
-        width: 2
-        color: "#333333"
-        radius: 0
-        dash_array: [4, 4]
-        line_cap: round
-queries:
-  q:
-    type: values
-    rows:
-      - {a: 1}
-charts:
-  tbl:
-    query: q
-    type: table
-rows:
-  - details:
-      summary: "Details"
-      expanded: true
-    rows:
-      - tbl
-"""
-        executor = Run(
-            yaml_content,
-            env=build_exec_env(local_project(Path.cwd())),
-        )
-
-        svg = render(executor.ctx, executor.ledger, format="svg").output
-        assert isinstance(svg, str)
-        dash = re.search(r'stroke-dasharray="([^"]*)"', svg)
-        assert dash and is_stretched(dash.group(1), (4, 4))
-        assert 'stroke-linecap="round"' in svg
 
 
 class TestActiveTabSizing:

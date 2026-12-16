@@ -1,14 +1,7 @@
 //! Style configuration for SVG rendering.
 //!
-//! Transliterated from `libs/markdown-svg/src/mdsvg/style.py`. Field names,
-//! order, and defaults match the Python `Style` dataclass exactly. Not
-//! ported: `with_updates` (Python `**kwargs` has no Rust equivalent; callers
-//! use Rust struct-update syntax `Style { field: x, ..Style::default() }`
-//! instead — the host always builds a full kwargs dict via
-//! `compact_style_kwargs`, never a partial update), `merge_styles`,
-//! `StylePresets`/`LIGHT_THEME`/`DARK_THEME`/`GITHUB_THEME` (theme/preset
-//! constants no call path reaches — `get_compact_style` always
-//! builds every field from the resolved board theme).
+//! The host builds every field from the resolved board theme; a partial update
+//! uses Rust struct-update syntax `Style { field: x, ..Style::default() }`.
 
 use d3rs::invariant::{broken, Invariant};
 use crate::css::is_css_breaking;
@@ -254,8 +247,7 @@ impl Default for Style {
 }
 
 impl Style {
-    /// Font size scale for a heading level (1-6); 1.0 for anything else,
-    /// mirroring the Python dict `.get(level, 1.0)` fallback.
+    /// Font size scale for a heading level (1-6); 1.0 for anything else.
     pub fn get_heading_scale(&self, level: u8) -> f64 {
         match level {
             1 => self.h1_scale,
@@ -294,7 +286,7 @@ impl Style {
         }
     }
 
-    /// `style.py:281-290` `Style.__post_init__`: every string field except a
+    /// `Style.__post_init__`: every string field except a
     /// font-family stack (escaped by the renderer instead, `css.rs`) is refused
     /// when it holds a CSS-breaking character, naming the first such field in
     /// declaration order and the value's Python `repr`. Reads the fields the way

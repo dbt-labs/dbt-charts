@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Mapping
 
-from dbt_charts.core.diagnostics.codes_compile import ERR_COLUMN_REF_AMBIGUOUS
+from dbt_charts.core.diagnostics.codes import ERR_COLUMN_REF_AMBIGUOUS
 from dbt_charts.core.errors import CompilationError
 
 

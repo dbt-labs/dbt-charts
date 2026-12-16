@@ -2,7 +2,7 @@
 
 After M2, inspect templates must be valid on-disk YAML+string-{{ }} only.
 Document-level Jinja tags ({% %}) are gone; schema panels always show;
-renderer no longer calls resolve_jinja_template().
+the renderer renders them without a Jinja pass over the document.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ def test_render_inspect_dashboard_does_not_call_resolve_jinja(
     tmp_path: Path,
     local_project: Callable[..., FilesystemProject],
 ) -> None:
-    """After M2 the renderer must not import or call resolve_jinja_template."""
+    """The renderer renders a static template without document-level Jinja."""
     from dbt_charts.core.execute.env import build_exec_env
     from dbt_charts.core.inspect.renderer import render_inspect_dashboard
 

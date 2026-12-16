@@ -2,7 +2,7 @@
 //! slot (`style::font`): strokes, borders and their closed vocabularies.
 
 use crate::facet::{
-    facet, BorderColor, Color, Facet, FormatName, Palette, SchemeName, Url, NumberTimeFormatName,
+    facet, Color, Facet, FormatName, Palette, SchemeName, Url, NumberTimeFormatName,
 };
 use crate::rule::Auto;
 use crate::string_enum;
@@ -217,7 +217,7 @@ pub struct BorderStyle {
     /// Border width in pixels.
     pub width: f64,
     /// Border color as a CSS color string.
-    pub color: BorderColor,
+    pub color: Color,
     /// Border corner radius in pixels.
     pub radius: f64,
     /// SVG stroke-dasharray pattern in pixels (e.g. [4, 4]).
@@ -429,6 +429,18 @@ const fn palette_choice_expr() -> TypeExpr {
 pub enum PaletteChoice {
     Name(Palette),
     Colors(Vec<Color>),
+    /// Colors where the theme's `gray_series: light_ink` turned the chrome tokens at the listed slots (0-based) into the ink; the color pass writes it, no board does.
+    Grayed(Vec<Color>, Vec<usize>),
+}
+
+impl PaletteChoice {
+    /// The slots (0-based) the color pass turned from a chrome token into the ink.
+    pub fn gray_slots(&self) -> &[usize] {
+        match self {
+            Self::Grayed(_, slots) => slots,
+            Self::Name(_) | Self::Colors(_) => &[],
+        }
+    }
 }
 
 impl ReadScalar for PaletteChoice {
@@ -451,7 +463,7 @@ impl Spell for PaletteChoice {
     fn spell(&self) -> Value {
         match self {
             Self::Name(n) => n.spell(),
-            Self::Colors(c) => c.spell(),
+            Self::Colors(c) | Self::Grayed(c, _) => c.spell(),
         }
     }
 }
@@ -538,6 +550,9 @@ impl Spell for FillBetweenColor {
 
 /// The colors a fill between series names resolve as any color slot's do: a palette token becomes its color.
 impl model_core::TokenBlock for FillBetweenColor {
+    fn changes(&self, _: &mut model_core::Resolve<'_>) -> bool {
+        !matches!(self, Self::Ink(_))
+    }
     fn resolve_block(&mut self, f: &mut model_core::Resolve<'_>) -> Result<(), model_core::ColorRefusal> {
         match self {
             Self::Ink(_) => Ok(()),
@@ -607,6 +622,11 @@ union_leaf!(
             &TypeExpr::List(&TypeExpr::Scalar(Scalar::Float)),
         ),
     )
+);
+
+string_enum!(
+    /// What a series colored by a chrome stop paints.
+    GraySeries { Keep = "keep", LightInk = "light_ink" }
 );
 
 string_enum!(
@@ -726,6 +746,25 @@ pub struct CategoricalColorStyle {
     pub palette: PaletteChoice,
     /// Ink without a color column: palette name, or colors list, even one: ['#2E6B4F'].
     pub single_series_palette: PaletteChoice,
+    /// What a series whose color is a chrome token paints: 'keep' the gray, or 'light_ink': the light form of its mark in the ink, a line a thin dither of short dashes, a bar or area the canvas under an ink outline, a point a hollow glyph.
+    #[model(fill = "keep")]
+    pub gray_series: GraySeries,
+}
+
+/// A layer's categorical palette: the colors its series paint in, slot for slot against the chart's palette.
+#[derive(Debug, Clone, PartialEq, Model)]
+#[model(palettes = "palette", complete, constraint(requires(palette, message = "a categorical block names its palette")))]
+pub struct LayerCategoricalColorStyle {
+    /// Palette name, or a list of colors, even one.
+    pub palette: PaletteChoice,
+}
+
+/// How a layer colors its series.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct LayerColorStyle {
+    /// The palette this layer's series paint from, in place of the chart's.
+    #[model(absent = "the layer paints the chart's palette")]
+    pub categorical: Option<LayerCategoricalColorStyle>,
 }
 
 /// Unified chart color config: categorical palette and gradient scale.
@@ -1123,6 +1162,19 @@ pub fn link_scheme(href: &str) -> Option<String> {
         .find(|&(_, c)| !(c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '+' | '.' | '-')))
         .map_or(normalized.len(), |(i, _)| i);
     normalized[end..].starts_with(':').then(|| normalized[..end].to_string())
+}
+
+/// The channels a mark's link placeholder reads before the row's own columns, and the one shape
+/// (`?name={{ channel }}`) that sets a board variable.
+const MARK_CHANNELS: &[&str] = &["x", "y", "color", "theta"];
+
+/// The variable a link of exactly `?name={{ channel }}` writes from the mark a reader
+/// clicks, with its channel. Any other shape sets no one variable.
+pub fn link_setter(template: &str) -> Option<(&str, &'static str)> {
+    let (name, rest) = template.strip_prefix('?')?.split_once('=')?;
+    let channel = rest.strip_prefix("{{")?.strip_suffix("}}")?.trim();
+    let channel = MARK_CHANNELS.iter().copied().find(|c| *c == channel)?;
+    (!name.is_empty() && !name.contains(['=', '&', '#', '{', '}'])).then_some((name, channel))
 }
 
 /// A `link:` value: a URL alone, or an object that also chooses how a click opens. A layer

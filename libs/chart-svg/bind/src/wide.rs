@@ -210,15 +210,6 @@ pub fn wide_series_display(name: &str, wide_labels: &std::collections::HashMap<S
     }
 }
 
-/// The value a wide series' marks link by: the dimension value of a `<value><sep><measure>`
-/// composite, else the series name itself (a fold with no dimension is keyed by its measure).
-pub fn wide_link_key(series: &str, wide: bool, from_measures: bool) -> &str {
-    match series.rsplit_once(WIDE_SERIES_SEPARATOR) {
-        Some((value, _)) if wide && !from_measures => value,
-        _ => series,
-    }
-}
-
 #[cfg(test)]
 mod wide_fields_tests {
     use super::*;

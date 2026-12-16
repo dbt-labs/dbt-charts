@@ -1,0 +1,6 @@
+kind: Features
+body: 'A date x axis''s `scale.continuous.domain` takes a template per end, such as `["{{ period[0] }}", "{{ period[1] }}"]` for a date-range variable, so the axis follows the picked range. An end that renders empty follows the data, and a picked range that leaves an annotation out no longer warns of it.'
+time: 2026-12-08T20:15:00.000000000Z
+custom:
+    DbtChartsIssue: "157"
+    Feature: axis_scale

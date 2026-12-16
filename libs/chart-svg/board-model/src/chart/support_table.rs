@@ -1,8 +1,8 @@
 //! The mini data-grid attached to a bar, line or area chart.
 //!
 //! A `support_table:` is the entries themselves or `{entries: [...]}`; an entry is a bare column
-//! name, `{source: ..}`, `{aggregate: .., source: ..}`, `{per_series: ..}` or `{percent: ..}`, told
-//! apart by which of `aggregate` / `per_series` / `percent` it holds. Both shorthands are accepted here, once.
+//! name, `{source: ..}`, `{aggregate: .., source: ..}`, `{per_series: ..}`, `{percent: ..}` or `{change_of_previous: ..}`, told
+//! apart by which of `aggregate` / `per_series` / `percent` / `change_of_previous` it holds. Both shorthands are accepted here, once.
 //!
 //! The cross-entry rules are the one hand-written part ([`shape`]): a duplicate row has no
 //! `constraint` kind, which tests a field's value or a list's items by pattern, never two items
@@ -70,6 +70,19 @@ pub struct SupportTablePercent {
     pub label: Option<DisplayText>,
 }
 
+/// A column of each ribbon's step rate: the change from the stage above over that stage. Funnel charts only.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct SupportTableChangeOfPrevious {
+    /// Query column whose change from one stage to the next, over the earlier stage's value, prints on the row of the ribbon between them. The stage rows stay blank. Funnel charts only.
+    pub change_of_previous: String,
+    /// D3 format string or format config object. Prints as a percentage when omitted.
+    #[model(absent = "a percentage")]
+    pub format: Option<NumberTimeFormatSpec>,
+    /// Column header label override for this row.
+    #[model(absent = "the column name")]
+    pub label: Option<DisplayText>,
+}
+
 /// An entry that expands into one row per `color:` series.
 ///
 /// With `by_measure: true` it expands into a single row reading the named y field directly,
@@ -97,6 +110,7 @@ pub enum SupportTableEntry {
     Aggregate(<SupportTableAggregate as Leaf>::Whole),
     PerSeries(<SupportTablePerSeries as Leaf>::Whole),
     Percent(<SupportTablePercent as Leaf>::Whole),
+    ChangeOfPrevious(<SupportTableChangeOfPrevious as Leaf>::Whole),
 }
 
 impl ReadScalar for SupportTableEntry {
@@ -110,6 +124,10 @@ impl ReadScalar for SupportTableEntry {
             }
             if m.contains_key("percent") {
                 return <SupportTablePercent as FromNode>::whole(node, cx).map(Self::Percent);
+            }
+            if m.contains_key("change_of_previous") {
+                return <SupportTableChangeOfPrevious as FromNode>::whole(node, cx)
+                    .map(Self::ChangeOfPrevious);
             }
         }
         <SupportTableSource as FromNode>::whole(node, cx).map(Self::Source)
@@ -130,6 +148,7 @@ impl Spell for SupportTableEntry {
             Self::Aggregate(a) => a.spell(),
             Self::PerSeries(p) => p.spell(),
             Self::Percent(p) => p.spell(),
+            Self::ChangeOfPrevious(c) => c.spell(),
         }
     }
 }
@@ -151,9 +170,15 @@ union_leaf!(
                     "SupportTablePerSeries",
                     <SupportTablePerSeries as ::model_core::Model>::info
                 ),
-                &::model_core::TypeExpr::Ref(
-                    "SupportTablePercent",
-                    <SupportTablePercent as ::model_core::Model>::info
+                &::model_core::TypeExpr::Either(
+                    &::model_core::TypeExpr::Ref(
+                        "SupportTablePercent",
+                        <SupportTablePercent as ::model_core::Model>::info
+                    ),
+                    &::model_core::TypeExpr::Ref(
+                        "SupportTableChangeOfPrevious",
+                        <SupportTableChangeOfPrevious as ::model_core::Model>::info
+                    ),
                 ),
             ),
         ),
@@ -164,7 +189,7 @@ union_leaf!(
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(constraint(requires(entries, nonempty(entries))))]
 pub struct SupportTable {
-    /// List of support-table entries (source, aggregate, per-series, or percent rows). A source entry may be written as a bare column name (`revenue` in place of `{source: revenue}`), the same scalar-listable spelling `y:` uses.
+    /// List of support-table entries (source, aggregate, per-series, percent, or change-of-previous rows). A source entry may be written as a bare column name (`revenue` in place of `{source: revenue}`), the same scalar-listable spelling `y:` uses.
     pub entries: Vec<SupportTableEntry>,
 }
 
@@ -229,7 +254,13 @@ union_leaf!(
                                 "SupportTablePercent",
                                 <SupportTablePercent as ::model_core::Model>::info
                             ),
-                            &::model_core::TypeExpr::Scalar(::model_core::Scalar::Str),
+                            &::model_core::TypeExpr::Either(
+                                &::model_core::TypeExpr::Ref(
+                                    "SupportTableChangeOfPrevious",
+                                    <SupportTableChangeOfPrevious as ::model_core::Model>::info
+                                ),
+                                &::model_core::TypeExpr::Scalar(::model_core::Scalar::Str),
+                            ),
                         ),
                     ),
                 ),
@@ -275,6 +306,16 @@ impl SupportTableSpec {
                     let what = format!("{{percent: {column}}}");
                     (
                         (column, Some("percent".to_string()), false),
+                        duplicate(&what),
+                    )
+                }
+                SupportTableEntry::ChangeOfPrevious(e) => {
+                    let Some(column) = e.change_of_previous.clone() else {
+                        continue;
+                    };
+                    let what = format!("{{change_of_previous: {column}}}");
+                    (
+                        (column, Some("change_of_previous".to_string()), false),
                         duplicate(&what),
                     )
                 }

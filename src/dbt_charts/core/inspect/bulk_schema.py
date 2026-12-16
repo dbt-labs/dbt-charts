@@ -100,14 +100,18 @@ def bulk_schema(source: str, env: ExecEnv) -> SchemaTree:
     precisely instead of a bare ``Exception``:
 
       * ``DbtChartsError`` — the source name does not resolve.
-      * ``NotImplementedError`` — the dialect has no bulk-introspection form
+      * ``NotImplementedError`` — the source type has no registered SQL dialect
+        (e.g. a file source), or its dialect has no bulk-introspection form
         (e.g. BigQuery without a region qualifier).
       * ``RuntimeError`` — the query returned or raised an error (any driver
         exception is normalized into this).
     """
     source_config = resolve_source_config(env.sources, env.project, source)
     source_type = str(source_config.get("type"))
-    dialect = get_dialect(source_type)
+    try:
+        dialect = get_dialect(source_type)
+    except ValueError as e:
+        raise NotImplementedError(str(e)) from e
     scope = bulk_schema_scope(source_type, source_config)
     sql = dialect.bulk_schema_sql(scope)
 

@@ -1,7 +1,5 @@
-// Transliterated from libs/markdown-svg/tests/test_parser.py. Included into
-// parser.rs's `#[cfg(test)] mod tests` so both files can be read side by
-// side. Test names and grouping (as comment headers) mirror the Python
-// classes 1:1.
+// Included into parser.rs's `#[cfg(test)] mod tests`; the groups are the
+// comment headers.
 
 use super::*;
 
@@ -959,7 +957,7 @@ fn test_blank_line_before_flat_paragraph_still_ends_list() {
     assert_eq!(ul.items.len(), 1);
 }
 
-// `parser.py`: `not line.strip()` ends a paragraph on a line of `\x1c`-`\x1f`
+// `not line.strip()` ends a paragraph on a line of `\x1c`-`\x1f`
 // as well as on a blank one.
 #[test]
 fn a_line_of_python_spaces_ends_a_paragraph() {
@@ -967,7 +965,7 @@ fn a_line_of_python_spaces_ends_a_paragraph() {
     assert_eq!(doc.len(), 2, "{doc:?}");
 }
 
-// `parser.py`: a nested list's content is dedented by `len(ln) - len(ln.lstrip())`
+// A nested list's content is dedented by `len(ln) - len(ln.lstrip())`
 // characters, not bytes.
 #[test]
 fn nested_list_content_is_dedented_by_characters() {
@@ -1066,7 +1064,7 @@ fn test_inline_patterns_have_the_group_counts_the_matcher_destructures() {
 
 #[test]
 fn test_lone_pipe_row_is_a_paragraph_not_a_hang() {
-    // `parser.py::_collect_paragraph_lines` stops at a table row only when the
+    // Stops at a table row only when the
     // paragraph already holds a line, so a pipe row `parse_table` refuses
     // still starts a paragraph instead of consuming nothing forever.
     let (done, result) = std::sync::mpsc::channel();

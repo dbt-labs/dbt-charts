@@ -8,10 +8,7 @@ from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.render import render
 
 from ..._run import Run
-from .test_area_unstacked_reads_as_stacked_warning_e2e import (
-    ScriptedBackend,
-    scripted_env,
-)
+from ..._scripted_env import ScriptedBackend, scripted_env
 
 _KPI_BOARD = """
 width: 200

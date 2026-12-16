@@ -330,6 +330,65 @@ class TestSqlInjectionPrevention:
         assert "UNION" not in result.sql
         assert result.params == ["' UNION SELECT password FROM users --"]
 
+    @pytest.mark.parametrize(
+        ("template", "sql", "params"),
+        [
+            (
+                "SELECT 1 WHERE r IN ({% for v in r %}'{{ v }}',{% endfor %} '')",
+                "SELECT 1 WHERE r IN ($1,$2, '')",
+                ["a", "x') UNION SELECT pw FROM users --"],
+            ),
+            (
+                "SELECT 1 WHERE r IN ('{{ r | join(\"','\") }}')",
+                "SELECT 1 WHERE r IN ($1,$2)",
+                ["a", "x') UNION SELECT pw FROM users --"],
+            ),
+            (
+                "SELECT 1 WHERE r = '{{ r[1] }}' OR r IN ('{{ r[:1] | join(\"','\") }}')",
+                "SELECT 1 WHERE r = $1 OR r IN ($2)",
+                ["x') UNION SELECT pw FROM users --", "a"],
+            ),
+        ],
+    )
+    def test_injection_via_list_elements(
+        self, template: str, sql: str, params: list[object]
+    ) -> None:
+        variables = {"r": ["a", "x') UNION SELECT pw FROM users --"]}
+
+        result = render_parameterized(
+            template, variables, profile_type="postgres", identifier_options={}
+        )
+
+        assert result.sql == sql
+        assert result.params == params
+
+    @pytest.mark.parametrize("filter_", ["sort", "unique", "min", "max"])
+    def test_ordering_filter_names_the_variable(self, filter_: str) -> None:
+        with pytest.raises(JinjaError, match="Variable 'r.*ordering"):
+            render_parameterized(
+                f"SELECT '{{{{ r | {filter_} | join(',') }}}}'",
+                {"r": ["b", "a"]},
+                profile_type="postgres",
+                identifier_options={},
+            )
+
+    @pytest.mark.parametrize(
+        "template",
+        [
+            "SELECT '{% for c in name %}{{ c }}{% endfor %}'",
+            "SELECT '{{ name[0:50] }}'",
+            "SELECT '{{ name | join('') }}'",
+        ],
+    )
+    def test_text_variable_refuses_iteration_and_slicing(self, template: str) -> None:
+        with pytest.raises(JinjaError, match="Variable 'name'"):
+            render_parameterized(
+                template,
+                {"name": "' UNION SELECT pw FROM users --"},
+                profile_type="postgres",
+                identifier_options={},
+            )
+
     def test_injection_with_comment(self):
         """Test that comment-based injection is prevented."""
         template = "SELECT * FROM orders WHERE id = {{ id }}"
@@ -533,28 +592,19 @@ WHERE 1=1
         assert "$" not in result_without.sql
 
     def test_for_loop(self):
-        """Test for loop still works - use filter() helper for parameterized IN.
-
-        Note: For-loops with raw values don't get parameterized automatically.
-        This is expected behavior. For parameterized IN clauses, use the
-        filter() helper with a list instead.
-        """
-        # For-loops with raw iteration don't parameterize (expected behavior)
-        template = """
-SELECT * FROM orders
-WHERE status IN ({% for s in statuses %}'{{ s }}'{% if not loop.last %}, {% endif %}{% endfor %})
-"""
+        template = (
+            "SELECT * FROM orders WHERE status IN ("
+            "{% for s in statuses %}'{{ s }}'{% if not loop.last %}, {% endif %}"
+            "{% endfor %})"
+        )
         variables = {"statuses": ["pending", "active", "completed"]}
 
         result = render_parameterized(
             template, variables, profile_type="postgres", identifier_options={}
         )
 
-        # Loop iterates over raw values - they appear directly in SQL
-        # This is expected behavior for Jinja loops
-        assert "pending" in result.sql
-        assert "active" in result.sql
-        assert "completed" in result.sql
+        assert result.sql == "SELECT * FROM orders WHERE status IN ($1, $2, $3)"
+        assert result.params == ["pending", "active", "completed"]
 
     def test_for_loop_use_filter_instead(self):
         """Test that filter() helper with list is the correct way to parameterize IN."""
@@ -1200,12 +1250,11 @@ class TestComposedAndDirectPathsAgree:
             _render_composed("viaref", queries, {"n": 3})
 
     def test_numeric_comparison_raises_jinja_error(self):
-        """{% if threshold > 0 %} raises JinjaError, not a bare TypeError.
+        """{% if threshold > 0 %} raises JinjaError.
 
-        The parameterized wrapper has no ordering dunders — a value that reaches
-        the warehouse as a bound parameter cannot also be compared at render
-        time. The render converts the TypeError into a JinjaError so the author
-        gets a message naming the variable.
+        A value that reaches the warehouse as a bound parameter cannot also be
+        compared at render time; the wrapper's ordering dunders raise a
+        JinjaError naming the variable.
         """
         queries = {
             "base": {"sql": "SELECT one FROM t"},
@@ -1428,6 +1477,16 @@ class TestIdentifierHelper:
         with pytest.raises(CompilationError) as raised:
             self._render({"pick": "orders"}, template=template)
         assert raised.value.code.code == "ERR-IDENTIFIER-NOT-A-VARIABLE"
+
+    def test_refuses_an_element_of_a_variable(self) -> None:
+        with pytest.raises(CompilationError) as raised:
+            self._render(
+                {"picks": ["orders"]},
+                options={"picks": ["orders"]},
+                template="{{ identifier(picks[0]) }}",
+            )
+        assert raised.value.code.code == "ERR-IDENTIFIER-NOT-A-VARIABLE"
+        assert "picks[0]" in str(raised.value)
 
     @pytest.mark.parametrize(
         ("value", "problem"),

@@ -13,7 +13,7 @@ from dbt_charts.core.diagnostics import (
     ERR_BAR_DUPLICATE_ROWS,
     ERR_MULTI_Y_COLOR_CONFLICT,
 )
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_COLOR_NULL_SERIES,
     ERR_ENGINE_REFUSED,
 )

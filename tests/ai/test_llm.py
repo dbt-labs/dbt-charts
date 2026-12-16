@@ -557,6 +557,10 @@ class TestClassifyTurnFailure:
         )
         assert classify(self._wrapped(cause)) is (AITurnFailure.CONTEXT_WINDOW_EXCEEDED)
 
+    def test_a_rejected_attachment_is_invalid_file(self) -> None:
+        cause = self._status_error(openai.BadRequestError, 400, "invalid_file")
+        assert classify(self._wrapped(cause)) is AITurnFailure.INVALID_FILE
+
     def test_a_rate_limit_and_a_spent_quota_are_different_members(self) -> None:
         """Both arrive as 429. One clears on its own in a minute; the other
         needs somebody to go and pay. Folding them together is what makes the

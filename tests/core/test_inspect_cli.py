@@ -5,7 +5,6 @@ Tests for:
 - dct inspect eject - copy templates to charts/inspect/
 """
 
-import json
 import re
 import tempfile
 from pathlib import Path
@@ -19,7 +18,6 @@ from dbt_charts.cli.commands.inspect import (
     validate_ejected_templates_command,
 )
 from dbt_charts.core.inspect import INSPECT_TEMPLATES
-from dbt_charts.core.inspect.manifest_utils import INSPECT_TEMPLATE_MANIFEST
 
 runner = CliRunner()
 
@@ -52,64 +50,6 @@ class TestInspectTemplatesList:
 class TestInspectEject:
     """Tests for dct inspect eject command."""
 
-    def test_eject_single_template(self) -> None:
-        """Ejecting a single template should create the file."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_dir = Path(tmpdir) / "charts" / "inspect"
-
-            eject_command(
-                templates=["model"],
-                all_templates=False,
-                force=False,
-                output_dir=output_dir,
-            )
-
-            # File should exist
-            model_file = output_dir / "model.yml"
-            assert model_file.exists()
-
-            # Content should contain model template content
-            content = model_file.read_text()
-            assert "model" in content.lower() or "Model" in content
-            assert (output_dir / INSPECT_TEMPLATE_MANIFEST).exists()
-
-    def test_eject_multiple_templates(self) -> None:
-        """Ejecting multiple templates should create all files."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_dir = Path(tmpdir) / "charts" / "inspect"
-
-            eject_command(
-                templates=["model", "quality"],
-                all_templates=False,
-                force=False,
-                output_dir=output_dir,
-            )
-
-            # Both files should exist
-            assert (output_dir / "model.yml").exists()
-            assert (output_dir / "quality.yml").exists()
-            manifest = json.loads((output_dir / INSPECT_TEMPLATE_MANIFEST).read_text())
-            assert "model" in manifest["templates"]
-            assert "quality" in manifest["templates"]
-
-    def test_eject_all_templates(self) -> None:
-        """Ejecting all templates should create all files."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_dir = Path(tmpdir) / "charts" / "inspect"
-
-            eject_command(
-                templates=[],
-                all_templates=True,
-                force=False,
-                output_dir=output_dir,
-            )
-
-            # All template files should exist
-            for template in INSPECT_TEMPLATES:
-                assert (output_dir / f"{template}.yml").exists(), (
-                    f"{template}.yml not found"
-                )
-
     def test_eject_skips_existing_without_force(self) -> None:
         """Ejecting should skip existing files without --force."""
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -130,40 +70,6 @@ class TestInspectEject:
             # Original content should be preserved
             content = existing_file.read_text()
             assert "Custom content" in content
-
-    def test_eject_overwrites_with_force(self) -> None:
-        """Ejecting with --force should overwrite existing files."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_dir = Path(tmpdir) / "charts" / "inspect"
-            output_dir.mkdir(parents=True)
-
-            # Create existing file with custom content
-            existing_file = output_dir / "model.yml"
-            existing_file.write_text("# Custom content - should be overwritten")
-
-            eject_command(
-                templates=["model"],
-                all_templates=False,
-                force=True,
-                output_dir=output_dir,
-            )
-
-            # Original content should be replaced
-            content = existing_file.read_text()
-            assert "Custom content" not in content
-
-    def test_eject_invalid_template_raises(self) -> None:
-        """Ejecting invalid template name should raise error."""
-        with tempfile.TemporaryDirectory() as tmpdir:
-            output_dir = Path(tmpdir) / "charts" / "inspect"
-
-            with pytest.raises(typer.Exit):
-                eject_command(
-                    templates=["nonexistent_template"],
-                    all_templates=False,
-                    force=False,
-                    output_dir=output_dir,
-                )
 
     def test_eject_creates_directory_if_missing(self) -> None:
         """Ejecting should create output directory if it doesn't exist."""

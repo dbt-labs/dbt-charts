@@ -75,8 +75,3 @@ def chart_facts_report(compiled: _engine.CompiledBoard) -> FactsReport:
     """Every chart of the board with its facts, and each chart that has none with the reason."""
     report: FactsReport = json.loads(compiled.chart_facts_json())
     return report
-
-
-def chart_facts(compiled: _engine.CompiledBoard) -> dict[str, ChartFactsWire]:
-    """`{public chart id: facts}` for every chart that has facts, with no data."""
-    return chart_facts_report(compiled)["charts"]

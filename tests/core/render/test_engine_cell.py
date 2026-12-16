@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics import codes_execute
+from dbt_charts.core.diagnostics import codes
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 from dbt_charts.core.render.board_links import LinkContext
@@ -187,17 +187,17 @@ def _warehouse_error(code: Any, **fields: Any) -> Any:
     "build",
     [
         lambda: _warehouse_error(
-            codes_execute.ERR_BINDER_UNKNOWN_RELATION,
+            codes.ERR_BINDER_UNKNOWN_RELATION,
             detail="Catalog Error: Table with name missing does not exist!",
         ),
         lambda: _warehouse_error(
-            codes_execute.ERR_BINDER_UNKNOWN_COLUMN, detail="Binder Error: no column x"
+            codes.ERR_BINDER_UNKNOWN_COLUMN, detail="Binder Error: no column x"
         ),
         lambda: _warehouse_error(
-            codes_execute.ERR_WAREHOUSE_RUNTIME, detail="Conversion Error: bad cast"
+            codes.ERR_WAREHOUSE_RUNTIME, detail="Conversion Error: bad cast"
         ),
         lambda: _warehouse_error(
-            codes_execute.ERR_UNPARSEABLE_SQL,
+            codes.ERR_UNPARSEABLE_SQL,
             cause="`AS` is a reserved word here",
             sql_line=1,
             sql_start_col=1,
@@ -243,7 +243,7 @@ def test_text_the_host_extended_without_a_note_is_not_the_engines_to_word() -> N
 
     for extend in (lambda text: f"Note: {text}", lambda text: f"{text} (query: q)"):
         extended = QueryError.from_code(
-            codes_execute.ERR_BINDER_UNKNOWN_RELATION, detail="Table 'T' does not exist"
+            codes.ERR_BINDER_UNKNOWN_RELATION, detail="Table 'T' does not exist"
         )
         extended.args = (extend(str(extended)),)
         assert unwired_fields(extended) == "carries text its template does not word"
@@ -259,7 +259,7 @@ def test_a_file_source_error_goes_to_the_engine_with_its_operation_over_the_clas
 
     raw = QueryError(
         'Binder Error: Referenced column "x" not found',
-        code=codes_execute.ERR_BINDER_UNKNOWN_COLUMN,
+        code=codes.ERR_BINDER_UNKNOWN_COLUMN,
     )
     error = handle_adapter_error(Operation.FILE_SOURCE, raw).error
     assert error is not None
@@ -285,7 +285,7 @@ def test_a_list_field_is_worded_as_the_engine_joins_it() -> None:
     from dbt_charts.core.diagnostics.base import DbtChartsError
 
     error = DbtChartsError.from_code(
-        codes_execute.ERR_DBT_MANIFEST_MISSING,
+        codes.ERR_DBT_MANIFEST_MISSING,
         kind="ref()",
         paths=["target/manifest.json"],
     )

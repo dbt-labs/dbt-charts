@@ -20,6 +20,7 @@
 //! - `PixelWidth` is a pixel count or a CSS width.
 
 use crate::chart::conditional_formatting::Predicate;
+use crate::chart::tooltip::TooltipField;
 use crate::facet::{Color, ColorOrColumn, DisplayText, FontFamily, FontFeature, FontWeightValue};
 use crate::primitives::{
     BorderStyle, ColumnPalette, CornerStyle, DividerStyle, FormatSpec, GlyphText,
@@ -197,6 +198,9 @@ pub enum SparkSpec {
 /// the Python model, whose walk resolves one only when it has a color token's shape: no bare role,
 /// and an unknown word stays rather than refusing.
 impl model_core::TokenBlock for SparkSpec {
+    fn changes(&self, _: &mut model_core::Resolve<'_>) -> bool {
+        matches!(self, Self::Block(_))
+    }
     fn resolve_block(
         &mut self,
         f: &mut model_core::Resolve<'_>,
@@ -454,6 +458,16 @@ pub struct TableRowStripeStyle {
     pub color: Option<Color>,
 }
 
+/// How a table under `row_level` sets its first column's text.
+#[derive(Debug, Clone, PartialEq, Model)]
+#[model(constraint(range(indent, ge = 0)))]
+pub struct TableRowLevelStyle {
+    /// Pixels the first column's text shifts right per level.
+    pub indent: f64,
+    /// Font weight of a level-0 row's first-column text, unless the column sets its own.
+    pub top_weight: FontWeightValue,
+}
+
 /// Body rows.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct TableRowStyle {
@@ -466,6 +480,8 @@ pub struct TableRowStyle {
     pub divider: TableDividerStyle,
     /// Per-role style overrides for summary and total rows.
     pub roles: TableRowRolesStyle,
+    /// The first column's indent and top-level weight under the chart's `row_level`.
+    pub level: TableRowLevelStyle,
     /// Rules that restyle a row by any column's value, hidden ones included. Keyed by column name. Each rule is one condition (eq, ne, lt, lte, gt, gte, between, in, is_null, or default) plus the background and font it gives every visible cell, or `columns` to style named cells (also glyph, glyph_color and tone). Every matching rule applies; where two set the same key the later one wins, so list the more specific rule last. A `default: true` rule applies only when no other rule matched. A cell's own `conditional` rules beat these; `scale` paints over these on its own cells. Two columns cannot patch the same property.
     #[model(fill = fill_empty, local)]
     pub conditional: IndexMap<String, Vec<TableRowStyleConditional>>,
@@ -738,7 +754,8 @@ pub struct PaginatorStyle {
     pub color_active: Color,
     /// Other pages and ellipsis color (theme secondary text).
     pub color_inactive: Color,
-    /// Chevron color when at first/last page (signals disabled by tone).
+    /// Color of a page number past the page cap, which cannot be paged to. A chevron that cannot page keeps its slot
+    /// but draws nothing.
     pub color_disabled: Color,
     /// Paginator font overrides (size, family).
     #[model(absent = "the enclosing text font applies")]
@@ -789,6 +806,13 @@ pub struct TableScrollbarStyle {
     /// Scrollbar track color; unset draws the thumb alone.
     #[model(absent = "no track")]
     pub track_color: Option<Color>,
+}
+
+/// The shade a scrolling table fades in under its header while rows scroll beneath it.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct TableScrollShadowStyle {
+    /// Draw the shade under the header.
+    pub visible: bool,
 }
 
 /// A table column's font. `color` may name a query column, so it is not a color field.
@@ -1068,6 +1092,21 @@ pub struct ColumnScaleConfig {
         message = "TableColumnConfig: 'conditional' rules on a column with 'visible: false' paint nothing. Remove the rules, show the column, or key a rule on it in style.row.conditional."
     )),
     constraint(forbids(
+        tooltip,
+        when(is_in(visible, false)),
+        message = "TableColumnConfig: 'tooltip' on a column with 'visible: false' has no cell to hover. Remove the tooltip or show the column."
+    )),
+    constraint(forbids(
+        tooltip,
+        when(set(spark)),
+        message = "TableColumnConfig: 'tooltip' on a 'spark' column has no printed value to hover. Remove the tooltip or the spark."
+    )),
+    constraint(forbids(
+        tooltip,
+        when(is_in(swatch, true)),
+        message = "TableColumnConfig: 'tooltip' on a 'swatch' column has no printed value to hover. Remove the tooltip or the swatch."
+    )),
+    constraint(forbids(
         format,
         spark,
         swatch,
@@ -1148,6 +1187,9 @@ pub struct TableColumnConfig {
     /// Rules that restyle this column's cells by the cell's own value. Each rule is one condition (eq, ne, lt, lte, gt, gte, between, in, is_null, or default) plus the cell style it applies: background, font color/weight/style/decoration, glyph, glyph_color and tone. Every matching rule applies; where two set the same key the later one wins, so list the more specific rule last. A `default: true` rule applies only when no other rule matched.
     #[model(fill = fill_empty, nullable, min_items = 1)]
     pub conditional: Vec<TableColumnConfigConditional>,
+    /// Query columns shown when hovering a cell, from the cell's own row. Each is a column name or `{column, label, format}`.
+    #[model(fill = fill_empty, nullable, min_items = 1)]
+    pub tooltip: Vec<TooltipField>,
 }
 
 /// The kind of value a `format:` spec writes, `None` for a name that is no engine name, no
@@ -1276,6 +1318,8 @@ pub struct TableChartStyle {
     pub paginator: PaginatorStyle,
     /// Visual style for the scrollbars of a table that scrolls.
     pub scrollbar: TableScrollbarStyle,
+    /// The shade under the header of a table whose rows scroll.
+    pub scroll_shadow: TableScrollShadowStyle,
     /// Where to show currency-prefix and magnitude/unit suffix symbols in a numeric
     /// column. 'all' shows the full formatted value on every row; 'anchors' shows
     /// it only on the first data row and summary/total rows, stripping prefix and

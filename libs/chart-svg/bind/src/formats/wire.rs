@@ -6,7 +6,7 @@
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
-use super::locale::active_number_locale;
+use super::locale::check_notation;
 use super::{BareRun, Notation, Repeat, ResolvedFormat, SignPlacement};
 
 impl<'de> Deserialize<'de> for ResolvedFormat {
@@ -37,7 +37,7 @@ impl<'de> Deserialize<'de> for ResolvedFormat {
                     format.notation = match text(&val)? {
                         None => None,
                         Some(name) => {
-                            active_number_locale().magnitude_word("k", &name).map_err(D::Error::custom)?;
+                            check_notation(&name).map_err(D::Error::custom)?;
                             Some(Notation::deserialize(Value::String(name)).map_err(D::Error::custom)?)
                         }
                     };

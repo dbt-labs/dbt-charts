@@ -12,6 +12,7 @@
 //! bucketed
 //! ladder from the label grain.
 
+use bind::context::Context;
 use bind::temporal::TimeUnit;
 use bind::time_format::AuthoredTimeFormat;
 use board_model::style::font::LetterCase;
@@ -114,7 +115,7 @@ type Measure<'a> = &'a mut dyn FnMut(&str) -> Result<f64, Diagnostic>;
 /// data's first to its last (`resolve_vega_label_layout`, a line or area's continuous scale).
 /// `label_auto`: no `labels.time_unit` was authored (or the one authored named no period the data
 /// spans), so daily and weekly data try their native labels before the bucketed ladder.
-pub fn resolve(
+pub fn resolve(context: &Context, 
     span: &[Date],
     data: TimeUnit,
     format: TimeUnit,
@@ -138,17 +139,17 @@ pub fn resolve(
     // `authored.is_none()`): its text enters the bucketed ladder at the data's own grain.
     let label_auto = label_auto && words.format.is_none();
     match data {
-        TimeUnit::YearMonthDate if label_auto => ladder.submonth(measure),
-        TimeUnit::YearWeek if label_auto && crowding.bucket_aligned => ladder.submonth(measure),
-        TimeUnit::YearWeek if label_auto => ladder.weekly(format, measure),
-        _ => ladder.resolve(format, measure),
+        TimeUnit::YearMonthDate if label_auto => ladder.submonth(context, measure),
+        TimeUnit::YearWeek if label_auto && crowding.bucket_aligned => ladder.submonth(context, measure),
+        TimeUnit::YearWeek if label_auto => ladder.weekly(context, format, measure),
+        _ => ladder.resolve(context, format, measure),
     }
 }
 
 /// The labels `cadence` draws over `span` (`build_temporal_labels`): the dates that open its
 /// visibility grain (every `year_step`-th year at year cadence), each with the rows it paints. The
 /// first, the span's earliest, carries the axis's context row.
-pub fn labeled(
+pub fn labeled(context: &Context, 
     span: &[Date],
     data: TimeUnit,
     cadence: &Cadence,
@@ -167,7 +168,7 @@ pub fn labeled(
         .openers(cadence.visibility, cadence.year_step)
         .into_iter()
         .enumerate()
-        .map(|(k, at)| Ok((at, ladder.rows(at, cadence.format, k == 0)?)))
+        .map(|(k, at)| Ok((at, ladder.rows(context, at, cadence.format, k == 0)?)))
         .collect()
 }
 
@@ -210,14 +211,14 @@ impl Ladder<'_> {
     /// first native branch): the day numbers (daily only), then the weeks' (the Mondays' over daily
     /// data), when each clears; else the month ladder when two month starts are there to promote to;
     /// else the weeks alone, tilted rather than thinned.
-    fn submonth(&self, measure: Measure) -> Result<Cadence, Diagnostic> {
+    fn submonth(&self, context: &Context, measure: Measure) -> Result<Cadence, Diagnostic> {
         for &candidate in self.native_candidates() {
-            if self.candidate_fits(candidate, measure)? {
+            if self.candidate_fits(context, candidate, measure)? {
                 return Ok(self.plain(candidate));
             }
         }
         if self.openers(TimeUnit::YearMonth, 1).len() >= 2 {
-            return self.resolve(TimeUnit::YearMonth, measure);
+            return self.resolve(context, TimeUnit::YearMonth, measure);
         }
         let mondays = submonth_candidate_indices(self.dates, self.data, TimeUnit::YearWeek);
         if mondays.is_empty() {
@@ -241,7 +242,7 @@ impl Ladder<'_> {
     /// Whether `candidate`'s labels over daily dates clear each other (`submonth_candidate_fits`):
     /// the day-number row and the context row (month, year) are each their own clearance, a pair's
     /// [`pair_reach`] plus one gap against the calendar distance between them.
-    fn candidate_fits(&self, candidate: TimeUnit, measure: Measure) -> Result<bool, Diagnostic> {
+    fn candidate_fits(&self, context: &Context, candidate: TimeUnit, measure: Measure) -> Result<bool, Diagnostic> {
         let indices = submonth_candidate_indices(self.dates, self.data, candidate);
         if indices.is_empty() {
             return Ok(false);
@@ -249,7 +250,7 @@ impl Ladder<'_> {
         let space = measure(" ")?;
         let (mut day_row, mut context_row) = (Vec::new(), Vec::new());
         for (position, &index) in indices.iter().enumerate() {
-            let (day, context) = label_rows(
+            let (day, context) = label_rows(context, 
                 self.dates[index],
                 candidate,
                 position == 0,
@@ -281,14 +282,14 @@ impl Ladder<'_> {
     /// the month ladder; else the day labels as they stand, each as wide as its widest row plus a
     /// space. (They are also kept when the labels are in the day grain and clear, which
     /// `label_auto` over weekly data never is.)
-    fn weekly(&self, format: TimeUnit, measure: Measure) -> Result<Cadence, Diagnostic> {
+    fn weekly(&self, context: &Context, format: TimeUnit, measure: Measure) -> Result<Cadence, Diagnostic> {
         if self.openers(TimeUnit::YearMonth, 1).len() >= 2 {
-            return self.resolve(TimeUnit::YearMonth, measure);
+            return self.resolve(context, TimeUnit::YearMonth, measure);
         }
         let gap = measure(" ")?;
         let mut gapped = |text: &str| Ok(measure(text)? + gap);
         let widths = (0..self.dates.len())
-            .map(|at| Self::token_width(&self.rows(at, format, at == 0)?, format, &mut gapped))
+            .map(|at| Self::token_width(&self.rows(context, at, format, at == 0)?, format, &mut gapped))
             .collect::<Result<Vec<_>, _>>()?;
         self.generic(format, &widths)
     }
@@ -305,7 +306,7 @@ impl Ladder<'_> {
         })
     }
 
-    fn resolve(&self, format: TimeUnit, measure: Measure) -> Result<Cadence, Diagnostic> {
+    fn resolve(&self, context: &Context, format: TimeUnit, measure: Measure) -> Result<Cadence, Diagnostic> {
         let Crowding {
             skip,
             tilt,
@@ -313,7 +314,7 @@ impl Ladder<'_> {
             font_size,
             ..
         } = *self.crowding;
-        let (visibility, year_step, fits) = self.walk(format, measure)?;
+        let (visibility, year_step, fits) = self.walk(context, format, measure)?;
         // At year cadence every visible tick is a January: the vocabulary is the bare year.
         let promoted = if visibility == TimeUnit::Year {
             TimeUnit::Year
@@ -339,7 +340,7 @@ impl Ladder<'_> {
                 if stepped.len() < 2 {
                     continue;
                 }
-                let widths = self.widths(&stepped, TimeUnit::Year, measure)?;
+                let widths = self.widths(context, &stepped, TimeUnit::Year, measure)?;
                 let pick = pick_tilt(
                     &widths,
                     usable_width / widths.len() as f64,
@@ -366,7 +367,7 @@ impl Ladder<'_> {
         if parity {
             visible = visible.into_iter().step_by(2).collect();
         }
-        let widths = self.widths(&visible, promoted, measure)?;
+        let widths = self.widths(context, &visible, promoted, measure)?;
         let band = usable_width / widths.len().max(1) as f64;
         let (angle, fits) = tilt_or_flat(&widths, band, tilt, font_size, parity && fits_flat(&widths, band));
         Ok(Cadence {
@@ -378,7 +379,7 @@ impl Ladder<'_> {
     /// The finest rung from `format` coarser whose openers clear, at year cadence measured in the
     /// bare-year vocabulary.
     fn walk(
-        &self,
+        &self, context: &Context,
         format: TimeUnit,
         measure: Measure,
     ) -> Result<(TimeUnit, i32, bool), Diagnostic> {
@@ -389,7 +390,7 @@ impl Ladder<'_> {
             self.band(),
             self.fiscal_start,
             self.crowding.skip,
-            &mut |labeled, vocabulary| self.clears(labeled, vocabulary, measure),
+            &mut |labeled, vocabulary| self.clears(context, labeled, vocabulary, measure),
         )
     }
 
@@ -404,12 +405,12 @@ impl Ladder<'_> {
 
     /// The rows one label paints at `dates[at]`, the first label of the axis carrying the year.
     fn rows(
-        &self,
+        &self, context: &Context,
         at: usize,
         vocabulary: TimeUnit,
         first: bool,
     ) -> Result<(String, String), Diagnostic> {
-        label_rows(
+        label_rows(context, 
             self.dates[at],
             vocabulary,
             first,
@@ -433,7 +434,7 @@ impl Ladder<'_> {
     }
 
     fn widths(
-        &self,
+        &self, context: &Context,
         labeled: &[usize],
         vocabulary: TimeUnit,
         measure: Measure,
@@ -442,7 +443,7 @@ impl Ladder<'_> {
             .iter()
             .enumerate()
             .map(|(k, &at)| {
-                Self::token_width(&self.rows(at, vocabulary, k == 0)?, vocabulary, measure)
+                Self::token_width(&self.rows(context, at, vocabulary, k == 0)?, vocabulary, measure)
             })
             .collect()
     }
@@ -463,13 +464,13 @@ impl Ladder<'_> {
 
     /// Every neighboring pair of `labeled` clears by its reach (`temporal_visibility_fits`).
     fn clears(
-        &self,
+        &self, context: &Context,
         labeled: &[usize],
         vocabulary: TimeUnit,
         measure: Measure,
     ) -> Result<bool, Diagnostic> {
         let mut text_width = |text: &str| measure(text).map_err(|error| error.to_string());
-        visibility_fits(
+        visibility_fits(context, 
             labeled,
             self.dates,
             self.data,
@@ -487,14 +488,14 @@ impl Ladder<'_> {
 /// The two rows a tick of `grain` paints (`format_label`): the grain's own text and its context,
 /// the year for a month or quarter that opens a fiscal year or is the axis's first, the month for
 /// a day or week that opens one (with the year when it opens a fiscal year too).
-pub fn label_rows(
+pub fn label_rows(context: &Context, 
     date: Date,
     grain: TimeUnit,
     first: bool,
     fiscal_start: u8,
     words: &Words,
 ) -> Result<Rows, Diagnostic> {
-    let (row_one, row_two) = time_labels::label_rows(date.0, date.1, date.2, grain, first, fiscal_start, words.format).map_err(diag::err_internal)?;
+    let (row_one, row_two) = time_labels::label_rows(context, date.0, date.1, date.2, grain, first, fiscal_start, words.format).map_err(diag::err_internal)?;
     Ok((cased(words.case, &row_one)?, cased(words.case, &row_two)?))
 }
 

@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 
 from dbt_charts.core.connections import classify_connection_error
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BINDER_UNKNOWN_COLUMN,
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_WAREHOUSE_AUTH,

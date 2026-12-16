@@ -14,6 +14,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::TAU;
 use std::sync::Arc;
 
+use ::bind::context::Context;
+use ::bind::formats::locale::NumberLocale;
 use d3rs::scale::{Band, Continuous, Transform};
 use d3rs::shape::Curve;
 use layout::scene_path::scene_path;
@@ -29,27 +31,43 @@ const DEFAULT_TICK_COUNT: usize = 10;
 /// A tick list is built in one native call, so its size is capped here rather than by the template's instruction budget.
 const MAX_TICK_COUNT: usize = 10_000;
 
-pub fn d3_namespace() -> Value {
+pub fn d3_namespace(context: &Context) -> Value {
     let mut m: BTreeMap<&'static str, Value> = BTreeMap::new();
+    let number = &context.number_locale;
     m.insert(
         "scale_linear",
-        Value::from_function(|args: Rest<Value>| continuous("scale_linear", Transform::Identity, &args)),
+        {
+            let number = number.clone();
+            Value::from_function(move |args: Rest<Value>| continuous(&number, "scale_linear", Transform::Identity, &args))
+        },
     );
     m.insert(
         "scale_sqrt",
-        Value::from_function(|args: Rest<Value>| continuous("scale_sqrt", Transform::Pow(0.5), &args)),
+        {
+            let number = number.clone();
+            Value::from_function(move |args: Rest<Value>| continuous(&number, "scale_sqrt", Transform::Pow(0.5), &args))
+        },
     );
     m.insert(
         "scale_log",
-        Value::from_function(|args: Rest<Value>| parameterized("scale_log", "base", 10.0, |base| Transform::Log { base }, &args)),
+        {
+            let number = number.clone();
+            Value::from_function(move |args: Rest<Value>| parameterized(&number, "scale_log", "base", 10.0, |base| Transform::Log { base }, &args))
+        },
     );
     m.insert(
         "scale_pow",
-        Value::from_function(|args: Rest<Value>| parameterized("scale_pow", "exponent", 1.0, Transform::Pow, &args)),
+        {
+            let number = number.clone();
+            Value::from_function(move |args: Rest<Value>| parameterized(&number, "scale_pow", "exponent", 1.0, Transform::Pow, &args))
+        },
     );
     m.insert(
         "scale_symlog",
-        Value::from_function(|args: Rest<Value>| parameterized("scale_symlog", "constant", 1.0, Transform::Symlog, &args)),
+        {
+            let number = number.clone();
+            Value::from_function(move |args: Rest<Value>| parameterized(&number, "scale_symlog", "constant", 1.0, Transform::Symlog, &args))
+        },
     );
     m.insert("scale_band", Value::from_function(|args: Rest<Value>| band(&args)));
     m.insert("scale_point", Value::from_function(|args: Rest<Value>| point(&args)));
@@ -58,8 +76,8 @@ pub fn d3_namespace() -> Value {
     m.insert("arc", Value::from_function(|args: Rest<Value>| arc(&args)));
     m.insert("pie", Value::from_function(|args: Rest<Value>| pie(&args)));
     super::d3_geo::register(&mut m);
-    super::d3_layouts::register(&mut m);
-    super::d3_time::register(&mut m);
+    super::d3_layouts::register(&mut m, context);
+    super::d3_time::register(&mut m, context);
     Value::from(m)
 }
 
@@ -211,15 +229,16 @@ pub(super) fn floats(values: &[f64]) -> Value {
 
 // ── Continuous scales ───────────────────────────────────────────────────────
 
-fn continuous(name: &'static str, transform: Transform, args: &[Value]) -> Result<Value, Error> {
+fn continuous(locale: &Arc<NumberLocale>, name: &'static str, transform: Transform, args: &[Value]) -> Result<Value, Error> {
     let site = format!("d3.{name}()");
     let [domain, range] = bind(&site, ["domain", "range"], 2, args)?.map(|v| v.expect("required"));
-    scale_object(name, &site, transform, &domain, &range)
+    scale_object(locale, name, &site, transform, &domain, &range)
 }
 
 /// `scaleLog` / `scalePow` / `scaleSymlog`: the scale whose transform takes the number `param`
 /// (d3's `base`, `exponent` or `constant`), `default` when absent.
 fn parameterized(
+    locale: &Arc<NumberLocale>,
     name: &'static str,
     param: &'static str,
     default: f64,
@@ -230,10 +249,10 @@ fn parameterized(
     let [domain, range, value] = bind(&site, ["domain", "range", param], 2, args)?;
     let value = finite_or(&site, param, value.as_ref(), default)?;
     let (domain, range) = (domain.expect("required"), range.expect("required"));
-    scale_object(name, &site, transform(value), &domain, &range)
+    scale_object(locale, name, &site, transform(value), &domain, &range)
 }
 
-fn scale_object(name: &'static str, site: &str, transform: Transform, domain: &Value, range: &Value) -> Result<Value, Error> {
+fn scale_object(locale: &Arc<NumberLocale>, name: &'static str, site: &str, transform: Transform, domain: &Value, range: &Value) -> Result<Value, Error> {
     let (domain, range) = (extent_pair(site, "domain", domain)?, extent_pair(site, "range", range)?);
     match transform {
         Transform::Log { base } if base <= 1.0 => {
@@ -250,12 +269,14 @@ fn scale_object(name: &'static str, site: &str, transform: Transform, domain: &V
         }
         _ => {}
     }
-    Ok(Value::from_object(ContinuousScale { name, scale: Continuous::new(transform, domain, range) }))
+    Ok(Value::from_object(ContinuousScale { locale: locale.clone(), name, scale: Continuous::new(transform, domain, range) }))
 }
 
 /// `scaleLinear()`, `scaleSqrt()`, `scaleLog()`, `scalePow()` or `scaleSymlog()`.
 #[derive(Debug)]
 struct ContinuousScale {
+    /// The number locale its `tick_format()` prints in.
+    locale: Arc<NumberLocale>,
     name: &'static str,
     scale: Continuous,
 }
@@ -295,7 +316,7 @@ impl Object for ContinuousScale {
             "nice" => {
                 let [count] = bind(&site, ["count"], 0, args)?;
                 let scale = self.scale.nice(tick_count(&site, count.as_ref())?);
-                Ok(Value::from_object(ContinuousScale { name: self.name, scale }))
+                Ok(Value::from_object(ContinuousScale { locale: self.locale.clone(), name: self.name, scale }))
             }
             "ticks" => {
                 let [count] = bind(&site, ["count"], 0, args)?;
@@ -316,7 +337,7 @@ impl Object for ContinuousScale {
                     Transform::Log { base } => TickFormat::Log { scale: self.scale.clone(), spec: log_spec(&site, base, spec)? },
                     _ => TickFormat::Span { span: (self.scale.domain[0], self.scale.domain[1]), spec },
                 };
-                Ok(Value::from_object(TickFormatter { site, count, format }))
+                Ok(Value::from_object(TickFormatter { locale: self.locale.clone(), site, count, format }))
             }
             "invert" => {
                 let [value] = bind(&site, ["value"], 1, args)?.map(|v| v.expect("required"));
@@ -336,9 +357,10 @@ impl Object for ContinuousScale {
 }
 
 /// What `tick_format()` returns: a callable printing a number through the
-/// board's active number locale.
+/// board's number locale.
 #[derive(Debug)]
 struct TickFormatter {
+    locale: Arc<NumberLocale>,
     site: String,
     count: usize,
     format: TickFormat,
@@ -373,7 +395,7 @@ impl Object for TickFormatter {
     fn call(self: &Arc<Self>, _state: &State<'_, '_>, args: &[Value]) -> Result<Value, Error> {
         let [value] = bind(&self.site, ["value"], 1, args)?.map(|v| v.expect("required"));
         let value = finite(&self.site, "value", &value)?;
-        let locale = ::bind::formats::locale::active_number_locale();
+        let locale = &self.locale;
         let text = match &self.format {
             TickFormat::Span { span, spec } => {
                 tick_format(&locale.locale, spec.as_deref(), span.0, span.1, self.count, value)

@@ -1,5 +1,5 @@
 //! A layer's value labels (`layers.rs`: `LayerLabelStyle`, `layer_value_labels`): one caption per
-//! valued row at its fixed spot beside the datum, with no collision or thinning, drawn after the layer's marks. The ink of
+//! valued row, at the first clear seat beside its datum or left out, drawn after the layer's marks. The ink of
 //! each caption joins the plot's fit. Every layered family places its datums and calls this: the captions, their ink and
 //! their nodes are one law.
 
@@ -13,9 +13,9 @@ use scene::{Node, Role, Shape};
 use crate::chrome::font::{weight_css, ShapedWidth};
 use crate::contract::{linked, value_label_group};
 use crate::plot::annotation::DataMark;
-use crate::plot::bar_labels::{ground_at, knockout_ink, label_node, label_spot, weight_value, LabelFace, LabelSide, LabelSpot, Outside};
-use crate::plot::annotation::intersection;
-use crate::plot::placement::{CaptionSpot, LABEL_PAD};
+use crate::plot::bar_labels::{ground_at, knockout_ink, label_node, weight_value, LabelFace, LabelSpot};
+use crate::plot::placement::{value_label_anchor, CaptionSpot, DIAGONALS};
+use crate::plot::seat::{Own, Seats};
 use crate::text_ink::{numeral_shift, slide_within, text_ink};
 use crate::vega_bounds::Bounds;
 
@@ -23,6 +23,9 @@ use crate::vega_bounds::Bounds;
 pub struct Caption {
     /// The datum's place among its panel's.
     pub datum: usize,
+    /// The datum's series and value, which rank it among its series' anchors (`seat::anchors_first`).
+    pub series: usize,
+    pub value: f64,
     pub anchor: (f64, f64),
     pub text: String,
     pub aria: Option<String>,
@@ -77,7 +80,7 @@ pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), plot_w
             };
             let flat = text_ink(anchor.0 + spot.dx, anchor.1 + spot.dy, width, labels.size, spot.align, spot.baseline);
             let slide = if spot.align == "center" { slide_within(shift, &flat, &Bounds::new(flat.x1.min(0.0), flat.y1, flat.x2.max(plot_width), flat.y2)) } else { 0.0 };
-            Ok(Caption { datum: site.datum, anchor, text: site.text.clone(), aria: site.aria.clone(), spot, slide, width, color, href: datums[site.datum].href.clone() })
+            Ok(Caption { datum: site.datum, series: datums[site.datum].series, value: datums[site.datum].y1, anchor, text: site.text.clone(), aria: site.aria.clone(), spot, slide, width, color, href: datums[site.datum].href.clone() })
         })
         .collect()
 }
@@ -87,35 +90,163 @@ pub fn inks(labels: &LayerLabels, captions: &[Caption]) -> Vec<Bounds> {
     captions.iter().map(|caption| text_ink(caption.anchor.0 + caption.spot.dx, caption.anchor.1 + caption.spot.dy, caption.width, labels.size, caption.spot.align, caption.spot.baseline)).collect()
 }
 
-/// The contrast a `series` caption keeps against what is behind it, the pattern ink's floor.
+/// The contrast a `series` caption keeps against a mark under it, the pattern ink's floor.
 const SERIES_LABEL_CONTRAST: f64 = 3.0;
 
-/// A `series` caption's ink: `color` at the nearest lightness that clears [`SERIES_LABEL_CONTRAST`] against the ground at `at`.
+/// A `series` caption's ink. On the open canvas it is the ink a series name takes (`label_ink`); over a mark it is `color` at
+/// the nearest lightness that clears [`SERIES_LABEL_CONTRAST`] against that mark.
 pub fn series_ink(color: &str, canvas: &str, under: &[DataMark], at: (f64, f64), board_ink: Option<&str>) -> Result<String, Diagnostic> {
-    dbt_charts_color::ensure_readable_ink(color, &ground_at(canvas, under, at)?, SERIES_LABEL_CONTRAST, board_ink).map_err(diag::err_internal)
+    let ground = ground_at(canvas, under, at)?;
+    if ground.eq_ignore_ascii_case(&ground_at(canvas, &[], at)?) {
+        dbt_charts_color::label_ink(color, &ground, board_ink)
+    } else {
+        dbt_charts_color::ensure_readable_ink(color, &ground, SERIES_LABEL_CONTRAST, board_ink)
+    }
+    .map_err(diag::err_internal)
 }
 
-/// The captions' text marks: one group where they carry a description, else the bare marks. A caption with no authored ink
-/// takes `canvas` over a mark of `under` dark enough to swallow its ink (`knockout_ink`, main's c399d3f5b5); a `series` caption keeps its hue at the nearest
-/// lightness that clears [`SERIES_LABEL_CONTRAST`] against what is behind it.
-pub fn nodes(labels: &LayerLabels, captions: &[Caption], link_open: LinkOpen, (canvas, under): (&str, &[DataMark])) -> Result<Vec<Node>, Diagnostic> {
+/// The seats a layer's labels keep clear of: those `ahead` (a bar plot's every mark, its layers' included, and its values, placed
+/// first), the marks among the `painted` nodes and the layer's `own` nodes, every value label already painted, and the labels among
+/// `held` (a `color:` layer's earlier groups' captions).
+pub fn seats_over(painted: &[Node], own: &[Node], held: &[Node], ahead: &Seats) -> Seats {
+    let mut seats = ahead.clone();
+    seats.add_marks(&DataMark::plot_marks(painted));
+    seats.add_marks(&DataMark::plot_marks(own));
+    seats.outline(&DataMark::outlines(painted));
+    seats.outline(&DataMark::outlines(own));
+    for ink in label_inks(painted).into_iter().chain(label_inks(held)) {
+        seats.hold(ink);
+    }
+    seats
+}
+
+/// The ink box of every value label with text among `nodes`, in paint order.
+pub fn label_inks(nodes: &[Node]) -> Vec<Bounds> {
+    let mut inks = Vec::new();
+    visit_labels(nodes, &mut |label| inks.extend(label_ink(label)));
+    inks
+}
+
+/// Where each caption sits on a plot of `size`: the first clear seat (`Seats::clear`) of its own spot, then the four sides of its
+/// datum, then the four diagonals, held against the next; `None` leaves it out. A caption never sits on a bar or dot in the ink
+/// that mark's own value would take there: it would read as that mark's; nor in a series ink that cannot clear its contrast there. Where `runs` (the captions are one series' in order), a run of captions printing the same text
+/// prints once, at its first end with a seat (its start, then its end, then its points between in order), a constant line's (`LayerLabels::constant`) beside or above its start alone; the rest of the run are repeats, `true` in the second
+/// list, which are left out untold. `point` is the radius of the dot drawn at each caption's anchor (0 for none): the caption's own
+/// mark. A caption beside a `dot` of that radius, drawn at its point after it is seated, stands off it (`placement::pushed`).
+pub fn seat(labels: &LayerLabels, captions: &[Caption], size: (f64, f64), seats: &mut Seats, (canvas, under): (&str, &[DataMark]), (runs, point, dot): (bool, f64, f64)) -> Result<(Vec<Option<(CaptionSpot, f64)>>, Vec<bool>), Diagnostic> {
+    let seat_one = |caption: &Caption, seats: &Seats| -> Result<Option<(Bounds, (CaptionSpot, f64))>, Diagnostic> {
+        let spot = |(align, baseline, dx, dy)| (CaptionSpot { edge: None, align, baseline, dx, dy }, 0.0);
+        // A constant line's name stands beside its left end, else above it; anything else tries its own spot first.
+        let (home, others): (Option<(CaptionSpot, f64)>, Vec<_>) = if labels.constant {
+            (None, ["left", "top"].into_iter().filter_map(value_label_anchor).map(spot).collect())
+        } else {
+            (Some((caption.spot, caption.slide)), ["top", "bottom", "right", "left"].into_iter().filter_map(value_label_anchor).chain(DIAGONALS).map(spot).collect())
+        };
+        let inside = |ink: &Bounds| ink.x1 >= 0.0 && ink.y1 >= 0.0 && ink.x2 <= size.0 && ink.y2 <= size.1;
+        let ink_of = |(spot, slide): &(CaptionSpot, f64)| {
+            let flat = text_ink(caption.anchor.0 + spot.dx, caption.anchor.1 + spot.dy, caption.width, labels.size, spot.align, spot.baseline);
+            Bounds::new(flat.x1 + slide, flat.y1, flat.x2 + slide, flat.y2)
+        };
+        let (x, y) = caption.anchor;
+        let own = (point > 0.0).then(|| Own::Dot(Bounds::new(x - point, y - point, x + point, y + point)));
+        for ((spot, slide), home) in home.map(|seat| (seat, true)).into_iter().chain(others.into_iter().map(|seat| (seat, false))) {
+            let seat = (crate::plot::placement::pushed(spot, dot), slide);
+            let ink = ink_of(&seat);
+            if !(home || inside(&ink)) || !seats.clear(&ink, caption.anchor, own.as_ref()) {
+                continue;
+            }
+            if seats.on_fill(&ink) {
+                let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
+                let ink = caption_ink(labels, caption, (canvas, under), center)?;
+                // On a fill, a caption in that mark's own value's ink would read as its value; a series ink that cannot clear its
+                // contrast there (an ink bar under an ink line) is lost on it.
+                let lost = matches!(labels.ink, LabelInk::Series)
+                    && dbt_charts_color::wcag_contrast(&ink, &ground_at(canvas, under, center)?).map_err(diag::err_internal)? < SERIES_LABEL_CONTRAST;
+                if lost || ink == knockout_ink(canvas, &labels.neutral, under, center)? {
+                    continue;
+                }
+            }
+            return Ok(Some((ink, seat)));
+        }
+        Ok(None)
+    };
+    let (mut seated, mut repeats) = (vec![None; captions.len()], vec![false; captions.len()]);
+    let mut groups = if runs || labels.constant { flat_runs(captions) } else { (0..captions.len()).map(|at| at..at + 1).collect() };
+    // A run takes its seat in the order of its first member among the anchors (`anchors_first`).
+    let order = crate::plot::seat::anchors_first(&captions.iter().map(|caption| (caption.series, caption.value)).collect::<Vec<_>>());
+    let mut turn = vec![0; captions.len()];
+    order.into_iter().enumerate().for_each(|(at, caption)| turn[caption] = at);
+    groups.sort_by_key(|group| group.clone().map(|at| turn[at]).min());
+    for std::ops::Range { start, end } in groups {
+        let ends: Vec<usize> = if end - start > 1 && !labels.constant { [start, end - 1].into_iter().chain(start + 1..end - 1).collect() } else { vec![start] };
+        for (at, repeat) in repeats.iter_mut().enumerate().take(end).skip(start) {
+            *repeat = !ends.contains(&at);
+        }
+        // One value is asked for per run: its end that seats it, else its first point between that does, else its start is the one left out.
+        let printed = ends.iter().copied().find_map(|at| seat_one(&captions[at], seats).transpose().map(|found| found.map(|found| (at, found)))).transpose()?;
+        let (kept, seat) = match printed {
+            Some((at, (ink, seat))) => {
+                seats.hold(ink);
+                (at, Some(seat))
+            }
+            None => (start, None),
+        };
+        seated[kept] = seat;
+        ends.iter().filter(|at| **at != kept).for_each(|at| repeats[*at] = true);
+    }
+    Ok((seated, repeats))
+}
+
+/// The runs of one series' captions in order: each a stretch of neighbors printing the same text.
+pub fn flat_runs(captions: &[Caption]) -> Vec<std::ops::Range<usize>> {
+    let mut runs = Vec::new();
+    let mut start = 0;
+    while start < captions.len() {
+        let end = start + captions[start..].iter().take_while(|caption| caption.text == captions[start].text).count();
+        runs.push(start..end);
+        start = end;
+    }
+    runs
+}
+
+/// The ink a caption paints in with its ink's center at `center`. A caption with no authored ink takes `canvas` over a mark of
+/// `under` dark enough to swallow its ink (`knockout_ink`); a `series` caption keeps its hue at the nearest lightness that clears
+/// [`SERIES_LABEL_CONTRAST`] against what is behind it.
+fn caption_ink(labels: &LayerLabels, caption: &Caption, (canvas, under): (&str, &[DataMark]), center: (f64, f64)) -> Result<String, Diagnostic> {
+    match &labels.ink {
+        LabelInk::Fixed(_) => Ok(caption.color.clone()),
+        LabelInk::Neutral => knockout_ink(canvas, &caption.color, under, center),
+        LabelInk::Series => series_ink(&caption.color, canvas, under, center, labels.board_ink.as_deref()),
+    }
+}
+
+/// `WARN-VALUE-LABELS-LEFT-OUT` for the captions of authored layer `layer` whose labels were asked for: `name` is the series they
+/// print for, `seated` each caption's seat; a repeat (`seat`'s second list) is neither left out nor counted as asked for.
+pub fn warn_left_out(chart_id: &str, (layer, panel): (usize, usize), labels: &LayerLabels, name: Option<String>, (seated, repeats): (&[Option<(CaptionSpot, f64)>], &[bool])) {
+    let out = seated.iter().zip(repeats).filter(|(seat, repeat)| seat.is_none() && !**repeat).count();
+    if labels.asked && out > 0 {
+        diagnostic::warn(bind::value_labels::left_out(chart_id, &[(name, out, seated.len() - repeats.iter().filter(|repeat| **repeat).count())]).with_sink_param("layer", serde_json::Value::from(layer)).with_sink_param("panel", serde_json::Value::from(panel)));
+    }
+}
+
+/// The captions' text marks at their `seated` spots, a caption with no seat printing nothing: one group where they carry a
+/// description, else the bare marks, each in its `caption_ink`.
+pub fn nodes(labels: &LayerLabels, captions: &[Caption], seated: &[Option<(CaptionSpot, f64)>], link_open: LinkOpen, (canvas, under): (&str, &[DataMark])) -> Result<Vec<Node>, Diagnostic> {
     let family = &labels.family;
     let weight = weight_css(labels.weight.as_ref().map(weight_value).transpose()?.as_ref());
     let face = LabelFace { family, features: &labels.features, size: labels.size, weight: &weight, slant: labels.slant.map(|slant| slant.as_str()) };
     let marks = captions
         .iter()
-        .zip(inks(labels, captions))
-        .map(|(caption, ink)| {
-            let spot = &caption.spot;
-            let center = ((ink.x1 + ink.x2) / 2.0 + caption.slide, (ink.y1 + ink.y2) / 2.0);
-            let color = match &labels.ink {
-                LabelInk::Fixed(_) => caption.color.clone(),
-                LabelInk::Neutral => knockout_ink(canvas, &caption.color, under, center)?,
-                LabelInk::Series => series_ink(&caption.color, canvas, under, center, labels.board_ink.as_deref())?,
-            };
-            let at = LabelSpot { x: caption.anchor.0 + spot.dx + caption.slide, y: caption.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
-            let slid = Bounds::new(ink.x1 + caption.slide, ink.y1, ink.x2 + caption.slide, ink.y2);
-            let label = label_node(&at, (0.0, 0.0), &face, &color, caption.aria.as_deref(), true, Some(&caption.text), Some(slid.into())).map_err(diag::err_internal)?;
+        .zip(seated)
+        .map(|(caption, seated)| {
+            let (spot, slide) = seated.unwrap_or((caption.spot, caption.slide));
+            let ink = text_ink(caption.anchor.0 + spot.dx, caption.anchor.1 + spot.dy, caption.width, labels.size, spot.align, spot.baseline);
+            let center = ((ink.x1 + ink.x2) / 2.0 + slide, (ink.y1 + ink.y2) / 2.0);
+            let color = caption_ink(labels, caption, (canvas, under), center)?;
+            let at = LabelSpot { x: caption.anchor.0 + spot.dx + slide, y: caption.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
+            let slid = Bounds::new(ink.x1 + slide, ink.y1, ink.x2 + slide, ink.y2);
+            let text = seated.map(|_| caption.text.as_str());
+            let label = label_node(&at, (0.0, 0.0), &face, &color, caption.aria.as_deref(), true, text, Some(slid.into())).map_err(diag::err_internal)?;
             Ok(linked(caption.href.as_ref(), link_open, label))
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -125,22 +256,14 @@ pub fn nodes(labels: &LayerLabels, captions: &[Caption], link_open: LinkOpen, (c
     Ok(marks)
 }
 
-/// `WARN-VALUE-LABELS-CROWD-WIDTH` for the captions of authored layer `layer`: raised once, for the worst crowding.
-pub fn warn_crowded(chart_id: &str, layer: usize, labels: &LayerLabels, captions: &[Caption]) {
-    let boxes = inks(labels, captions).into_iter().map(|ink| (scene::Bounds::from(ink), None));
-    if let Some((label_width, slot_width)) = crate::plot::bar_labels::crowded_worst(boxes) {
-        diagnostic::warn(diag::warn_value_labels_crowd_width(chart_id, label_width, slot_width).with_sink_param("layer", serde_json::json!(layer)));
-    }
-}
-
 /// Calls `visit` on every value label under `nodes`, in paint order.
-fn visit_labels(nodes: &mut [Node], visit: &mut impl FnMut(&mut Node)) {
+fn visit_labels(nodes: &[Node], visit: &mut impl FnMut(&Node)) {
     for node in nodes {
         if matches!(node.shape, Shape::Text { .. }) {
             if node.role == Role::Label {
                 visit(node);
             }
-        } else if let Shape::Group(children) | Shape::Link(children) = &mut node.shape {
+        } else if let Shape::Group(children) | Shape::Link(children) = &node.shape {
             visit_labels(children, visit);
         }
     }
@@ -151,154 +274,4 @@ fn visit_labels(nodes: &mut [Node], visit: &mut impl FnMut(&mut Node)) {
 fn label_ink(node: &Node) -> Option<Bounds> {
     let Shape::Text { bounds, .. } = &node.shape else { unreachable!("visit_labels keeps text nodes") };
     node.text_content().filter(|t| !t.is_empty()).map(|_| Bounds::new(bounds.x1, bounds.y1, bounds.x2, bounds.y2))
-}
-
-/// Where a layer's value label ends up once a bar's label claims its spot.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum Moved {
-    #[default]
-    Stays,
-    By(f64),
-    Dropped,
-}
-
-/// The layers' value labels (ink boxes, plot frame) that the bar labels of the same chart
-/// are placed against: a bar label whose ink meets one stacks with it above the group,
-/// or below it on a bar that falls, the higher label on top, a [`LABEL_PAD`] apart.
-/// A stack that leaves the plot (`0` to `plot_h`) drops the layer's label, never the bar's.
-/// A pair that does not meet does not move.
-#[derive(Default)]
-pub struct LayerCaptions {
-    inks: Vec<Option<Bounds>>,
-    moved: Vec<Moved>,
-    plot_h: f64,
-}
-
-impl LayerCaptions {
-    /// The value labels among `plot[span]` for each of the layers' `spans`.
-    pub fn read(plot: &mut [Node], spans: &[std::ops::Range<usize>], plot_h: f64) -> Self {
-        let mut inks = Vec::new();
-        for span in spans {
-            visit_labels(&mut plot[span.clone()], &mut |node| inks.push(label_ink(node)));
-        }
-        LayerCaptions { moved: vec![Moved::Stays; inks.len()], inks, plot_h }
-    }
-
-    /// Whether there is no layer label for a bar label to stack with.
-    pub fn is_empty(&self) -> bool {
-        self.inks.is_empty()
-    }
-
-    /// Moves the labels a bar label stacked with, blanks the ones it dropped. `spans` hold the same labels, in the same order, `read` or `of` counted.
-    pub fn apply(&self, plot: &mut [Node], spans: &[std::ops::Range<usize>]) -> Result<(), String> {
-        let mut moved = self.moved.iter();
-        for span in spans {
-            visit_labels(&mut plot[span.clone()], &mut |node| {
-                let Shape::Text { at, bounds, runs } = &mut node.shape else { unreachable!("visit_labels keeps text nodes") };
-                match moved.next() {
-                    Some(Moved::By(dy)) => {
-                        at.1 += dy;
-                        bounds.y1 += dy;
-                        bounds.y2 += dy;
-                    }
-                    Some(Moved::Dropped) => runs.clear(),
-                    Some(Moved::Stays) | None => {}
-                }
-            });
-        }
-        let counted = self.moved.len();
-        let painted = spans.iter().map(|span| {
-            let mut count = 0;
-            visit_labels(&mut plot[span.clone()], &mut |_| count += 1);
-            count
-        });
-        match painted.sum::<usize>() {
-            painted if painted == counted => Ok(()),
-            painted => Err(format!("{counted} layer value labels were counted for a bar label to stack with, {painted} are painted")),
-        }
-    }
-
-    /// Where a bar label (`ink`, anchored at `center` with its bar's `(base, tip)`) goes
-    /// when it meets a layer label: outside its bar's tip, stacked with that label, and the
-    /// layer label's own move is noted. An `inner_segment`'s label has no outside, so it keeps
-    /// its place and every layer label it meets drops. `None` leaves the bar label where it is.
-    pub fn stack(&mut self, face: &Outside, center: f64, (base, tip): (f64, f64), inner_segment: bool, ink: Bounds) -> Option<(LabelSpot, Bounds)> {
-        let meets = |l: &Option<Bounds>| l.is_some_and(|l| intersection(&ink, &l) > 0.0);
-        if inner_segment {
-            for at in 0..self.inks.len() {
-                if meets(&self.inks[at]) {
-                    self.drop_label(at);
-                }
-            }
-            return None;
-        }
-        let at = self.inks.iter().position(meets)?;
-        let l = self.inks[at].expect("matched above");
-        let dir = (tip - base).signum();
-        if dir == 0.0 {
-            return None;
-        }
-        let spot = label_spot(face.offset, face.position, face.horizontal_offset, center, tip, None, Some(LabelSide::Out(dir)));
-        let out = text_ink(spot.x, spot.y, ink.x2 - ink.x1, face.font_size, spot.align(), spot.baseline);
-        let (hb, hl) = (out.y2 - out.y1, l.y2 - l.y1);
-        let bar_on_top = out.y1 + out.y2 <= l.y1 + l.y2;
-        let (hu, hd) = if bar_on_top { (hb, hl) } else { (hl, hb) };
-        let (upper_to, lower_to) = if dir > 0.0 {
-            let upper_to = out.y1.max(l.y1);
-            (upper_to, upper_to + hu + LABEL_PAD)
-        } else {
-            let lower_to = out.y2.min(l.y2) - hd;
-            (lower_to - LABEL_PAD - hu, lower_to)
-        };
-        if upper_to < 0.0 || lower_to + hd > self.plot_h {
-            self.drop_label(at);
-            return None;
-        }
-        let (bar_to, layer_to) = if bar_on_top { (upper_to, lower_to) } else { (lower_to, upper_to) };
-        self.move_to(at, layer_to);
-        let spot = LabelSpot { y: spot.y + bar_to - out.y1, ..spot };
-        Some((spot, Bounds::new(out.x1, bar_to, out.x2, bar_to + hb)))
-    }
-
-    fn drop_label(&mut self, at: usize) {
-        self.moved[at] = Moved::Dropped;
-        self.inks[at] = None;
-    }
-
-    /// Moves layer label `at` so its ink's top is `to`. `apply` moves each node once from where
-    /// it was read, so a label stacked twice keeps the sum of its moves.
-    fn move_to(&mut self, at: usize, to: f64) {
-        let l = self.inks[at].expect("only a drawn label moves");
-        let prior = match self.moved[at] {
-            Moved::By(dy) => dy,
-            _ => 0.0,
-        };
-        self.moved[at] = Moved::By(prior + to - l.y1);
-        self.inks[at] = Some(Bounds::new(l.x1, to, l.x2, to + (l.y2 - l.y1)));
-    }
-}
-
-#[cfg(test)]
-mod caption_tests {
-    use super::{LayerCaptions, Moved};
-    use crate::plot::bar_labels::Outside;
-    use crate::vega_bounds::Bounds;
-
-    #[test]
-    fn an_inner_segment_label_keeps_its_place_and_drops_every_layer_label_it_meets() {
-        let inks = vec![Some(Bounds::new(0.0, 50.0, 20.0, 60.0)), Some(Bounds::new(100.0, 50.0, 120.0, 60.0))];
-        let mut captions = LayerCaptions { moved: vec![Moved::Stays; 2], inks, plot_h: 100.0 };
-        let face = Outside { offset: (None, None), position: "top", horizontal_offset: None, font_size: 11.0 };
-        assert!(captions.stack(&face, 10.0, (100.0, 40.0), true, Bounds::new(5.0, 52.0, 15.0, 63.0)).is_none());
-        assert_eq!(captions.moved, [Moved::Dropped, Moved::Stays]);
-    }
-
-    #[test]
-    fn a_layer_label_stacked_twice_moves_by_the_sum_of_both_stacks() {
-        let mut captions = LayerCaptions { inks: vec![Some(Bounds::new(0.0, 50.0, 20.0, 60.0))], moved: vec![Moved::Stays], plot_h: 100.0 };
-        captions.move_to(0, 40.0);
-        captions.move_to(0, 25.0);
-        assert_eq!(captions.moved[0], Moved::By(-25.0), "apply moves from the read position to the last stack's spot");
-        assert_eq!(captions.inks[0].map(|b| (b.y1, b.y2)), Some((25.0, 35.0)));
-    }
 }

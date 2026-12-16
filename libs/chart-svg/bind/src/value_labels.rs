@@ -2,6 +2,8 @@
 //! anchors pick ([`anchored_points`]), what a `labels.field` prints ([`field_text`]) and a
 //! `labels.template`'s one line ([`template_line`]).
 
+use crate::context::Context;
+use crate::formats::Formats;
 use std::collections::{HashMap, HashSet};
 
 use board_model::style::marks::LabelAnchor;
@@ -79,13 +81,18 @@ pub fn field_text(cell: Option<&Value>, field: &str, is_text: bool, paint: impl 
 }
 
 /// A `labels.template`'s lines over `row` and `names` (`value`, and a funnel's percents).
-pub fn template_lines(source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<Vec<String>, TemplateError> {
-    Template::parse(source)?.render(&RowScope { row, names })
+pub fn template_lines(context: &Context, formats: Formats<'_>, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<Vec<String>, TemplateError> {
+    Template::parse(source)?.render(context, formats, &RowScope { row, names, retired: &[] })
+}
+
+/// [`template_lines`] for a funnel ribbon, which refuses the names a bar's label keeps.
+pub fn ribbon_lines(context: &Context, formats: Formats<'_>, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<Vec<String>, TemplateError> {
+    Template::parse(source)?.render(context, formats, &RowScope { row, names, retired: RETIRED_RIBBON_NAMES })
 }
 
 /// A `labels.template`'s one line; `owner` is the chart type the error names.
-pub fn template_line(owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<String, TemplateError> {
-    let mut lines = template_lines(source, row, names)?;
+pub fn template_line(context: &Context, formats: Formats<'_>, owner: &str, source: &str, row: &Map<String, Value>, names: &[(&str, f64)]) -> Result<String, TemplateError> {
+    let mut lines = template_lines(context, formats, source, row, names)?;
     match lines.len() {
         1 => Ok(lines.remove(0)),
         _ => Err(TemplateError::Unmodeled(format!("{source:?} prints {} lines; a {owner} label is one line", lines.len()))),
@@ -116,14 +123,18 @@ fn raw_number(value: f64) -> String {
     }
 }
 
+/// A bar's label names that mean something else on a ribbon, each with the ribbon name that replaces it.
+const RETIRED_RIBBON_NAMES: &[(&str, &str)] = &[("value", "change"), ("percent_of_previous", "change_of_previous"), ("percent_of_first", "change_of_first_points")];
+
 /// The names a funnel's ribbon label reads, from the stage it leaves (`before`), the stage it flows into (`after`) and the
-/// series' first stage (`first`, `None` where the series has none): `value` is what the stage lost, and each percent is
-/// undefined where its divisor is 0 or absent (`ribbons.py`).
+/// series' first stage (`first`, `None` where the series has none): `change` is `after` less `before`, `change_of_previous`
+/// that over `before` and `change_of_first_points` the two stages' shares of the first, in whole points. A name is undefined
+/// where its divisor is 0 or absent.
 pub fn ribbon_names(before: f64, after: f64, first: Option<f64>) -> Vec<(&'static str, f64)> {
-    let lost = after - before;
-    let mut names = vec![("value", lost)];
-    names.extend((before != 0.0).then_some(("percent_of_previous", lost / before)));
-    names.extend(first.filter(|start| *start != 0.0).map(|start| ("percent_of_first", lost / start)));
+    let change = after - before;
+    let mut names = vec![("change", change)];
+    names.extend((before != 0.0).then_some(("change_of_previous", change / before)));
+    names.extend(first.filter(|start| *start != 0.0).map(|start| ("change_of_first_points", change / start * 100.0)));
     names
 }
 
@@ -145,11 +156,11 @@ pub fn stage_divisors(values: &[Option<f64>]) -> (Option<f64>, Vec<(usize, f64)>
 /// `format: null` is the rare unresolved shape, not the common path.
 ///
 /// The error carries no family prefix — callers add their own.
-pub fn format_mark_label(fmt: Option<&crate::formats::ResolvedFormat>, value: f64, is_house: bool) -> Result<String, String> {
+pub fn format_mark_label(context: &Context, fmt: Option<&crate::formats::ResolvedFormat>, value: f64, is_house: bool) -> Result<String, String> {
     match fmt {
         Some(slot) => {
             if let Some(run) = slot.bare {
-                return slot.paint_bare(value, run);
+                return slot.paint_bare(&context.number_locale, value, run);
             }
             let spec = slot.spec.as_str();
             // The house register's sub-unit guard (`sub_unit_guarded_vega_expr`): an
@@ -166,13 +177,13 @@ pub fn format_mark_label(fmt: Option<&crate::formats::ResolvedFormat>, value: f6
                     let (digit, scientific) = d3rs::format::sub_unit_specs(spec)
                         .map_err(|e| format!("mark label format {spec:?}: {e}"))?;
                     let sub_unit = if value != 0.0 && value.abs() < d3rs::format::SUB_UNIT_SCIENTIFIC_FLOOR { scientific } else { digit };
-                    return slot.paint_as(&crate::formats::locale::active_number_locale(), &sub_unit, None, value).map_err(|e| e.to_string());
+                    return slot.paint_as(&context.number_locale, &sub_unit, None, value).map_err(|e| e.to_string());
                 }
                 return slot
-                    .paint_as(&crate::formats::locale::active_number_locale(), spec, Some(slot.notation.unwrap_or(crate::formats::Notation::Narrative)), value)
+                    .paint_as(&context.number_locale, spec, Some(slot.notation.unwrap_or(crate::formats::Notation::Narrative)), value)
                     .map_err(|e| e.to_string());
             }
-            slot.paint(&crate::formats::locale::active_number_locale(), value).map_err(|e| e.to_string())
+            slot.paint(&context.number_locale, value).map_err(|e| e.to_string())
         }
         None => Ok(raw_number(value)),
     }
@@ -189,10 +200,15 @@ pub fn bounded<E: From<String>>(value: f64, paint: impl Fn(f64) -> Result<String
     for k in first..first + 40 {
         let step = paint(10_f64.powi(k).copysign(value))?;
         if has_nonzero_digit(&step) {
-            return Ok(format!("{}{step}", if value > 0.0 { '<' } else { '>' }));
+            return Ok(bound(value, &step));
         }
     }
     Err(E::from(format!("no step of the label format paints a nonzero digit for {value}")))
+}
+
+/// `step`, the least amount a label shows with `value`'s sign, as the bound `value` lies inside.
+pub(crate) fn bound(value: f64, step: &str) -> String {
+    format!("{}{step}", if value > 0.0 { '<' } else { '>' })
 }
 
 fn has_nonzero_digit(text: &str) -> bool {
@@ -225,11 +241,10 @@ mod span_tests {
     }
 }
 
-/// The value-label style of one mark: whether `labels.visible` draws any, and the style's own `labels.field`.
+/// The value-label style of one mark: whether `labels.visible` draws any.
 #[derive(Debug, Clone, Default)]
 pub struct MarkLabels {
     pub drawn: bool,
-    pub field: Option<String>,
 }
 
 /// The marks whose value labels a chart or layer paints, as the family names them.
@@ -246,28 +261,26 @@ pub enum LabelMarks {
 }
 
 impl LabelMarks {
-    /// The mark key (`bar`, `line` or `point`) and style the judged labels were switched on under.
-    fn painted(&self) -> Option<(&'static str, &MarkLabels)> {
+    /// The mark key (`bar`, `line` or `point`) the labels were switched on under.
+    fn painted(&self) -> Option<&'static str> {
         Some(match self {
             LabelMarks::Named => return None,
-            LabelMarks::Bar(labels) => ("bar", labels),
-            LabelMarks::Line(labels) => ("line", labels),
-            LabelMarks::Point(labels) => ("point", labels),
-            LabelMarks::LineOrPoint { line, point } => if line.drawn { ("line", line) } else { ("point", point) },
+            LabelMarks::Bar(_) => "bar",
+            LabelMarks::Line(_) => "line",
+            LabelMarks::Point(_) => "point",
+            LabelMarks::LineOrPoint { line, .. } => if line.drawn { "line" } else { "point" },
         })
     }
 }
 
-/// `value_labels_crowd_width`'s anchor, the one copy: the `style.marks.<mark>.labels` the judged
-/// labels of chart `chart_id` (or of its authored layer `layer`) were switched on under, and the column they print (the label style's own
-/// `field`, else `measure`, which is none for a wide chart: its `y` is the folded column no author wrote).
-pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, measure: Option<&str>) -> (diagnostic::ModelPath, Option<String>) {
+/// The value-label warnings' anchor, the one copy: the `style.marks.<mark>.labels` the labels of chart `chart_id` (or of its authored
+/// layer `layer`) were switched on under.
+pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks) -> diagnostic::ModelPath {
     let owner = ["charts".to_string(), chart_id.to_string()].into_iter().chain(layer.into_iter().flat_map(|n| ["layers".to_string(), n.to_string()]));
-    let Some((mark, labels)) = marks.painted() else {
-        return (diagnostic::ModelPath(owner.chain(["style", "named"].map(String::from)).collect()), None);
+    let Some(mark) = marks.painted() else {
+        return diagnostic::ModelPath(owner.chain(["style", "named"].map(String::from)).collect());
     };
-    let path = owner.chain(["style", "marks", mark, "labels"].map(String::from)).collect();
-    (diagnostic::ModelPath(path), labels.field.clone().or_else(|| measure.map(str::to_string)))
+    diagnostic::ModelPath(owner.chain(["style", "marks", mark, "labels"].map(String::from)).collect())
 }
 
 /// Whether `patch`, a tier an author wrote (a chart's own `style:` or a board's), asks a chart whose style sits in the family
@@ -275,15 +288,86 @@ pub fn labels_site(chart_id: &str, layer: Option<usize>, marks: &LabelMarks, mea
 /// or a point map's `named`. A theme's tier is never one.
 pub fn asks(patch: &crate::derived::StylePatch, slot: &str) -> bool {
     use model_core::IsAuthored;
-    let set = |base: &<board_model::style::marks::MarkLabelsBase as model_core::Leaf>::Patch| base.visible.is_authored() || base.field.is_authored();
     let (charts, every) = (&patch.charts, &patch.charts.marks);
     match slot {
-        "line" => [&every.line.labels.base, &every.point.labels.base, &charts.line.marks.line.labels.base, &charts.line.marks.point.labels.base].into_iter().any(set),
-        "area" => [&every.line.labels.base, &every.point.labels.base, &charts.area.marks.line.labels.base, &charts.area.marks.point.labels.base].into_iter().any(set),
-        "scatter" => [&every.point.labels.base, &charts.scatter.marks.point.point.labels.base].into_iter().any(set),
+        "line" => [&every.line.labels.base, &every.point.labels.base, &charts.line.marks.line.labels.base, &charts.line.marks.point.labels.base].into_iter().any(labels_asked),
+        "area" => [&every.line.labels.base, &every.point.labels.base, &charts.area.marks.line.labels.base, &charts.area.marks.point.labels.base].into_iter().any(labels_asked),
+        "scatter" => [&every.point.labels.base, &charts.scatter.marks.point.point.labels.base].into_iter().any(labels_asked),
+        "bar" => [&every.bar.labels.labels.base, &charts.bar.marks.bar.labels.labels.base].into_iter().any(labels_asked),
         "point_map" => charts.point_map.named.is_authored(),
         _ => false,
     }
+}
+
+/// Whether `patch`, a tier an author wrote, sets the ink of the value labels a chart's lines print, its own or a layer's.
+/// A theme's tier is never one.
+pub fn inks(patch: &crate::derived::StylePatch, slot: &str) -> bool {
+    let (charts, every) = (&patch.charts, &patch.charts.marks);
+    let family = match slot {
+        "line" => Some([&charts.line.marks.line.labels.font, &charts.line.marks.point.labels.font]),
+        "area" => Some([&charts.area.marks.line.labels.font, &charts.area.marks.point.labels.font]),
+        _ => None,
+    };
+    [&every.line.labels.font, &every.point.labels.font].into_iter().chain(family.into_iter().flatten()).any(colored)
+}
+
+/// The family label `visible`s that `patch`, a board's `style:`, sets for every chart of a family, its layers included
+/// (`Placed::layer_marks`): `line.line`, `line.point`, `area.line`, `area.point`, `bar` and `scatter`, each also set through `charts.marks`.
+/// A chart's own `style:` labels its own marks, and a theme's tier is never one.
+pub fn board_layer_labels(patch: &crate::derived::StylePatch) -> Vec<&'static str> {
+    let (charts, every) = (&patch.charts, &patch.charts.marks);
+    let (line, point, bar) = (every.line.labels.base.visible.is_some(), every.point.labels.base.visible.is_some(), every.bar.labels.labels.base.visible.is_some());
+    let set = [
+        ("line.line", line || charts.line.marks.line.labels.base.visible.is_some()),
+        ("line.point", point || charts.line.marks.point.labels.base.visible.is_some()),
+        ("area.line", line || charts.area.marks.line.labels.base.visible.is_some()),
+        ("area.point", point || charts.area.marks.point.labels.base.visible.is_some()),
+        ("bar", bar || charts.bar.marks.bar.labels.labels.base.visible.is_some()),
+        ("scatter", point || charts.scatter.marks.point.point.labels.base.visible.is_some()),
+    ];
+    set.into_iter().filter_map(|(family, set)| set.then_some(family)).collect()
+}
+
+/// Whether a style tier asks for a bar chart's stack totals: an authored `total_label.visible: true`.
+pub fn asks_totals(patch: &crate::derived::StylePatch) -> bool {
+    let shown = model_core::Engine::Value(true);
+    [&patch.charts.marks.bar.total_label.visible, &patch.charts.bar.marks.bar.total_label.visible].into_iter().any(|visible| visible.as_ref() == Some(&shown))
+}
+
+/// Whether a layer's own `style` asks for its value labels (`labels_asked`). A layer draws labels only when its own `style` asks,
+/// or, a bar chart's bar layer, through the chart's own bar labels: the chart's ask (`Placed::asks_labels`) that callers join to
+/// this one is for the layer's own mark wherever it reaches a layer.
+pub fn layer_asks(layer: crate::layers::Layer<'_>) -> bool {
+    use crate::layers::Layer as CartesianLayer;
+    match layer {
+        CartesianLayer::Bar(bar) => bar.style.as_ref().is_some_and(|style| labels_asked(&style.marks.bar.labels.labels.base)),
+        CartesianLayer::Line(line) => line.style.as_ref().is_some_and(|style| labels_asked(&style.marks.line.labels.base) || labels_asked(&style.marks.point.labels.base)),
+        CartesianLayer::Area(area) => area.style.as_ref().is_some_and(|style| labels_asked(&style.marks.line.labels.base) || labels_asked(&style.marks.point.labels.base)),
+        CartesianLayer::Scatter(scatter) => scatter.style.as_ref().is_some_and(|style| labels_asked(&style.marks.point.labels.base)),
+    }
+}
+
+/// Whether a layer's own `style` sets its value labels' ink.
+pub fn layer_inks(layer: crate::layers::Layer<'_>) -> bool {
+    use crate::layers::Layer as CartesianLayer;
+    match layer {
+        CartesianLayer::Bar(_) => false,
+        CartesianLayer::Line(line) => line.style.as_ref().is_some_and(|style| colored(&style.marks.line.labels.font) || colored(&style.marks.point.labels.font)),
+        CartesianLayer::Area(area) => area.style.as_ref().is_some_and(|style| colored(&style.marks.line.labels.font) || colored(&style.marks.point.labels.font)),
+        CartesianLayer::Scatter(scatter) => scatter.style.as_ref().is_some_and(|style| colored(&style.marks.point.labels.font)),
+    }
+}
+
+fn colored(font: &model_core::Tri<<board_model::style::marks::ValueLabelFontStyle as model_core::Leaf>::Patch>) -> bool {
+    use model_core::IsAuthored;
+    matches!(font, model_core::Tri::Value(font) if font.color.is_authored())
+}
+
+/// Whether a labels block an author wrote asks for labels: a `labels.visible` that draws some, or a `labels.field`. `visible: false`
+/// turns labels off, which asks for none.
+fn labels_asked(base: &<board_model::style::marks::MarkLabelsBase as model_core::Leaf>::Patch) -> bool {
+    use model_core::IsAuthored;
+    base.visible.as_ref().is_some_and(board_model::style::marks::labels_drawn) || base.field.is_authored()
 }
 
 /// One series' asked-for labels: its name (none for a chart's only series), how many were left out and how many were asked for.
@@ -333,53 +417,53 @@ fn one_left_out_per_chart(warnings: &mut Vec<Diagnostic>) {
             return false;
         }
         let (_, series) = charts.iter().find(|(seen, _)| *seen == chart).expect("every left-out chart is tallied");
+        let layer = d.params.get("layer").cloned();
         *d = left_out(&chart, series);
+        // The first warning's layer anchors the chart's one warning.
+        if let Some(layer) = layer {
+            *d = d.clone().with_sink_param("layer", layer);
+        }
         told.push(chart);
         true
     });
 }
 
-/// The value-label warnings (`WARN-VALUE-LABELS-CROWD-WIDTH`, `-LEFT-OUT`, `-NO-MARKERS`) of one render, anchored: each takes the path `site`
-/// names for its (chart id, layer), crowding the column it prints too, and a chart or layer that crowds in several facet panels or color groups
-/// keeps its worst overshoot alone. A chart that left out labels in several panels or layers is told once, over all of them. `site` is the
+/// The value-label warnings (`WARN-VALUE-LABELS-LEFT-OUT`, `-NO-MARKERS`) of one render, anchored: each takes the path `site` names
+/// for its (chart id, layer). A chart that left out labels in several panels or layers is told once, over all of them. `site` is the
 /// caller's reading of its own chart: none for a family whose labels have no style path here.
 pub fn anchor_warnings(
     warnings: &mut Vec<diagnostic::Diagnostic>,
-    mut site: impl FnMut(&str, Option<usize>) -> Result<Option<(diagnostic::ModelPath, Option<String>)>, diagnostic::Diagnostic>,
+    mut site: impl FnMut(&str, Option<usize>) -> Result<Option<diagnostic::ModelPath>, diagnostic::Diagnostic>,
 ) -> Result<(), diagnostic::Diagnostic> {
-    use diagnostic::codes::{WARN_VALUE_LABELS_CROWD_WIDTH as CROWD, WARN_VALUE_LABELS_LEFT_OUT as LEFT_OUT, WARN_VALUE_LABELS_NO_MARKERS as NO_MARKERS};
-    use std::collections::BTreeMap;
+    use diagnostic::codes::{WARN_VALUE_LABELS_LEFT_OUT as LEFT_OUT, WARN_VALUE_LABELS_NO_MARKERS as NO_MARKERS};
     let key = |d: &diagnostic::Diagnostic| (d.params["chart_id"].as_str().unwrap_or_default().to_string(), d.params.get("layer").and_then(Value::as_u64).map(|layer| layer as usize));
-    let overshoot = |d: &diagnostic::Diagnostic| d.params["label_width"].as_f64().unwrap_or(0.0) - d.params["slot_width"].as_f64().unwrap_or(0.0);
-    let mut worst: BTreeMap<(String, Option<usize>), f64> = BTreeMap::new();
-    for d in warnings.iter().filter(|d| d.code == CROWD.id) {
-        let over = overshoot(d);
-        worst.entry(key(d)).and_modify(|seen| *seen = seen.max(over)).or_insert(over);
-    }
     one_left_out_per_chart(warnings);
-    let mut kept: Vec<(String, Option<usize>)> = Vec::new();
-    warnings.retain(|d| {
-        if d.code != CROWD.id {
-            return true;
-        }
-        let at = key(d);
-        if overshoot(d) < worst[&at] || kept.contains(&at) {
-            return false;
-        }
-        kept.push(at);
-        true
-    });
-    for d in warnings.iter_mut().filter(|d| [CROWD.id, LEFT_OUT.id, NO_MARKERS.id].contains(&d.code)) {
+    for d in warnings.iter_mut().filter(|d| [LEFT_OUT.id, NO_MARKERS.id].contains(&d.code)) {
         let (chart, layer) = key(d);
-        let Some((path, field)) = site(&chart, layer)? else { continue };
+        let Some(path) = site(&chart, layer)? else { continue };
         // The host's geometry sinks keep a warning's params alone, so the anchor rides in them too.
-        let mut anchored = d.clone().with_sink_param("path", path.to_string().into()).at_path(path);
-        if let Some(field) = field.filter(|_| d.code == CROWD.id) {
-            anchored = anchored.with_sink_param("field", field.clone().into()).with_field(field);
-        }
-        *d = anchored;
+        *d = d.clone().with_sink_param("path", path.to_string().into()).at_path(path);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod ribbon_tests {
+    use super::{ribbon_lines, ribbon_names, Context, Formats};
+
+    /// A ribbon never prints a bar's names: each is refused with the name that replaces it, even beside a column of that name.
+    #[test]
+    fn a_ribbon_template_refuses_the_retired_names_naming_their_replacement() {
+        let row = serde_json::json!({"value": 7}).as_object().unwrap().clone();
+        let names = ribbon_names(3100.0, 1900.0, Some(4200.0));
+        let context = Context::default();
+        let formats = Formats::new(&context.number_locale, None);
+        for (old, new) in [("value", "change"), ("percent_of_previous", "change_of_previous"), ("percent_of_first", "change_of_first_points")] {
+            let why = format!("{:?}", ribbon_lines(&context, formats, &format!("{{{{ {old} }}}}"), &row, &names).unwrap_err());
+            assert!(why.contains(&format!("`{old}`")) && why.contains(&format!("`{new}`")), "{old}: {why}");
+        }
+        assert_eq!(ribbon_lines(&context, formats, "{{ change_of_first_points | format('.1f') }}", &row, &names).unwrap(), ["−28.6"]);
+    }
 }
 
 #[cfg(test)]

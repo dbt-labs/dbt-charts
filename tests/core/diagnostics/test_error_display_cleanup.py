@@ -41,7 +41,7 @@ class TestUnparseableSqlErrorUsesRegisteredTemplate:
     template, not a hand-rolled string that drifts from the generated docs."""
 
     def test_message_matches_registered_template(self) -> None:
-        from dbt_charts.core.diagnostics.codes_execute import ERR_UNPARSEABLE_SQL
+        from dbt_charts.core.diagnostics.codes import ERR_UNPARSEABLE_SQL
         from dbt_charts.core.diagnostics.execution import UnparseableSqlError
 
         err = UnparseableSqlError("boom")

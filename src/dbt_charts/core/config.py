@@ -44,12 +44,12 @@ from importlib_resources import files
 from platformdirs import user_cache_dir
 from pydantic import ValidationError
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_CONFIG_KEY_MOVED,
+    ERR_INVALID_DEFAULT_THEME,
     ERR_PROJECT_CONFIG_SCHEMA,
     ERR_SOURCE_CONFIG_INVALID,
 )
-from dbt_charts.core.diagnostics.codes_serve import ERR_INVALID_DEFAULT_THEME
 from dbt_charts.core.diagnostics.hints import CHART_RENDERING_SUCCESSORS
 from dbt_charts.core.diagnostics.suppression import validate_suppression_codes
 from dbt_charts.core.errors import CompilationError
@@ -677,7 +677,7 @@ class NavOrder:
     lines: tuple[int, ...]
 
     def error(self, line: int, reason: str) -> CompilationError:
-        from dbt_charts.core.diagnostics.codes_compile import ERR_NAV_ORDER_INVALID
+        from dbt_charts.core.diagnostics.codes import ERR_NAV_ORDER_INVALID
 
         return CompilationError.from_code(
             ERR_NAV_ORDER_INVALID,
@@ -853,7 +853,11 @@ def _declared_entry(
         k: entry[k] for k in _DECLARED_RENDERED_KEYS if k in entry and k not in static
     }
     try:
-        declared = {**static, **render_dbt_jinja_in_dict(templated)}
+        rendered = render_dbt_jinja_in_dict(
+            templated,
+            env=os.environ,  # noqa: TID251 — local YAML env_var() reads the process environment
+        )
+        declared = {**static, **rendered}
     except ValueError as e:
         raise CompilationError.from_code(
             ERR_SOURCE_CONFIG_INVALID,
@@ -1168,4 +1172,10 @@ class ProjectSourcesConfig:
 def _normalize_project_sources(
     sources: dict[str, dict[str, Any]],
 ) -> dict[str, dict[str, Any]]:
-    return {name: render_dbt_jinja_in_dict(config) for name, config in sources.items()}
+    return {
+        name: render_dbt_jinja_in_dict(
+            config,
+            env=os.environ,  # noqa: TID251 — local YAML env_var() reads the process environment
+        )
+        for name, config in sources.items()
+    }

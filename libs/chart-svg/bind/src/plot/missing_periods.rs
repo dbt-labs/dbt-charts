@@ -1,6 +1,7 @@
 //! `WARN-LINE-JOINS-MISSING-PERIODS`: a line or area over a time scale
 //! whose neighbors sit more than one calendar period apart joins straight across the periods between them.
 
+use crate::context::Context;
 use std::collections::BTreeMap;
 
 use d3rs::calendar::days_from_civil;
@@ -70,8 +71,8 @@ fn cell_text(cell: Option<&Value>) -> String {
 }
 
 /// The positions where the engine starts a new line after a gap it breaks.
-fn engine_breaks(positions: &[i64], by_position: &BTreeMap<i64, (String, bool)>, extent: f64) -> Vec<i64> {
-    let day = |text: &str| parse_date(text).map(|(date, _)| days_from_civil(date.0, date.1, date.2) as f64);
+fn engine_breaks(context: &Context, positions: &[i64], by_position: &BTreeMap<i64, (String, bool)>, extent: f64) -> Vec<i64> {
+    let day = |text: &str| parse_date(context, text).map(|(date, _)| days_from_civil(date.0, date.1, date.2) as f64);
     let mut runs: Vec<Vec<f64>> = vec![Vec::new()];
     for p in positions {
         let (text, defined) = &by_position[p];
@@ -94,14 +95,14 @@ fn engine_breaks(positions: &[i64], by_position: &BTreeMap<i64, (String, bool)>,
 }
 
 /// The periods a series' line joins across, or `None` when it joins none or its x values keep no regular grain.
-fn series_skips(label: Option<String>, y_field: &str, points: &[(Option<&Value>, Option<&Value>)], extent: Option<f64>) -> Option<Skips> {
+fn series_skips(context: &Context, label: Option<String>, y_field: &str, points: &[(Option<&Value>, Option<&Value>)], extent: Option<f64>) -> Option<Skips> {
     let texts: Vec<String> = points.iter().map(|(x, _)| cell_text(*x)).collect();
-    let axis = TimeAxis::over(texts.iter());
+    let axis = TimeAxis::over(context.clone(), texts.iter());
     let unit = detect_time_unit(&axis.dates(&texts))?;
     // position -> (an x cell there, whether any row there has a y)
     let mut by_position: BTreeMap<i64, (String, bool)> = BTreeMap::new();
     for ((_, y), text) in points.iter().zip(&texts) {
-        if let Some((date, _)) = parse_date(text) {
+        if let Some((date, _)) = parse_date(context, text) {
             let position = bucket_position(date, unit);
             let seen = by_position.get(&position).is_some_and(|(_, defined)| *defined);
             by_position.insert(position, (text.clone(), y.is_some_and(|y| !y.is_null()) || seen));
@@ -115,7 +116,7 @@ fn series_skips(label: Option<String>, y_field: &str, points: &[(Option<&Value>,
     }
     // A business-day series skips weekends by nature; they are not missing.
     let skip_weekends = unit == TimeUnit::YearMonthDate && positions.iter().all(|p| weekday(*p) < SATURDAY);
-    let broken = extent.map_or_else(Vec::new, |extent| engine_breaks(&positions, &by_position, extent));
+    let broken = extent.map_or_else(Vec::new, |extent| engine_breaks(context, &positions, &by_position, extent));
     let missing = positions
         .windows(2)
         .filter(|w| by_position[&w[0]].1 && by_position[&w[1]].1 && !broken.contains(&w[1]))
@@ -151,8 +152,8 @@ type Group<'a> = (Vec<Option<&'a Value>>, Vec<&'a Map<String, Value>>);
 
 /// The warning for a line or area chart `chart_id` of `chart_type` over `rows` on a time scale, or `None` where no series
 /// joins a missing period. `joins_all`: the chart sets `connect: true`, so the engine breaks no gap.
-pub fn detect(chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], series: &Series<'_>, joins_all: bool) -> Option<Diagnostic> {
-    let days: Vec<f64> = rows.iter().filter_map(|row| parse_date(&cell_text(row.get(series.x))).map(|(d, _)| days_from_civil(d.0, d.1, d.2) as f64)).collect();
+pub fn detect(context: &Context, chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], series: &Series<'_>, joins_all: bool) -> Option<Diagnostic> {
+    let days: Vec<f64> = rows.iter().filter_map(|row| parse_date(context, &cell_text(row.get(series.x))).map(|(d, _)| days_from_civil(d.0, d.1, d.2) as f64)).collect();
     let extent = if joins_all || days.is_empty() { None } else { Some(days.iter().copied().fold(f64::NEG_INFINITY, f64::max) - days.iter().copied().fold(f64::INFINITY, f64::min)) };
     let mut groups: Vec<Group<'_>> = Vec::new();
     for row in rows {
@@ -171,7 +172,7 @@ pub fn detect(chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], ser
             }
             let label = (!parts.is_empty()).then(|| parts.join(" / "));
             let points: Vec<_> = group.iter().map(|row| (row.get(series.x), row.get(*y_field))).collect();
-            skips.extend(series_skips(label, y_field, &points, extent));
+            skips.extend(series_skips(context, label, y_field, &points, extent));
         }
     }
     let first = skips.first()?;

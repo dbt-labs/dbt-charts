@@ -8,7 +8,6 @@ Field names match dbt's profiles.yml exactly where applicable.
 
 Design Principles:
 - Match dbt field names exactly for database types
-- Support env_var() syntax like dbt profiles
 - Use discriminated union via 'type' field
 - Declare each supported dbt credential option with a description
 - Reject unknown fields at the source-model boundary
@@ -64,13 +63,12 @@ from pydantic import (
     Field,
     Tag,
     TypeAdapter,
-    ValidationInfo,
     field_validator,
     model_validator,
 )
 
 from dbt_charts.core.attribution import validate_attribution
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_CREDENTIAL_LITERAL
+from dbt_charts.core.diagnostics.codes import ERR_SOURCE_CREDENTIAL_LITERAL
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.models.cache import (
     CacheInput,
@@ -88,7 +86,6 @@ from dbt_charts.core.models.constraints import (
     ValueIn,
 )
 from dbt_charts.core.project import assert_relpath
-from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
 
 _SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -109,7 +106,7 @@ KNOWN_SECRET_FIELDS: frozenset[str] = frozenset(
 def reject_credential_literals(source_name: str, raw_config: Mapping[str, Any]) -> None:
     """Reject raw secret literals in a git-committed source registry entry.
 
-    Runs over the raw authored mapping before ``env_var()`` rendering, so a
+    Runs over the raw authored mapping before the reader renders it, so a
     rendered secret is never mistaken for an authored one. A known-secret field
     is accepted only as an ``env_var()`` reference
     (``{{ env_var(...) }}``); a bare literal, or an inlined Jinja constant like
@@ -231,27 +228,6 @@ class BaseSourceConfig(BaseModel):
         ),
     )
 
-    @model_validator(mode="before")
-    @classmethod
-    def _resolve_all_env_vars(
-        cls,
-        data: Any,  # type-state: explicit_any — raw YAML before validation
-        info: ValidationInfo,
-    ) -> Any:  # type-state: explicit_any — passes non-dict input through
-        """Render dbt Jinja (env_var etc.) in all fields before Pydantic validates.
-
-        This is the ONE render a source config gets, so it is also where a
-        caller seals untrusted input: ``parse_source_config(..., env={})``
-        arrives here as ``info.context["env"]``. No context (a model built
-        directly, local config) means the live process environment.
-        """
-        if not isinstance(data, dict):
-            return data
-        env = info.context.get("env") if info.context else None
-        if env is None:
-            return render_dbt_jinja_in_dict(data)
-        return render_dbt_jinja_in_dict(data, env=env)
-
 
 class AttributedSourceConfig(BaseModel):
     """Cost attribution, for the source families that actually reach a warehouse.
@@ -282,10 +258,8 @@ class AttributedSourceConfig(BaseModel):
     def _check_attribution(cls, value: dict[str, str]) -> dict[str, str]:
         """Reject malformed pairs rather than sanitizing them.
 
-        Runs after each concrete model's env_var rendering, so an
-        ``{{ env_var(...) }}`` result is held to the same rules as a literal. A value
-        quietly rewritten to fit the charset would attribute spend under a name the
-        author never wrote.
+        A value quietly rewritten to fit the charset would attribute spend under a
+        name the author never wrote.
         """
         validate_attribution(value)
         return value
@@ -2059,8 +2033,6 @@ def reject_retired_source_type(source_type: str) -> None:
 
 def parse_source_config(
     data: dict[str, Any],  # type-state: explicit_any — unvalidated YAML mapping
-    *,
-    env: Mapping[str, str] | None = None,
 ) -> SourceConfig:
     """Parse a source configuration dictionary into the appropriate type.
 
@@ -2072,11 +2044,8 @@ def parse_source_config(
     and an unhashable ``type`` blows up the lookup, so every caller would have
     to catch a TypeError this contract never named.
 
-    ``env`` is the environment ``env_var()`` renders against. ``None`` — the
-    documented default for local, trusted config — is the live process
-    environment. A host reading remote-committed YAML passes ``{}`` so only
-    author-supplied defaults render; the render happens once, inside the
-    model, so there is no second pass for an escaped template to reach.
+    Validates only: ``env_var()`` templates stay literal text. The reader of
+    the authored YAML renders them first (``render_dbt_jinja_in_dict``).
 
     Raises:
         ValueError: If any key is not a string, or ``type`` is missing, not a
@@ -2108,7 +2077,7 @@ def parse_source_config(
             f"Valid types: {', '.join(sorted(_SOURCE_ADAPTERS.keys()))}"
         )
 
-    return _SOURCE_ADAPTERS[source_type].validate_python(data, context={"env": env})
+    return _SOURCE_ADAPTERS[source_type].validate_python(data)
 
 
 def is_file_source(config: ResolvedSourceConfig) -> bool:

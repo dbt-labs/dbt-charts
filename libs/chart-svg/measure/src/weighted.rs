@@ -19,7 +19,7 @@ pub fn registry_family(family: &str) -> &str {
     }
 }
 
-/// `FONT_REGISTRY`'s families (`fonts.py`), pinned by `tests/fixtures/registry_families.json`.
+/// `FONT_REGISTRY`'s families, pinned by `tests/fixtures/registry_families.json`.
 pub const REGISTRY_FAMILIES: &[&str] = &[
     "Inter Variable",
     "Noto Emoji",

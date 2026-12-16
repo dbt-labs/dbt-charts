@@ -15,6 +15,8 @@
 //! `draw` is the chart's root `<svg class="marks">`: its background, the title block and the regions
 //! under [`crate::knockout`]'s mask when the stroke is the board's background.
 
+use bind::context::Context;
+use crate::board::cut_marker::CutMarker;
 use board_model::style::legend::LegendEdge;
 use std::collections::HashSet;
 
@@ -44,6 +46,7 @@ use crate::title::{chart_title, ChartTitle};
 
 /// The chart's geoshape and the placement it draws in.
 pub struct GeoshapeCard<'a> {
+    pub context: &'a Context,
     pub geo: &'a Geoshape,
     /// The placement's total style, which the chart title slot is read from.
     pub placed: &'a Style,
@@ -56,6 +59,8 @@ pub struct GeoshapeCard<'a> {
     pub natural_height: f64,
     /// The card width whose tier picks the title's face: the chart's first placement's under an equal style.
     pub title_width: f64,
+    /// A cut chart's marker, the last row of its title block.
+    pub cut: Option<&'a CutMarker>,
 }
 
 /// A solved map: the title block, the plot box in the card and every region's path in it.
@@ -180,7 +185,7 @@ pub fn owned_edges(d: &PathData, stroked: &mut HashSet<((i64, i64), (i64, i64))>
 
 /// `key` laid out beside a `plot` in a card `card_width` wide (which wraps a horizontal row), a bar's gradient named
 /// `gradient_id`.
-pub(super) fn legend_of(key: &MapKey, gradient_id: &str, book: &FontBook, card_width: f64, plot: Size) -> Result<Key, Diagnostic> {
+pub(super) fn legend_of(context: &Context, key: &MapKey, gradient_id: &str, book: &FontBook, card_width: f64, plot: Size) -> Result<Key, Diagnostic> {
     match key {
         MapKey::Symbols(key) => {
             let flow = entry_flow(&key.base, key.run == KeyRun::Column, || match &key.run {
@@ -189,7 +194,7 @@ pub(super) fn legend_of(key: &MapKey, gradient_id: &str, book: &FontBook, card_w
             })?;
             SideLegend::symbols(key.placement, &key.entries, &key.folded, key.title.as_deref(), &key.base, key.stroke.as_deref(), flow, key.plain, book).map(Key::Symbols).map_err(Unfit::side)
         }
-        MapKey::Gradient(key) => GradientLegend::lay_out(key, gradient_id, book, plot).map(Key::Bar),
+        MapKey::Gradient(key) => GradientLegend::lay_out(context, key, gradient_id, book, plot).map(Key::Bar),
     }
 }
 
@@ -239,9 +244,39 @@ fn stroke_reach(stroke: Option<&GeoStroke>) -> f64 {
     }
 }
 
+/// Whether the projection fitted to `size` draws a region that has no row: a feature no region of the choropleth fills.
+fn draws_a_region_with_no_row(geo: &Geoshape, fitter: &Fitter, (width, height): (f64, f64), fit: bool) -> Result<bool, Diagnostic> {
+    let Some(choropleth) = &geo.choropleth else { return Ok(false) };
+    let valued: HashSet<usize> = choropleth.regions.iter().filter(|region| region.fill.is_some()).map(|region| region.feature).collect();
+    let path = fitter.at((width, height))?.into_path((!fit).then_some((width, height)));
+    for (feature, region) in geo.features.features.iter().enumerate() {
+        if !valued.contains(&feature) && path.path(&GeoJson::Feature(region.clone()))?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `key` with the entry of the regions that have no row, last (before a "+N more" note, which stands for the entries past the
+/// symbol limit).
+fn with_no_results(key: &SymbolKey, label: String, fill: String) -> SymbolKey {
+    let at = if key.folded.is_empty() { key.entries.len() } else { key.entries.len() - 1 };
+    let mut entries = key.entries.clone();
+    entries.insert(at, (label.clone(), fill));
+    let run = match &key.run {
+        KeyRun::Row { domain } => {
+            let mut domain = domain.clone();
+            domain.push(label);
+            KeyRun::Row { domain }
+        }
+        KeyRun::Column => KeyRun::Column,
+    };
+    SymbolKey { entries, run, ..key.clone() }
+}
+
 /// The map's plan in a card of `(w, h)` with `pad` = (left, right, top, bottom) around its body, under `title` (its
 /// block at the card's width).
-fn plan(card: &GeoshapeCard, book: &FontBook, title: Option<ChartTitle>, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Plan, Diagnostic> {
+fn plan(context: &Context, card: &GeoshapeCard, book: &FontBook, title: Option<ChartTitle>, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Plan, Diagnostic> {
     let geo = card.geo;
     let padding = Insets { top: pad.2, right: pad.1, bottom: pad.3, left: pad.0 };
     let area = body(Rect { x: 0.0, y: 0.0, width: w, height: h }, padding, title.as_ref().map(|t| &t.band), Insets::ZERO);
@@ -257,6 +292,12 @@ fn plan(card: &GeoshapeCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
     let key = match (&tinted, geo.choropleth.as_ref().and_then(|choropleth| choropleth.key.as_ref())) {
         (Some(tinted), Some(key)) => {
             painted_key = tinted.key(key)?;
+            Some(&painted_key)
+        }
+        // A category map names the regions with no row last, in the basemap fill they draw, when the projection draws one.
+        (None, Some(MapKey::Symbols(symbols))) if draws_a_region_with_no_row(geo, &fitter, (area.width, area.height), fit)? => {
+            let label = display_text::language::tr("chart.no_results", None, &[]).map_err(diag::err_internal)?;
+            painted_key = MapKey::Symbols(with_no_results(symbols, label, geo.fill.clone()));
             Some(&painted_key)
         }
         (_, key) => key,
@@ -278,7 +319,7 @@ fn plan(card: &GeoshapeCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
         }
         reach.top = reach.top.max(strip_h);
         if let Some(key) = key {
-            let legend = legend_of(key, &gradient_id, book, w, plot)?;
+            let legend = legend_of(context, key, &gradient_id, book, w, plot)?;
             reach = widen(&legend, plot, reach);
         }
         Ok(reach)
@@ -292,7 +333,7 @@ fn plan(card: &GeoshapeCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let legend = key
         .map(|key| {
-            let legend = legend_of(key, &gradient_id, book, w, fitted.plot.size())?;
+            let legend = legend_of(context, key, &gradient_id, book, w, fitted.plot.size())?;
             let at = legend.placed(card.chart_id, fitted.plot.size(), Insets::ZERO)?;
             Ok::<_, Diagnostic>((legend, at))
         })
@@ -397,7 +438,8 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
     let mut layers = Vec::new();
     if let Some(choropleth) = &geo.choropleth {
         layers.push(group(0, "layer_0_marks", false, base));
-        let overlay = choropleth.regions.iter().enumerate().filter_map(|(at, region)| shape(1, region.feature, region.fill.as_deref().or(tint_of(at)), Some(region.label.as_str()), Some(&region.stroke))).collect();
+        // A region with no row has no fill, and SVG paints a path with none black: it draws nothing, and the basemap shows.
+        let overlay = choropleth.regions.iter().enumerate().filter_map(|(at, region)| shape(1, region.feature, Some(region.fill.as_deref().or(tint_of(at))?), Some(region.label.as_str()), Some(&region.stroke))).collect();
         layers.push(group(1, "layer_1_marks", true, overlay));
         if !outlines.is_empty() {
             // Outside the knockout mask, which would cut the outlines along every shared border.
@@ -433,11 +475,12 @@ impl Family for GeoshapeCard<'_> {
     type Decisions = ();
 
     fn layout(&self, c: &Constraints<()>, book: &FontBook) -> Result<Layout<()>, Diagnostic> {
+        let context = self.context;
         let geo = self.geo;
         let pad = self.pad;
-        let title = chart_title(self.chart_id, geo.title.as_deref().unwrap_or_default(), geo.subtitle.as_deref(), self.placed, &self.placed.charts.title, self.title_width, c.width - pad.0 - pad.1, book)?;
+        let title = chart_title(self.chart_id, geo.title.as_deref().unwrap_or_default(), geo.subtitle.as_deref(), self.cut, self.placed, &self.placed.charts.title, self.title_width, c.width - pad.0 - pad.1, book)?;
         super::lay_out_map(c, "a geoshape", self.chart_id, (pad, self.natural_height), title.as_ref(), |height, pad, lift| {
-            let mut plan = plan(self, book, title.clone(), (c.width, height), pad)?;
+            let mut plan = plan(context, self, book, title.clone(), (c.width, height), pad)?;
             plan.title_at.1 -= lift;
             let node = draw(self, &plan, (c.width, height))?;
             Ok((plan.plot, node, plan.diagnostics().to_vec()))

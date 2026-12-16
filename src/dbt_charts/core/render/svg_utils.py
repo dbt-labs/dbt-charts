@@ -5,23 +5,21 @@ Purpose: Provide SVG-specific utilities for dbt charts rendering.
 
 This module handles:
 - SVG styles generation (loaded from template file)
-- Title rendering (using mdsvg)
+- Title rendering
 - Error message rendering (using template file)
 - SVG dimension parsing
 
 Dependencies:
     - .template_loader (for Jinja2 template loading)
     - .themes (for theme colors)
-    - mdsvg (required, for markdown rendering and text wrapping)
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Literal
 
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_INPUT_INVALID,
 )
 from dbt_charts.core.render.errors import RenderError
@@ -65,8 +63,6 @@ def attr_name(name: str) -> str:
     return name
 
 
-from dbt_charts.core.render.template_loader import render_template
-
 _SVG_WIDTH_RE = re.compile(r'width=["\'](\d+(?:\.\d+)?)["\']')
 _SVG_HEIGHT_RE = re.compile(r'height=["\'](\d+(?:\.\d+)?)["\']')
 _SVG_VIEWBOX_RE = re.compile(
@@ -87,7 +83,7 @@ def extract_svg_dimensions(
 ) -> SVGDimensions:
     """Extract width and height from an SVG string.
 
-    Checks viewBox first (more reliable for Vega-Lite output), then falls back
+    Checks viewBox first (more reliable), then falls back
     to width/height attributes.
 
     Args:
@@ -98,7 +94,7 @@ def extract_svg_dimensions(
     Returns:
         SVGDimensions with extracted or default values
     """
-    # Prefer viewBox dimensions (more reliable for Vega-Lite output)
+    # Prefer viewBox dimensions (more reliable)
     viewbox_match = _SVG_VIEWBOX_RE.search(svg)
     if viewbox_match:
         return SVGDimensions(
@@ -119,29 +115,6 @@ def extract_svg_dimensions(
         height = float(height_match.group(1))
 
     return SVGDimensions(width=width, height=height)
-
-
-def generate_svg_styles(
-    emoji_mode: Literal["monochrome", "system_default", "disabled"],
-    font_face_css: str,
-) -> str:
-    """Generate CSS styles for SVG charts and interactions.
-
-    Args:
-        emoji_mode: One of monochrome / system_default / disabled. Gates the
-            font-variant-emoji rule that holds a monochrome face to text
-            presentation.
-        font_face_css: The board's @font-face declarations, already rendered —
-            see render/font_selection.py. Passed in rather than generated here
-            because which faces a board needs is only known once its text is
-            painted.
-
-    Returns:
-        SVG <style> element with CSS rules
-    """
-    return render_template(
-        "svg/styles.css", emoji_mode=emoji_mode, font_face_css=font_face_css
-    )
 
 
 _PAGINATOR_GROUP_RE = re.compile(r'<g class="dbt-paginator".*?</g>', re.DOTALL)

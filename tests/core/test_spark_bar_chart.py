@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 import pytest
 
 from dbt_charts.core.diagnostics import ERR_CHART_COLUMN_NOT_IN_RESULT
-from dbt_charts.core.diagnostics.codes_render import ERR_SPARK_BAR_VALUE_NOT_NUMERIC
+from dbt_charts.core.diagnostics.codes import ERR_SPARK_BAR_VALUE_NOT_NUMERIC
 
 from ._engine_render import render_chart_result, render_chart_svg
 from ._one_chart_board import chart_svg

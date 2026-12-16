@@ -1,6 +1,4 @@
 //! Utility functions for mdsvg.
-//!
-//! Transliterated from `libs/markdown-svg/src/mdsvg/utils.py`.
 
 /// Collapse runs of 2+ spaces to one (single spaces kept): an SVG `<text>`
 /// renders them as one anyway, and layout measured them as one.

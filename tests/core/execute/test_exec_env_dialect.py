@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Never
 
 import duckdb
 import nanoarrow as na
@@ -42,6 +43,9 @@ class _RecordingBackend:
     def execute(self, source: object, query: ResolvedQuery) -> na.Array:
         self.seen.append((query.sql, list(query.params)))
         return na.Array(pa.table({"n": pa.array([], pa.int64())}))
+
+    def schema_source(self, source: object, project: object) -> Never:
+        raise NotImplementedError
 
     def interrupt(self) -> None:
         pass

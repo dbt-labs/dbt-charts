@@ -88,7 +88,7 @@ def test_a_band_that_meets_the_data_never_widens_the_domain(family: str) -> None
     assert "2024" in labels, labels
 
 
-def test_a_one_day_band_on_the_last_day_of_a_daily_line_shows_its_left_half_and_the_edge_pad() -> (
+def test_a_one_day_band_on_the_last_day_of_a_daily_line_shows_its_left_half_to_the_edge() -> (
     None
 ):
     days = [{"month": f"2024-06-{d:02d}", "revenue": 10.0 + d} for d in range(1, 11)]
@@ -107,11 +107,15 @@ def test_a_one_day_band_on_the_last_day_of_a_daily_line_shows_its_left_half_and_
     band = re.search(r'<path d="(M[^"]*)" fill="[^"]*" opacity', svg)
     assert band is not None
     band_xs = [x for x, _ in path_vertices(band.group(1))]
-    x, width = min(band_xs), max(band_xs) - min(band_xs)
-    # The last mark sits one edge pad (a 4px stroke's point radius plus 2px) inside the plot edge.
-    edge_pad = 1.7 * 4 / 2 + 2
-    assert x == pytest.approx(xs[-1] - step / 2, abs=0.05)
-    assert width == pytest.approx(step / 2 + edge_pad, abs=0.05)
+    # The band starts half a day before the last mark and runs to the plot's right edge, where its
+    # horizontal gridlines end, past their half-pixel snap: on the edge or short of it, as the end seats.
+    gridline_ends = re.findall(
+        r'<line x1="0\.5" y1="([\d.]+)" x2="([\d.]+)" y2="\1"', svg
+    )
+    assert gridline_ends
+    plot_right = max(float(x2) for _, x2 in gridline_ends) - 0.5
+    assert min(band_xs) == pytest.approx(xs[-1] - step / 2, abs=0.05)
+    assert max(band_xs) == pytest.approx(plot_right, abs=0.05)
 
 
 @pytest.mark.parametrize("family", ["line", "area"])

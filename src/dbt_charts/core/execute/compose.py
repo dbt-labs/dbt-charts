@@ -44,7 +44,10 @@ from dbt_charts.core.execute.sql_translate import (
 from dbt_charts.core.query.normalized import (
     SqlQuery,
 )
-from dbt_charts.core.query.sql_guard import validate_select_only, validate_setup_sql
+from dbt_charts.core.query.sql_guard import (
+    validate_rendered_select_only,
+    validate_rendered_setup_sql,
+)
 from dbt_charts.core.sources.models import SemanticSourceConfig, is_file_source
 from dbt_charts.core.template.parameterized import (
     render_parameterized,
@@ -251,8 +254,8 @@ def compose(
         # guard parses literals: inline-style placeholders are not SQL any
         # engine reads, so they are flattened for the check only.
         for statement in setup_statements:
-            validate_setup_sql(statement, dialect=dialect_name)
-        validate_select_only(
+            validate_rendered_setup_sql(statement, dialect=dialect_name)
+        validate_rendered_select_only(
             resolved.inline(dialect_name)
             if render_dialect is INLINE_PLACEHOLDERS
             else sql,

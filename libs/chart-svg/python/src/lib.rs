@@ -7,6 +7,7 @@
 mod board;
 mod compile;
 mod escape;
+mod fonts;
 mod grammar;
 mod markdown;
 mod plan;
@@ -18,7 +19,7 @@ use diagnostic::Diagnostic;
 use column_types::Dataset;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
+use pyo3::types::{PyBytes, PyDict};
 use std::path::PathBuf;
 use std::collections::{BTreeMap, HashMap};
 
@@ -122,6 +123,14 @@ fn geometry_decodes() -> usize {
     bind::geo_source::geometry_decodes()
 }
 
+/// `resolve_geo_source(registry, source)`: the descriptor of a geo source as JSON text, or a
+/// `ValueError` saying why it has none. `registry` is the project's `geo_sources:` as JSON text.
+#[pyfunction]
+fn resolve_geo_source(registry: &str, source: &str) -> PyResult<String> {
+    let descriptor = normalize::geo_registry::geo_descriptor(registry, source).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&descriptor).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
 #[pyfunction]
 fn languages() -> Vec<&'static str> {
     display_text::language::LANGUAGES.to_vec()
@@ -146,11 +155,79 @@ fn time_locales() -> Vec<&'static str> {
     display_text::locale::TIME_LOCALES.to_vec()
 }
 
-/// d3's number locale definition `tag` names, as JSON text; an unknown tag
-/// raises `ValueError`.
+/// The number locale `tag` names as its wire JSON: d3's locale definition plus the magnitude
+/// words it prints, the shape the host facts' `format_locale` carries. An unknown tag raises
+/// `ValueError`.
 #[pyfunction]
-fn number_locale(tag: &str) -> PyResult<&'static str> {
-    display_text::locale::number_locale(tag).map_err(PyValueError::new_err)
+fn number_locale(tag: &str) -> PyResult<String> {
+    let locale = bind::formats::locale::NumberLocale::named(tag).map_err(PyValueError::new_err)?;
+    serde_json::to_string(&locale).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// d3-format `spec` of `value` in `locale`, a number locale's wire JSON (`number_locale`'s, or the
+/// host facts' `format_locale`); a malformed locale or a spec d3 refuses raises `ValueError`.
+#[pyfunction]
+fn format_number(locale: &str, spec: &str, value: f64) -> PyResult<String> {
+    let locale: bind::formats::locale::NumberLocale =
+        serde_json::from_str(locale).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    bind::formats::locale::d3_format(&locale, spec, value).map_err(PyValueError::new_err)
+}
+
+/// The predefined format tables `d3rs::predefined_formats` owns, as `{number, native, python_only_native, time,
+/// grain, text}`: `number` is a row `{name, d3, suffix, kind}` per spec member, in table order; `native` the names
+/// that bypass d3; `python_only_native` those a chart-painted slot cannot carry; `time` maps each time spec member
+/// to its strftime spec; `grain` and `text` are the names with no spec.
+#[pyfunction]
+fn predefined_formats(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+    use d3rs::predefined_formats::{PREDEFINED_NATIVE, PREDEFINED_SPECS, PREDEFINED_TIME_SPECS};
+    let number = PREDEFINED_SPECS
+        .iter()
+        .map(|spec| {
+            let row = PyDict::new(py);
+            row.set_item("name", spec.name)?;
+            row.set_item("d3", spec.d3)?;
+            row.set_item("suffix", spec.suffix)?;
+            row.set_item("kind", spec.kind)?;
+            Ok(row)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let time = PyDict::new(py);
+    for (name, spec) in PREDEFINED_TIME_SPECS {
+        time.set_item(name, spec)?;
+    }
+    let tables = PyDict::new(py);
+    tables.set_item("number", number)?;
+    tables.set_item("native", PREDEFINED_NATIVE)?;
+    tables.set_item("python_only_native", normalize::format_checks::PYTHON_ONLY_NATIVE)?;
+    tables.set_item("time", time)?;
+    tables.set_item("grain", d3rs::format_spec::GRAIN_NAMES)?;
+    tables.set_item("text", d3rs::format_spec::TEXT_NAMES)?;
+    Ok(tables)
+}
+
+/// Every diagnostic code, sorted by id, as `{code, level, domain, title, message_template, fix_template, doc,
+/// summary, docs_topic, hint, redundant}`: the table `diagnostic/codes/*.yaml` authors. `hint` names a Python
+/// hint generator and `summary` is `None` where the first sentence of `doc` reads as one.
+#[pyfunction]
+fn diagnostic_codes(py: Python<'_>) -> PyResult<Vec<Bound<'_, PyDict>>> {
+    diagnostic::codes::ALL
+        .iter()
+        .map(|code| {
+            let row = PyDict::new(py);
+            row.set_item("code", code.id)?;
+            row.set_item("level", code.level.as_str())?;
+            row.set_item("domain", code.domain)?;
+            row.set_item("title", code.title)?;
+            row.set_item("message_template", code.template)?;
+            row.set_item("fix_template", code.fix)?;
+            row.set_item("doc", code.doc)?;
+            row.set_item("summary", code.summary)?;
+            row.set_item("docs_topic", code.docs_topic)?;
+            row.set_item("hint", code.hint)?;
+            row.set_item("redundant", code.redundant)?;
+            Ok(row)
+        })
+        .collect()
 }
 
 /// d3's time locale definition `tag` names, as JSON text; an unknown tag
@@ -232,6 +309,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(svg_to_png, m)?)?;
     m.add_function(wrap_pyfunction!(svg_to_pdf, m)?)?;
     m.add_function(wrap_pyfunction!(geometry_decodes, m)?)?;
+    m.add_function(wrap_pyfunction!(resolve_geo_source, m)?)?;
     m.add_function(wrap_pyfunction!(check_template, m)?)?;
     m.add_function(wrap_pyfunction!(fit_dash, m)?)?;
     m.add_function(wrap_pyfunction!(fit_dash_pattern, m)?)?;
@@ -242,6 +320,9 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(time_locales, m)?)?;
     m.add_function(wrap_pyfunction!(number_locale, m)?)?;
     m.add_function(wrap_pyfunction!(time_locale, m)?)?;
+    m.add_function(wrap_pyfunction!(format_number, m)?)?;
+    m.add_function(wrap_pyfunction!(predefined_formats, m)?)?;
+    m.add_function(wrap_pyfunction!(diagnostic_codes, m)?)?;
     m.add_function(wrap_pyfunction!(magnitude_words, m)?)?;
     m.add_function(wrap_pyfunction!(week_start, m)?)?;
     m.add_function(wrap_pyfunction!(message, m)?)?;
@@ -250,6 +331,7 @@ fn _engine(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(apply_case, m)?)?;
     board::register(m)?;
     text_edit::register(m)?;
+    fonts::register(m)?;
     markdown::register(m)?;
     compile::register(m)?;
     grammar::register(m)?;

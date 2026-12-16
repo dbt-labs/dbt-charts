@@ -11,7 +11,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, SupportsIndex, TypeVar, overload
 
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_TEXT_QUERY_ACCESS,
     ERR_TEXT_QUERY_INDEX,
     ERR_TEXT_QUERY_ROW_COUNT,
@@ -168,57 +168,3 @@ class QueryResult:
             access="cannot be printed directly",
             use=".one.<col>, .rows or .columns",
         )
-
-
-class QueryResults:
-    """``queries`` in board text. Names resolve only to results, never to methods."""
-
-    __slots__ = ("_results",)
-
-    def __init__(self, results: Mapping[str, QueryResult]) -> None:
-        self._results = dict(results)
-
-    def __getitem__(self, name: str) -> QueryResult:
-        try:
-            return self._results[name]
-        except KeyError:
-            raise ChartDataError.from_code(
-                ERR_TEXT_QUERY_ACCESS,
-                query_name=name,
-                access="is not a query this text references",
-                use="queries.<name> with a query the board defines",
-            ) from None
-
-    def __getattr__(self, name: str) -> QueryResult:
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return self[name]
-
-
-def underscore_access_error(
-    obj: object,  # type-state: object_annotation — any template value, narrowed below
-    name: str,
-) -> ChartDataError | None:
-    """The error for ``obj.<_name>`` in board text, which the sandbox hides.
-
-    None when ``obj`` is not a query result type.
-    """
-    if isinstance(obj, QueryResults):
-        return ChartDataError.from_code(
-            ERR_TEXT_QUERY_ACCESS,
-            query_name=name,
-            access="cannot be read as an attribute",
-            use=f"queries['{name}']",
-        )
-    if isinstance(obj, QueryResult):
-        query_name, use = obj._name, f".one['{name}'], .rows or .columns"
-    elif isinstance(obj, QueryRow):
-        query_name, use = obj._query_name, f"row['{name}']"
-    else:
-        return None
-    return ChartDataError.from_code(
-        ERR_TEXT_QUERY_ACCESS,
-        query_name=query_name,
-        access=f"cannot read {name!r} as an attribute",
-        use=use,
-    )

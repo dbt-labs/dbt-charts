@@ -21,16 +21,13 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_FORMAT_COLUMN_MISSING
+from dbt_charts.core.diagnostics.codes import ERR_QUERY_FORMAT_COLUMN_MISSING
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import make_context, utc_now
 from dbt_charts.core.render import render
-from dbt_charts.core.template.daterange import (
-    BoardClock,
-    resolve_daterange_preset_iso,
-)
+from dbt_charts.core.template.daterange import BoardClock, parse_daterange_preset
 
 from ..._run import Run, plan_of
 from ..._scripted_env import ScriptedBackend, rows_by_sql, scripted_env
@@ -527,7 +524,11 @@ def _render_with_duckdb(
         variables=variables,
     )
     svg = render(
-        executor.ctx, executor.ledger, format="svg", variables=variables
+        executor.ctx,
+        executor.ledger,
+        format="svg",
+        variables=variables,
+        controls=True,
     ).output
     assert isinstance(svg, str)
     return svg
@@ -545,9 +546,11 @@ def test_a_preset_reaches_text_as_dates_and_the_control_as_its_id(
 ) -> None:
     now = utc_now()
     svg = _render_with_duckdb(tmp_path, local_project, _BOARD, variables, lambda: now)
-    start, _ = resolve_daterange_preset_iso(preset, BoardClock(now.date(), 1, 1, "UTC"))
+    start, _ = parse_daterange_preset(preset).window(
+        BoardClock(now.date(), 1, 1, "UTC")
+    )
 
-    assert f"From {start}" in svg
+    assert f"From {start.isoformat()}" in svg
     assert "recent" in svg
     assert re.search(rf'data-dbt-variable="span"[^>]*data-dbt-value="{preset}"', svg)
 

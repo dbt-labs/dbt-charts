@@ -2,9 +2,8 @@
 //! board's `style.formats` aliases) to a [`ResolvedFormat`] (d3 spec, affix,
 //! notation, and the authored `raw` the house rules key on), the one merge rule that
 //! picks a slot's format from its tiers, and the one painter that prints a value
-//! through it under the board's number locale ([`locale`]). `core/format.py`'s
-//! `resolve_format`, `resolve_format_parts`, `_merge_tiers` and `column_format`, and
-//! `text/format_d3.py`'s `format_d3`, over plain inputs.
+//! through it under the board's number locale ([`locale`]): `resolve_format`, `resolve_format_parts`,
+//! the tier merge and `column_format`, and the painter, over plain inputs.
 //!
 //! A format is **house** when its authored name is one of the engine's predefined
 //! number names, and **literal** otherwise (a d3 spec, or a name the board
@@ -33,7 +32,7 @@ use serde::Deserialize;
 use std::fmt;
 
 pub use d3rs::format_spec::{is_engine_name, is_time_name, GRAIN_NAMES, TEXT_NAMES};
-/// `_ENGINE_FORMATS`: the names that bake the analytic register into themselves.
+/// The names that bake the analytic register into themselves.
 const ANALYTIC_NAMES: [&str; 2] = ["compact", "currency_compact"];
 
 /// The register an SI letter is spelled in.
@@ -266,14 +265,15 @@ pub fn aliases(formats: &Option<IndexMap<String, board_model::primitives::Format
 #[derive(Clone, Copy)]
 pub struct Formats<'a> {
     aliases: Option<&'a IndexMap<String, Alias>>,
-    /// The board's currency has no minor unit (`FormatTable.currency`).
-    whole_currency: bool,
+    /// The board's number locale, which every number the table paints speaks (its currency has no minor unit
+    /// when `whole_currency`: `FormatTable.currency`).
+    pub locale: &'a locale::NumberLocale,
 }
 
 impl<'a> Formats<'a> {
-    /// The table of the board being drawn: its `style.formats` aliases and the currency the active number locale carries.
-    pub fn new(aliases: Option<&'a IndexMap<String, Alias>>) -> Self {
-        Self { aliases, whole_currency: locale::active_number_locale().whole_currency }
+    /// The table of the board being drawn: its `style.formats` aliases and the currency `locale` carries.
+    pub fn new(locale: &'a locale::NumberLocale, aliases: Option<&'a IndexMap<String, Alias>>) -> Self {
+        Self { aliases, locale }
     }
 
     /// The spec the board redefined `name` to, if it did.
@@ -324,6 +324,12 @@ pub struct ResolvedFormat {
     pub bare: Option<BareRun>,
     /// Set by resolve on a run of value labels that each carry their own SI letter ([`Self::paint_house`]). Never authored.
     pub suffixed: Option<d3rs::numeral_scale::SuffixedRun>,
+    /// Set by resolve on value labels whose places their set shares (`shared_places`): a zero among them trims its places
+    /// (`0%`, not `0.0%`). Never authored.
+    pub places_shared: bool,
+    /// Set by the sub-unit vote on a money set with only a stray value under 1: a value label prints it as a bound
+    /// ([`Self::floored`]). Never authored.
+    pub floors_under_one: bool,
 }
 
 /// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol and no letter. The
@@ -358,6 +364,11 @@ impl ResolvedFormat {
         }
     }
 
+    /// A predefined SI money name (`currency`, `currency_compact`).
+    fn is_house_money(&self) -> bool {
+        self.raw.as_deref().and_then(d3rs::format::predefined_spec).is_some_and(|house| house.d3.starts_with("$.") && house.d3.ends_with('s'))
+    }
+
     /// `BakedAxis.is_house`: whether axis labels inheriting this format take house
     /// rules, a predefined member whose own spec is SI. Every house raw resolves to
     /// the engine's spec, so `d3rs` parses it.
@@ -374,7 +385,7 @@ fn alias_preset<'a>(name: Option<&str>, formats: Formats<'a>) -> Option<&'a str>
     is_engine_name(target).then_some(target)
 }
 
-/// `core/format.py::resolve_format`: a format to its d3 spec ("" for none), through the board's
+/// A format to its d3 spec ("" for none), through the board's
 /// `style.formats` ([`d3rs::format_spec::resolve_spec`]). A grain name the board did not redefine
 /// has no spec: refused.
 pub fn resolve_format(input: &AuthoredFormat, formats: Formats<'_>) -> Result<String, Diagnostic> {
@@ -385,7 +396,7 @@ pub fn resolve_format(input: &AuthoredFormat, formats: Formats<'_>) -> Result<St
     // the board made of that name.
     let whole = |n: &str| {
         let whole = d3rs::format::predefined_spec("currency_whole").map(|spec| spec.d3);
-        (formats.whole_currency && n == "currency_full" && !formats.defines(n)).then_some(whole)
+        (formats.locale.whole_currency && n == "currency_full" && !formats.defines(n)).then_some(whole)
     };
     d3rs::format_spec::resolve_spec(name, &|n| whole(n).or_else(|| formats.get(n).map(Alias::spec))).map_err(|_| {
         diag::err_format_grain_name_not_redefined(name, d3rs::format_spec::UNPLACED_SLOT, d3rs::format_spec::grain_strftime(name))
@@ -489,6 +500,8 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         raw,
         bare: None,
         suffixed: None,
+        places_shared: false,
+        floors_under_one: false,
     })
 }
 
@@ -543,18 +556,25 @@ pub fn sub_unit_spec_for_value(
     let Some(raw) = raw.filter(|raw| d3rs::format::sub_unit_fallback(raw).is_some()) else {
         return Ok(spec.to_string());
     };
-    let full = if in_sub_unit_band(value) { sub_unit_spec(raw, formats)? } else { String::new() };
+    let sibling = in_sub_unit_band(value) || (spec.contains('$') && d3rs::format::money_prints_cents(value));
+    let full = if sibling { sub_unit_spec(raw, formats)? } else { String::new() };
     d3rs::format::sub_unit_spec_for_value(spec, &full, value).map_err(Diagnostic::refused)
 }
 
-/// `_finished`'s sub-unit vote: a money slot with any value inside the band prints
-/// its `_full` sibling slot-wide; a plain `number` slot keeps its spec and paints its
-/// sub-1 values per value ([`sub_unit_spec_for_value`]).
+/// The sub-unit vote over a money slot with a value inside the band: where such values are fewer than half of the
+/// nonzero ones the slot stays compact and its value labels bound them (`<$1`), else it prints its `_full` sibling
+/// slot-wide. A plain `number` slot keeps its spec and paints its sub-1 values per value
+/// ([`sub_unit_spec_for_value`]).
 fn vote_sub_unit(format: &mut ResolvedFormat, formats: Formats<'_>, values: &[f64]) -> Result<(), Diagnostic> {
     let raw = format.raw.clone();
     if let Some(raw) = raw.as_deref().filter(|raw| d3rs::format::sub_unit_fallback(raw).is_some()) {
-        if is_money_format(format) && values.iter().any(|value| in_sub_unit_band(*value)) {
-            format.spec = sub_unit_spec(raw, formats)?;
+        let under = values.iter().filter(|value| in_sub_unit_band(**value)).count();
+        if is_money_format(format) && under > 0 {
+            if under * 2 < values.iter().filter(|value| **value != 0.0).count() {
+                format.floors_under_one = true;
+            } else {
+                format.spec = sub_unit_spec(raw, formats)?;
+            }
         }
     }
     Ok(())
@@ -590,7 +610,7 @@ pub struct Tiers<'a> {
     pub inferred: Option<&'static str>,
 }
 
-/// `inferred_number_format` (`core/format.py`): `year` for a column named for one whose cells are all
+/// `inferred_number_format`: `year` for a column named for one whose cells are all
 /// whole numbers in 1000-2999, `integer` for any column of whole numbers, else no type to speak of.
 pub fn inferred_number_format(name: &str, cells: &[Option<&serde_json::Number>]) -> Option<&'static str> {
     let mut whole = Vec::new();
@@ -682,6 +702,8 @@ fn merge_tiers(
         repeat: resolved.iter().find_map(|f| f.repeat),
         bare: None,
         suffixed: None,
+        places_shared: false,
+        floors_under_one: false,
     })
 }
 
@@ -757,22 +779,4 @@ pub fn paint_parts(
     }
     let notation = parts.notation.or(parts.is_house().then_some(Notation::Analytic));
     parts.paint_as(locale, &spec, notation, value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The names `gen_format_names.py` defines; a name added there must be known here.
-    #[test]
-    fn the_name_tables_match_the_recording() {
-        let names: serde_json::Value =
-            serde_json::from_str(include_str!("format_names.json")).expect("names");
-        let list = |key: &str| -> Vec<String> {
-            names[key].as_array().expect(key).iter().map(|n| n.as_str().expect("name").to_string()).collect()
-        };
-        assert_eq!(list("grain"), GRAIN_NAMES);
-        assert_eq!(list("text"), TEXT_NAMES);
-        assert_eq!(list("analytic_notation"), ANALYTIC_NAMES);
-    }
 }

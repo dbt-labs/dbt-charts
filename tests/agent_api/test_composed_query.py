@@ -10,7 +10,7 @@ Root causes fixed here:
    ``compose`` inlines `{{ queries.X }}` in one
    non-recursive Jinja pass, so a template inside X's SQL was never rendered
    (dbt-labs/dbt-charts#12).
-4. Fixing (3) via `resolve_query_references` also means `query_board` now
+4. Fixing (3) via `expanded_sql` also means `query_board` now
    runs a referenced query's `setup_sql` before the composed query, matching
    how execution already resolves the same board.
 """
@@ -414,7 +414,7 @@ class TestComposedQueryPropagatesSetupSql:
     """query_board must run a referenced query's setup_sql, same as execution.
 
     ``wrapper`` selects from ``t``, a temp table only ``base``'s setup_sql
-    creates — resolve_query_references's dependency walk must pull that
+    creates — the plan's `setup_sql_chain` dependency walk must pull that
     setup_sql onto ``wrapper`` for the DuckDB adapter to run it first.
     """
 

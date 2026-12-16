@@ -31,7 +31,6 @@ from dbt_charts.core.fonts import (
     SOURCE_CODE_PRO_FONT_FAMILY,
 )
 from dbt_charts.core.project import Project
-from dbt_charts.core.render.font_selection import DECLARES_ITALIC
 
 _BOARD_YAML = """\
 title: "Font Embedding Board"
@@ -47,7 +46,7 @@ rows: [t]
 _DATA_URI = "data:font/woff2;base64,"
 _STATIC_URL = "/static/fonts/"
 # An @font-face block for an italic board, as opposed to the `font-style: italic`
-# that mdsvg's own emphasis CSS class also carries.
+# that the markdown renderer's own emphasis CSS class also carries.
 _ITALIC_BOARD = re.compile(r"@font-face \{[^}]*font-style: italic[^}]*\}")
 
 
@@ -333,7 +332,7 @@ class TestItalicOutsideMarkdownEmphasis:
     def test_blockquote_rule_alone_does_not_pull_it_in(
         self, tmp_path, local_project
     ) -> None:
-        """The other direction: mdsvg emits that rule for prose with no blockquote
+        """The other direction: the markdown renderer emits that rule for prose with no blockquote
         in it, and a rule nothing wears must not cost 240 KiB."""
         html = self._export(_NO_EMPHASIS_YAML, tmp_path, local_project)
         assert re.search(r"md-[0-9a-f]{8}-blockquote", html), (
@@ -342,7 +341,7 @@ class TestItalicOutsideMarkdownEmphasis:
         assert _ITALIC_BOARD.search(html) is None
 
     def test_emphasis_in_the_title_only(self, tmp_path, local_project) -> None:
-        """The title is markdown too, and it is rendered through its own mdsvg
+        """The title is markdown too, and it is rendered through its own markdown
         renderer — the one render_title was rewritten to be able to report."""
         html = self._export(_TITLE_EMPHASIS_YAML, tmp_path, local_project)
         assert _ITALIC_BOARD.search(html) is not None
@@ -376,60 +375,12 @@ class TestItalicOutsideMarkdownEmphasis:
         assert _ITALIC_BOARD.search(html) is not None
 
 
-class TestItalicIsAlwaysAttributable:
-    """The invariant the pairing rests on, enforced instead of assumed.
-
-    Every renderer that writes italic ``<text>`` puts ``font-family`` on the same
-    start tag. Nothing made that true, and a new site that split them would drop its
-    board from every export silently — the failure mode this whole area exists to
-    close. This asserts it over rendered boards rather than trusting it.
-    """
-
-    def test_every_italic_start_tag_names_a_family(
-        self, tmp_path, local_project
-    ) -> None:
-        from dbt_charts.core.execute.env import build_exec_env
-        from dbt_charts.core.render import render
-
-        from ..._run import Run
-
-        unattributed: list[str] = []
-        for yaml_source in (
-            _BOARD_YAML,
-            _SPARK_TRUNCATED_YAML,
-            _BLOCKQUOTE_YAML,
-            _CONDITIONAL_ITALIC_YAML,
-            _NARROW_PROSE_YAML,
-        ):
-            executor = Run(
-                yaml_source,
-                env=build_exec_env(local_project(tmp_path)),
-            )
-            svg = render(executor.ctx, executor.ledger, format="svg").output
-            assert isinstance(svg, str)
-            body = svg.split("</style>")[-1]
-            for tag in re.findall(r"<[^<>]*>", body):
-                # Same spelling the matcher accepts, so a renderer using the
-                # style="…" form (the table engine does) cannot slip past a
-                # guard that only looked for the attribute form. <tspan> is excluded
-                # deliberately: an emphasis run inherits its family from an ancestor
-                # and is the case the mdsvg sink covers.
-                if tag.lstrip("<").startswith("tspan"):
-                    continue
-                if re.search(DECLARES_ITALIC, tag) and "font-family" not in tag:
-                    unattributed.append(tag[:120])
-        assert not unattributed, (
-            "these tags paint italic with no family on the same tag, so the board "
-            f"cannot be attributed and would be dropped from an export: {unattributed}"
-        )
-
-
 class TestMonoBoardFollowsProse:
     """Source Code Pro became a served board on main, so an export has to carry it.
 
-    It needs no recording of its own: mdsvg names the mono family in a CSS class
+    It needs no recording of its own: the markdown renderer names the mono family in a CSS class
     rule, so the family scan picks it up like any other stack. It emits that rule
-    for any text at all, code or not — and a board's title renders through mdsvg
+    for any text at all, code or not — and a board's title renders through the markdown renderer
     too, so in practice every board carries the board: ~35 KiB, 46 KiB inlined,
     that most boards never paint.
 

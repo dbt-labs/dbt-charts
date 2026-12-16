@@ -1,6 +1,7 @@
 //! A spark_bar's data: the label and magnitude of each row within `max_bars`, the scale they share
 //! and the count text.
 
+use crate::context::Context;
 use std::collections::BTreeSet;
 
 use board_model::chart::SparkBarChart;
@@ -18,11 +19,11 @@ use crate::run::RunResult;
 const LABEL_NAMES: [&str; 4] = ["value", "label", "category", "name"];
 const COUNT_NAMES: [&str; 5] = ["frequency", "count", "freq", "n", "total"];
 
-pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
+pub fn bind(context: &Context, id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
     // A spark_bar draws no link, authored or automatic: the engine hands its renderer none
     // (`build_chart_layout`), so its `link:` is never read here.
     let spec = crate::placeholder::Spec { chart_type: "spark_bar", x: chart.x.as_ref().map(|x| x.as_str()), y: chart.y.as_ref().map(|y| y.0.as_str()), multiples: None };
-    let dataset = run.rows_or_placeholder(crate::hoisted(chart.shared.base.query.as_ref())?, id, &spec)?;
+    let dataset = run.rows_or_placeholder(context, crate::hoisted(chart.shared.base.query.as_ref())?, id, &spec)?;
     let failure = |diagnostic: Diagnostic| Ok(Err(Failure { chart: id.clone(), diagnostic: diagnostic.with_sink_param("source_path", json!(format!("charts.{id}"))), table: None }));
     if let Err(mismatch) = dataset.schema.check_rows(&dataset.rows) {
         return failure(mismatch.into_diagnostic().with_sink_param("chart_id", json!(id.as_str())));
@@ -74,10 +75,10 @@ pub fn bind(id: &ChartId, chart: &SparkBarChart, style: &SparkBarChartStyle, run
     for (i, row) in visible.iter().enumerate() {
         let label = label(row, y.as_deref(), datetime, i + 1)?;
         let (value, count) = match row.get(&x) {
-            Some(Value::Number(n)) => (n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?, count_text(n)?),
+            Some(Value::Number(n)) => (n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?, count_text(context, n)?),
             // A tagged non-finite magnitude draws no bar and prints as the float it is; any other null counts `0` (spark_bar.rs:`format_count`).
             None | Some(Value::Null) => match non_finite(&dataset, i, &x) {
-                Some(float) => (0.0, d3_format(",.1f", float).map_err(diag::err_internal)?),
+                Some(float) => (0.0, d3_format(&context.number_locale, ",.1f", float).map_err(diag::err_internal)?),
                 None => (0.0, "0".to_string()),
             },
             Some(other) => return Err(diag::err_internal(format!("the validated magnitude {other} is not a number"))),
@@ -118,12 +119,12 @@ fn label(row: &Map<String, Value>, y: Option<&str>, datetime: bool, n: usize) ->
 
 /// The engine keys on the Python type, which the JSON number keeps: an integral float prints
 /// `str(int(v))`, any other float `,.1f`, an int `,d`, each `d3_format` in the board's number locale.
-pub fn count_text(n: &serde_json::Number) -> Result<String, Diagnostic> {
+pub fn count_text(context: &Context, n: &serde_json::Number) -> Result<String, Diagnostic> {
     let text = if n.is_i64() || n.is_u64() {
-        d3_format(",d", n.as_f64().unwrap_or(0.0))
+        d3_format(&context.number_locale, ",d", n.as_f64().unwrap_or(0.0))
     } else {
         let f = n.as_f64().unwrap_or(0.0);
-        if f.fract() == 0.0 { Ok(format!("{}", f as i64)) } else { d3_format(",.1f", f) }
+        if f.fract() == 0.0 { Ok(format!("{}", f as i64)) } else { d3_format(&context.number_locale, ",.1f", f) }
     };
     text.map_err(diag::err_internal)
 }

@@ -15,7 +15,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, model_validator
 
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_RESULT_COLUMN_TYPE,
     ERR_RESULT_DUPLICATE_COLUMN,
 )

@@ -7,7 +7,7 @@ from typing import get_args
 import pytest
 
 from dbt_charts import _engine
-from dbt_charts.core.text.format_d3 import NumberLocaleName, TimeLocaleName
+from dbt_charts.core.text.board_text import NumberLocaleName, TimeLocaleName
 
 
 def test_the_locale_names_are_the_engines_folder() -> None:

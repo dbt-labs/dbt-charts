@@ -1,0 +1,5 @@
+kind: Fixes
+body: PNG and PDF export no longer reads image files from the host by path; only images embedded in the board draw
+time: 2026-12-14T13:20:31.626594-08:00
+custom:
+    DbtChartsIssue: ""

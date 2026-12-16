@@ -28,7 +28,7 @@ from dbt_charts.core.render.engine_router import (
     capturing_run_input,
 )
 
-RUN_BUNDLE_VERSION = 2
+RUN_BUNDLE_VERSION = 3
 """The shape of a stored `BoardRunInput`: a reader of a different version has no bundle."""
 
 RUN_BUNDLE_MAX_BYTES = 10 * 1024 * 1024
@@ -64,8 +64,8 @@ class BoardRunInput(BaseModel):
 
     `run` holds the engine's run facts but for the rows: the host's facts about the run,
     built by the same code the server's own render uses. A query whose run failed has its
-    text in `query_errors` and the chart reading it carries its error in `chart_errors`, as
-    the render writes them. The rows are `datasets`, a `RowsRef` for each query the engine
+    error in `query_errors` and the chart reading it carries it in `chart_errors`, as the
+    render writes them. The rows are `datasets`, a `RowsRef` for each query the engine
     drew from (None for one the result cache never stores), and `default_datasets` the same
     for the default view's rows (None when the run is under the variables' defaults).
     `assemble_run_input` reads them back into the engine's `RunInput`.

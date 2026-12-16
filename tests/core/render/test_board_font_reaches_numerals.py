@@ -7,7 +7,7 @@ import re
 
 import pytest
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_AXIS_COLUMN_REQUIRES_TABULAR_FONT,
 )
 

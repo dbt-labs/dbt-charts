@@ -192,7 +192,7 @@ def test_preview_resolves_dbt_refs(
 def test_preview_resolves_refs_inlined_by_a_query_reference(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
-    """`{{ queries.X }}` is expanded to X's raw SQL by `resolve_query_references`
+    """`{{ queries.X }}` is expanded to X's raw SQL by `expanded_sql`
     before the first `dbt_refs.resolve` pass, so a `ref()` inside X resolves in
     that single pass."""
     project = _ref_project(tmp_path, local_project, with_manifest=True)
@@ -204,11 +204,9 @@ def test_preview_resolves_refs_inlined_by_a_query_reference(
 def test_preview_resolves_refs_inlined_by_a_nospace_query_reference(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
-    """`{{queries.X}}` (no space) isn't recognized by `resolve_query_references`'s
-    dependency-graph short-circuit, so X's raw SQL — and any `ref()` inside it —
-    only gets inlined by `render_parameterized_with_queries`'s own `{{ queries.* }}`
-    handling. The second `dbt_refs.resolve` pass after that render is what
-    resolves the ref() in this case; removing it regresses this exact query."""
+    """`{{queries.X}}` (no space) must resolve a `ref()` inside X too. The second
+    `dbt_refs.resolve` pass after `render_parameterized_with_queries` covers SQL
+    the render inlines itself; removing it regresses this exact query."""
     project = _ref_project(tmp_path, local_project, with_manifest=True)
     result = lookup_board_query_sql(
         "composed_nospace", Path("charts/b.yml"), project=project

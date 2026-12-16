@@ -54,11 +54,11 @@ pub enum LabelUnit {
 }
 
 /// The text the crowding test measures for a date.
-pub fn part_text(part: TimePart, y: i32, m: u8, d: u8, hour: u32) -> String {
+pub fn part_text(context: &bind::context::Context, part: TimePart, y: i32, m: u8, d: u8, hour: u32) -> String {
     let moment = || Moment::midnight(y as u32, m.into(), d.into());
     match part {
-        TimePart::MonthOfYear => strftime(moment(), "%b").expect("%b is a plain directive"),
-        TimePart::DayOfWeek => strftime(moment(), "%a").expect("%a is a plain directive"),
+        TimePart::MonthOfYear => strftime(context, moment(), "%b").expect("%b is a plain directive"),
+        TimePart::DayOfWeek => strftime(context, moment(), "%a").expect("%a is a plain directive"),
         TimePart::DayOfMonth => d.to_string(),
         TimePart::DayOfYear => (days_from_civil(y, m, d) - days_from_civil(y, 1, 1) + 1).to_string(),
         TimePart::HourOfDay => hour.to_string(),
@@ -87,7 +87,7 @@ impl LabelUnit {
     /// The text a raw-labeled band's crowding is measured on: the author's
     /// format, else the time part's vocabulary, else the band string itself.
     pub fn raw_measure_text(
-        self,
+        self, context: &bind::context::Context,
         band: &str,
         date: Option<(i32, u8, u8)>,
         day: Option<f64>,
@@ -98,8 +98,8 @@ impl LabelUnit {
         };
         let Some((y, m, d)) = date else { return Ok(band.to_string()) };
         match (authored, part) {
-            (Some(format), _) => Ok(format.text(y, m, d)),
-            (None, Some(part)) => Ok(part_text(part, y, m, d, day.map_or(0, clock_hour))),
+            (Some(format), _) => Ok(format.text(context, y, m, d)),
+            (None, Some(part)) => Ok(part_text(context, part, y, m, d, day.map_or(0, clock_hour))),
             (None, None) => Ok(band.to_string()),
         }
     }
@@ -239,7 +239,7 @@ fn is_calendar_tick(
 /// `pair_clears` has no independent check for. `yearweek` folds its row 2
 /// here too, an over-reservation on
 /// this grain (`W%V` alone would suffice) that is not fixed here.
-pub fn cadence_token_width(
+pub fn cadence_token_width(context: &bind::context::Context, 
     dates: &[(i32, u8, u8)],
     pos: usize,
     format_tu: TimeUnit,
@@ -249,7 +249,7 @@ pub fn cadence_token_width(
     measure: &mut dyn FnMut(&str) -> Result<f64, String>,
 ) -> Result<f64, String> {
     let (y, m, d) = dates[pos];
-    let (row1, row2) = label_rows(y, m, d, format_tu, is_first, fiscal_start, authored)?;
+    let (row1, row2) = label_rows(context, y, m, d, format_tu, is_first, fiscal_start, authored)?;
     let w1 = measure(&row1)?;
     match format_tu {
         TimeUnit::YearMonth | TimeUnit::YearQuarter => Ok(w1),
@@ -267,7 +267,7 @@ pub fn cadence_token_width(
 /// row at all only for `yearmonth`/`yearquarter`; even then, only some of
 /// their ticks carry it — `format_label`'s row 2 is already empty on the
 /// ticks that don't).
-fn year_row_width(
+fn year_row_width(context: &bind::context::Context, 
     dates: &[(i32, u8, u8)],
     pos: usize,
     format_tu: TimeUnit,
@@ -280,7 +280,7 @@ fn year_row_width(
         return Ok(None);
     }
     let (y, m, d) = dates[pos];
-    let (_, row2) = label_rows(y, m, d, format_tu, is_first, fiscal_start, authored)?;
+    let (_, row2) = label_rows(context, y, m, d, format_tu, is_first, fiscal_start, authored)?;
     if row2.is_empty() {
         Ok(None)
     } else {
@@ -320,7 +320,7 @@ pub(crate) fn pair_reach(
 /// `max()`'d width: row 1 of one tick can only ever
 /// collide with row 1 of its neighbor; the year row only with a
 /// neighbor's year row, and only when both ticks actually carry one.
-fn pair_clears(
+fn pair_clears(context: &bind::context::Context, 
     labeled_pos_i: usize,
     i: usize,
     j: usize,
@@ -337,14 +337,14 @@ fn pair_clears(
     let clearance = (j - i) as f64 * band;
     let reach = |wi, wj| pair_reach(i, j, wi, wj, dates, data_tu, format_tu, edge_labels_flushed, fiscal_start);
 
-    let wi = cadence_token_width(dates, i, format_tu, is_first_i, fiscal_start, authored, measure)?;
-    let wj = cadence_token_width(dates, j, format_tu, false, fiscal_start, authored, measure)?;
+    let wi = cadence_token_width(context, dates, i, format_tu, is_first_i, fiscal_start, authored, measure)?;
+    let wj = cadence_token_width(context, dates, j, format_tu, false, fiscal_start, authored, measure)?;
     if reach(wi, wj) + TEMPORAL_LABEL_GAP_PX > clearance {
         return Ok(false);
     }
 
-    let year_row_i = year_row_width(dates, i, format_tu, is_first_i, fiscal_start, authored, measure)?;
-    let year_row_j = year_row_width(dates, j, format_tu, false, fiscal_start, authored, measure)?;
+    let year_row_i = year_row_width(context, dates, i, format_tu, is_first_i, fiscal_start, authored, measure)?;
+    let year_row_j = year_row_width(context, dates, j, format_tu, false, fiscal_start, authored, measure)?;
     if let (Some(year_row_i), Some(year_row_j)) = (year_row_i, year_row_j) {
         if reach(year_row_i, year_row_j) + TEMPORAL_LABEL_GAP_PX > clearance {
             return Ok(false);
@@ -356,7 +356,7 @@ fn pair_clears(
 
 /// True when every consecutive pair of `labeled` positions clears the gap
 /// (port of `temporal_visibility_fits`).
-pub(crate) fn visibility_fits(
+pub(crate) fn visibility_fits(context: &bind::context::Context, 
     labeled: &[usize],
     dates: &[(i32, u8, u8)],
     data_tu: TimeUnit,
@@ -371,7 +371,7 @@ pub(crate) fn visibility_fits(
         return Ok(true);
     }
     for pos in 0..labeled.len() - 1 {
-        if !pair_clears(
+        if !pair_clears(context, 
             pos,
             labeled[pos],
             labeled[pos + 1],
@@ -395,7 +395,7 @@ pub(crate) fn visibility_fits(
 /// to the bare year at year cadence (`promoted_format_time_unit`). Returns
 /// `(format_tu, visibility_tu)`; tilt
 /// and parity handle the remainder and are out of scope here.
-fn resolve_visibility(
+fn resolve_visibility(context: &bind::context::Context, 
     dates: &[(i32, u8, u8)],
     data_tu: TimeUnit,
     format_tu: TimeUnit,
@@ -406,7 +406,7 @@ fn resolve_visibility(
     authored: Option<AuthoredTimeFormat>,
     measure: &mut dyn FnMut(&str) -> Result<f64, String>,
 ) -> Result<(TimeUnit, TimeUnit, i32), String> {
-    let (visibility_tu, year_step, _fits) = resolve_visibility_loop(
+    let (visibility_tu, year_step, _fits) = resolve_visibility_loop(context, 
         dates,
         data_tu,
         format_tu,
@@ -459,7 +459,7 @@ fn resolve_visibility(
 /// calendar bucket between the extremes, whether or not a row falls in it
 /// (`enumerated_axis_values`), where an ordinal axis keeps one band per row
 /// ([`enumerate_continuous_span`]).
-pub fn resolve_label_visibility(
+pub fn resolve_label_visibility(context: &bind::context::Context, 
     dates: &[(i32, u8, u8)],
     data_tu: TimeUnit,
     authored_label_tu: Option<TimeUnit>,
@@ -493,7 +493,7 @@ pub fn resolve_label_visibility(
             let candidates: &[TimeUnit] =
                 if data_tu == TimeUnit::YearMonthDate { &[TimeUnit::YearMonthDate, TimeUnit::YearWeek] } else { &[TimeUnit::YearWeek] };
             for &candidate in candidates {
-                if submonth_candidate_fits(dates, data_tu, candidate, fiscal_start, plot_width, edge_labels_flushed, measure)? {
+                if submonth_candidate_fits(context, dates, data_tu, candidate, fiscal_start, plot_width, edge_labels_flushed, measure)? {
                     return Ok((candidate, candidate, 1));
                 }
             }
@@ -504,7 +504,7 @@ pub fn resolve_label_visibility(
             let gap = measure(" ")?;
             let mut gapped = |s: &str| -> Result<f64, String> { Ok(measure(s)? + gap) };
             let native = openers_at(dates, data_tu, data_tu, 1, fiscal_start);
-            if visibility_fits(
+            if visibility_fits(context, 
                 &native,
                 dates,
                 data_tu,
@@ -522,7 +522,7 @@ pub fn resolve_label_visibility(
         if month_openers.len() < 2 {
             return Ok((data_tu, data_tu, 1));
         }
-        return resolve_visibility(
+        return resolve_visibility(context, 
             dates,
             data_tu,
             TimeUnit::YearMonth,
@@ -536,7 +536,7 @@ pub fn resolve_label_visibility(
     }
 
     let format_tu = authored_label_tu.unwrap_or(data_tu);
-    resolve_visibility(
+    resolve_visibility(context, 
         dates,
         data_tu,
         format_tu,
@@ -561,7 +561,7 @@ pub fn resolve_label_visibility(
 /// on — `visibility_tu != data_tu` is the "labels grew sparser than
 /// buckets" fact (`visibility_thinned` / `label_tick_cadence`), which the bar family reads to restore its tick marks;
 /// a `year_step` above 1 (every 5th/10th year) is the same fact at `year` grain.
-pub fn resolve_temporal_labels(
+pub fn resolve_temporal_labels(context: &bind::context::Context, 
     domain: &Dates,
     data_tu: TimeUnit,
     authored_label_tu: Option<TimeUnit>,
@@ -575,7 +575,7 @@ pub fn resolve_temporal_labels(
     measure: &mut dyn FnMut(&str) -> Result<f64, String>,
 ) -> Result<(Vec<TemporalLabel>, TimeUnit, i32), String> {
     let dates = domain.civils();
-    let (format_tu, visibility_tu, year_step) = resolve_label_visibility(
+    let (format_tu, visibility_tu, year_step) = resolve_label_visibility(context, 
         &dates,
         data_tu,
         authored_label_tu,
@@ -589,7 +589,7 @@ pub fn resolve_temporal_labels(
         measure,
     )?;
     Ok((
-        build_temporal_labels(domain, data_tu, format_tu, visibility_tu, year_step, fiscal_start, authored)?,
+        build_temporal_labels(context, domain, data_tu, format_tu, visibility_tu, year_step, fiscal_start, authored)?,
         visibility_tu,
         year_step,
     ))
@@ -674,7 +674,7 @@ pub fn ladder_tick(index: usize, day: f64, (lo, hi): (f64, f64)) -> Option<(f64,
 /// An authored `labels.expr` rewrites each label's text from the raw band
 /// (`datum.value`): one row, no calendar vocabulary. `datum.index` counts the buckets of the axis's ticks: the
 /// whole domain, or only the labels the ladder kept.
-pub fn rewrite_with_expr(
+pub fn rewrite_with_expr(context: &bind::context::Context, 
     labels: Vec<TemporalLabel>,
     domain: &[String],
     expr: &crate::labels_expr::Expr,
@@ -693,7 +693,7 @@ pub fn rewrite_with_expr(
                 ExprBands::AllBuckets => l.domain_idx,
                 ExprBands::KeptByLadder => kept,
             };
-            Ok(TemporalLabel { row1: expr.rewrite_band(&domain[l.domain_idx], index, count, env)?, row2: String::new(), ..l })
+            Ok(TemporalLabel { row1: expr.rewrite_band(context, &domain[l.domain_idx], index, count, env)?, row2: String::new(), ..l })
         })
         .collect()
 }
@@ -735,7 +735,7 @@ pub struct OrdinalDateLabels {
     pub year_step: i32,
 }
 
-pub fn ordinal_date_labels(
+pub fn ordinal_date_labels(context: &bind::context::Context, 
     domain: &Dates,
     data_tu: TimeUnit,
     unit: LabelUnit,
@@ -774,7 +774,7 @@ pub fn ordinal_date_labels(
                     .text
                     .iter()
                     .enumerate()
-                    .map(|(i, band)| unit.raw_measure_text(band, domain.date[i], domain.day[i], authored).and_then(|t| measure(&t).map(|w| w + gap)))
+                    .map(|(i, band)| unit.raw_measure_text(context, band, domain.date[i], domain.day[i], authored).and_then(|t| measure(&t).map(|w| w + gap)))
                     .collect::<Result<Vec<_>, _>>()?;
                 let layout = generic_layout(
                     &widths,
@@ -795,12 +795,12 @@ pub fn ordinal_date_labels(
             (labels, false, angle, parity, data_tu, 1)
         }
         LabelUnit::Calendar(label_tu) if angle.is_some() => {
-            let labels = build_temporal_labels(domain, data_tu, label_tu, label_tu, 1, fiscal_start, authored)?;
+            let labels = build_temporal_labels(context, domain, data_tu, label_tu, label_tu, 1, fiscal_start, authored)?;
             (fold_steep(labels, angle, label_tu), label_tu != data_tu, None, false, label_tu, 1)
         }
         LabelUnit::Calendar(label_tu) => {
             let authored_label_tu = time_unit.filter(|u| *u != "auto").map(|_| label_tu);
-            let (labels, visibility_tu, year_step) = resolve_temporal_labels(
+            let (labels, visibility_tu, year_step) = resolve_temporal_labels(context, 
                 domain,
                 data_tu,
                 authored_label_tu,
@@ -822,17 +822,17 @@ pub fn ordinal_date_labels(
         labels = match (unit, expr_bands) {
             (_, ExprBands::KeptByLadder) => labels,
             (LabelUnit::Calendar(label_tu), ExprBands::AllBuckets) if label_tu != data_tu => {
-                build_temporal_labels(domain, data_tu, label_tu, label_tu, 1, fiscal_start, authored)?
+                build_temporal_labels(context, domain, data_tu, label_tu, label_tu, 1, fiscal_start, authored)?
             }
             _ => (0..domain.len())
                 .map(|domain_idx| TemporalLabel { domain_idx, row1: String::new(), row2: String::new() })
                 .collect(),
         };
-        labels = rewrite_with_expr(labels, &domain.text, expr, expr_bands, env)?;
+        labels = rewrite_with_expr(context, labels, &domain.text, expr, expr_bands, env)?;
     }
     // An authored `labels.values` blanks the label of every band outside the set.
     if let Some(values) = values {
-        let listed: Vec<f64> = values.iter().filter_map(|v| v.as_str().and_then(iso_format_day)).collect();
+        let listed: Vec<f64> = values.iter().filter_map(|v| v.as_str().and_then(|text| iso_format_day(context, text))).collect();
         labels.retain(|l| domain.day[l.domain_idx].is_none_or(|day| is_listed(Some(&listed), day)));
     }
     Ok(OrdinalDateLabels { labels, ticks_restored, angle, parity, visibility_tu, year_step })
@@ -905,7 +905,7 @@ pub fn generic_layout(
 /// until a rung's own openers clear each other, preferring the finest rung
 /// whose average spacing lands within [`SPARSE_CEILING_PX`] but accepting a
 /// sparser clearing rung over none at all. Returns `(visibility_tu, fits)`.
-pub fn resolve_visibility_loop(
+pub fn resolve_visibility_loop(context: &bind::context::Context, 
     dates: &[(i32, u8, u8)],
     data_tu: TimeUnit,
     format_tu: TimeUnit,
@@ -917,7 +917,7 @@ pub fn resolve_visibility_loop(
     measure: &mut dyn FnMut(&str) -> Result<f64, String>,
 ) -> Result<(TimeUnit, i32, bool), String> {
     walk_label_cadence_ladder(dates, data_tu, format_tu, band, fiscal_start, allow_skip, &mut |labeled, vocab_tu| {
-        visibility_fits(
+        visibility_fits(context, 
             labeled,
             dates,
             data_tu,
@@ -1012,12 +1012,12 @@ fn year_step_rung<E>(
 
 /// The tick label of a date measure: the coarsest boundary the tick sits on, `2026` on a
 /// January 1, `Feb` on any other month start, `Feb 9` mid-month.
-pub fn date_tick_label(day: i64) -> Result<String, String> {
+pub fn date_tick_label(context: &bind::context::Context, day: i64) -> Result<String, String> {
     let (y, m, d) = d3rs::calendar::civil_from_days(day);
     Ok(if d != 1 {
-        format!("{} {d}", month_abbr(m)?)
+        format!("{} {d}", month_abbr(context, m)?)
     } else if m != 1 {
-        month_abbr(m)?
+        month_abbr(context, m)?
     } else {
         y.to_string()
     })
@@ -1027,17 +1027,17 @@ pub use ::bind::temporal::{month_abbr, vl_default_format};
 
 /// The single row Vega paints at a date on a `labels.time_unit: none` axis:
 /// the author's format, else the grain's own [`vl_default_format`].
-pub fn none_label_text(y: i32, m: u8, d: u8, tu: TimeUnit, authored: Option<AuthoredTimeFormat>) -> Result<String, String> {
+pub fn none_label_text(context: &bind::context::Context, y: i32, m: u8, d: u8, tu: TimeUnit, authored: Option<AuthoredTimeFormat>) -> Result<String, String> {
     match authored {
-        Some(fmt) => Ok(fmt.text(y, m, d)),
-        None => vl_default_format(y, m, d, tu),
+        Some(fmt) => Ok(fmt.text(context, y, m, d)),
+        None => vl_default_format(context, y, m, d, tu),
     }
 }
 
 /// The labels of a `labels.time_unit: none` bucketed axis on Vega's interval
 /// ticks: no `labelExpr`, so every tick speaks in [`none_label_text`], an
 /// empty bucket's included. `TemporalLabel.domain_idx` indexes `tick_days`.
-pub fn none_tick_labels(
+pub fn none_tick_labels(context: &bind::context::Context, 
     tick_days: &[i64],
     data_tu: TimeUnit,
     authored: Option<AuthoredTimeFormat>,
@@ -1047,7 +1047,7 @@ pub fn none_tick_labels(
         .enumerate()
         .map(|(domain_idx, &day)| {
             let (y, m, d) = civil_from_days(day);
-            Ok(TemporalLabel { domain_idx, row1: none_label_text(y, m, d, data_tu, authored)?, row2: String::new() })
+            Ok(TemporalLabel { domain_idx, row1: none_label_text(context, y, m, d, data_tu, authored)?, row2: String::new() })
         })
         .collect()
 }
@@ -1081,7 +1081,7 @@ impl TemporalLabel {
 /// vocabulary — a label names the tick it sits on, never the coarser
 /// interval `visibility_tu` may have stepped to. `year_step` keeps only the
 /// years divisible by it (1 keeps every year).
-pub fn build_temporal_labels(
+pub fn build_temporal_labels(context: &bind::context::Context, 
     domain: &Dates,
     data_tu: TimeUnit,
     format_tu: TimeUnit,
@@ -1096,10 +1096,10 @@ pub fn build_temporal_labels(
     let dated = domain.dated();
     let dates: Vec<(i32, u8, u8)> = dated.iter().map(|&(_, d)| d).collect();
     let openers = openers_at(&dates, data_tu, visibility_tu, year_step, fiscal_start);
-    label_openers(&dated, &dates, &openers, format_tu, fiscal_start, authored)
+    label_openers(context, &dated, &dates, &openers, format_tu, fiscal_start, authored)
 }
 
-pub fn label_openers(
+pub fn label_openers(context: &bind::context::Context, 
     dated: &[(usize, (i32, u8, u8))],
     dates: &[(i32, u8, u8)],
     openers: &[usize],
@@ -1113,7 +1113,7 @@ pub fn label_openers(
         .enumerate()
         .map(|(pos, &p)| {
             let (domain_idx, (y, m, d)) = dated[p];
-            let (row1, row2) = label_rows(y, m, d, format_tu, pos == anchor, fiscal_start, authored)?;
+            let (row1, row2) = label_rows(context, y, m, d, format_tu, pos == anchor, fiscal_start, authored)?;
             Ok(TemporalLabel { domain_idx, row1, row2 })
         })
         .collect()
@@ -1137,7 +1137,7 @@ fn opener_key(year: i32, month: u8, day: u8, label_tu: TimeUnit) -> (i32, u16) {
 /// The rows one tick paints: the author's own format on one row (no stacked
 /// context row — `cadence_label_text`), else
 /// [`format_label`]'s per-grain vocabulary.
-pub fn label_rows(
+pub fn label_rows(context: &bind::context::Context, 
     year: i32,
     month: u8,
     day: u8,
@@ -1147,8 +1147,8 @@ pub fn label_rows(
     authored: Option<AuthoredTimeFormat>,
 ) -> Result<(String, String), String> {
     match authored {
-        Some(format) => Ok((format.text(year, month, day), String::new())),
-        None => format_label(year, month, day, label_tu, is_first, fiscal_start),
+        Some(format) => Ok((format.text(context, year, month, day), String::new())),
+        None => format_label(context, year, month, day, label_tu, is_first, fiscal_start),
     }
 }
 
@@ -1168,7 +1168,7 @@ pub fn submonth_candidate_indices(dates: &[(i32, u8, u8)], data_tu: TimeUnit, ca
 /// neighbors only compete with each other; the clearance between two labels
 /// is the calendar distance of their indices times the per-bucket band, and
 /// a pair needs its [`pair_reach`] plus one gap.
-pub fn submonth_candidate_fits(
+pub fn submonth_candidate_fits(context: &bind::context::Context, 
     dates: &[(i32, u8, u8)],
     data_tu: TimeUnit,
     candidate: TimeUnit,
@@ -1187,7 +1187,7 @@ pub fn submonth_candidate_fits(
     let mut context_row: Vec<(usize, String)> = Vec::new();
     for (position, &index) in indices.iter().enumerate() {
         let (y, m, d) = dates[index];
-        let (day, context) = format_label(y, m, d, candidate, position == 0, fiscal_start)?;
+        let (day, context) = format_label(context, y, m, d, candidate, position == 0, fiscal_start)?;
         day_row.push((index, day));
         if !context.is_empty() {
             context_row.push((index, context));
@@ -1217,14 +1217,14 @@ pub fn is_listed(listed: Option<&[f64]>, day: f64) -> bool {
 
 /// A date as `datetime.fromisoformat` reads it, in days: the extended form
 /// [`date_text_day`] reads, the basic `YYYYMMDD`, or an ISO week date.
-pub fn iso_format_day(text: &str) -> Option<f64> {
+pub fn iso_format_day(context: &bind::context::Context, text: &str) -> Option<f64> {
     if let Some(day) = ::bind::time_axis::date_text_day(text) {
         return Some(day);
     }
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit()).then(|| s.parse::<i64>().ok()).flatten();
     if text.len() == 8 && text.bytes().all(|b| b.is_ascii_digit()) {
         let (y, m, d) = (digits(&text[..4])?, digits(&text[4..6])?, digits(&text[6..])?);
-        return ::bind::time_axis::parse_iso_date(&format!("{y:04}-{m:02}-{d:02}")).map(|(y, m, d)| days_from_civil(y, m, d) as f64);
+        return ::bind::time_axis::parse_iso_date(&context.zone, &format!("{y:04}-{m:02}-{d:02}")).map(|(y, m, d)| days_from_civil(y, m, d) as f64);
     }
     let rest = text.replace('-', "");
     let (year, week, day) = (digits(rest.get(..4)?)?, digits(rest.get(5..7)?)?, rest.get(7..8).map_or(Some(1), digits)?);
@@ -1252,7 +1252,7 @@ pub struct VerticalTemporalLabels {
 /// year-opening month/quarter tick, two on every day/week tick, else one;
 /// an authored time format paints one row everywhere.
 /// `plot_height` is the chart height times `label_usable_ratio`.
-pub fn resolve_vertical_temporal_labels(
+pub fn resolve_vertical_temporal_labels(context: &bind::context::Context, 
     domain: &Dates,
     data_tu: TimeUnit,
     plot_height: f64,
@@ -1294,7 +1294,7 @@ pub fn resolve_vertical_temporal_labels(
         },
     )?;
     let format_tu = if visibility_tu == TimeUnit::Year { TimeUnit::Year } else { data_tu };
-    let labels = build_temporal_labels(domain, data_tu, format_tu, visibility_tu, year_step, fiscal_start, authored)?;
+    let labels = build_temporal_labels(context, domain, data_tu, format_tu, visibility_tu, year_step, fiscal_start, authored)?;
     Ok(VerticalTemporalLabels { labels, fits })
 }
 
@@ -1304,11 +1304,11 @@ mod tests {
 
     #[test]
     fn tick_labels_name_the_coarsest_boundary() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let day = |y, m, d| d3rs::calendar::days_from_civil(y, m, d);
-        assert_eq!(date_tick_label(day(2026, 1, 1)).unwrap(), "2026");
-        assert_eq!(date_tick_label(day(2026, 2, 1)).unwrap(), "Feb");
-        assert_eq!(date_tick_label(day(2026, 2, 9)).unwrap(), "Feb 9");
+        assert_eq!(date_tick_label(context, day(2026, 1, 1)).unwrap(), "2026");
+        assert_eq!(date_tick_label(context, day(2026, 2, 1)).unwrap(), "Feb");
+        assert_eq!(date_tick_label(context, day(2026, 2, 9)).unwrap(), "Feb 9");
     }
 
     use d3rs::calendar::civil_from_days;
@@ -1333,26 +1333,26 @@ mod tests {
             .collect()
     }
 
-    fn authored(fmt: &str) -> Option<AuthoredTimeFormat<'_>> {
-        AuthoredTimeFormat::parse("bar", Some(fmt)).unwrap()
+    fn authored<'a>(context: &bind::context::Context, fmt: &'a str) -> Option<AuthoredTimeFormat<'a>> {
+        AuthoredTimeFormat::parse(context, "bar", Some(fmt)).unwrap()
     }
 
     /// yearmonth cadence: first label gets year row, others only on January.
     #[test]
     fn yearmonth_labels_anchor_and_jan() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         // Jan 2024 (first) → "Jan" / "2024"
-        let (r1, r2) = format_label(2024, 1, 1, TimeUnit::YearMonth, true, 1).unwrap();
+        let (r1, r2) = format_label(context, 2024, 1, 1, TimeUnit::YearMonth, true, 1).unwrap();
         assert_eq!(r1, "Jan");
         assert_eq!(r2, "2024");
 
         // Feb 2024 (inner) → "Feb" / ""
-        let (r1, r2) = format_label(2024, 2, 1, TimeUnit::YearMonth, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2024, 2, 1, TimeUnit::YearMonth, false, 1).unwrap();
         assert_eq!(r1, "Feb");
         assert_eq!(r2, "");
 
         // Jan 2025 (year boundary, not first) → "Jan" / "2025"
-        let (r1, r2) = format_label(2025, 1, 1, TimeUnit::YearMonth, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2025, 1, 1, TimeUnit::YearMonth, false, 1).unwrap();
         assert_eq!(r1, "Jan");
         assert_eq!(r2, "2025");
     }
@@ -1360,15 +1360,16 @@ mod tests {
     /// yearquarter cadence: Q labels with year at anchor / Q1.
     #[test]
     fn yearquarter_labels() {
-        let (r1, r2) = format_label(2024, 1, 1, TimeUnit::YearQuarter, true, 1).unwrap();
+    let context = &bind::context::Context::default();
+        let (r1, r2) = format_label(context, 2024, 1, 1, TimeUnit::YearQuarter, true, 1).unwrap();
         assert_eq!(r1, "Q1");
         assert_eq!(r2, "2024");
 
-        let (r1, r2) = format_label(2024, 4, 1, TimeUnit::YearQuarter, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2024, 4, 1, TimeUnit::YearQuarter, false, 1).unwrap();
         assert_eq!(r1, "Q2");
         assert_eq!(r2, "");
 
-        let (r1, r2) = format_label(2025, 1, 1, TimeUnit::YearQuarter, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2025, 1, 1, TimeUnit::YearQuarter, false, 1).unwrap();
         assert_eq!(r1, "Q1");
         assert_eq!(r2, "2025");
     }
@@ -1376,7 +1377,8 @@ mod tests {
     /// year cadence: plain year, no row2.
     #[test]
     fn year_labels() {
-        let (r1, r2) = format_label(2024, 1, 1, TimeUnit::Year, true, 1).unwrap();
+    let context = &bind::context::Context::default();
+        let (r1, r2) = format_label(context, 2024, 1, 1, TimeUnit::Year, true, 1).unwrap();
         assert_eq!(r1, "2024");
         assert_eq!(r2, "");
     }
@@ -1390,26 +1392,27 @@ mod tests {
     /// this test goes red under that regression.
     #[test]
     fn yearquarter_labels_honor_fiscal_year_start_month() {
+    let context = &bind::context::Context::default();
         let fiscal_start = 3; // March
 
         // March is the fiscal year's first month → Q1, with year row (fiscal
         // year opener, mirrors the `is_first`/year-start OR).
-        let (r1, r2) = format_label(2024, 3, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
+        let (r1, r2) = format_label(context, 2024, 3, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
         assert_eq!(r1, "Q1");
         assert_eq!(r2, "2024");
 
         // June/September/December step through Q2/Q3/Q4.
-        let (r1, _) = format_label(2024, 6, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
+        let (r1, _) = format_label(context, 2024, 6, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
         assert_eq!(r1, "Q2");
-        let (r1, _) = format_label(2024, 9, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
+        let (r1, _) = format_label(context, 2024, 9, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
         assert_eq!(r1, "Q3");
-        let (r1, _) = format_label(2024, 12, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
+        let (r1, _) = format_label(context, 2024, 12, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
         assert_eq!(r1, "Q4");
 
         // January/February still belong to the fiscal year that opened the
         // previous March — still Q4, and NOT a fiscal year-start month, so
         // no year row.
-        let (r1, r2) = format_label(2025, 1, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
+        let (r1, r2) = format_label(context, 2025, 1, 1, TimeUnit::YearQuarter, false, fiscal_start).unwrap();
         assert_eq!(r1, "Q4");
         assert_eq!(r2, "");
     }
@@ -1429,24 +1432,24 @@ mod tests {
     /// yearmonthdate cadence: day number, two-row at month/year openers.
     #[test]
     fn yearmonthdate_labels_anchor_and_openers() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         // First label (Jan 1): "1" / "Jan'24"
-        let (r1, r2) = format_label(2024, 1, 1, TimeUnit::YearMonthDate, true, 1).unwrap();
+        let (r1, r2) = format_label(context, 2024, 1, 1, TimeUnit::YearMonthDate, true, 1).unwrap();
         assert_eq!(r1, "1");
         assert_eq!(r2, "Jan'24");
 
         // Feb 1 (month opener, not year start): "1" / "Feb"
-        let (r1, r2) = format_label(2024, 2, 1, TimeUnit::YearMonthDate, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2024, 2, 1, TimeUnit::YearMonthDate, false, 1).unwrap();
         assert_eq!(r1, "1");
         assert_eq!(r2, "Feb");
 
         // Jan 1 2025 (year boundary, not first): "1" / "Jan'25"
-        let (r1, r2) = format_label(2025, 1, 1, TimeUnit::YearMonthDate, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2025, 1, 1, TimeUnit::YearMonthDate, false, 1).unwrap();
         assert_eq!(r1, "1");
         assert_eq!(r2, "Jan'25");
 
         // Inner day: "15" / ""
-        let (r1, r2) = format_label(2024, 3, 15, TimeUnit::YearMonthDate, false, 1).unwrap();
+        let (r1, r2) = format_label(context, 2024, 3, 15, TimeUnit::YearMonthDate, false, 1).unwrap();
         assert_eq!(r1, "15");
         assert_eq!(r2, "");
     }
@@ -1454,7 +1457,7 @@ mod tests {
     /// build_temporal_labels produces month-opener labels for daily data.
     #[test]
     fn temporal_labels_daily_at_month_cadence() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         // 60 daily data points: Jan + Feb 2024
         let domain: Vec<String> = (0..60)
             .map(|i| {
@@ -1463,8 +1466,8 @@ mod tests {
                 format!("2024-{m:02}-{d:02}")
             })
             .collect();
-        let labels = build_temporal_labels(
-            &on_axis(&domain),
+        let labels = build_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             TimeUnit::YearMonth,
             TimeUnit::YearMonth,
@@ -1486,10 +1489,10 @@ mod tests {
     /// straight to month openers, Jan..Dec, year on the first label only.
     #[test]
     fn wk_52_coarsens_to_month_openers() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 1, 6), 7, 52);
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearWeek,
             None,
             1128.0,
@@ -1519,10 +1522,10 @@ mod tests {
     /// month-opening Monday.
     #[test]
     fn dy_90_coarsens_to_monday_rung() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 1, 1), 1, 90);
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             None,
             460.0,
@@ -1542,7 +1545,7 @@ mod tests {
         assert_eq!(month_context, vec!["Jan'25", "Feb", "Mar"]);
         // Every labeled tick is a Monday — day-of-week cadence, not daily.
         for label in &labels {
-            let (y, m, d) = on_axis(&domain).civil(label.domain_idx).unwrap();
+            let (y, m, d) = on_axis(context, &domain).civil(label.domain_idx).unwrap();
             assert_eq!(weekday(y, m, d), 0, "{label:?} at {y}-{m}-{d} is not a Monday");
         }
     }
@@ -1551,10 +1554,10 @@ mod tests {
     /// fits, so no coarsening happens — every month gets its own label.
     #[test]
     fn monthly_data_needs_no_coarsening() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain: Vec<String> = (1u8..=12).map(|m| format!("2024-{m:02}-01")).collect();
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonth,
             None,
             1200.0,
@@ -1579,10 +1582,10 @@ mod tests {
     /// coarsens to quarters. At 29px the 8px gap fits and every month stays.
     #[test]
     fn neighbors_closer_than_the_label_gap_coarsen_the_axis() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain: Vec<String> = (1u8..=12).map(|m| format!("2024-{m:02}-01")).collect();
         let count = |band: f64| {
-            resolve_temporal_labels(&on_axis(&domain), TimeUnit::YearMonth, None, 12.0 * band, false, true, false, 1, true, None, &mut char_measure)
+            resolve_temporal_labels(context, &on_axis(context, &domain), TimeUnit::YearMonth, None, 12.0 * band, false, true, false, 1, true, None, &mut char_measure)
                 .unwrap()
                 .0
                 .len()
@@ -1602,10 +1605,10 @@ mod tests {
     /// here, since no other tick in this domain also carries a year row.
     #[test]
     fn monthly_row1_fits_despite_wider_anchor_year_row() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain: Vec<String> = (1u8..=12).map(|m| format!("2024-{m:02}-01")).collect();
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonth,
             None,
             12.0 * 30.0, // band = 30px: row1-only clears (21 + 8 <= 30), folded doesn't (24.5 + 8 > 30)
@@ -1635,13 +1638,13 @@ mod tests {
     /// fits; deleting that check would wrongly leave it flat.
     #[test]
     fn year_row_own_independent_clearance_still_coarsens() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let mut domain = vec!["2024-12-01".to_string()];
         for m in 1u8..=11 {
             domain.push(format!("2025-{m:02}-01"));
         }
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonth,
             None,
             12.0 * 27.0, // band = 27px: row1 pair clears (21), year-row pair does not (28)
@@ -1666,10 +1669,10 @@ mod tests {
     /// "Q1 Q2 Q3 Q4" — a label names the tick, not the coarser interval.
     #[test]
     fn wk_130_visibility_steps_to_quarter_openers_with_month_text() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 1, 6), 7, 130);
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearWeek,
             None,
             460.0,
@@ -1691,12 +1694,12 @@ mod tests {
     /// same grain — no auto-coarsening runs at all.
     #[test]
     fn authored_label_time_unit_skips_coarsening() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         // Wide enough that all 52 weekly labels clear each other — authored
         // format used as-is, no visibility thinning needed.
         let domain = iso_range((2025, 1, 6), 7, 52);
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearWeek,
             Some(TimeUnit::YearWeek),
             5200.0,
@@ -1722,10 +1725,10 @@ mod tests {
     /// still read as day numbers, never month names.
     #[test]
     fn authored_native_format_still_thins_visibility() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 1, 1), 1, 90);
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             Some(TimeUnit::YearMonthDate),
             460.0,
@@ -1748,10 +1751,10 @@ mod tests {
     /// the Monday rung only matters when native doesn't fit.
     #[test]
     fn continuous_axis_keeps_native_daily_cadence_when_it_fits() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 1, 20), 1, 6);
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             None,
             1200.0,
@@ -1774,11 +1777,11 @@ mod tests {
     /// measured over every calendar day.
     #[test]
     fn continuous_daily_axis_takes_the_weekly_rung_before_month_openers() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 2, 19), 1, 150);
         let (labels, (format_tu, visibility_tu)) = {
-            let dates = on_axis(&domain).civils();
-            let tus = resolve_label_visibility(
+            let dates = on_axis(context, &domain).civils();
+            let tus = resolve_label_visibility(context, 
                 &dates,
                 TimeUnit::YearMonthDate,
                 None,
@@ -1792,13 +1795,13 @@ mod tests {
                 &mut char_measure,
             )
             .unwrap();
-            (build_temporal_labels(&on_axis(&domain), TimeUnit::YearMonthDate, tus.0, tus.1, tus.2, 1, None).unwrap(), (tus.0, tus.1))
+            (build_temporal_labels(context, &on_axis(context, &domain), TimeUnit::YearMonthDate, tus.0, tus.1, tus.2, 1, None).unwrap(), (tus.0, tus.1))
         };
         assert_eq!((format_tu, visibility_tu), (TimeUnit::YearWeek, TimeUnit::YearWeek));
         assert_eq!(labels[0].row1, "24");
         assert_eq!(labels[0].row2, "Feb'25");
         for label in &labels {
-            let (y, m, d) = on_axis(&domain).civil(label.domain_idx).unwrap();
+            let (y, m, d) = on_axis(context, &domain).civil(label.domain_idx).unwrap();
             assert_eq!(weekday(y, m, d), 0, "{label:?} at {y}-{m}-{d} is not a Monday");
         }
     }
@@ -1808,10 +1811,10 @@ mod tests {
     /// every day keeps its label (`submonth_candidate_fits`).
     #[test]
     fn bucket_aligned_daily_axis_checks_the_day_and_context_rows_apart() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2026, 3, 2), 1, 20);
-        let (labels, visibility_tu, _year_step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, visibility_tu, _year_step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             None,
             580.0,
@@ -1832,10 +1835,10 @@ mod tests {
     /// not continuous) jumps from the native misfit straight to month openers.
     #[test]
     fn daily_axis_without_either_gate_keeps_month_openers() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = iso_range((2025, 2, 19), 1, 150);
-        let (labels, visibility_tu, _year_step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, visibility_tu, _year_step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             None,
             900.0,
@@ -1859,13 +1862,13 @@ mod tests {
     /// visibility and the label texts unchanged.
     #[test]
     fn continuous_daily_axis_with_a_missing_day_resolves_like_the_full_domain() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let full = iso_range((2025, 2, 19), 1, 150);
         let mut gapped = full.clone();
         gapped.remove(10);
         let resolve = |domain: &[String]| {
-            let (labels, visibility_tu, _year_step) = resolve_temporal_labels(
-                &on_axis(domain),
+            let (labels, visibility_tu, _year_step) = resolve_temporal_labels(context, 
+                &on_axis(context, domain),
                 TimeUnit::YearMonthDate,
                 None,
                 900.0,
@@ -1892,14 +1895,14 @@ mod tests {
     /// ladder coarsens. Without `continuous_temporal` the rows alone decide.
     #[test]
     fn continuous_monthly_axis_measures_the_gap_between_rows() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain: Vec<String> = ["2022-01-01", "2022-02-01", "2022-03-01", "2022-04-01", "2022-05-01", "2022-06-01", "2023-12-01"]
             .iter()
             .map(|s| s.to_string())
             .collect();
         let visibility = |continuous_temporal: bool| {
-            resolve_temporal_labels(
-                &on_axis(&domain),
+            resolve_temporal_labels(context, 
+                &on_axis(context, &domain),
                 TimeUnit::YearMonth,
                 None,
                 480.0,
@@ -1931,7 +1934,7 @@ mod tests {
     /// instead of 5 quarterly ones.
     #[test]
     fn flushed_continuous_axis_coarsens_month_to_quarter_on_first_pair_overflow() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain: Vec<String> = (0..16)
             .map(|i| {
                 let total = 10 + i; // Nov = 0-based month index 10
@@ -1940,8 +1943,8 @@ mod tests {
                 format!("{year:04}-{month:02}-01")
             })
             .collect();
-        let (labels, _vt, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, _vt, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonth,
             None,
             28.2 * 16.0,
@@ -1975,37 +1978,38 @@ mod tests {
 
     #[test]
     fn a_number_format_or_no_format_is_not_an_authored_time_format() {
-        assert!(AuthoredTimeFormat::parse("bar", None).unwrap().is_none());
-        assert!(AuthoredTimeFormat::parse("bar", Some(",.0f")).unwrap().is_none());
-        assert!(AuthoredTimeFormat::parse("bar", Some("100%%")).unwrap().is_none());
+    let context = &bind::context::Context::default();
+        assert!(AuthoredTimeFormat::parse(context, "bar", None).unwrap().is_none());
+        assert!(AuthoredTimeFormat::parse(context, "bar", Some(",.0f")).unwrap().is_none());
+        assert!(AuthoredTimeFormat::parse(context, "bar", Some("100%%")).unwrap().is_none());
     }
 
     /// A letter outside the compile-time gate is a payload fault; so
-    /// are a modifier on a non-numeric directive and a trailing `%`.
+    /// is a trailing `%`.
     #[test]
     fn an_authored_format_names_what_the_gate_refuses() {
+    let context = &bind::context::Context::default();
         for letter in ['g', 'Z', 'z', 's', 'F', 'C'] {
             let fmt = format!("%b %{letter}");
-            let err = AuthoredTimeFormat::parse("bar", Some(&fmt)).expect_err(&fmt);
+            let err = AuthoredTimeFormat::parse(context, "bar", Some(&fmt)).expect_err(&fmt);
             assert!(err.starts_with("bar: authored time format"), "{err}");
             assert!(err.contains(&format!("uses %{letter}")), "{fmt}: {err}");
         }
-        for (fmt, named) in [("%-b", "%-b"), ("%Y%", "trailing")] {
-            let err = AuthoredTimeFormat::parse("bar", Some(fmt)).expect_err(fmt);
-            assert!(err.contains(named), "{fmt}: {err}");
-        }
+        let err = AuthoredTimeFormat::parse(context, "bar", Some("%Y%")).expect_err("%Y%");
+        assert!(err.contains("trailing"), "{err}");
     }
 
     /// Every directive of the gate paints: a bucket is a UTC midnight, and an
     /// instant within a day carries its clock.
     #[test]
     fn iso_format_day_reads_the_basic_and_week_forms() {
+    let context = &bind::context::Context::default();
         let feb1 = days_from_civil(2024, 2, 1) as f64;
-        assert_eq!(iso_format_day("2024-02-01"), Some(feb1));
-        assert_eq!(iso_format_day("20240201"), Some(feb1));
-        assert_eq!(iso_format_day("2024-W05-4"), Some(feb1));
-        assert_eq!(iso_format_day("2024W054"), Some(feb1));
-        assert_eq!(iso_format_day("soon"), None);
+        assert_eq!(iso_format_day(context, "2024-02-01"), Some(feb1));
+        assert_eq!(iso_format_day(context, "20240201"), Some(feb1));
+        assert_eq!(iso_format_day(context, "2024-W05-4"), Some(feb1));
+        assert_eq!(iso_format_day(context, "2024W054"), Some(feb1));
+        assert_eq!(iso_format_day(context, "soon"), None);
     }
 
     #[test]
@@ -2028,19 +2032,19 @@ mod tests {
     /// time part's vocabulary, then the band string itself.
     #[test]
     fn a_raw_band_measures_the_format_then_the_time_part_then_itself() {
-        let _locale = ::bind::time_locale::en_us_scope();
-        let format = AuthoredTimeFormat::parse("bar", Some("%b %Y")).unwrap();
+        let context = &bind::context::Context::default();
+        let format = AuthoredTimeFormat::parse(context, "bar", Some("%b %Y")).unwrap();
         let none = LabelUnit::Raw(None);
-        assert_eq!(none.raw_measure_text("2024-03-05", on_axis(&["2024-03-05"]).date[0], on_axis(&["2024-03-05"]).day[0], format).unwrap(), "Mar 2024");
-        assert_eq!(none.raw_measure_text("2024-03-05", on_axis(&["2024-03-05"]).date[0], on_axis(&["2024-03-05"]).day[0], None).unwrap(), "2024-03-05");
-        let part = |p| LabelUnit::Raw(Some(p)).raw_measure_text("2024-03-05", on_axis(&["2024-03-05"]).date[0], on_axis(&["2024-03-05"]).day[0], None).unwrap();
+        assert_eq!(none.raw_measure_text(context, "2024-03-05", on_axis(context, &["2024-03-05"]).date[0], on_axis(context, &["2024-03-05"]).day[0], format).unwrap(), "Mar 2024");
+        assert_eq!(none.raw_measure_text(context, "2024-03-05", on_axis(context, &["2024-03-05"]).date[0], on_axis(context, &["2024-03-05"]).day[0], None).unwrap(), "2024-03-05");
+        let part = |p| LabelUnit::Raw(Some(p)).raw_measure_text(context, "2024-03-05", on_axis(context, &["2024-03-05"]).date[0], on_axis(context, &["2024-03-05"]).day[0], None).unwrap();
         assert_eq!(part(TimePart::MonthOfYear), "Mar");
         assert_eq!(part(TimePart::DayOfWeek), "Tue");
         assert_eq!(part(TimePart::DayOfMonth), "5");
         assert_eq!(part(TimePart::DayOfYear), "65");
         assert_eq!(part(TimePart::HourOfDay), "0");
-        assert_eq!(LabelUnit::Raw(None).raw_measure_text("Core", on_axis(&["Core"]).date[0], on_axis(&["Core"]).day[0], format).unwrap(), "Core");
-        assert!(LabelUnit::Calendar(TimeUnit::Year).raw_measure_text("2024-03-05", on_axis(&["2024-03-05"]).date[0], on_axis(&["2024-03-05"]).day[0], None).is_err());
+        assert_eq!(LabelUnit::Raw(None).raw_measure_text(context, "Core", on_axis(context, &["Core"]).date[0], on_axis(context, &["Core"]).day[0], format).unwrap(), "Core");
+        assert!(LabelUnit::Calendar(TimeUnit::Year).raw_measure_text(context, "2024-03-05", on_axis(context, &["2024-03-05"]).date[0], on_axis(context, &["2024-03-05"]).day[0], None).is_err());
     }
 
     /// 36 months on a 400px plot (11px bands): "Jan 2022" (8 chars at 7px) does
@@ -2049,10 +2053,10 @@ mod tests {
     /// the built-in vocabulary promotes to (`cadence_label_text`).
     #[test]
     fn an_authored_format_is_measured_by_the_ladder_and_painted_at_the_cadence_it_lands_on() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = month_domain(2022, 36);
-        let (labels, vis, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, vis, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonth,
             None,
             400.0,
@@ -2061,7 +2065,7 @@ mod tests {
             false,
             1,
             true,
-            authored("%b %Y"),
+            authored(context, "%b %Y"),
             &mut char_measure,
         )
         .unwrap();
@@ -2075,10 +2079,10 @@ mod tests {
     /// format changes the cadence only through the text it measures.
     #[test]
     fn the_built_in_vocabulary_clears_a_rung_the_authored_text_does_not() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = month_domain(2022, 36);
-        let (labels, vis, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, vis, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonth,
             None,
             400.0,
@@ -2099,10 +2103,10 @@ mod tests {
     /// authored text paints at every month even where it collides.
     #[test]
     fn the_ladder_steps_coarser_only_under_overlap_skip() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &bind::context::Context::default();
         let domain = month_domain(2022, 36);
-        let (labels, vis, _step) = resolve_temporal_labels(
-            &on_axis(&domain), TimeUnit::YearMonth, None, 400.0, false, true, false, 1, false, authored("%b %Y"),
+        let (labels, vis, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain), TimeUnit::YearMonth, None, 400.0, false, true, false, 1, false, authored(context, "%b %Y"),
             &mut char_measure,
         )
         .unwrap();
@@ -2116,9 +2120,10 @@ mod tests {
     /// month openers by structure, only by failing to clear.
     #[test]
     fn an_authored_format_on_daily_data_enters_the_ladder_at_the_day_grain() {
+    let context = &bind::context::Context::default();
         let domain = iso_range((2024, 1, 1), 1, 45);
-        let (labels, vis, _step) = resolve_temporal_labels(
-            &on_axis(&domain),
+        let (labels, vis, _step) = resolve_temporal_labels(context, 
+            &on_axis(context, &domain),
             TimeUnit::YearMonthDate,
             None,
             1080.0,
@@ -2127,7 +2132,7 @@ mod tests {
             false,
             1,
             true,
-            authored("%-d"),
+            authored(context, "%-d"),
             &mut char_measure,
         )
         .unwrap();
@@ -2205,7 +2210,7 @@ pub fn names_span(data_tu: Option<TimeUnit>, tu: TimeUnit) -> bool {
 /// clipped edge period loses its label when the
 /// text plus [`LABEL_GAP_SPACES`] does not fit its visible slice of `plot_w`, measured through `coord` (a monotone
 /// day-to-position map).
-pub fn interval_axis(
+pub fn interval_axis(context: &bind::context::Context, 
     extent: (f64, f64),
     coord: &dyn Fn(f64) -> f64,
     data_tu: Option<TimeUnit>,
@@ -2243,7 +2248,7 @@ pub fn interval_axis(
         if coord(slice_hi) <= coord(slice_lo) {
             continue;
         }
-        let (row1, row2) = format_label(y, m, d, visibility_tu, labels.is_empty(), fiscal_start)?;
+        let (row1, row2) = format_label(context, y, m, d, visibility_tu, labels.is_empty(), fiscal_start)?;
         let clipped = slice_lo != from || slice_hi != to;
         let text_w = measure(&row1)?.max(if row2.is_empty() { 0.0 } else { measure(&row2)? });
         if clipped && text_w + gap > (coord(slice_hi) - coord(slice_lo)) / (coord(hi) - coord(lo)) * plot_w {
@@ -2264,7 +2269,7 @@ pub struct BandIntervals {
     pub label_spans: Vec<(f64, f64)>,
 }
 
-pub fn band_interval_axis(
+pub fn band_interval_axis(context: &bind::context::Context, 
     domain: &Dates,
     data_tu: TimeUnit,
     periods: LabelPeriods,
@@ -2284,7 +2289,7 @@ pub fn band_interval_axis(
         Some(i) => i as f64,
         None => domain.len() as f64,
     };
-    let Some(axis) = interval_axis(extent, &coord, Some(data_tu), periods, plot_w, fiscal_start, measure)? else {
+    let Some(axis) = interval_axis(context, extent, &coord, Some(data_tu), periods, plot_w, fiscal_start, measure)? else {
         return Ok(None);
     };
     Ok(Some(BandIntervals {
@@ -2302,7 +2307,7 @@ pub fn band_interval_axis(
 /// [`build_temporal_labels`] for an unthinned axis: every domain entry is a
 /// tick that speaks, whatever the opener rule would say of it (the
 /// `values` stay at the full bucket list until the labels thin).
-pub fn build_all_temporal_labels(
+pub fn build_all_temporal_labels(context: &bind::context::Context, 
     domain: &Dates,
     format_tu: TimeUnit,
     fiscal_start: u8,
@@ -2311,5 +2316,5 @@ pub fn build_all_temporal_labels(
     let dated = domain.dated();
     let dates: Vec<(i32, u8, u8)> = dated.iter().map(|&(_, d)| d).collect();
     let all: Vec<usize> = (0..dated.len()).collect();
-    label_openers(&dated, &dates, &all, format_tu, fiscal_start, authored)
+    label_openers(context, &dated, &dates, &all, format_tu, fiscal_start, authored)
 }

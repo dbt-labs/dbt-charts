@@ -7,48 +7,11 @@ from collections.abc import Collection, Mapping
 
 from pydantic import JsonValue
 
+from dbt_charts import _engine
 from dbt_charts.core.config import get_config
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.diagnostics.codes import ERR_GEO_SOURCE_UNAVAILABLE
 from dbt_charts.core.render.geo.loader import load_geometry_text
-
-_FORMATS = ("topojson", "geojson", "json")
-
-
-def geo_descriptor(source: str) -> dict[str, JsonValue]:
-    """The engine's descriptor of `source` (a registry key, else a raw URL). The engine
-    applies each chart's own `feature` and `key`, so this depends on the source alone."""
-    info = get_config().geo_sources.get(source)
-    if info is None:
-        return {
-            "url": source,
-            "format_type": "topojson",
-            "feature": "features",
-            "property": None,
-            "join_key": "id",
-            "key_format": "",
-            "key_examples": [],
-            "source_name": "",
-            "projection": None,
-        }
-    projection = info.get("projection")
-    fmt = info.get("format", "topojson")  # type-state: silent_fallback — default format
-    fmt = fmt if fmt in _FORMATS else "topojson"
-    key = info.get("key") or "id"  # type-state: silent_fallback — default join key
-    key_format = info.get("key_format") or ""  # type-state: silent_fallback — no format
-    examples = info.get("key_examples", [])  # type-state: silent_fallback — none listed
-    return {
-        "url": str(info["url"]),
-        "format_type": str(fmt),
-        "feature": info.get("feature"),
-        "property": info.get("property"),
-        "join_key": str(key),
-        "key_format": str(key_format),
-        "key_examples": [str(example) for example in examples],
-        "source_name": source,
-        "projection": projection
-        if projection is None or isinstance(projection, str)
-        else projection.to_plain_dict(),
-    }
 
 
 def geo_wire(
@@ -59,6 +22,7 @@ def geo_wire(
     chart writes. A chart in `failed` already has its error and loads nothing. A source that
     cannot be loaded is left out and fails each chart that names it with
     ERR-GEO-SOURCE-UNAVAILABLE."""
+    registry = json.dumps(get_config().geo_sources.to_plain_dict())
     loaded: dict[str, JsonValue] = {}
     unavailable: dict[str, ChartDataError] = {}
     failures: dict[str, ChartDataError] = {}
@@ -66,7 +30,16 @@ def geo_wire(
         if chart_id in failed:
             continue
         if source not in loaded and source not in unavailable:
-            descriptor = geo_descriptor(source)
+            try:
+                descriptor: dict[str, JsonValue] = json.loads(
+                    _engine.resolve_geo_source(registry, source)
+                )
+            except ValueError as reason:
+                unavailable[source] = ChartDataError.from_code(
+                    ERR_GEO_SOURCE_UNAVAILABLE, source=source, reason=str(reason)
+                )
+                failures[chart_id] = unavailable[source]
+                continue
             try:
                 document = load_geometry_text(str(descriptor["url"]))
             except ChartDataError as error:

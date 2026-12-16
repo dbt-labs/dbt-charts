@@ -237,7 +237,7 @@ fn role_error(style: &Style) -> Option<Diagnostic> {
         .as_ref()
         .map(|c| &c.single_series_palette)
     {
-        Some(PaletteChoice::Colors(c)) => {
+        Some(PaletteChoice::Colors(c) | PaletteChoice::Grayed(c, _)) => {
             Some(c.iter().map(|c| c.as_str().to_string()).collect())
         }
         _ => None,
@@ -245,7 +245,7 @@ fn role_error(style: &Style) -> Option<Diagnostic> {
     // A board palette that resolves to no list has its own diagnostic; its roles wait on it.
     let category: Option<Vec<String>> =
         match style.charts.color.categorical.as_ref().map(|c| &c.palette) {
-            Some(PaletteChoice::Colors(c)) => {
+            Some(PaletteChoice::Colors(c) | PaletteChoice::Grayed(c, _)) => {
                 Some(c.iter().map(|c| c.as_str().to_string()).collect())
             }
             Some(PaletteChoice::Name(n)) => {

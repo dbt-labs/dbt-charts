@@ -272,6 +272,13 @@ pub enum DomainBound {
 
 const ISO_DATE: &str = r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?$";
 
+#[allow(clippy::expect_used, reason = "ISO_DATE is a literal pattern; every domain-date parse forces it")]
+fn iso_date_re() -> regex::Regex {
+    regex::Regex::new(ISO_DATE).expect("ISO_DATE is a valid pattern")
+}
+
+static ISO_DATE_RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(iso_date_re);
+
 /// Whether the `YYYY-MM-DD` the ISO pattern admitted names a day the calendar has: the
 /// pattern bounds month and day but cannot know month lengths.
 fn real_date(text: &str) -> bool {
@@ -294,7 +301,7 @@ impl ReadScalar for DomainBound {
         match node.to_json() {
             Value::Number(n) => n.as_f64().map(Self::Number),
             Value::String(text) => {
-                let iso = regex::Regex::new(ISO_DATE).is_ok_and(|re| re.is_match(&text));
+                let iso = ISO_DATE_RE.is_match(&text);
                 if iso && !real_date(&text) {
                     cx.invalid(
                         node.span,
@@ -352,8 +359,8 @@ pub struct AxisDomain {
     pub max: Option<DomainBound>,
 }
 
-/// `[min, max]` widened as [`crate::primitives::domain_list`] widens it, and a date beside an
-/// open end refused: only a number is fitted against.
+/// `[min, max]` widened as [`crate::primitives::domain_list`] widens it, and a bound beside an
+/// open end refused unless it is a number, an ISO date or a template (which may render empty).
 fn axis_domain(node: &Node, cx: &mut Cx) -> model_core::Shorthand {
     use model_core::{Kind, Shorthand};
     let widened = crate::primitives::domain_list(node, cx);
@@ -373,10 +380,11 @@ fn axis_domain(node: &Node, cx: &mut Cx) -> model_core::Shorthand {
             (false, true) => text("max"),
             _ => None,
         };
-        if let Some(t) = lone {
+        let dated = |t: &str| t.contains("{{") || ISO_DATE_RE.is_match(t);
+        if let Some(t) = lone.filter(|t| !dated(t)) {
             cx.invalid(
                 node.span,
-                format!("Value error, scale.domain with an open end pins a number, got '{t}'. Use a numeric bound, or pin both ends."),
+                format!("Value error, scale.domain with an open end pins a number or a date, got '{t}'. Use a numeric or ISO date bound, or pin both ends."),
             );
             return Shorthand::Refused;
         }
@@ -739,9 +747,9 @@ pub struct ScaleSymlogStyle {
 #[model(
     constraint(items_match(
         domain,
-        pattern = r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?$",
+        pattern = r"^([0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?|.*\{\{.*)$",
         when(is_in(type, "temporal")),
-        message = "scale.domain bound {item!r} is not an ISO-8601 date/datetime string, but scale.type: temporal requires both domain bounds to be dates (e.g. '1955-01-01')."
+        message = "scale.domain bound {item!r} is not an ISO-8601 date/datetime string, but scale.type: temporal requires domain bounds to be dates (e.g. '1955-01-01') or templates rendering one."
     )),
     constraint(forbids(
         "log.base",

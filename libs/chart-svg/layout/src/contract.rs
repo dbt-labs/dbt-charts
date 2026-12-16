@@ -39,7 +39,7 @@ fn mark_class(kind: &str, name: &str) -> String {
     format!("mark-{kind} role-mark {name}")
 }
 
-fn mark_group_attrs(kind: &str, name: &str, value_label: bool) -> Result<Attrs, String> {
+pub fn mark_group_attrs(kind: &str, name: &str, value_label: bool) -> Result<Attrs, String> {
     let container = tr(&format!("aria.container_{kind}"), None, &[])?;
     Ok(Attrs::new()
         .set("class", mark_class(kind, name))

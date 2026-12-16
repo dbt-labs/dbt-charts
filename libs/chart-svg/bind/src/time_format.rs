@@ -1,5 +1,6 @@
 //! The author's own time format over a temporal axis' labels.
 
+use crate::context::Context;
 use d3rs::calendar::civil_from_days;
 use crate::table_dates::{is_time_format, strftime, Moment};
 
@@ -15,7 +16,7 @@ use crate::table_dates::{is_time_format, strftime, Moment};
 pub struct AuthoredTimeFormat<'a>(&'a str);
 
 /// The engine's compile-time gate (`VEGA_SAFE_TIME_DIRECTIVES`): the directives
-/// Vega's `utcFormat` and `portable_strftime` (`text/format_d3.py`) paint
+/// Vega's `utcFormat` and `portable_strftime` paint
 /// byte-identically. A date-bucketed tick is a UTC midnight, so its time-of-day
 /// directives read zeros.
 const AUTHORED_DIRECTIVES: &str = "aAbBcdeGHIjLmMpqQSuUVwWxXyY";
@@ -24,7 +25,7 @@ impl<'a> AuthoredTimeFormat<'a> {
     /// `None` for an absent format or a number format; `Some` for a d3 time
     /// format made only of [`AUTHORED_DIRECTIVES`]; `Err` naming the directive
     /// (or the spec fault) for anything else.
-    pub fn parse(family: &str, labels_format: Option<&'a str>) -> Result<Option<Self>, String> {
+    pub fn parse(context: &Context, family: &str, labels_format: Option<&'a str>) -> Result<Option<Self>, String> {
         let Some(fmt) = labels_format.filter(|f| is_time_format(f)) else {
             return Ok(None);
         };
@@ -45,18 +46,18 @@ impl<'a> AuthoredTimeFormat<'a> {
             }
         }
         // The modifier and trailing-`%` faults `portable_strftime` rejects.
-        strftime(Moment::midnight(2000, 1, 1), fmt)
+        strftime(context, Moment::midnight(2000, 1, 1), fmt)
             .map_err(|e| format!("{family}: authored time format {fmt:?}: {e}"))?;
         Ok(Some(Self(fmt)))
     }
 
     /// The text one tick paints: `portable_strftime` of the tick's date.
-    pub fn text(self, year: i32, month: u8, day: u8) -> String {
-        self.text_of(Moment::midnight(year as u32, month.into(), day.into()), year)
+    pub fn text(self, context: &Context, year: i32, month: u8, day: u8) -> String {
+        self.text_of(context, Moment::midnight(year as u32, month.into(), day.into()), year)
     }
 
     /// The text of a tick at an instant in fractional days, its clock included.
-    pub fn text_at(self, at: f64) -> String {
+    pub fn text_at(self, context: &Context, at: f64) -> String {
         let total = (at * 86_400_000.0).round() as i64;
         let (year, month, day) = civil_from_days(total.div_euclid(86_400_000));
         let ms = total.rem_euclid(86_400_000);
@@ -68,15 +69,15 @@ impl<'a> AuthoredTimeFormat<'a> {
             (ms / 60_000 % 60) as u32,
             (ms / 1000 % 60) as u32,
         );
-        self.text_of(moment, year)
+        self.text_of(context, moment, year)
     }
 
     /// d3 pads `%Y` to four digits where strftime does not, so a year before
     /// 1000 paints its `%Y` padded (`%-Y` bare, `%_Y` space-padded, `%0Y`
     /// zero-padded).
-    fn text_of(self, moment: Moment, year: i32) -> String {
+    fn text_of(self, context: &Context, moment: Moment, year: i32) -> String {
         if year >= 1000 {
-            return strftime(moment, self.0).expect("the spec was validated at parse");
+            return strftime(context, moment, self.0).expect("the spec was validated at parse");
         }
         let mut spec = String::with_capacity(self.0.len() + 4);
         let mut chars = self.0.chars().peekable();
@@ -102,6 +103,6 @@ impl<'a> AuthoredTimeFormat<'a> {
                 None => spec.push('%'),
             }
         }
-        strftime(moment, &spec).expect("the spec was validated at parse")
+        strftime(context, moment, &spec).expect("the spec was validated at parse")
     }
 }

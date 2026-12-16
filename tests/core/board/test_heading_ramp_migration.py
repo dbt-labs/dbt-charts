@@ -11,29 +11,12 @@ from typing import Any
 
 import pytest
 
-from dbt_charts.core.migrations import SchemaMigrationWarning, migrate_yaml_text
+from dbt_charts.core.migrations import SchemaMigrationWarning
 from dbt_charts.core.migrations.migrations import MigrationError
 
 from ._engine_migrations import migrate_mapping
 
 RAMP = [30, 22, 16, 14, 12, 11]
-
-
-def test_title_sizes_migrates_to_the_heading_font() -> None:
-    raw = {"title": "Revenue", "style": {"title": {"sizes": RAMP}}, "rows": ["revenue"]}
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", SchemaMigrationWarning)
-        migrated = migrate_mapping(raw)
-    assert migrated["style"]["fonts"] == {"heading": {"sizes": RAMP}}
-    assert "sizes" not in migrated["style"]["title"]
-
-
-def test_title_sizes_yaml_text_refuses_loudly() -> None:
-    """The text writer moves scalars only; a list-valued move is refused by name
-    rather than half-applied."""
-    text = "title: Revenue\nstyle:\n  title:\n    sizes: [30, 22, 16, 14, 12, 11]\nrows: [revenue]\n"
-    with pytest.raises(MigrationError, match="style.title.sizes"):
-        migrate_yaml_text(text)
 
 
 def _migrate(raw: dict[str, Any]) -> dict[str, Any]:

@@ -1,4 +1,4 @@
-"""Tests for the highlight manifest renderer and the committed board.json artifact.
+"""Tests for the highlight manifest renderer (in scripts/gen_highlight_artifacts.py) and the committed board.json artifact.
 
 Two assertions:
 1. The manifest's enum sets match the engine's board grammar.
@@ -10,30 +10,31 @@ dbt-charts/, not covered here.
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import sys
 
 from dbt_charts.core.board_grammar import board_grammar
-from dbt_charts.integrations.highlight_manifest import render_highlight_manifest
 
 from .._paths import DBT_CHARTS_DIR, DBT_CHARTS_PKG_DIR
 
 _MANIFEST_PATH = DBT_CHARTS_PKG_DIR / "data" / "highlighting" / "board.json"
 
+_spec = importlib.util.spec_from_file_location(
+    "gen_highlight_artifacts",
+    DBT_CHARTS_DIR / "scripts" / "gen_highlight_artifacts.py",
+)
+assert _spec is not None and _spec.loader is not None
+_script = importlib.util.module_from_spec(_spec)
+sys.modules[_spec.name] = _script  # the dataclass resolves its module by name
+_spec.loader.exec_module(_script)
+render_highlight_manifest = _script.render_highlight_manifest
+
 
 class TestGenerateScriptPaths:
     def test_generate_script_writes_to_committed_manifest_path(self) -> None:
         """gen_highlight_artifacts.py's MANIFEST_PATH must point at the committed board.json."""
-        import importlib.util
-
-        script_path = DBT_CHARTS_DIR / "scripts" / "gen_highlight_artifacts.py"
-        spec = importlib.util.spec_from_file_location(
-            "gen_highlight_artifacts", script_path
-        )
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-
-        assert mod.MANIFEST_PATH == _MANIFEST_PATH
+        assert _script.MANIFEST_PATH == _MANIFEST_PATH
 
 
 class TestHighlightManifestMatchesGrammar:

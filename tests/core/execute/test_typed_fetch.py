@@ -16,7 +16,7 @@ from google.cloud.bigquery import SchemaField
 
 from dbt_charts.core.column_types import ColumnType, TypedRows
 from dbt_charts.core.constants.fetch import FETCH_CHUNK_ROWS
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_RESULT_COLUMN_TYPE,
     ERR_RESULT_NO_TYPE_READER,
 )

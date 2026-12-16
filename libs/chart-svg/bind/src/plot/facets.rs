@@ -209,6 +209,7 @@ pub fn panel_axes(
 
 #[cfg(test)]
 mod tests {
+    use crate::context::Context;
     use super::*;
     use crate::decode::decode;
     use column_types::{ColumnType, ColumnTypes, Dataset};
@@ -223,25 +224,26 @@ mod tests {
         Some(FacetAxis { field, keys })
     }
 
-    fn keys(rows: &[Map<String, Value>], field: &str, declared: ColumnType) -> Vec<Key> {
+    fn keys(context: &Context, rows: &[Map<String, Value>], field: &str, declared: ColumnType) -> Vec<Key> {
         let schema = ColumnTypes(HashMap::from([(field.to_string(), declared)]));
-        decode(&Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new() }).unwrap().keys(field).unwrap().to_vec()
+        decode(context, &Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new() }).unwrap().keys(field).unwrap().to_vec()
     }
 
     fn facets<'a>(rows: Option<FacetAxis<'a>>, columns: Option<FacetAxis<'a>>) -> Facets<'a> {
         Facets { rows, columns, x: Sharing::Shared, y: Sharing::Shared, mirror: false, view: ViewWidth { width: Some(400.0), key: "continuous_width" } }
     }
 
-    fn text(rows: &[Map<String, Value>], field: &str) -> Vec<Key> {
-        keys(rows, field, ColumnType::String)
+    fn text(context: &Context, rows: &[Map<String, Value>], field: &str) -> Vec<Key> {
+        keys(context, rows, field, ColumnType::String)
     }
 
     #[test]
     fn panels_are_the_row_major_product_in_first_seen_order_and_empty_cells_are_dropped() {
+    let context = &Context::default();
         let r = rows(json!([
             {"r": "b", "c": "y"}, {"r": "a", "c": "x"}, {"r": "b", "c": "x"}, {"r": "b", "c": "y"}
         ]));
-        let (rk, ck) = (text(&r, "r"), text(&r, "c"));
+        let (rk, ck) = (text(context, &r, "r"), text(context, &r, "c"));
         let f = facets(axis("r", &rk), axis("c", &ck));
         let p = partition(&r, Some(&f)).unwrap();
         let got: Vec<_> = p.panels.iter().map(|p| (p.key.clone(), p.rows.clone())).collect();
@@ -254,23 +256,26 @@ mod tests {
 
     #[test]
     fn a_decimal_column_holding_two_and_two_point_zero_is_two_panels() {
+    let context = &Context::default();
         let r = rows(json!([{"r": 2}, {"r": 2.0}]));
-        let k = keys(&r, "r", ColumnType::Decimal);
+        let k = keys(context, &r, "r", ColumnType::Decimal);
         let p = partition(&r, Some(&facets(axis("r", &k), None))).unwrap();
         assert_eq!(p.panels.len(), 2);
     }
 
     #[test]
     fn timestamps_naming_one_instant_in_two_texts_are_two_panels() {
+    let context = &Context::default();
         let r = rows(json!([{"r": "2024-03-01T02:00:00Z"}, {"r": "2024-02-29T21:00:00-05:00"}]));
-        let k = keys(&r, "r", ColumnType::DatetimeTz);
+        let k = keys(context, &r, "r", ColumnType::DatetimeTz);
         assert_eq!(partition(&r, Some(&facets(axis("r", &k), None))).unwrap().panels.len(), 2);
     }
 
     #[test]
     fn no_facets_or_no_rows_is_one_panel_and_a_null_value_is_a_panel() {
+    let context = &Context::default();
         let r = rows(json!([{"r": null}, {"r": "a"}]));
-        let k = text(&r, "r");
+        let k = text(context, &r, "r");
         assert_eq!(partition(&r, None).unwrap().panels.len(), 1);
         assert_eq!(partition(&[], Some(&facets(axis("zz", &[]), None))).unwrap().panels.len(), 1);
         assert_eq!(partition(&r, Some(&facets(axis("r", &k), None))).unwrap().panels[0].key, [Key::Null]);
@@ -278,8 +283,9 @@ mod tests {
 
     #[test]
     fn a_row_missing_a_facet_field_refuses_even_after_complete_rows() {
+    let context = &Context::default();
         let r = rows(json!([{"r": "a", "c": 1}, {"r": "b"}]));
-        let (rk, ck) = (text(&r, "r"), keys(&r, "c", ColumnType::Integer));
+        let (rk, ck) = (text(context, &r, "r"), keys(context, &r, "c", ColumnType::Integer));
         let err = partition(&r, Some(&facets(axis("r", &rk), axis("c", &ck)))).unwrap_err();
         assert_eq!(err.registered().unwrap().id, "ERR-MULTIPLES-FIELD-NOT-FOUND");
         assert_eq!(err.message().unwrap(), "multiples field(s) c not found in the query result. Available columns: r.");

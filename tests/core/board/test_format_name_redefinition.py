@@ -4,36 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.format import column_format, resolve_format_parts
-from dbt_charts.core.format_value import format_value
-from dbt_charts.core.models.primitives import FormatConfig, FormatTable
-
 from .._svg_render import render_board_to_svg
-
-
-def test_redefined_currency_prints_its_own_spec_below_one() -> None:
-    assert format_value(0.67, "currency", {"currency": "$.3~s"}) == "$670m"
-    assert format_value(0.67, "currency", None) == "$0.67"
-
-
-def test_engine_currency_swaps_to_the_boards_own_currency_full() -> None:
-    formats = FormatTable(aliases={"currency_full": "$,.3f"}, currency="USD")
-    assert format_value(0.67, "currency", formats) == "$0.670"
-    parts = column_format("number", formats, "currency", values=[0.67])
-    assert parts.spec == "$,.3f"
-
-
-def test_redefined_name_is_not_house() -> None:
-    redefined = resolve_format_parts("currency", {"currency": "$,.0f"})
-    assert not redefined.is_house
-    assert resolve_format_parts("currency", None).is_house
-
-
-def test_a_destination_default_name_the_board_redefined_prints_whole() -> None:
-    formats = {"integer": FormatConfig(spec=",.0f", suffix=" units")}
-    total = column_format("number", formats, None, engine_default=lambda: "integer")
-    assert (total.spec, total.suffix) == (",.0f", " units")
-
 
 _BOARD = """
 title: T

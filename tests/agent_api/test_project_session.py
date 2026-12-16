@@ -594,22 +594,6 @@ def test_project_init_defaults_to_read_only_true(
     assert captured["read_only"] is True
 
 
-class TestProjectSessionFromBoard:
-    def test_from_board_discovers_project_root_above_board_file(
-        self, tmp_path: Path
-    ) -> None:
-        # Mark tmp_path as a project root via the dbt_charts.yml marker.
-        (tmp_path / "dbt_charts.yml").write_text("")
-        boards_dir = tmp_path / "charts"
-        boards_dir.mkdir()
-        board = boards_dir / "f.yml"
-        board.write_text("title: hi\ntext: x\n")
-
-        with ProjectSession.from_board(board) as project:
-            assert isinstance(project.project, FilesystemProject)
-        assert project.project.root == tmp_path.resolve()
-
-
 def test_project_session_forwards_migrate_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

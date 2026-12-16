@@ -30,6 +30,8 @@ class AITurnFailure(StrEnum):
     PROVIDER_ERROR = "provider_error"
     SERVER_OVERLOADED = "server_overloaded"
     STREAM_DISCONNECTED = "stream_disconnected"
+    # The provider refused the user's input — theirs to fix, not a fault.
+    INVALID_FILE = "invalid_file"
     # Terminals with no exception to classify — set literally at their sites.
     CANCELLED = "cancelled"
     LOOP_DETECTED = "loop_detected"

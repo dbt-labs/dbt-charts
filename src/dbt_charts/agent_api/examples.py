@@ -9,9 +9,9 @@ agent can copy and edit.
 Every specimen renders standalone — inline ``columns``/``values`` data, no
 ``source:``, no external ``extends:``. That is what makes the printed YAML
 paste-able into a project the registry knows nothing about, and it is enforced
-by ``dbt-charts/tests/agent_api/test_examples.py``. The trade-off is that
-variable-driven boards cannot be specimens today: variables interpolate into
-SQL, and SQL needs a source.
+by ``dbt-charts/tests/agent_api/test_examples.py``. The ``recipes/`` category
+shows one feature's variants side by side on ``nps_visits.parquet``, an inline
+file source shipped beside the recipes, so a recipe renders only beside it.
 
 ``title`` and ``notes`` come from the board's own top-level keys — a
 specimen missing either is a packaging error and raises at load time rather

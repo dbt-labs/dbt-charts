@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import contextlib
 
+from dbt_charts._engine import FontMeasurer
 from dbt_charts.core.fonts import (
     get_face,
     get_font_path,
     registry_family,
 )
-from mdsvg.fonts import FontMeasurer
 
 _font_measurers: dict[str, FontMeasurer] = {}
 
@@ -37,7 +37,6 @@ def _load_measurer(font_path: str) -> FontMeasurer:
 
     try:
         measurer = FontMeasurer(font_path)
-        measurer.measure("A", 14.0)  # Probe for real availability.
     except RuntimeError as exc:
         raise RuntimeError(
             f"Precise font measurer unavailable for render-time wrapping ({font_path})"
@@ -98,7 +97,6 @@ def get_weighted_font_measurer(
     if cached is not None:
         return cached
     measurer = FontMeasurer(path, weight=weight)
-    measurer.measure("A", 14.0)  # Probe for real availability, as _load_measurer does.
     _face_measurers[key] = measurer
     return measurer
 

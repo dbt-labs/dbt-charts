@@ -200,7 +200,10 @@ def test_a_layer_style_does_not_list_one_chart_types_marks() -> None:
     from dbt_charts.agent_api.skills import get_skill
 
     chart = get_skill("chart", surface="cli").body
-    assert "- `style` ({marks: {}}): Only `marks`" in chart
+    assert (
+        "- `style` ({color: {categorical: {}}, marks: {}}): `marks` overrides the bar marks"
+        in chart
+    )
 
 
 def test_no_page_offers_a_spreadsheet_pattern_as_a_format() -> None:

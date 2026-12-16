@@ -1,7 +1,6 @@
 //! AST node types for representing parsed Markdown.
 //!
-//! Transliterated from `libs/markdown-svg/src/mdsvg/types.py`. Same names,
-//! same shape; `Document` is `Vec<AnyBlock>` where Python uses `List[AnyBlock]`.
+//! `Document` is `Vec<AnyBlock>`.
 
 use d3rs::invariant::broken;
 
@@ -196,7 +195,7 @@ pub fn is_local_image(url: &str) -> bool {
     !["http://", "https://", "//", "data:"].iter().any(|origin| lower.starts_with(origin))
 }
 
-/// `markdown_blocks.image_urls`: every image destination, standalone or inline, in document order.
+/// Every image destination, standalone or inline, in document order.
 pub fn image_urls(blocks: &[AnyBlock]) -> Vec<&str> {
     fn run<'a>(spans: &'a [Span], out: &mut Vec<&'a str>) {
         out.extend(

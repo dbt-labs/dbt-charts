@@ -33,6 +33,14 @@ pub struct TableSpanner {
         nonempty(rows, columns, values),
         message = "'spanners' cannot be combined with the pivot channels rows/columns/values: a pivot already draws its own spanners from its column dimensions."
     )),
+    constraint(forbids(
+        rows,
+        columns,
+        values,
+        when(set(row_level)),
+        nonempty(rows, columns, values),
+        message = "'row_level' cannot be combined with the pivot channels rows/columns/values: a pivot nests its own row dimensions."
+    )),
     constraint(unique(
         rows,
         columns,
@@ -62,6 +70,9 @@ pub struct TableChart {
     /// Query column whose value marks each row's role: `total`, `summary`, or anything else for a plain body row. The column is never drawn. Totals and summaries pin to the bottom, stay out of row numbers and the page count, and take `style.row.roles`.
     #[model(absent = "every row is a body row")]
     pub row_role: Option<String>,
+    /// Query column holding each row's indent level: a non-negative integer, 0 for a top-level row; the first row is 0 and each row is at most one deeper than the row before. The first column's text shifts one `style.row.level.indent` step per level, a level-0 row's in `style.row.level.top_weight`, and the column is never drawn. Not combinable with the pivot rows/columns/values channels.
+    #[model(absent = "no row is indented")]
+    pub row_level: Option<String>,
     /// Labels drawn in an extra header row above runs of adjacent columns of a flat table. Not combinable with the pivot rows/columns/values channels.
     #[model(absent = "no spanners")]
     pub spanners: Option<Vec<TableSpanner>>,

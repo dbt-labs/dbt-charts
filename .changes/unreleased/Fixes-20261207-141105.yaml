@@ -1,0 +1,3 @@
+kind: Fixes
+body: Value labels and pie slice values share their decimal places, so a whole-number axis format no longer rounds `2.37` to `2`.
+time: 2026-12-07T14:11:05.001599-08:00

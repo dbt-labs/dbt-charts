@@ -14,6 +14,7 @@ from dbt_charts.agent_api.query_csv import model_json
 from dbt_charts.ai.context import DbtChartsAIContext
 from dbt_charts.ai.events import (
     AGENT_ERROR_MESSAGE,
+    INVALID_FILE_MESSAGE,
     AgentDone,
     AgentError,
     AgentEvent,
@@ -316,12 +317,14 @@ def run_agent(
                     continue
                 yield event
         except LLMClientError as exc:
-            logger.exception("agent_llm_error")
-            yield AgentError(
-                message=AGENT_ERROR_MESSAGE,
-                reason=classify(exc),
-                details=str(exc),
-            )
+            reason = classify(exc)
+            if reason is AITurnFailure.INVALID_FILE:
+                logger.warning("agent_llm_error reason=%s", reason)
+                message = INVALID_FILE_MESSAGE
+            else:
+                logger.exception("agent_llm_error")
+                message = AGENT_ERROR_MESSAGE
+            yield AgentError(message=message, reason=reason, details=str(exc))
             return
 
         conversation.append(

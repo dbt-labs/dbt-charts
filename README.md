@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/etc/dbt-charts-logo-dark.svg">
-    <img alt="dbt Charts, beta" src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/etc/dbt-charts-logo.svg" width="390">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/.github/assets/dbt-charts-logo-dark.svg">
+    <img alt="dbt Charts, beta" src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/.github/assets/dbt-charts-logo.svg" width="390">
   </picture>
 </p>
 
@@ -32,7 +32,7 @@ The whole reference in one fetch: <https://docs.dbtcharts.com/llms-full.txt>.
 Try it without installing anything at **[play.dbtcharts.com](https://play.dbtcharts.com)**,
 or start with the [docs](https://docs.dbtcharts.com/).
 
-<a href="https://play.dbtcharts.com/?example=boards%2Fdundersign-scorecard.yml"><img src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/etc/playground-dundersign-scorecard.png" alt="The Playground with a scorecard board: the YAML in the editor on the left and the rendered board on the right. Click to open it." width="900"></a>
+<a href="https://play.dbtcharts.com/?example=boards%2Fdundersign-scorecard.yml"><img src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/.github/assets/playground-dundersign-scorecard.png" alt="The Playground with a scorecard board: the YAML in the editor on the left and the rendered board on the right. Click to open it." width="900"></a>
 
 <details>
 <summary>The YAML behind this board</summary>
@@ -257,7 +257,7 @@ dct serve                       # live preview server
 `dct serve` renders every board under `charts/` and lets you move between them from the
 breadcrumb:
 
-<img src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/etc/serve-nav-dropdown.png" alt="A board in dct serve, with the breadcrumb menu open listing the sibling boards" width="528">
+<img src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/.github/assets/serve-nav-dropdown.png" alt="A board in dct serve, with the breadcrumb menu open listing the sibling boards" width="528">
 
 That is the short path. `dct` is a full CLI: it validates, renders to HTML, PDF, and
 PNG, runs queries, searches boards, traces column impact, and carries the YAML reference
@@ -362,7 +362,7 @@ rows:
   - growth
 ```
 
-<a href="https://play.dbtcharts.com/?y=eNptUEFOwzAQvPsVe0uCQiWuuZXEwIE2yElAnCo3MU0kJwFnDVSlf8ddt5WK8MVez8zOzk6jNbVKoFkz9ilNJ9daTQkDmFCipRdAPWrbD45kh0aZqdsMs2asba8GnGaeyNiHVabz2jOYwA81KPgjT0vI5iVflaJapmHQjwO2QQy1URJVs5IYwbwA-o5JdDxFtQjTvFqW4VUUQf7MBYS5yNx1--rpJDx7kvZO5It_xyX05YELDrsdvHUalQkDn8FN4x8R7PdEvBd59XTwuWGsbqVBircx4xe2fjXYoXbry079T3likFo7tFeetn13LOkwKg-72iZ_Zv5OfBwqLlDmDMn5-ujNfgGqMIdZ"><img src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/etc/example-documents-growth.png" alt="An area chart of documents created over time, with a status filter above it" width="720"></a>
+<a href="https://play.dbtcharts.com/?y=eNptUEFOwzAQvPsVe0uCQiWuuZXEwIE2yElAnCo3MU0kJwFnDVSlf8ddt5WK8MVez8zOzk6jNbVKoFkz9ilNJ9daTQkDmFCipRdAPWrbD45kh0aZqdsMs2asba8GnGaeyNiHVabz2jOYwA81KPgjT0vI5iVflaJapmHQjwO2QQy1URJVs5IYwbwA-o5JdDxFtQjTvFqW4VUUQf7MBYS5yNx1--rpJDx7kvZO5It_xyX05YELDrsdvHUalQkDn8FN4x8R7PdEvBd59XTwuWGsbqVBircx4xe2fjXYoXbry079T3likFo7tFeetn13LOkwKg-72iZ_Zv5OfBwqLlDmDMn5-ujNfgGqMIdZ"><img src="https://raw.githubusercontent.com/dbt-labs/dbt-charts/main/.github/assets/example-documents-growth.png" alt="An area chart of documents created over time, with a status filter above it" width="720"></a>
 
 [Open this board in the Playground](https://play.dbtcharts.com/?y=eNptUEFOwzAQvPsVe0uCQiWuuZXEwIE2yElAnCo3MU0kJwFnDVSlf8ddt5WK8MVez8zOzk6jNbVKoFkz9ilNJ9daTQkDmFCipRdAPWrbD45kh0aZqdsMs2asba8GnGaeyNiHVabz2jOYwA81KPgjT0vI5iVflaJapmHQjwO2QQy1URJVs5IYwbwA-o5JdDxFtQjTvFqW4VUUQf7MBYS5yNx1--rpJDx7kvZO5It_xyX05YELDrsdvHUalQkDn8FN4x8R7PdEvBd59XTwuWGsbqVBircx4xe2fjXYoXbry079T3likFo7tFeetn13LOkwKg-72iZ_Zv5OfBwqLlDmDMn5-ujNfgGqMIdZ)
 

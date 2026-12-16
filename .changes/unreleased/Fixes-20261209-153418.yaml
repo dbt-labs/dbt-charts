@@ -1,0 +1,3 @@
+kind: Fixes
+body: Hovering an outlier bar curls it only where the curl shows on screen; otherwise it runs straight.
+time: 2026-12-09T15:34:18.979577-08:00

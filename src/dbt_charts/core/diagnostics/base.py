@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Self
 
-from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
+from dbt_charts.core.diagnostics.codes import ERR_INTERNAL
 
 if TYPE_CHECKING:
     from dbt_charts.core.diagnostics.diagnostic import Diagnostic

@@ -1,7 +1,7 @@
 """Tests for Levenshtein hint generators.
 
 Exercised through `suggest_close_source` — one of the two generators actually
-wired to a code's `hint_generator` (ERR-SOURCE-NOT-FOUND in codes_compile).
+wired to a code's `hint_generator` (ERR-SOURCE-NOT-FOUND).
 The three cases below cover the shared `_suggest_close_match` core that
 `suggest_close_theme` also runs on. That the wiring survives a real raise is
 pinned separately in tests/core/execute/test_source_resolver_diagnostics.py.

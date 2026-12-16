@@ -13,7 +13,7 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.config import ProjectSourcesConfig
-from dbt_charts.core.diagnostics.codes_execute import ERR_SQL_DIALECT_UNSUPPORTED
+from dbt_charts.core.diagnostics.codes import ERR_SQL_DIALECT_UNSUPPORTED
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute import plan as plan_module
 from dbt_charts.core.execute.env import build_exec_env

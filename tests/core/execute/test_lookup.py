@@ -223,7 +223,7 @@ def _failure(code: str, message: str) -> CachedQueryFailure:
 def test_a_replayed_warehouse_error_recovers_the_warehouses_text_from_its_stored_message() -> (
     None
 ):
-    from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_RELATION
+    from dbt_charts.core.diagnostics.codes import ERR_BINDER_UNKNOWN_RELATION
     from dbt_charts.core.execute.lookup import _replayed_query_error
 
     stored = ERR_BINDER_UNKNOWN_RELATION.message_template.format(
@@ -248,7 +248,7 @@ def test_a_replayed_message_that_is_not_its_codes_template_recovers_no_text() ->
 
 def test_a_memoized_coded_error_keeps_its_fields_and_the_warehouses_text() -> None:
     from dbt_charts.core.diagnostics.base import DbtChartsError
-    from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_RELATION
+    from dbt_charts.core.diagnostics.codes import ERR_BINDER_UNKNOWN_RELATION
     from dbt_charts.core.execute.lookup import _memoized_error
 
     stored = DbtChartsError.from_code(

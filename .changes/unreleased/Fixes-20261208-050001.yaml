@@ -1,0 +1,3 @@
+kind: Fixes
+body: '`WARN-LABEL-TITLE-CASE` on a label inside a chart under `charts:` now names that chart, so the warning reports on the chart rather than on the board.'
+time: 2026-12-08T05:00:01.000000000Z

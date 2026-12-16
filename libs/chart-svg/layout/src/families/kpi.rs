@@ -16,6 +16,7 @@
 //! painted as 500; the vertical rhythm is set by cited constants.
 
 use bind::bound::{Kpi, KpiSupport};
+use crate::board::cut_marker::CutMarker;
 use crate::families::failed::Weight;
 use board_model::style::font::{FontSlant, SingleLineFontStyle, TextDecoration};
 use board_model::style::kpi::{KpiAlign, KpiChartStyle, KpiSupportFontStyle, KpiVariant};
@@ -133,6 +134,9 @@ pub struct KpiCard<'a> {
     /// Whether a KPI this card lines up with, itself included, authors a label. When none does, a
     /// stacked card reserves no label line and its support row sits directly under the value.
     pub row_labeled: bool,
+    /// A cut card's marker: under a stacked card's label slot (its value when it reserves none), at the top of
+    /// an inline or compact card.
+    pub cut: Option<&'a CutMarker>,
 }
 
 /// The face the headline glyph is drawn in: the arrow's when a `good` sign drew it.
@@ -152,6 +156,8 @@ pub struct Plan {
     glyph_baseline: f64,
     label_baseline: f64,
     support_baseline: f64,
+    /// The top of a stacked card's cut marker.
+    marker_top: f64,
     /// Where a stacked card's value, label lines and support runs start under its `align`; an inline
     /// card's one row and a compact card's block start at `value_x`.
     value_x: f64,
@@ -212,7 +218,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     if card.kpi.headline_is_text && value_run_width > available {
         let whole = measure_text(book, &faces.value, &card.kpi.number)?;
         let room = available - (value_run_width - whole);
-        let cut = measure::fit::truncate_label_by(&card.kpi.number, room, |kept| measure_text(book, &faces.value, kept))?;
+        let cut = measure::fit::truncate(&card.kpi.number, room, |kept| measure_text(book, &faces.value, kept))?;
         value_run_width += measure_text(book, &faces.value, &cut)? - whole;
         value_cut = Some(cut);
     }
@@ -242,21 +248,24 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     // The slot holds the lines the fitted label draws, at least one: an empty label reserves its slot
     // too, so a row of mixed cards keeps its support rows level, unless no card it lines up with has a
     // label: then the slot is gone.
-    let (support_baseline, natural_height) = if card.row_labeled {
+    let row = card.cut.map_or(0.0, |marker| marker.height);
+    let (marker_top, support_baseline, natural_height) = if card.row_labeled {
         let reserved_lines = label_lines.len().max(1) as f64;
-        let support_baseline = label_baseline + reserved_lines * (label.size + LABEL_LEADING);
+        let marker_top = label_baseline + (reserved_lines - 1.0) * (label.size + LABEL_LEADING) + label.size * DESCENDER_RATIO;
+        let support_baseline = label_baseline + reserved_lines * (label.size + LABEL_LEADING) + row;
         let natural_height = match card.kpi.support {
             Some(_) => support_baseline + faces.support.size * DESCENDER_RATIO + pad.bottom,
-            None => label_baseline + (reserved_lines - 1.0) * (label.size + LABEL_LEADING) + label.size * DESCENDER_RATIO + pad.bottom,
+            None => marker_top + row + pad.bottom,
         };
-        (support_baseline, natural_height)
+        (marker_top, support_baseline, natural_height)
     } else {
-        let support_baseline = value_baseline + MINIMUM_TITLE_VALUE_GAP + faces.support.size * CAP_HEIGHT_RATIO;
+        let marker_top = value_baseline + faces.value.size * DESCENDER_RATIO;
+        let support_baseline = value_baseline + MINIMUM_TITLE_VALUE_GAP + faces.support.size * CAP_HEIGHT_RATIO + row;
         let natural_height = match card.kpi.support {
             Some(_) => support_baseline + faces.support.size * DESCENDER_RATIO,
-            None => value_baseline + faces.value.size * DESCENDER_RATIO,
+            None => marker_top + row,
         } + pad.bottom;
-        (support_baseline, natural_height)
+        (marker_top, support_baseline, natural_height)
     };
     // kpi.rs:`fit_explainer`: a stacked card's explainer the row overflows is cut to an ellipsis (the
     // glyph and value are never cut) and the full text rides a `<title>`.
@@ -267,7 +276,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
             let room = available - runs_width(book, head)?;
             if measure_text(book, face, text)? > room {
                 let spacer = if text.starts_with(' ') { " " } else { "" };
-                let cut = measure::fit::truncate_label_by(text.trim_start(), room, |kept| measure_text(book, face, &format!("{spacer}{kept}")))?;
+                let cut = measure::fit::truncate(text.trim_start(), room, |kept| measure_text(book, face, &format!("{spacer}{kept}")))?;
                 let cut = format!("{spacer}{cut}");
                 support_cut = Some(cut);
             }
@@ -323,7 +332,7 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     // The board snaps every box edge to a whole pixel (`svg_utils.px`); a card whose slots end
     // mid-pixel would stop short of the box drawn around it.
     let natural_height = if stacked { natural_height.ceil() } else { 0.0 };
-    Ok(Plan { width, variant, value_run_width, value_baseline, prefix_baseline, glyph_baseline, label_baseline, support_baseline, value_x, label_xs, support_x, label_lines, label_truncated, inline_fell_back, support_cut, value_cut, align_overflowed, natural_height })
+    Ok(Plan { width, variant, value_run_width, value_baseline, prefix_baseline, glyph_baseline, label_baseline, support_baseline, marker_top, value_x, label_xs, support_x, label_lines, label_truncated, inline_fell_back, support_cut, value_cut, align_overflowed, natural_height })
 }
 
 /// The support runs with the explainer's text the cut left, when the row overflowed.
@@ -474,8 +483,9 @@ pub fn draw(card: &KpiCard, plan: &Plan, height: f64, book: &FontBook) -> Result
     let parts = match plan.variant {
         KpiVariant::Stacked => stacked(card, plan, book)?,
         KpiVariant::Inline | KpiVariant::Compact => {
-            // kpi.rs:`inline`, `compact`: the value's cap box is centered in the card.
-            let value_baseline = (extent.height + faces.value.size * CAP_HEIGHT_RATIO) / 2.0;
+            // kpi.rs:`inline`, `compact`: the value's cap box is centered in the card, under its cut marker.
+            let row = card.cut.map_or(0.0, |marker| marker.height);
+            let value_baseline = row + (extent.height - row + faces.value.size * CAP_HEIGHT_RATIO) / 2.0;
             let prefix_baseline = value_baseline - (faces.value.size - faces.affix.size) * AFFIX_ELEVATION;
             let glyph_baseline = value_baseline - (faces.value.size - glyph_face(card).size) * AFFIX_ELEVATION;
             let mut runs = value_runs(card, plan, value_baseline, prefix_baseline, glyph_baseline);
@@ -520,6 +530,8 @@ pub fn draw(card: &KpiCard, plan: &Plan, height: f64, book: &FontBook) -> Result
         }
         (Some(href), _) => vec![crate::contract::link(Attrs::new().quick("href", href.as_str()), kpi.link_open, parts)],
     };
+    let marker_top = if plan.variant == KpiVariant::Stacked { plan.marker_top } else { 0.0 };
+    let parts = parts.into_iter().chain(card.cut.map(|marker| marker.node((card.style.content_padding.left, marker_top)))).collect();
     Ok(vec![Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children: parts })])
 }
 
@@ -583,9 +595,9 @@ impl Family for KpiCard<'_> {
             let diagnostics = self.warnings(&plan);
             Ok((plan, diagnostics))
         })?;
-        // kpi.rs:`height_for_width`: a card with no cell of its own draws at the theme's `default_height`,
-        // and a stacked card grows past it to its least.
-        let natural = self.style.default_height.max(plan.natural_height);
+        // kpi.rs:`height_for_width`: a card with no cell of its own draws at the theme's `default_height`, and its
+        // cut marker's band, and a stacked card grows past it to its least.
+        let natural = (self.style.default_height + self.cut.map_or(0.0, |marker| marker.height)).max(plan.natural_height);
         let height = c.height.resolve(self.id, natural, plan.natural_height)?;
         let nodes = [self.chrome(plan.width, height), draw(self, &plan, height, book)?].concat();
         Layout::card(nodes, plan.natural_height, None, plan, diagnostics)

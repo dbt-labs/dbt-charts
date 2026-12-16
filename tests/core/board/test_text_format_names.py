@@ -66,7 +66,8 @@ def _format_names(format_schema: dict[str, Any]) -> set[str]:
 
 def _format_slots(schema: dict[str, Any]) -> dict[str, bool]:
     """Map each reachable `format` slot (property path, tagged with whether it sits
-    under a number or date field) to whether its enum offers the text names."""
+    under a number or date field) to whether its enum offers the text names. A
+    column's tooltip entry formats any query column, so it offers them."""
     slots: dict[str, bool] = {}
     seen: set[tuple[str, bool]] = set()
 
@@ -93,7 +94,8 @@ def _format_slots(schema: dict[str, Any]) -> dict[str, bool]:
                     walk(
                         child,
                         f"{path}.{name}",
-                        number_time or name in _CHART_PAINTED_PARENTS,
+                        not (name == "tooltip" and path.endswith(".columns"))
+                        and (number_time or name in _CHART_PAINTED_PARENTS),
                     )
             for key, child in node.items():
                 # allOf holds cross-field constraints, whose `format` is a

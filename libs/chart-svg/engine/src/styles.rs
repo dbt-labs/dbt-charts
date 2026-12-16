@@ -5,6 +5,7 @@
 //! innermost nested board's from `CompiledBoard.nested`. It lives here because `bind` cannot depend on `normalize`, so
 //! `engine` depends on it.
 
+use bind::context::Context;
 use bind::board::{ChartStyles, DetailsFacts, TabsFacts};
 use diagnostic::{diag, Diagnostic};
 use board_model::ids::{ChartId, ItemId};
@@ -40,7 +41,11 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         }
         None => Vec::new(),
     };
-    let mut styles = ChartStyles { theme_background: compiled.theme_background.clone(), chart_variables, variable_queries, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, input_auto_detected: compiled.structure.index.input_auto_detected.clone(), templates: compiled.structure.templates.clone(), focus_siblings, ..ChartStyles::default() };
+    let regional = match &compiled.structure.patch().regional {
+        model_core::Tri::Value(patch) => Some(board_model::regional::Regional::try_from(patch.clone()).map_err(|e| diag::err_internal(format!("{e:?}")))?),
+        _ => None,
+    };
+    let mut styles = ChartStyles { context: Context::of(regional.as_ref())?, theme_background: compiled.theme_background.clone(), chart_variables, variable_queries, public_ids: compiled.structure.index.public_ids.clone(), chart_boards, input_auto_detected: compiled.structure.index.input_auto_detected.clone(), templates: compiled.structure.templates.clone(), focus_siblings, ..ChartStyles::default() };
     // Every placement in one scope shares one copy of its style.
     let mut scopes: BTreeMap<(Option<&str>, bool), Arc<Resolved<Style>>> = BTreeMap::new();
     let root_own = match &compiled.structure.patch().body.style {
@@ -84,8 +89,27 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
         }
         let boards = root_own.into_iter().chain(compiled.authored.iter().filter(|(key, _)| at.as_str().strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with('.'))).map(|(_, own)| own));
         let slot = authored.and_then(|chart| chart.family_slot());
-        if slot.is_some_and(|slot| std::iter::once(own).chain(boards).any(|tier| bind::value_labels::asks(tier, slot))) {
+        let tiers: Vec<_> = std::iter::once(own).chain(boards).collect();
+        let mut layer_labels: Vec<&'static str> = tiers[1..].iter().flat_map(|tier| bind::value_labels::board_layer_labels(tier)).collect();
+        layer_labels.sort_unstable();
+        layer_labels.dedup();
+        if !layer_labels.is_empty() {
+            styles.board_layer_labels.insert(at.clone(), layer_labels);
+        }
+        if slot.is_some_and(|slot| tiers.iter().any(|tier| bind::value_labels::asks(tier, slot))) {
             styles.asks_labels.insert(at.clone());
+        }
+        if slot.is_some_and(|slot| tiers.iter().any(|tier| bind::value_labels::inks(tier, slot))) {
+            styles.inks_labels.insert(at.clone());
+        }
+        if slot == Some("bar") && tiers.iter().any(|tier| bind::value_labels::asks_totals(tier)) {
+            styles.asks_totals.insert(at.clone());
+        }
+        let mut looks: Vec<&'static str> = slot.map(|slot| tiers.iter().flat_map(|tier| bind::derived::authored_looks(tier, slot)).collect()).unwrap_or_default();
+        looks.sort_unstable();
+        looks.dedup();
+        if !looks.is_empty() {
+            styles.authored_looks.insert(at.clone(), looks);
         }
         let scope = compiled.placed_scope.get(at.as_str()).map_or_else(|| shared.clone(), |scoped| Arc::new(scoped.clone()));
         styles.scope.insert(at.clone(), scope);

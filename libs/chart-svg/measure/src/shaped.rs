@@ -423,10 +423,9 @@ impl FontBook {
         self.raw_sum(text, family, size, axis.is_some(), axis, features)
     }
 
-    /// `text` whole when it fits `width`; otherwise its longest prefix, trailing spaces dropped,
-    /// that fits with an ellipsis after it, and when not even that fits, its first character.
-    pub fn truncate(&self, text: &str, font: &Font, width: f64) -> Result<String, String> {
-        crate::fonts::truncate_by(text, width, true, |t| Ok(self.run(t, font)?.advance))
+    /// The shaped advance of `text` in `font`, the width [`crate::fit::truncate`] cuts a drawn label by.
+    pub fn advance(&self, text: &str, font: &Font) -> Result<f64, String> {
+        Ok(self.run(text, font)?.advance)
     }
 
     /// `centered_baseline_offset(family, size)`: how far below a container's

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A map naming an unregistered non-URL `geo_source`, or a `geo_sources:` entry missing a field or with an unknown `format`, now fails with `ERR-GEO-SOURCE-UNAVAILABLE` instead of drawing a wrong map.
+time: 2026-12-08T18:50:46.296280666Z

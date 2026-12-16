@@ -1,4 +1,4 @@
-//! `PREDEFINED_NATIVE`'s formatters (`predefined_formats.py`), shared by the
+//! `PREDEFINED_NATIVE`'s formatters, shared by the
 //! resolve stage's label templates and the renderer's format slots.
 
 use crate::invariant::at;
@@ -11,7 +11,7 @@ pub const NULL_DISPLAY: &str = "\u{2014}";
 /// separator never reaches print.
 pub const LINE_SEP: char = '\u{FDD0}';
 
-/// Native formatters (`PREDEFINED_NATIVE`, `predefined_formats.py`) bypass d3
+/// Native formatters (`PREDEFINED_NATIVE`) bypass d3
 /// entirely — the value already IS the caller's unit (whole-number percent,
 /// point delta, seconds, bytes). Returns `(number, unit)`; the house minus
 /// replaces every `-`.
@@ -42,7 +42,7 @@ fn word(id: &str) -> Result<String, String> {
     display_text::language::tr(id, None, &[])
 }
 
-/// `_duration` (`predefined_formats.py`): the two largest units of a span in
+/// `duration`: the two largest units of a span in
 /// seconds, a zero lower unit dropped (`1h 23m`, `45s`); the fraction rounds
 /// half up. Python's `int` is unbounded; past `u128` there is no exact integer
 /// to print here, so it refuses rather than print a rounded one.
@@ -67,11 +67,11 @@ fn duration(value: f64) -> Result<(String, String), String> {
     Ok((format!("{sign}{seconds}{}", word(DURATION_UNITS[3].1)?), String::new()))
 }
 
-/// `_bytes` (`predefined_formats.py`): decimal SI (1 kB = 1000 B) to three
+/// `bytes`: decimal SI (1 kB = 1000 B) to three
 /// significant digits, the unit spaced from the number at every magnitude:
 /// `950 B`, `1.53 MB`. Under one byte d3's SI would reach for milli, so `r`
-/// prints it plainly. `format` is the digits' formatter: en-US for the Python
-/// slots (`d3_format`), the board's locale for Vega's.
+/// prints it plainly. `format` is the digits' formatter: en-US for a slot with
+/// no board locale, the board's locale for the rest.
 pub fn bytes(value: f64, format: impl Fn(&str, f64) -> Result<String, String>) -> Result<(String, String), String> {
     if !value.is_finite() {
         return Ok((NULL_DISPLAY.to_string(), String::new()));

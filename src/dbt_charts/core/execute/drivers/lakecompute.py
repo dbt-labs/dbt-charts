@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from dbt_charts._install_hint import install_hint
 from dbt_charts.core.config import get_lakecompute_config
-from dbt_charts.core.diagnostics.codes_execute import ERR_ADAPTER_NOT_INSTALLED
+from dbt_charts.core.diagnostics.codes import ERR_ADAPTER_NOT_INSTALLED
 from dbt_charts.core.execute.backends.dbt_adapter_factory import (
     AdapterNotInstalledError,
 )

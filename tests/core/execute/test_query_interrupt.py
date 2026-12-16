@@ -12,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_QUERY_INTERRUPTED,
     ERR_WAREHOUSE_RUNTIME,
 )

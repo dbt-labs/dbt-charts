@@ -36,6 +36,8 @@ pub struct Schema {
 /// dropped with the pass.
 pub struct Probe<'d> {
     doc: PhantomData<fn(&'d Node) -> &'d Node>,
+    root: &'d Node,
+    keys: std::cell::OnceCell<std::collections::HashSet<&'d str>>,
     plausible: RefCell<HashMap<PlausibleKey, Vec<Pos>>>,
     children: RefCell<HashMap<ChildKey, Vec<Pos>>>,
 }
@@ -53,12 +55,21 @@ fn addresses(positions: &[Pos]) -> Vec<usize> {
 }
 
 impl<'d> Probe<'d> {
-    pub fn new(_doc: &'d Node) -> Self {
+    pub fn new(doc: &'d Node) -> Self {
         Probe {
             doc: PhantomData,
+            root: doc,
+            keys: std::cell::OnceCell::new(),
             plausible: RefCell::default(),
             children: RefCell::default(),
         }
+    }
+
+    /// Whether every key `path` names (all but `*`) is a key somewhere in the document: a path
+    /// that names one it lacks locates nothing in it.
+    pub fn may_hold(&self, path: &[String]) -> bool {
+        let keys = self.keys.get_or_init(|| crate::doc::document_keys(self.root));
+        path.iter().all(|p| p == "*" || keys.contains(p.as_str()))
     }
 
     pub fn plausible(

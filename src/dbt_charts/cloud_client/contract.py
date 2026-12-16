@@ -767,12 +767,13 @@ class ProjectStatus(ContractModel):
 
     ``unrendered_board_count`` counts only boards a render batch would
     actually start (``not_rendered``, no attempt in flight) — a board whose
-    last attempt FAILED is never counted here, so this reaching 0 never hides
-    a board a retry can't touch, and neither is a board already mid-render
-    (see ``rendering_board_count``). ``failed_board_count``/``failed_board_slugs``
-    report those separately: they never block ``stage`` from reaching
-    ``DONE`` (nothing left for ``dct cloud render`` to start), but they are
-    still an action item — see ``OrgStatus.next_step``.
+    last attempt FAILED is not counted, and neither is one already mid-render
+    (see ``rendering_board_count``): Cloud retries a failed board on its own
+    when its inputs change.
+    ``failed_board_count``/``failed_board_slugs`` report those separately:
+    they never block ``stage`` from reaching ``DONE`` (nothing left for
+    ``dct cloud render`` to start), but they are still an action item — see
+    ``OrgStatus.next_step``.
 
     ``ready_board_count``, ``errored_board_count`` and ``errored_board_slugs``
     are ``None``, not a real count, when Cloud predates the deploy that added
@@ -930,7 +931,7 @@ class OrgStatus(ContractModel):
     render failed, or one that rendered carrying per-chart errors. Two cases
     never tell a client to call ``dct cloud render`` when render will not
     touch anything: a project stuck only on failed or errored boards reports
-    ``stage: done`` (nothing left a retry would start) with a non-null
+    ``stage: done`` (nothing left a render request would start) with a non-null
     generic ``next_step`` — it says such boards exist and points at
     ``dct cloud boards``; the board paths
     themselves appear only in each project's caller-scoped

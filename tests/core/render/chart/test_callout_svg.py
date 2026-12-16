@@ -91,9 +91,9 @@ def test_v2_callout_border_dash_array_emits_svg_dasharray() -> None:
 def test_callout_never_emits_a_bare_md_class_selector() -> None:
     """No callout CSS rule is ever a bare `.md-x` selector -- `<style>` in SVG
     is document-scoped, not limited to the nested `<svg>`/`<g>` it sits
-    inside, so a bare rule would repaint any other mdsvg-rendered text
-    sharing the document. mdsvg's own class scoping (`SVGRenderer._scoped_class`)
-    is what prevents this today; this pins that the callout engine does not do anything
+    inside, so a bare rule would repaint any other markdown-rendered text
+    sharing the document. The markdown renderer's own class scoping (`scoped_class`
+    in `libs/chart-svg/mdsvg/src/renderer.rs`) is what prevents this today; this pins that the callout engine does not do anything
     that would defeat it."""
     svg = _v2_svg("Body copy", "Card title", {"tone": "positive"})
     # `[a-z]+` alone would also match the hex-letter run inside a real
@@ -115,5 +115,5 @@ def test_every_class_used_on_an_element_has_a_matching_rule() -> None:
         if cls.startswith("md-")
     }
     defined = set(re.findall(r"\.(md-[0-9a-f]+-[a-z]+)\s*\{", svg))
-    assert used, "test setup should exercise at least one mdsvg class"
+    assert used, "test setup should exercise at least one markdown class"
     assert used <= defined, f"classes used with no matching rule: {used - defined}"

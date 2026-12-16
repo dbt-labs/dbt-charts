@@ -6,27 +6,7 @@ import re
 
 import pytest
 
-from dbt_charts.core.format import column_format
-from dbt_charts.core.models.primitives import FormatConfig
-
 from .._svg_render import render_board_to_svg
-
-
-def test_an_affix_only_layer_keeps_its_options_and_takes_the_spec_below() -> None:
-    parts = column_format(
-        "number",
-        None,
-        FormatConfig(prefix="EUR ", repeat="anchor", sign_placement="after_prefix"),
-        query_formats={"c": "integer"},
-        columns="c",
-    )
-    assert (parts.prefix, parts.repeat, parts.sign_placement) == (
-        "EUR ",
-        "anchor",
-        "after_prefix",
-    )
-    assert parts.spec and parts.raw == "integer"
-
 
 _STYLE = "style:\n  formats:\n    currency: '$,.0f'\n    integer: ',.0f'\n"
 

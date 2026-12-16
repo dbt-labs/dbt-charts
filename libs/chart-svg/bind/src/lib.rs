@@ -41,39 +41,40 @@ mod recording;
 
 pub mod annotation;
 pub mod annotation_stats;
-pub mod annotation_text;
+pub(crate) mod annotation_text;
 pub mod board;
-pub mod callout;
+pub(crate) mod callout;
 pub mod category_colors;
 pub mod channels;
 pub mod checks;
-pub mod conditional;
+pub(crate) mod conditional;
 pub mod mark_conditional;
 pub mod color_scale;
 pub mod column_kind;
 pub mod column_refs;
-pub mod custom;
+pub(crate) mod custom;
 pub mod constants;
+pub mod context;
 pub mod dash;
-pub mod decode;
+pub(crate) mod decode;
 pub mod derived;
 pub mod display_text;
-pub mod duration;
+pub(crate) mod duration;
 pub mod failed;
 pub mod families;
 #[cfg(feature = "test-support")]
 pub mod fixtures;
 pub mod formats;
-pub mod geo_join;
+pub(crate) mod geo_join;
 pub mod geo_source;
-pub mod geoshape;
-pub mod point_map;
-pub mod kpi;
+pub(crate) mod geoshape;
+pub(crate) mod point_map;
+pub(crate) mod kpi;
 pub mod label_template;
-pub mod layer_axis;
-pub mod layer_checks;
-pub mod layer_x;
-pub mod layers;
+pub(crate) mod layer_axis;
+pub(crate) mod layer_checks;
+pub(crate) mod layer_x;
+pub(crate) mod layers;
 pub mod legend;
 pub mod legend_view;
 pub mod legend_position;
@@ -82,45 +83,46 @@ pub mod bound;
 pub mod mirror;
 pub mod multiples;
 pub mod pattern;
-pub mod pie;
+pub(crate) mod pie;
 pub mod positional;
 pub mod restated;
 pub mod palette_warning;
+pub(crate) mod period_order;
 pub mod visibility;
 pub mod placeholder;
 pub mod plot;
-pub mod parity;
+pub(crate) mod parity;
 pub(crate) mod v8_sort;
 pub mod rows;
 pub mod run;
-pub mod span_block;
+pub(crate) mod span_block;
 pub mod stack;
 pub mod style_tree;
 pub mod style;
-pub mod summary;
+pub(crate) mod summary;
 pub mod support_table;
 pub mod table;
-pub mod torn_outlier;
+pub(crate) mod torn_outlier;
 pub mod table_conditional;
-pub mod table_column_type;
+pub(crate) mod table_column_type;
 pub mod table_dates;
 pub mod table_pivot;
 pub mod table_spark;
-pub mod table_numeral;
-pub mod table_text_format;
+pub(crate) mod table_numeral;
+pub(crate) mod table_text_format;
 pub mod temporal;
 pub mod theme_words;
 pub mod time_axis;
 pub mod time_format;
 pub mod time_locale;
-pub mod weekly;
+pub(crate) mod weekly;
 pub mod time_zone;
 pub mod tooltip;
 pub mod value_labels;
 pub mod variables;
 pub mod walk;
-pub mod wide;
-pub mod x_errors;
+pub(crate) mod wide;
+pub(crate) mod x_errors;
 pub mod x_type;
 
 use std::collections::HashSet;
@@ -144,7 +146,7 @@ use model_core::Tri;
 /// arrives here is a defect.
 pub fn colors_of(palette: &PaletteChoice) -> Result<Vec<String>, Diagnostic> {
     match palette {
-        PaletteChoice::Colors(colors) => Ok(colors.iter().map(|c| c.as_str().to_string()).collect()),
+        PaletteChoice::Colors(colors) | PaletteChoice::Grayed(colors, _) => Ok(colors.iter().map(|c| c.as_str().to_string()).collect()),
         PaletteChoice::Name(name) => Err(diag::err_internal(format!(
             "the palette {name:?} reached bind unresolved"
         ))),
@@ -153,6 +155,11 @@ pub fn colors_of(palette: &PaletteChoice) -> Result<Vec<String>, Diagnostic> {
 
 fn categorical_of(style: &Style) -> Result<&board_model::primitives::CategoricalColorStyle, Diagnostic> {
     style.charts.color.categorical.as_ref().ok_or_else(|| diag::err_internal("the total style carries `charts.color.categorical`"))
+}
+
+/// Whether the style's theme draws a gray series in light ink (`charts.color.categorical.gray_series: light_ink`).
+pub fn draws_light_ink(style: &Style) -> Result<bool, Diagnostic> {
+    Ok(categorical_of(style)?.gray_series == board_model::primitives::GraySeries::LightInk)
 }
 
 /// The categorical palette of a scope's total style as colors (`charts.color.categorical`).
@@ -174,17 +181,34 @@ pub(crate) fn single_series_colors(style: &Style) -> Result<Vec<String>, Diagnos
 /// The palette a chart's `color:` series paint from: the chart's own
 /// `color.categorical.palette` when it sets one, else its scope's. `own` is the chart's own
 /// `color.categorical` leaf and `palette` reads the palette off it.
-pub fn effective_palette<T>(
-    own: &Tri<T>,
-    palette: impl FnOnce(&T) -> Option<&PaletteChoice>,
-    style: &Style,
+pub fn effective_palette<'a, T>(
+    own: &'a Tri<T>,
+    palette: impl FnOnce(&'a T) -> Option<&'a PaletteChoice>,
+    style: &'a Style,
 ) -> Result<Vec<String>, Diagnostic> {
+    colors_of(effective_choice(own, palette, style)?)
+}
+
+/// The slots of [`effective_palette`] the theme's `gray_series: light_ink` turned from a chrome token into the ink.
+pub fn effective_gray<'a, T>(
+    own: &'a Tri<T>,
+    palette: impl FnOnce(&'a T) -> Option<&'a PaletteChoice>,
+    style: &'a Style,
+) -> Result<Vec<usize>, Diagnostic> {
+    Ok(effective_choice(own, palette, style)?.gray_slots().to_vec())
+}
+
+fn effective_choice<'a, T>(
+    own: &'a Tri<T>,
+    palette: impl FnOnce(&'a T) -> Option<&'a PaletteChoice>,
+    style: &'a Style,
+) -> Result<&'a PaletteChoice, Diagnostic> {
     match own {
         Tri::Value(own) => match palette(own) {
-            Some(palette) => colors_of(palette),
-            None => palette_of(style),
+            Some(palette) => Ok(palette),
+            None => Ok(&categorical_of(style)?.palette),
         },
-        Tri::Unset | Tri::Null => palette_of(style),
+        Tri::Unset | Tri::Null => Ok(&categorical_of(style)?.palette),
     }
 }
 
@@ -280,14 +304,41 @@ pub fn plan_colors_ranked<'a>(
     if encodings.is_empty() && pins.is_empty() && seeded.is_empty() {
         return Ok(Vec::new());
     }
-    seat(&encodings, &pins, &palette(board)?, seeded)
+    let mut scales = seat(&encodings, &pins, &palette(board)?, seeded)?;
+    let gray = gray_pins(board)?;
+    for scale in &mut scales {
+        scale.gray = gray.get(&scale.field).cloned().unwrap_or_default();
+    }
+    Ok(scales)
 }
 
-/// `style.charts.category_colors` of the root board and every nested board. Pins apply to the
+/// `style.charts.category_colors` of the root board and every nested board, each color as it paints: a chrome pin the
+/// theme draws in light ink ([`gray_pins`]) paints the board's ink. Pins apply to the
 /// whole board wherever they are authored: the root wins a whole field over any nested board, as the outer scope;
 /// sibling nested boards merge value by value, and two pinning one value differently is an error, since neither is
 /// the outer scope. A body with no style authors none.
 pub fn authored_pins(board: &Board) -> Result<Pins, Diagnostic> {
+    let mut pins = pinned(board)?;
+    if pins.values().flat_map(IndexMap::values).any(|color| color::is_chrome_token(color)) {
+        let style = board.body.style.as_deref().ok_or_else(|| diag::err_internal("a normalized board carries its total style"))?;
+        let ink = derived::resolve_color_token(style, "ink", "style.charts.category_colors")?;
+        pins.values_mut().flat_map(IndexMap::values_mut).filter(|color| color::is_chrome_token(color)).for_each(|color| *color = ink.clone());
+    }
+    Ok(pins)
+}
+
+/// The values of each field a chrome pin names: the compile keeps a chrome pin's token only where the theme draws it in
+/// light ink (`gray_series: light_ink`), so each is a gray series.
+pub fn gray_pins(board: &Board) -> Result<IndexMap<String, Vec<String>>, Diagnostic> {
+    Ok(pinned(board)?
+        .into_iter()
+        .map(|(field, values)| (field, values.into_iter().filter(|(_, color)| color::is_chrome_token(color)).map(|(value, _)| value).collect::<Vec<_>>()))
+        .filter(|(_, values)| !values.is_empty())
+        .collect())
+}
+
+/// The pins as the compile left them: a `category[N]` or a light-ink chrome pin keeps its token.
+fn pinned(board: &Board) -> Result<Pins, Diagnostic> {
     fn walk(body: &BoardBody, at: &ItemId) -> Result<Pins, Diagnostic> {
         let mut pins = Pins::new();
         for placement in items(body, at) {

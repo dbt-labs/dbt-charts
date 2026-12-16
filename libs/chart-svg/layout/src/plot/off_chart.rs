@@ -10,13 +10,13 @@ use measure::shaped::{Font, FontBook};
 use diagnostic::{diag, Diagnostic};
 use scene::{Attrs, Node, Role, Shape, Transform};
 
+use crate::plot::bar_labels::ink_over;
 use crate::plot::torn_outlier::retrace;
 
 /// How far inside the plot's top a dropped label's arrow sits.
 const PLOT_GAP: f64 = 6.0;
 /// How far under its tear an upright label's arrow sits.
 const TEAR_GAP: f64 = 6.0;
-const MIN_CONTRAST: f64 = 4.5;
 const BOLD: f32 = 600.0;
 /// The lifted header band's opacity: the bars it covers show faintly through.
 const BAND_OPACITY: f64 = 0.85;
@@ -112,10 +112,8 @@ impl<'a> OffChart<'a> {
             }
             let end = at(x.1, baseline);
             retrace(&mut nodes, &path.line_to(end.0, end.1).close());
-            // The hover runtime redraws a bar at true length upward only.
-            if !self.horizontal {
-                stamp_hover(&mut nodes, &Hover { length: baseline - reach, plot: baseline - ceiling, reveal: reveal(self.style.reveal) }, self.canvas);
-            }
+            let hover = Hover { length: (reach - baseline).abs(), plot: (ceiling - baseline).abs(), reveal: reveal(self.style.reveal), right: self.horizontal };
+            stamp_hover(&mut nodes, &hover, self.canvas);
             self.bars.push(Outlier { x, value, ink: ink.to_string(), depth, baseline });
         }
         nodes
@@ -150,6 +148,7 @@ impl<'a> OffChart<'a> {
             None => dbt_charts_color::ensure_readable_ink(&style.ink, self.canvas, bind::derived::OUTSIDE_INK_CONTRAST, style.board_ink.as_deref()).map_err(diag::err_internal)?,
         };
         let mut nodes = Vec::new();
+        // Each label, its knockout with it, is stamped (`stamped`): the hover runtime copies it, where it rests, over the true-length drawing.
         for bar in &self.bars {
             let name = texts.iter().find(|(value, _)| *value == bar.value).map(|(_, text)| text).ok_or_else(|| diag::err_internal(format!("an off-chart bar at {} with no label text", bar.value)))?;
             let text = format!("{name} \u{2192}");
@@ -158,13 +157,11 @@ impl<'a> OffChart<'a> {
                 // It reads along its bar, its arrow just inside the tear.
                 let at = (self.top - bar.depth - TEAR_GAP, (bar.x.0 + bar.x.1) / 2.0 + measure::baseline_shift("middle", size));
                 let narrow = bar.x.1 - bar.x.0 < size + 2.0;
-                let ink = if narrow { normal_ink.clone() } else { dbt_charts_color::ensure_readable_ink(self.canvas, &bar.ink, MIN_CONTRAST, None).map_err(diag::err_internal)? };
-                if narrow {
-                    let halo = Shape::Rect { x: at.0 - length - 1.0, y: at.1 - size, w: length + 2.0, h: size + 3.0, rx: 3.0 };
-                    nodes.push(Node::new(Role::Chrome, Attrs::new().set("fill", self.canvas), halo));
-                }
+                let ink = if narrow || style.color.is_some() { normal_ink.clone() } else { ink_over(self.canvas, &normal_ink, &bar.ink)? };
+                let halo = narrow.then_some(Shape::Rect { x: at.0 - length - 1.0, y: at.1 - size, w: length + 2.0, h: size + 3.0, rx: 3.0 });
                 let attrs = Attrs::new().set("text-anchor", "end").vega("font-family", style.family.as_str()).num("font-size", size).set("font-weight", format!("{BOLD}")).set("fill", ink.as_str());
-                nodes.push(Node::text(Role::Label, at, attrs, text.as_str(), crate::text::line_ink(at, length, size, "end")));
+                let label = Node::text(Role::Label, at, attrs, text.as_str(), crate::text::line_ink(at, length, size, "end"));
+                nodes.push(stamped(label, halo, self.canvas));
                 continue;
             }
             let under_tear = self.top + bar.depth + TEAR_GAP;
@@ -181,15 +178,11 @@ impl<'a> OffChart<'a> {
             let at = ((bar.x.0 + bar.x.1) / 2.0 + measure::baseline_shift("middle", size), end);
             // A bar narrower than the type keeps its label legible on the card's color instead.
             let narrow = bar.x.1 - bar.x.0 < size + 2.0;
-            let ink = if narrow { normal_ink.clone() } else { dbt_charts_color::ensure_readable_ink(self.canvas, &bar.ink, MIN_CONTRAST, None).map_err(diag::err_internal)? };
-            if narrow {
-                let halo = Shape::Rect { x: at.0 - size, y: end - 1.0, w: size + 3.0, h: length + 2.0, rx: 3.0 };
-                nodes.push(Node::new(Role::Chrome, Attrs::new().set("fill", self.canvas), halo));
-            }
+            let ink = if narrow || style.color.is_some() { normal_ink.clone() } else { ink_over(self.canvas, &normal_ink, &bar.ink)? };
+            let halo = narrow.then_some(Shape::Rect { x: at.0 - size, y: end - 1.0, w: size + 3.0, h: length + 2.0, rx: 3.0 });
             let attrs = Attrs::new().set("text-anchor", "end").vega("font-family", style.family.as_str()).num("font-size", size).set("font-weight", format!("{BOLD}")).set("fill", ink.as_str());
-            // The hover runtime copies an outlier's label over its true-length drawing.
-            let attrs = attrs.set("data-dbt-off-chart-label", "");
-            nodes.push(Node::text(Role::Label, at, attrs, text.as_str(), crate::text::line_ink(at, length, size, "end")).with_transform(Transform::Rotate { deg: -90.0, about: Some(at) }));
+            let label = Node::text(Role::Label, at, attrs, text.as_str(), crate::text::line_ink(at, length, size, "end")).with_transform(Transform::Rotate { deg: -90.0, about: Some(at) });
+            nodes.push(stamped(label, halo, self.canvas));
         }
         Ok(nodes)
     }
@@ -344,13 +337,30 @@ pub fn measured_bounds(node: &Node, fonts: &FontBook, fit_ink: bool) -> Result<O
     Ok(own)
 }
 
+/// A torn bar's value label as the one element the hover runtime copies (`data-dbt-off-chart-label`):
+/// the text, or a group of its canvas knockout and the text.
+fn stamped(mut label: Node, halo: Option<Shape>, canvas: &str) -> Node {
+    match halo {
+        Some(halo) => {
+            let halo = Node::new(Role::Chrome, Attrs::new().set("fill", canvas), halo);
+            Node::group(Role::Label, Attrs::new().set("data-dbt-off-chart-label", ""), vec![halo, label])
+        }
+        None => {
+            label.attrs = std::mem::take(&mut label.attrs).set("data-dbt-off-chart-label", "");
+            label
+        }
+    }
+}
+
 /// What the hover runtime needs to draw a bar at true length, in plot pixels.
 struct Hover {
     length: f64,
-    /// The plot's height, which a spiral keeps clear of.
+    /// The plot's extent along the bar, which a spiral keeps clear of.
     plot: f64,
     /// What hovering redraws at true length (`data-dbt-off-chart-reveal`): `bar` or `chart`.
     reveal: &'static str,
+    /// The bar lies down and runs right (`data-dbt-off-chart-run="right"`); an upright one runs up.
+    right: bool,
 }
 
 /// Stamps `hover` on the bar's filled shape (not a second, outline-only pass), with its edge:
@@ -363,11 +373,12 @@ fn stamp_hover(nodes: &mut [Node], hover: &Hover, canvas: &str) {
                 let haloed = node.attrs.get("stroke").is_some_and(|stroke| stroke.eq_ignore_ascii_case(canvas));
                 // SVG's own default stroke width.
                 let edge = if haloed { node.attrs.get_num("stroke-width").unwrap_or(1.0) } else { 0.0 };
-                node.attrs = std::mem::take(&mut node.attrs)
+                let attrs = std::mem::take(&mut node.attrs)
                     .num("data-dbt-off-chart", hover.length)
                     .num("data-dbt-off-chart-plot", hover.plot)
                     .num("data-dbt-off-chart-edge", edge)
                     .set("data-dbt-off-chart-reveal", hover.reveal);
+                node.attrs = if hover.right { attrs.set("data-dbt-off-chart-run", "right") } else { attrs };
             }
             Shape::Group(children) | Shape::Link(children) | Shape::ClipPath(children) => stamp_hover(children, hover, canvas),
             _ => {}

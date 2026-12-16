@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
+from functools import cache
+from pathlib import Path
 
 import pytest
+from fontTools.ttLib import TTFont
 
+from dbt_charts._engine import FontMeasurer
 from dbt_charts.core.fonts import SOURCE_SERIF_4_FONT_FAMILY, get_face, get_fonts_dir
-from mdsvg.fonts import FontMeasurer
 
 from .._svg_render import render_board_to_svg
 
@@ -34,8 +37,12 @@ _WIDTHS = tuple(range(360, 1300, 53))
 _FONT_FAMILY = re.compile(r"font-family:\s*&#x27;([^&]+)&#x27;")
 
 
-def _painted_measurer(font_family: str) -> FontMeasurer:
+@cache
+def _painted_measurer(font_family: str, scratch: Path) -> FontMeasurer:
     """A measurer over the file the browser will actually paint for this family.
+
+    The engine reads sfnt files, not WOFF2, so the painted file is unpacked into
+    ``scratch`` first; the unpacked outlines and advances are the browser's.
 
     Deliberately resolved from ``web_file`` rather than from the measurement path:
     asking the measurement path to check itself is how this bug went unnoticed for
@@ -47,9 +54,11 @@ def _painted_measurer(font_family: str) -> FontMeasurer:
         else font_family
     )
     painted = board.web_file or board.measure_file
-    measurer = FontMeasurer(str(get_fonts_dir() / painted))
-    assert measurer.is_available, f"could not read painted font {painted}"
-    return measurer
+    font = TTFont(get_fonts_dir() / painted)
+    font.flavor = None
+    unpacked = scratch / f"{Path(painted).stem}.ttf"
+    font.save(unpacked)
+    return FontMeasurer(str(unpacked))
 
 
 def _text_lines(svg: str) -> list[tuple[float, str, float]]:
@@ -84,13 +93,16 @@ def _text_lines(svg: str) -> list[tuple[float, str, float]]:
 
 
 @pytest.mark.parametrize("theme", _THEMES)
-def test_prose_never_paints_past_the_board_edge(theme: str) -> None:
+def test_prose_never_paints_past_the_board_edge(
+    theme: str, tmp_path_factory: pytest.TempPathFactory
+) -> None:
     """No painted line runs past the board's right edge, at any width.
 
     Regression test for prose whose last word was sliced at the right edge: measurement
     read a narrower cut of Source Serif than the browser painted, so more fitted onto
     each line than would actually fit.
     """
+    scratch = tmp_path_factory.mktemp("painted_fonts")
     overflowing: list[str] = []
     lines_checked = 0
     for width in _WIDTHS:
@@ -100,7 +112,7 @@ def test_prose_never_paints_past_the_board_edge(theme: str) -> None:
         )
         family = _FONT_FAMILY.search(svg[svg.index(".md-") :])
         assert family, f"no prose font-family in the block at width {width}"
-        measurer = _painted_measurer(family.group(1))
+        measurer = _painted_measurer(family.group(1), scratch)
         for x_abs, raw, font_size in _text_lines(svg):
             text = raw.replace("&amp;", "&").replace("&#39;", "'")
             if not text.strip():

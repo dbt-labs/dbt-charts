@@ -16,15 +16,18 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_ADAPTER_UNAVAILABLE
+from dbt_charts.core.diagnostics.codes import ERR_ADAPTER_UNAVAILABLE
 from dbt_charts.core.diagnostics.execution import QueryError
 
 if TYPE_CHECKING:
+    from datetime import datetime
+
     import nanoarrow as na
 
     from dbt_charts.core.column_types import TypedRows
     from dbt_charts.core.dialects import SQLDialect
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 # Cheapest statement every warehouse we build answers, used to ask a connection
@@ -49,6 +52,32 @@ def source_config_hash(
     return hashlib.sha256(serialized.encode()).hexdigest()[:16]
 
 
+SchemaPayload = dict[str, Any]  # type-state: explicit_any — JSON-ish schema payload
+
+
+class LiveSchemaSource(Protocol):
+    """A source's live warehouse schema, read through its backend's connection."""
+
+    @property
+    def name(self) -> str: ...
+
+    @property
+    def generated_at(self) -> datetime | None: ...
+
+    @property
+    def has_manifest(self) -> bool: ...
+
+    def list_schemas(
+        self,
+    ) -> SchemaPayload | None: ...
+
+    def list_tables(self, schema: str) -> SchemaPayload | None: ...
+
+    def profile_table(
+        self, schema: str, table: str, lineage_depth: int = 1
+    ) -> SchemaPayload | None: ...
+
+
 class Backend(Protocol):
     """Runs a composed query against a source and returns its rows as Arrow."""
 
@@ -68,6 +97,12 @@ class Backend(Protocol):
         A backend that cannot bind ``query.params`` inlines them here. Failures
         raise; the caller classifies them.
         """
+        ...
+
+    def schema_source(
+        self, source: ResolvedSourceConfig, project: Project
+    ) -> LiveSchemaSource:
+        """The live schema source over this backend's own connection."""
         ...
 
     def interrupt(self) -> None:

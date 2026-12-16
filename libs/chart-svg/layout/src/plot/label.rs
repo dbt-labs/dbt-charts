@@ -4,7 +4,7 @@
 
 use bind::bound::{Ladder, ValueDomain, ValueScale};
 
-use crate::plot::constants::LOG_LABEL_MIN_GAP_PX;
+use crate::plot::constants::{LOG_GRID_MIN_GAP_PX, LOG_LABEL_MIN_GAP_PX};
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use scene::Bounds;
@@ -134,7 +134,7 @@ pub(crate) fn parity_visible(ink: &[Bounds], separation: f64) -> Vec<bool> {
 }
 
 /// Whether two label boxes sit closer than `separation` (Vega's `Overlap.js` bound test).
-fn close(a: &Bounds, b: &Bounds, separation: f64) -> bool {
+pub(crate) fn close(a: &Bounds, b: &Bounds, separation: f64) -> bool {
     separation > (b.x1 - a.x2).max(a.x1 - b.x2).max(b.y1 - a.y2).max(a.y1 - b.y2)
 }
 
@@ -167,44 +167,72 @@ pub(crate) fn greedy_visible(ink: &[Bounds], separation: f64) -> Vec<bool> {
     visible
 }
 
-/// The mantissas a log axis labels, widest first: each set is tried over the whole axis and the first
-/// whose labels all clear the gap wins.
-const LOG_MANTISSA_SETS: [&[f64]; 3] = [&[1.0, 2.0, 5.0], &[1.0, 3.0], &[1.0]];
+/// The mantissas a log axis labels before it falls to powers, widest first: each set is tried over the whole axis and
+/// the first whose labels all clear the gap wins.
+const LOG_MANTISSA_SETS: [&[f64]; 2] = [&[1.0, 2.0, 5.0], &[1.0, 3.0]];
 
-/// The labels of a log axis at `base`, one set for the whole axis: the first of the mantissas 1-2-5, 1-3, the
-/// powers of the base, then every 2nd, 3rd, ... power (counted from the base's own exponent 0) that gives at
-/// least two labels, every one clear of its neighbor by `separation` or [`LOG_LABEL_MIN_GAP_PX`], whichever is
-/// wider. With no such set, a lone power inside the domain is labeled alone; with none (a domain inside one
-/// decade, say) every rung is a candidate for [`parity_visible`] at `separation`.
-pub fn log_cadence_visible(base: f64, values: &[f64], ink: &[Bounds], separation: f64) -> Vec<bool> {
-    let gap = separation.max(LOG_LABEL_MIN_GAP_PX);
-    // d3's `tickFormat` split of a tick into its power's mantissa (`log_tick_visible`).
-    let split: Vec<(f64, f64)> = values
+/// d3's `tickFormat` split of each log tick into its power and mantissa.
+fn log_split(base: f64, values: &[f64]) -> Vec<(f64, f64)> {
+    values
         .iter()
         .map(|&v| {
             let power = v.log(base).round();
             let mantissa = v / base.powf(power);
             (power, if mantissa * base < base - 0.5 { mantissa * base } else { mantissa })
         })
-        .collect();
+        .collect()
+}
+
+fn is_power(mantissa: f64) -> bool {
+    (mantissa - 1.0).abs() < 1e-9
+}
+
+/// The one walk down a log axis's powers: every power, then every 2nd, 3rd, ... (counted from the base's own exponent 0)
+/// while at least two remain, the first stride whose `picked` accepts. Labels and gridlines both thin by it.
+fn power_walk<T>(split: &[(f64, f64)], picked: impl Fn(&dyn Fn(f64, f64) -> bool) -> Option<T>) -> Option<T> {
+    (1..)
+        .map(|n| (n, split.iter().filter(|(p, m)| is_power(*m) && (*p as i64).rem_euclid(n) == 0).count()))
+        .take_while(|&(_, powers)| powers >= 2)
+        .find_map(|(n, _)| picked(&|p, m| is_power(m) && (p as i64).rem_euclid(n) == 0))
+}
+
+/// The rungs of a log axis that are gridlines (and ticks), given `px_per_power` along the axis: all of them while the
+/// tightest pair, `base - 1` to `base`, stands [`LOG_GRID_MIN_GAP_PX`] apart; else the powers only, every Nth power
+/// when those crowd too. A domain with fewer than two powers has none to thin to and keeps every rung.
+pub fn log_grid_visible(base: f64, values: &[f64], px_per_power: f64) -> Vec<bool> {
+    let tightest = px_per_power * (base / (base - 1.0)).ln() / base.ln();
+    if tightest >= LOG_GRID_MIN_GAP_PX {
+        return vec![true; values.len()];
+    }
+    let split = log_split(base, values);
+    let picked = |keep: &dyn Fn(f64, f64) -> bool| -> Option<Vec<bool>> {
+        let kept: Vec<f64> = split.iter().filter(|&&(p, m)| keep(p, m)).map(|&(p, _)| p).collect();
+        let clear = kept.windows(2).all(|w| (w[1] - w[0]) * px_per_power >= LOG_GRID_MIN_GAP_PX);
+        (kept.len() >= 2 && clear).then(|| split.iter().map(|&(p, m)| keep(p, m)).collect())
+    };
+    power_walk(&split, picked).unwrap_or_else(|| vec![true; values.len()])
+}
+
+/// The labels of a log axis at `base`, one set for the whole axis: the first of the mantissas 1-2-5, 1-3, the
+/// powers of the base, then every 2nd, 3rd, ... power that gives at least two labels, every one clear of its
+/// neighbor by `separation` or [`LOG_LABEL_MIN_GAP_PX`], whichever is wider. With no such set, a lone power inside
+/// the domain is labeled alone; with none (a domain inside one decade, say) every rung is a candidate for
+/// [`parity_visible`] at `separation`. Labels pick among the rungs given, which a thinned axis has already cut to
+/// gridlines, so a label never stands off its gridline.
+pub fn log_cadence_visible(base: f64, values: &[f64], ink: &[Bounds], separation: f64) -> Vec<bool> {
+    let gap = separation.max(LOG_LABEL_MIN_GAP_PX);
+    let split = log_split(base, values);
     let picked = |keep: &dyn Fn(f64, f64) -> bool| -> Option<Vec<bool>> {
         let kept: Vec<usize> = (0..ink.len()).filter(|&i| keep(split[i].0, split[i].1)).collect();
         let clear = kept.windows(2).all(|w| !close(&ink[w[0]], &ink[w[1]], gap));
         (kept.len() >= 2 && clear).then(|| (0..ink.len()).map(|i| kept.contains(&i)).collect())
     };
-    let is_power = |mantissa: f64| (mantissa - 1.0).abs() < 1e-9;
     let by_mantissa = LOG_MANTISSA_SETS.iter().find_map(|set| picked(&|_, m| set.iter().any(|s| (m - s).abs() < 1e-9)));
-    let by_power = || {
-        (2..)
-            .map(|n| (n, split.iter().filter(|(p, m)| is_power(*m) && (*p as i64).rem_euclid(n) == 0).count()))
-            .take_while(|&(_, powers)| powers >= 2)
-            .find_map(|(n, _)| picked(&|p, m| is_power(m) && (p as i64).rem_euclid(n) == 0))
-    };
     let lone_power = || {
         let powers: Vec<bool> = split.iter().map(|&(_, m)| is_power(m)).collect();
         (powers.iter().filter(|&&p| p).count() == 1).then_some(powers)
     };
-    by_mantissa.or_else(by_power).or_else(lone_power).unwrap_or_else(|| parity_visible(ink, separation))
+    by_mantissa.or_else(|| power_walk(&split, picked)).or_else(lone_power).unwrap_or_else(|| parity_visible(ink, separation))
 }
 
 /// The labels of a value axis over `domain` that are drawn, given each label's value, text and box in axis

@@ -25,16 +25,16 @@ variables:
 queries:
   filtered_sales: |
     SELECT
-      DATE_TRUNC('month', order_date)::VARCHAR AS month,
-      region,
-      SUM(revenue) AS total_revenue,
+      DATE_TRUNC('month', o.order_date) AS month,
+      o.region,
+      SUM(o.revenue) AS total_revenue,
       COUNT(*) AS order_count
-    FROM {{ ref('fct_orders') }}
+    FROM {{ ref('fct_orders') }} AS o
     WHERE
-      {{ filter('region', region) }}
-      AND {{ filter_date_range('order_date', date_range) }}
+      {{ filter('o.region', region) }}
+      AND {{ filter_date_range('o.order_date', date_range) }}
     GROUP BY 1, 2
-    HAVING SUM(revenue) >= {% if min_revenue is defined %}{{ min_revenue }}{% else %}0{% endif %}
+    {% if min_revenue %}HAVING SUM(o.revenue) >= {{ min_revenue }}{% endif %}
     ORDER BY 1 DESC
 
 charts:

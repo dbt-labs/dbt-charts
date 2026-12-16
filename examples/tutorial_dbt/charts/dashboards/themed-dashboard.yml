@@ -92,7 +92,7 @@ charts:
         format: number_full
 
   avg_order:
-    label: "Avg Order Value"
+    label: "Avg order value"
     type: kpi
     query: kpi_data
     value: avg_order_value

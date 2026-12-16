@@ -22,7 +22,8 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.codes import (
     ERR_RESULT_COLUMN_TYPE,
     ERR_RESULT_DUPLICATE_COLUMN,
     ERR_WAREHOUSE_RUNTIME,
@@ -262,6 +263,12 @@ class TestExecute:
         assert result.error is not None
         assert "only snowflake sources" in str(result.error)
         assert session.received_sql == []
+
+
+def test_schema_source_is_refused(tmp_path: Any) -> None:
+    backend = SnowparkBackend(session=_FakeSession(rows=[]))
+    with pytest.raises(DbtChartsError, match="no live schema introspection"):
+        backend.schema_source(_snowflake_source(), FilesystemProject(tmp_path))
 
 
 def test_module_has_no_top_level_snowflake_import() -> None:

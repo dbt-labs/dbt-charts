@@ -248,7 +248,7 @@ def wheel_metadata(built_dbt_charts_wheel: Path) -> str:
 
 
 def test_wheel_metadata_no_local_label(wheel_metadata: str) -> None:
-    """`_build_backend.py` strips the `+g<sha>` PEP 440 local label.
+    """`build_backend/backend.py` strips the `+g<sha>` PEP 440 local label.
 
     PyPI rejects uploads whose version carries a local label, so an unstripped
     suffix would block release. The check pins the empirical behavior of
@@ -268,7 +268,7 @@ def test_wheel_metadata_no_local_label(wheel_metadata: str) -> None:
 def test_wheel_record_layout(wheel_record: list[str]) -> None:
     """RECORD ships the published-artifact shape end-to-end.
 
-    Top-level `dbt_charts/`, vendored `mdsvg/`, LICENSE, and at least one font.
+    Top-level `dbt_charts/`, LICENSE, and at least one font.
     The negative `no src/ prefix` assertion is the load-bearing one — that is
     the most likely src-layout regression and would not be caught by the
     anchor-per-category checks in `test_wheel_asset_inventory.py`.
@@ -282,9 +282,6 @@ def test_wheel_record_layout(wheel_record: list[str]) -> None:
     assert not any(p.startswith("src/") for p in paths), [
         p for p in paths if p.startswith("src/")
     ]
-
-    # Vendored markdown-svg ships as a top-level package alongside `dbt_charts/`.
-    assert "mdsvg/__init__.py" in paths
 
     # PEP 639 places `license-files` entries under `<dist-info>/licenses/`.
     license_paths = [p for p in paths if p.endswith("/LICENSE") or p == "LICENSE"]

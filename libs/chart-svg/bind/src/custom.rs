@@ -3,8 +3,9 @@
 //! What it reads: the template and its checked fields from normalize (`ChartStyles::templates`),
 //! each color option resolved as a token against the scope's palettes and roles, the format every
 //! returned column prints with on a built-in chart, the board's category pins and categorical
-//! palette, the canvas, and the `style` tree (`style_tree`). Also the color the board's category
-//! plan paints each value of each column it seats, which `color_for` is checked against. Layout
+//! palette, the canvas, and the `style` tree (`style_tree`), its backgrounds the page and card colors painted
+//! behind the chart. Also the color the board's category plan paints each value of each column it seats,
+//! `color_for`'s color for a value no pin names. Layout
 //! decides the width-tiered title font and the frame; none of it is bound here.
 
 use crate::board::ChartStyles;
@@ -14,6 +15,7 @@ use crate::derived::Placed;
 use crate::formats::{column_format, Formats, Kind, Tiers};
 use crate::kpi::declared_column_format;
 use crate::links;
+use crate::pattern::{self, PatternInput, PatternScale};
 use crate::run::RunResult;
 use board_model::board::Board;
 use board_model::chart::custom_template::CustomTemplate;
@@ -26,6 +28,7 @@ use serde_json::{json, Value as Json};
 use std::collections::BTreeMap;
 
 pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &Board, styles: &ChartStyles, run: &RunResult, scales: &[CategoryColorScale]) -> Result<Chart, Diagnostic> {
+    let context = placed.context;
     let template: &CustomTemplate = styles.templates.get(id).ok_or_else(|| diag::err_internal(format!("the compiled board holds no template for the custom chart {id}")))?;
     let scope = placed.scope();
     let query = crate::hoisted(chart.shared.base.query.as_ref())?;
@@ -36,7 +39,7 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
         return Ok(Chart { title: None, subtitle: None, frame: None, family });
     }
     let aliases = crate::formats::aliases(&scope.formats);
-    let formats = Formats::new(Some(&aliases));
+    let formats = Formats::new(&context.number_locale, Some(&aliases));
     let public = placed.public_id;
     let palette = crate::palette_of(scope)?;
     let colors = ThemeColors {
@@ -80,8 +83,19 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
     // board's default `links.open` never reaches it, only an `open` the chart authors.
     let per_row_open = |template: &str, open| if template.contains("{{") { links::authored_open(chart.shared.base.link.as_ref()).unwrap_or(board_model::primitives::LinkOpen::Page) } else { open };
     let link = links::chart_link(chart.shared.base.link.as_ref(), links::automatic(run, public), board)?.map(|(template, open)| CustomLink { template: template.to_string(), open: per_row_open(template, open) });
-    let fill = |text: &Option<board_model::facet::DisplayText>| crate::display_text::filled_chart_text(id, text.as_ref().map(|text| text.as_str()), styles, run, &aliases);
+    let fill = |text: &Option<board_model::facet::DisplayText>| crate::display_text::filled_chart_text(context, id, text.as_ref().map(|text| text.as_str()), styles, run, &aliases);
     let (title, subtitle) = (fill(&chart.shared.title)?, fill(&chart.shared.subtitle)?);
+    let canvas = placed.canvas(&Tri::Unset, scope)?;
+    // Series told apart by pattern take the bar's pattern style, drawn in the scope's first categorical color.
+    let pattern = match (scope.palettes.contains_key(pattern::FILL_CATEGORY), palette.first()) {
+        (true, Some(ink)) => {
+            let input = PatternInput { board_ink: placed.ink(), by_series: true, ..PatternInput::of("series", None, &scope.charts.bar.pattern, None, ink) };
+            Some(pattern::resolve(&input, PatternScale::Category, &pattern::roles(placed.style))?)
+        }
+        _ => None,
+    };
+    let mut style = crate::style_tree::style_tree(placed.scope)?;
+    crate::style_tree::paint_backgrounds(&mut style, &placed.board_canvas()?, &canvas)?;
     let family = Ok(Family::Custom(Box::new(Custom {
         id: public.to_string(),
         link,
@@ -94,9 +108,10 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
         category_pins,
         board_colors,
         palette,
-        canvas: placed.canvas(&Tri::Unset, scope)?,
+        pattern,
+        canvas,
         card: placed.card(&Tri::Unset, scope)?,
-        style: crate::style_tree::style_tree(placed.scope)?,
+        style,
         rows: dataset.rows.clone(),
     })));
     Ok(Chart { title, subtitle, frame: None, family })

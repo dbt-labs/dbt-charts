@@ -1,36 +1,45 @@
 //! The root's variables band: where each control sits and the markup that draws it. Its items:
-//! `lay_out_variables`, `input_width`, `ornament_width`, `ornament_gap`, `wrap_segments`, `flow`,
+//! `lay_out`, `input_width`, `ornament_width`, `ornament_gap`, `wrap_segments`,
 //! `draw_control`, `draw_buttons`, `segment_path`,
-//! `draw_field`, `draw_reset`, the glyphs and [`standalone`].
+//! `draw_field`, the glyphs and [`standalone`].
 //! What each control is and says is `bind::variables`'.
+//!
+//! The strip is a grid of equal columns (`lay_out`) with each label above its field, or in a column
+//! beside them under `style.variables.label_placement: beside`.
 //!
 //! A strip text is measured against Inter Variable whatever the board's font (`text_width` reads
 //! `get_font_measurer()` with no family), while a baseline centers on the font it is painted in
 //! (`centered_baseline_offset`).
 //!
-//! [`standalone`] is the band's width and packing edge; [`band`] places the controls by
-//! `lay_out_variables`'s rows and draws them as `render_variables_strip_svg` does; [`inline`] is the band beside
-//! the title under `style.variables.position: title_inline`: `resolve_title_variables_inline_widths`'
-//! column split, `should_use_title_inline_band`'s fit (at most two rows, none wider than the column;
-//! else `None` and the strip stacks under the title via [`standalone`]) and
-//! `compute_title_variables_inline_baseline_layout`'s shared baseline.
+//! [`standalone`] is the band's width and packing edge; [`band`] places the controls in the grid and
+//! draws them as `render_variables_strip_svg` does; [`inline`] is the band beside the title under
+//! `style.variables.position: inline`: `resolve_title_variables_inline_widths`' column split,
+//! `should_use_title_inline_band`'s fit (at most two rows, none wider than the column; else `None` and
+//! the strip stacks under the title via [`standalone`]) and
+//! `compute_title_variables_inline_baseline_layout`'s shared baseline, the title's on the first row of
+//! fields.
 
 use bind::variables::{Bounds, Control, Controls, Ornament, Sizing, Widget};
 use board_model::facet::FontWeightValue;
 use board_model::style::style::Style;
-use board_model::style::variables::{ButtonsOverflow, VariablesPosition, VariablesStyle};
+use board_model::style::variables::{ButtonsOverflow, LabelPlacement, VariablesPosition, VariablesStyle};
 use d3rs::py_float::format_g;
 use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
 use display_text::language::tr;
 use measure::shaped::{Font, FontBook};
-use scene::{Attrs, Chars, Child, Element, Escape, Node};
+use scene::{Attrs, Chars, Child, Element, Escape, Node, Shape};
+
+/// The weight a set control's value is drawn at in the folded bar's menu and readout.
+const SET_WEIGHT: &str = "500";
 
 /// `WRAP_EPSILON`: a row that overflows by sub-pixel slop keeps its control.
 const WRAP_EPSILON: f64 = 0.5;
 
 /// `MIN_CONTROLS_FOR_RESET`: a lone filter is reset by clearing it.
 const MIN_CONTROLS_FOR_RESET: usize = 2;
+
+pub mod folded;
 
 /// The edge a strip packs against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,16 +57,18 @@ impl Align {
     }
 }
 
-/// `standalone_variables_band`: the width and packing edge of a band on its own line. An untitled
-/// board under `title_inline` keeps the edge its controls have beside a title; a titled one ran out
+/// `standalone_variables_band`: the width and packing edge of a band on its own line, the strip or
+/// (`float`) the float chip, which packs to the trailing edge. An untitled
+/// board under `inline` keeps the edge its controls have beside a title; a titled one ran out
 /// of room beside it (`inline`), so its strip flows from the leading edge under the title.
 pub fn standalone(
     titled: bool,
     content_width: f64,
     card_padding: f64,
     style: &Style,
+    float: bool,
 ) -> (f64, Align) {
-    if !titled && style.variables.position == VariablesPosition::TitleInline {
+    if float || (!titled && style.variables.position == VariablesPosition::Inline) {
         ((content_width - 2.0 * card_padding).max(0.0), Align::End)
     } else {
         ((content_width - card_padding).max(0.0), Align::Start)
@@ -102,6 +113,8 @@ pub struct Inline {
     /// The strip's offset from the title column's left edge.
     pub strip_dx: f64,
     pub strip_dy: f64,
+    /// The strip column's width: what a folded bar on the same line takes too.
+    pub strip_width: f64,
     pub strip: Node,
     /// What drawing the strip reports (`band`).
     pub warnings: Vec<Diagnostic>,
@@ -115,13 +128,14 @@ pub struct Headline {
     pub height: f64,
     /// `title_baseline_offset`.
     pub baseline: f64,
+    /// How far below the title's top the middle of its first line sits.
+    pub first_line_middle: f64,
     /// `title_max_content_width`.
     pub one_line_width: f64,
 }
 
-/// The root's title_inline band: the band
-/// of a title and its controls when `position: title_inline` and the controls fit the column beside
-/// the title in two rows, none wider than it; `None` when they do not, and the controls stack under
+/// The root's `inline` band: the band of a title and its controls when `position: inline` and the
+/// controls fit the column beside the title in two rows, none wider than it; `None` when they do not, and the controls stack under
 /// the title (`standalone`). `inner` is the content width less the card padding on both sides.
 pub fn inline(
     controls: &Controls,
@@ -133,28 +147,29 @@ pub fn inline(
     book: &FontBook,
 ) -> Result<Option<Inline>, Diagnostic> {
     let vars = &style.variables;
-    if vars.position != VariablesPosition::TitleInline {
+    if vars.position != VariablesPosition::Inline {
         return Ok(None);
     }
     let inner = inner.max(1.0);
     let (title_width, strip_width) = inline_widths(inner, title.one_line_width, vars);
-    let layout = lay_out(&controls.list, strip_width, style, book)?;
-    let placed = layout
-        .boxes
-        .iter()
-        .map(|b| b.x + b.width)
-        .chain(layout.reset.iter().map(|r| r.x + r.width));
-    // Rows alone is no fit test: the first control of a row is placed whatever its width.
-    if layout.rows > INLINE_MAX_ROWS || placed.fold(0.0, f64::max) > strip_width + WRAP_EPSILON {
-        return Ok(None);
-    }
-    let (strip, strip_height, warnings) = band(controls, strip_width, Align::End, path, style, book)?;
+    // The title's line is the first row of fields, below any label line above them.
+    let (strip, strip_height, warnings, strip_baseline) = if controls.live {
+        let layout = lay_out(&controls.list, grid_room(controls, strip_width, style, book)?, style, book)?;
+        if layout.rows > INLINE_MAX_ROWS || !layout.fits {
+            return Ok(None);
+        }
+        let (strip, height, warnings) = band(controls, strip_width, Align::End, path, style, book)?;
+        (strip, height, warnings, row_baseline(layout.band + vars.container_height, style, book)?)
+    } else {
+        // An export's one line of read-out shares the title's line only when every filter fits beside it.
+        let (strip, height, whole) = folded::export_bar(controls, strip_width, Align::End, style, book)?;
+        if !whole {
+            return Ok(None);
+        }
+        (strip, height, Vec::new(), row_baseline(height, style, book)?)
+    };
     // `compute_title_variables_inline_baseline_layout`: both columns shift so the deeper baseline is
     // the shared one, and neither rises above the band's top.
-    let strip_baseline = strip_height / 2.0
-        + book
-            .centered_baseline_offset(vars.font.family.as_str(), vars.font.size)
-            .map_err(diag::err_internal)?;
     let target = title.baseline.max(strip_baseline);
     let (title_dy, strip_dy) = (target - title.baseline, target - strip_baseline);
     Ok(Some(Inline {
@@ -162,11 +177,61 @@ pub fn inline(
         title_dy,
         strip_dx: card_padding + title_width + vars.gap,
         strip_dy,
+        strip_width,
         strip,
         warnings,
         height: (title_dy + title.height).max(strip_dy + strip_height)
             + vars.title_inline_band_bottom_pad,
     }))
+}
+
+/// Where the text of a strip `height` tall sits: its middle, centered on the controls' font.
+pub fn row_baseline(height: f64, style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
+    let vars = &style.variables;
+    Ok(height / 2.0
+        + book
+            .centered_baseline_offset(vars.font.family.as_str(), vars.font.size)
+            .map_err(diag::err_internal)?)
+}
+
+/// The folded bar on the title's line: where `Inline`'s strip would sit, for the same title column.
+pub struct BesideTitle {
+    pub strip: Node,
+    /// The strip's offset down from the band's top: its first row on the baseline the title already has.
+    pub strip_dy: f64,
+    /// The band's height with this strip in place of the open one, the title unmoved.
+    pub height: f64,
+}
+
+/// The folded form of an [`Inline`] band: the folded bar in the strip column, its row centered on the
+/// title's baseline as drawn (`open.title_dy`), so folding never moves the title.
+pub fn inline_folded(
+    open: &Inline,
+    title: &Headline,
+    controls: &Controls,
+    path: &str,
+    style: &Style,
+    book: &FontBook,
+) -> Result<BesideTitle, Diagnostic> {
+    let vars = &style.variables;
+    let (strip, strip_height) = folded::bar(controls, open.strip_width, Align::End, path, style, book)?;
+    let strip_baseline = row_baseline(strip_height, style, book)?;
+    let strip_dy = (title.baseline + open.title_dy - strip_baseline).max(0.0);
+    Ok(BesideTitle {
+        strip,
+        strip_dy,
+        height: (open.title_dy + title.height).max(strip_dy + strip_height)
+            + vars.title_inline_band_bottom_pad,
+    })
+}
+
+/// `node`, a drawn element, with `extra` attributes after its own.
+pub fn marked(node: Node, extra: Attrs) -> Result<Node, Diagnostic> {
+    let Shape::Element(mut element) = node.shape else {
+        return Err(diag::err_internal("a variables group is an element"));
+    };
+    element.attrs = element.attrs.extend(extra);
+    Ok(Node::element(element))
 }
 
 struct Placed {
@@ -176,6 +241,8 @@ struct Placed {
     height: f64,
     label_width: f64,
     label: String,
+    /// The label line above the field; zero when the label sits left of it.
+    band: f64,
     /// Whether the control draws its label: a daterange's preset buttons say what they span.
     labeled: bool,
     /// A button row's segment widths, a row each; empty for a control drawn as a field.
@@ -188,28 +255,28 @@ struct Placed {
     value_width: f64,
 }
 
-struct Reset {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
 struct Layout {
     boxes: Vec<Placed>,
-    reset: Option<Reset>,
     rows: u32,
     height: f64,
+    /// The label line above the first row of fields; zero when labels sit beside them.
+    band: f64,
+    /// Whether every control's own form fits `width`; a grid never draws wider, it squeezes.
+    fits: bool,
 }
 
 fn text_width(book: &FontBook, text: &str, size: f64) -> Result<f64, Diagnostic> {
+    weighted_width(book, text, size, 400.0)
+}
+
+fn weighted_width(book: &FontBook, text: &str, size: f64, weight: f32) -> Result<f64, Diagnostic> {
     if text.is_empty() {
         return Ok(0.0);
     }
     let font = Font {
         family: "Inter Variable",
         size,
-        weight: Some(400.0),
+        weight: Some(weight),
         italic: false,
         features: &[],
     };
@@ -262,9 +329,23 @@ fn label_text(label: &str) -> Result<String, Diagnostic> {
     tr("controls.field_label", None, &[("label", label)]).map_err(diag::err_internal)
 }
 
-/// `lay_out_variables`: each control in document order into rows no wider than `width`, and the reset
-/// item after the last when there are two or more; a wrapped strip balanced by `balanced_limit`. A
-/// button row is one item spanning as many rows as its buttons wrap onto.
+/// A label line above a field, in font sizes.
+const LABEL_LINE_HEIGHT: f64 = 1.2;
+
+/// The share of a strip's controls one column holds at natural width; the rest span extra columns.
+const GRID_COLUMN_QUANTILE: f64 = 0.75;
+
+/// The height of the label line above a row of fields: the band a label sits in under `label_placement: above`.
+fn label_line(style: &Style) -> f64 {
+    let vars = &style.variables;
+    (vars.font.size * LABEL_LINE_HEIGHT + vars.control_gap / 2.0).round_ties_even()
+}
+
+/// Controls in equal columns in document order, each label above its field (`label_placement: above`) or
+/// aligned in a column beside it (`label_placement: beside`). One column width serves every cell, sized to hold most
+/// controls; a few wide ones span extra columns. A grid that wraps stretches its columns to `width`,
+/// one that fits a row keeps them at natural width. A button row spans as many columns as it needs, or wraps
+/// onto further rows under `overflow: wrap`, and a grid row is as tall as its tallest cell.
 fn lay_out(
     controls: &[Control],
     width: f64,
@@ -272,90 +353,137 @@ fn lay_out(
     book: &FontBook,
 ) -> Result<Layout, Diagnostic> {
     let vars = &style.variables;
-    let (gap, row_height, font_size) = (vars.gap, vars.container_height, vars.font.size);
+    let (gap, row_height, control_gap, size) =
+        (vars.gap, vars.container_height, vars.control_gap, vars.font.size);
     let available = width.max(1.0);
     let padding = vars.input.padding.left + vars.input.padding.right;
-    let mut measured = Vec::with_capacity(controls.len());
-    let mut widths = Vec::with_capacity(controls.len() + 1);
-    let mut spans = Vec::with_capacity(controls.len() + 1);
+    let top = vars.label_placement == LabelPlacement::Above;
+    let band = if top { label_line(style) } else { 0.0 };
+    let cell_height = band + row_height;
+
+    let mut texts = Vec::with_capacity(controls.len());
+    let (mut labels, mut fields, mut values, mut segments) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for control in controls {
-        let label = label_text(&control.label)?;
-        let field_label_width = text_width(book, &label, font_size)?;
-        let labeled = control.widget != Widget::Daterange;
-        let (mut label_width, lead) = if labeled { (field_label_width, field_label_width + vars.control_gap) } else { (0.0, 0.0) };
-        let value_width = text_width(book, &control.value, font_size)?.max(font_size) + padding;
-        let segment_widths = control
-            .segments
+        let text = label_text(&control.label)?;
+        labels.push(text_width(book, &text, size)?);
+        texts.push(text);
+        fields.push(
+            input_width(control, style, size, book)?
+                + ornament_gap(control.widget, size)
+                + ornament_width(control.widget, size)
+                + cross_room(control),
+        );
+        values.push(text_width(book, &control.value, size)?.max(size) + padding);
+        segments.push(
+            control
+                .segments
+                .iter()
+                .map(|segment| Ok(text_width(book, &segment.label, size)? + padding))
+                .collect::<Result<Vec<f64>, Diagnostic>>()?,
+        );
+    }
+    let label_column = labels.iter().copied().fold(0.0, f64::max);
+    let lead = if top { 0.0 } else { label_column + control_gap };
+    // A daterange's preset buttons say what they span, so they draw no label.
+    let segments_labeled = |i: usize| controls[i].widget != Widget::Daterange;
+    // What a control's field form needs, and what its button row needs on one line.
+    let plain: Vec<f64> = (0..controls.len())
+        .map(|i| if top { labels[i].max(fields[i]) } else { lead + fields[i] })
+        .collect();
+    let needed: Vec<f64> = (0..controls.len())
+        .map(|i| {
+            if segments[i].is_empty() {
+                plain[i]
+            } else {
+                (if segments_labeled(i) { lead } else { 0.0 }) + segments[i].iter().sum::<f64>().max(values[i])
+            }
+        })
+        .collect();
+
+    let mut ranked = needed.clone();
+    ranked.sort_by(f64::total_cmp);
+    let mut natural = ranked[(GRID_COLUMN_QUANTILE * (ranked.len() - 1) as f64) as usize];
+    if !top {
+        natural = natural.max(lead + values.iter().copied().fold(0.0, f64::max));
+    }
+    let wrap = vars.overflow == ButtonsOverflow::Wrap;
+    let spans_at = |column: f64, columns: usize| -> Vec<usize> {
+        needed
             .iter()
-            .map(|segment| Ok(text_width(book, &segment.label, font_size)? + padding))
-            .collect::<Result<Vec<f64>, Diagnostic>>()?;
-        let mut segment_rows = Vec::new();
-        let mut overflowed = false;
-        let mut buttons_width = 0.0;
-        if !segment_widths.is_empty() {
-            let single_row = lead + segment_widths.iter().sum::<f64>().max(value_width);
-            buttons_width = single_row;
-            if single_row <= available + WRAP_EPSILON {
-                segment_rows = vec![segment_widths];
-            } else if vars.overflow == ButtonsOverflow::Wrap {
-                segment_rows = wrap_segments(&segment_widths, (available - lead).max(1.0));
+            .zip(&segments)
+            .map(|(want, buttons)| {
+                let span = (((want + gap - WRAP_EPSILON) / (column + gap)).ceil() as i64).max(1) as usize;
+                // A button row too wide for the strip folds to one field under `menu`; a plain field takes the strip.
+                if span <= columns { span } else if wrap || buttons.is_empty() { columns } else { 1 }
+            })
+            .collect()
+    };
+    let mut column = natural.min(available);
+    let columns = (((available + gap + WRAP_EPSILON) / (column + gap)).floor() as usize).max(1);
+    let mut spans = spans_at(column, columns);
+    if spans.iter().sum::<usize>() > columns {
+        column = (available - (columns - 1) as f64 * gap) / columns as f64;
+        spans = spans_at(column, columns);
+    }
+
+    let (mut col, mut row) = (0_usize, 0_usize);
+    let mut boxes = Vec::with_capacity(controls.len());
+    let mut grid_rows = Vec::with_capacity(controls.len());
+    for (index, (text, span)) in texts.into_iter().zip(spans).enumerate() {
+        if col > 0 && col + span > columns {
+            row += 1;
+            col = 0;
+        }
+        let box_width = column * span as f64 + gap * (span - 1) as f64;
+        let seg = &segments[index];
+        let (mut segment_rows, mut overflowed, mut labeled) = (Vec::new(), false, true);
+        let mut label_width = if top { labels[index] } else { label_column };
+        if !seg.is_empty() {
+            labeled = segments_labeled(index);
+            if needed[index] <= box_width + WRAP_EPSILON {
+                segment_rows = vec![seg.clone()];
+            } else if wrap {
+                segment_rows = wrap_segments(seg, (box_width - if labeled { lead } else { 0.0 }).max(1.0));
             } else {
                 overflowed = true;
+                labeled = true;
+            }
+            if !labeled {
+                label_width = 0.0;
             }
         }
-        let (control_width, rows) = if segment_rows.is_empty() {
-            // The field form always carries its label.
-            label_width = field_label_width;
-            let field = label_width
-                + vars.control_gap
-                + input_width(control, style, font_size, book)?
-                + ornament_gap(control.widget, font_size)
-                + ornament_width(control.widget, font_size);
-            (field, 1)
-        } else {
-            let widest = segment_rows.iter().map(|row| row.iter().sum::<f64>()).fold(0.0, f64::max);
-            (lead + widest.max(value_width), segment_rows.len() as u32)
-        };
-        widths.push(control_width);
-        spans.push(rows);
-        measured.push(Placed {
-            x: 0.0,
+        let lines = segment_rows.len().max(1) as f64;
+        boxes.push(Placed {
+            x: col as f64 * (column + gap),
             y: 0.0,
-            width: control_width,
-            height: f64::from(rows) * row_height + f64::from(rows - 1) * gap,
+            width: box_width,
+            height: band + lines * row_height + (lines - 1.0) * gap,
             label_width,
-            label,
-            labeled: segment_rows.is_empty() || labeled,
+            label: text,
+            band,
+            labeled,
             segment_rows,
             overflowed,
-            buttons_width,
-            value_width,
+            buttons_width: if seg.is_empty() { 0.0 } else { needed[index] },
+            value_width: values[index],
         });
+        grid_rows.push(row);
+        col += span;
     }
-    if controls.len() >= MIN_CONTROLS_FOR_RESET {
-        widths.push(text_width(book, &word("controls.reset")?, font_size)? + padding);
-        spans.push(1);
+    let rows = row + 1;
+    // A wrapped button row makes its grid row taller; rows stack by their tallest cell.
+    let mut heights = vec![cell_height; rows];
+    for (placed, &at) in boxes.iter().zip(&grid_rows) {
+        heights[at] = heights[at].max(placed.height);
     }
-    let places = flow(&widths, &spans, gap, balanced_limit(&widths, &spans, gap, available));
-    let y = |row: u32| f64::from(row) * (row_height + gap);
-    let boxes = measured
-        .into_iter()
-        .zip(&places)
-        .map(|(placed, &(x, row))| Placed { x, y: y(row), ..placed })
-        .collect();
-    let (last_x, last_row) = places.last().copied().unwrap_or((0.0, 0));
-    let reset = (widths.len() > controls.len()).then(|| Reset {
-        x: last_x,
-        y: y(last_row),
-        width: widths.last().copied().unwrap_or_default(),
-        height: row_height,
-    });
-    let rows = last_row + spans.last().copied().unwrap_or(1);
+    let tops: Vec<f64> = (0..rows).map(|r| heights[..r].iter().sum::<f64>() + r as f64 * gap).collect();
+    let boxes = boxes.into_iter().zip(&grid_rows).map(|(placed, &at)| Placed { y: tops[at], ..placed }).collect();
     Ok(Layout {
         boxes,
-        reset,
-        rows,
-        height: f64::from(rows) * row_height + f64::from(rows - 1) * gap,
+        rows: rows as u32,
+        height: tops[rows - 1] + heights[rows - 1],
+        band,
+        fits: plain.iter().all(|want| *want <= available + WRAP_EPSILON),
     })
 }
 
@@ -377,71 +505,18 @@ fn wrap_segments(widths: &[f64], room: f64) -> Vec<Vec<f64>> {
     rows
 }
 
-/// Each item's `(x, row)`, rows no wider than `limit`. The first item
-/// of a row is placed wherever it lands: an overrun is visible, a dropped filter is not. An item
-/// spanning several rows (wrapped buttons) owns them: whatever follows starts below it.
-fn flow(widths: &[f64], spans: &[u32], gap: f64, limit: f64) -> Vec<(f64, u32)> {
-    let mut places = Vec::with_capacity(widths.len());
-    let (mut x, mut row) = (0.0_f64, 0_u32);
-    for (&w, &span) in widths.iter().zip(spans) {
-        if !places.is_empty() && x + w > limit + WRAP_EPSILON {
-            row += 1;
-            x = 0.0;
-        }
-        places.push((x, row));
-        x += w + gap;
-        if span > 1 {
-            row += span - 1;
-            x = limit + gap;
-        }
-    }
-    places
-}
-
-/// The narrowest run width that packs into as many rows as
-/// `available` does.
-fn balanced_limit(widths: &[f64], spans: &[u32], gap: f64, available: f64) -> f64 {
-    let rows_at = |limit: f64| flow(widths, spans, gap, limit).last().map_or(0, |last| last.1) + spans.last().copied().unwrap_or(0);
-    let rows = rows_at(available);
-    if rows == 1 {
-        return available;
-    }
-    let mut runs = Vec::new();
-    for start in 0..widths.len() {
-        let mut x = 0.0_f64;
-        for &w in widths.iter().skip(start) {
-            if x + w > available + WRAP_EPSILON {
-                break;
-            }
-            runs.push(x + w);
-            x += w + gap;
-        }
-    }
-    runs.sort_by(f64::total_cmp);
-    runs.into_iter()
-        .find(|&limit| rows_at(limit) == rows)
-        .unwrap_or(available)
-}
-
 fn word(id: &str) -> Result<String, Diagnostic> {
     tr(id, None, &[]).map_err(diag::err_internal)
 }
 
-/// How far each row shifts to pack against the end edge, keyed by row `y`; never negative.
-fn row_offset(layout: &Layout, y: f64, width: f64, align: Align) -> f64 {
+/// How far the grid shifts to pack against the end edge of `width`: the whole grid by one amount, so its
+/// columns stay aligned; never negative.
+fn grid_offset(layout: &Layout, width: f64, align: Align) -> f64 {
     if align == Align::Start {
         return 0.0;
     }
-    let mut ends = layout
-        .boxes
-        .iter()
-        .map(|b| (b.y, b.x + b.width))
-        .chain(layout.reset.iter().map(|r| (r.y, r.x + r.width)));
-    // The last box of a row decides: a later box overwrites an earlier one.
-    let end = ends
-        .rfind(|(row, _)| *row == y)
-        .map_or(0.0, |(_, end)| end);
-    (width - end).max(0.0)
+    let ends = layout.boxes.iter().map(|b| b.x + b.width);
+    (width - ends.fold(0.0, f64::max)).max(0.0)
 }
 
 /// `svg_utils.px`: a coordinate snapped to a whole pixel, ties to even.
@@ -502,7 +577,7 @@ impl Ink<'_> {
         }
         let input = &self.vars().input;
         let slot = input.widths.text - input.padding.left - input.padding.right;
-        measure::fonts::truncate_by(&control.value, slot, true, |text| text_width(self.book, text, self.font_size))
+        measure::fit::truncate(&control.value, slot, |text| text_width(self.book, text, self.font_size))
     }
 
     /// `centered_baseline_offset` of a font stack, the stack as the cascade holds it.
@@ -513,7 +588,36 @@ impl Ink<'_> {
     }
 }
 
-/// The band: the `<g data-dbt-variables>` group and its height. `controls` is not empty.
+/// What a strip keeps free at its right end for the runtime's fold toggle, in the open form and the folded
+/// one: the toggle's width and the gap that separates it from the controls.
+fn fold_room(controls: &Controls, style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
+    Ok(folded::toggle(controls, style, book)?.width + style.variables.gap)
+}
+
+/// "Reset all" on the open grid: its words and the room it holds back left of the caret, itself and the gap
+/// before it. A lone filter has none, it is reset by clearing it.
+fn reset_all(controls: &Controls, style: &Style, book: &FontBook) -> Result<Option<(String, f64)>, Diagnostic> {
+    if controls.list.len() < MIN_CONTROLS_FOR_RESET {
+        return Ok(None);
+    }
+    let vars = &style.variables;
+    let words = word("controls.reset_all")?;
+    let room = text_width(book, &words, vars.font.size)? + vars.gap;
+    Ok(Some((words, room)))
+}
+
+/// What the grid lays out in: the strip's `width` less the caret's slot and the room "Reset all" keeps,
+/// whether or not it shows, so it never moves a field.
+fn grid_room(controls: &Controls, width: f64, style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
+    let reset = reset_all(controls, style, book)?.map_or(0.0, |(_, room)| room);
+    Ok(width - fold_room(controls, style, book)? - reset)
+}
+
+/// The band: the `<g data-dbt-variables>` group and its height. The strip lays its controls out in
+/// [`grid_room`], and the anchor publishes the caret's square (`data-dbt-fold-slot-x`, `-y`, `-size`, in
+/// the strip's coordinates) and where "Reset all" ends beside it (`data-dbt-reset-all-x`); the group
+/// carries its words and, when a filter differs from its default, `data-dbt-reset-all-set`. `controls` is
+/// not empty.
 pub fn band(
     controls: &Controls,
     width: f64,
@@ -523,7 +627,8 @@ pub fn band(
     book: &FontBook,
 ) -> Result<(Node, f64, Vec<Diagnostic>), Diagnostic> {
     let vars = &style.variables;
-    let layout = lay_out(&controls.list, width, style, book)?;
+    let room = grid_room(controls, width, style, book)?;
+    let layout = lay_out(&controls.list, room, style, book)?;
     // `render_variables_strip_svg`: a button row that does not fit draws as its field and warns.
     let warnings = controls
         .list
@@ -548,43 +653,35 @@ pub fn band(
             &ink,
             control,
             placed,
-            row_offset(&layout, placed.y, width, align),
+            grid_offset(&layout, room, align),
             align,
             path,
         )?);
     }
-    if let Some(reset) = &layout.reset {
-        drawn.push(draw_reset(
-            &ink,
-            reset,
-            row_offset(&layout, reset.y, width, align),
-            controls.reset_enabled,
-        )?);
-    }
     // The anchor sits outside the control group, transparent: only fields carry a background.
-    let anchor = el(
-        "rect",
-        Attrs::new()
-            .set("data-dbt-variables-box", "true")
-            .set("data-dbt-align", align.name())
-            .set("class", "dbt-pointer-inert")
-            .set("x", "0")
-            .set("y", "0")
-            .set("width", px(width))
-            .set("height", px(layout.height))
-            .set("fill", "none"),
-        vec![],
-    );
+    // The caret sits level with the first row of fields, below any label line above them.
+    let reset = reset_all(controls, style, book)?;
+    let toggle = folded::toggle(controls, style, book)?;
+    let reset_x = reset.as_ref().map(|_| width - toggle.width - vars.gap);
+    // An `inline` strip's toggle sits on the first row of fields, below the labels; a `block` strip's on its heading row.
+    let slot_y = toggle.y + if vars.position == VariablesPosition::Inline { layout.band } else { 0.0 };
+    let anchor = anchor(width, layout.height, align, Some((&toggle, slot_y)), reset_x);
     let group = el(
         "g",
         Attrs::new().set("data-dbt-variables-static", "true"),
         drawn,
     );
-    let attrs = Attrs::new().set("data-dbt-variables", "true").set_if(controls.language.is_some(), "data-dbt-language", controls.language.clone().unwrap_or_default()).set_if(controls.dropped.is_some(), "data-dbt-dropped", controls.dropped.clone().unwrap_or_default()).set(
+    let attrs = Attrs::new().set("data-dbt-variables", "true").set_if(controls.language.is_some(), "data-dbt-language", controls.language.clone().unwrap_or_default()).set_if(controls.dropped.is_some(), "data-dbt-dropped", controls.dropped.clone().unwrap_or_default());
+    let attrs = match reset {
+        Some((words, _)) => attrs.set("data-dbt-reset-all-text", words).set_if(controls.reset_enabled, "data-dbt-reset-all-set", "true"),
+        None => attrs,
+    };
+    let attrs = attrs.set(
         "style",
         format!(
-            "--dbt-variable-field-border: {}",
-            vars.border.color.as_str()
+            "--dbt-variable-field-border: {}; --dbt-panel-ink: {}",
+            vars.border.color.as_str(),
+            vars.label.font.color.as_str()
         ),
     );
     Ok((
@@ -592,6 +689,35 @@ pub fn band(
         layout.height,
         warnings,
     ))
+}
+
+/// The strip's anchor rect: the box the runtime places by, `data-dbt-align` the edge the strip packs to. A
+/// `slot` is the fold toggle's box at the right end, and the `y` it starts at;
+/// `reset_x` is the right edge of the "Reset all" text beside it.
+fn anchor(width: f64, height: f64, align: Align, slot: Option<(&folded::Toggle, f64)>, reset_x: Option<f64>) -> Element {
+    let attrs = Attrs::new()
+        .set("data-dbt-variables-box", "true")
+        .set("data-dbt-align", align.name())
+        .set("class", "dbt-pointer-inert")
+        .set("x", "0")
+        .set("y", "0")
+        .set("width", px(width))
+        .set("height", px(height))
+        .set("fill", "none");
+    let attrs = match slot {
+        Some((toggle, y)) => attrs
+            .set("data-dbt-fold-slot-x", px(width - toggle.width))
+            .set("data-dbt-fold-slot-y", px(y))
+            .set("data-dbt-fold-slot-width", px(toggle.width))
+            .set("data-dbt-fold-slot-size", px(toggle.height))
+            .set("data-dbt-fold-slot-text", toggle.text.as_str()),
+        None => attrs,
+    };
+    let attrs = match reset_x {
+        Some(x) => attrs.set("data-dbt-reset-all-x", px(x)),
+        None => attrs,
+    };
+    el("rect", attrs, vec![])
 }
 
 fn draw_control(
@@ -604,14 +730,15 @@ fn draw_control(
 ) -> Result<Element, Diagnostic> {
     let vars = ink.vars();
     let x = placed.x + dx;
-    let lead = if placed.labeled { placed.label_width + vars.control_gap } else { 0.0 };
+    let band = placed.band;
+    let lead = if placed.labeled && band == 0.0 { placed.label_width + vars.control_gap } else { 0.0 };
     let field_x = x + lead;
     let field_width = (placed.width - lead).max(0.0);
-    let field_height = vars.input.height;
+    let (row_height, field_height) = (vars.container_height, vars.input.height);
     // A wrapped button row is taller than one row; its label and at-rest value belong to the first.
-    let field_y = placed.y + (vars.container_height - field_height) / 2.0;
-    let baseline =
-        placed.y + vars.container_height / 2.0 + ink.centered(vars.label.font.family.as_str())?;
+    let field_y = placed.y + band + (row_height - field_height) / 2.0;
+    let centered = ink.centered(vars.label.font.family.as_str())?;
+    let baseline = if band > 0.0 { placed.y + band / 2.0 + centered } else { placed.y + row_height / 2.0 + centered };
     // A control authored in another file has no path, so neither it nor its label is a handle.
     let authored = !path.is_empty() && !control.imported;
     let label = text_el(
@@ -625,6 +752,8 @@ fn draw_control(
             .set("fill", vars.label.font.color.as_str()),
         &placed.label,
     );
+    let set = control.overridden && !control.hint;
+    let buttons = !placed.segment_rows.is_empty();
     let mut parts = if placed.labeled { vec![label] } else { Vec::new() };
     parts.extend(draw_field(
         ink,
@@ -632,15 +761,54 @@ fn draw_control(
         placed,
         (field_x, field_y, field_width, field_height),
         align,
+        set,
     )?);
+    if set && !buttons && resets_in_field(control) {
+        parts.push(folded::cross(ink, control, (field_x, field_y, field_width, field_height))?);
+    }
+    let mut group = control_group(
+        control,
+        ink.vars().value.font.color.as_str(),
+        buttons,
+        authored.then_some(path),
+        (x, placed.y + band, placed.width, placed.height - band),
+        parts,
+    );
+    if set {
+        group.attrs = group.attrs.set("data-dbt-set", "true");
+    }
+    Ok(group)
+}
 
+/// The room a field keeps for the reset cross it draws once set, so it is as wide set as unset.
+fn cross_room(control: &Control) -> f64 {
+    if resets_in_field(control) { folded::CROSS_HIT + folded::CROSS_GAP } else { 0.0 }
+}
+
+/// Whether a set control draws the reset cross inside its field: a field with a chevron or ornament has room left of it.
+/// A checkbox or slider has no such field, and a button row shows its choice by the pressed button.
+fn resets_in_field(control: &Control) -> bool {
+    !matches!(control.widget.sizing(), Sizing::Checkbox | Sizing::Slider)
+}
+
+/// The `<g data-dbt-variable>` a control is published as: its facts as the runtime reads them, its parts inside.
+/// `authored` is the strip's path when the control is a handle; `buttons` is whether it draws as a button row; `value_ink`
+/// is the ink a text or number field's lifted input types in.
+fn control_group(
+    control: &Control,
+    value_ink: &str,
+    buttons: bool,
+    authored: Option<&str>,
+    (x, y, width, height): (f64, f64, f64, f64),
+    parts: Vec<Element>,
+) -> Element {
     let name = control.name.as_str();
     let attrs = Attrs::new()
         .set("data-dbt-variable", name)
-        .set_if(authored, "data-authored-path", format!("{path}.{name}"))
-        .set_if(authored, "data-authored-kind", "variable")
+        .set_if(authored.is_some(), "data-authored-path", format!("{}.{name}", authored.unwrap_or_default()))
+        .set_if(authored.is_some(), "data-authored-kind", "variable")
         .set("data-dbt-input", control.widget.name())
-        .set_if(!placed.segment_rows.is_empty(), "data-dbt-form", "buttons")
+        .set_if(buttons, "data-dbt-form", "buttons")
         .set_if(
             control.widget == Widget::Checkbox,
             "data-dbt-checked",
@@ -668,7 +836,7 @@ fn draw_control(
     // The ink the lifted native input types in: an emptied field draws its hint in the
     // placeholder's, so the drawing alone does not say it.
     if matches!(control.widget.sizing(), Sizing::Text | Sizing::Number) {
-        attrs = attrs.set("data-dbt-ink", vars.value.font.color.as_str());
+        attrs = attrs.set("data-dbt-ink", value_ink);
     }
     if let Some(unset) = &control.unset {
         attrs = attrs.set(
@@ -698,52 +866,10 @@ fn draw_control(
     }
     attrs = attrs
         .set("data-dbt-x", px(x))
-        .set("data-dbt-y", px(placed.y))
-        .set("data-dbt-width", px(placed.width))
-        .set("data-dbt-height", px(placed.height));
-    Ok(el("g", attrs, parts))
-}
-
-/// Hidden at rest, drawn so a static export keeps the gap a live board fills; dimmed
-/// in the placeholder ink while every filter it would reset is at its default.
-fn draw_reset(ink: &Ink, reset: &Reset, dx: f64, enabled: bool) -> Result<Element, Diagnostic> {
-    let vars = ink.vars();
-    let x = reset.x + dx;
-    let color = if enabled {
-        &vars.value.font.color
-    } else {
-        &vars.placeholder.font.color
-    };
-    let field_y = reset.y + (reset.height - vars.input.height) / 2.0;
-    let baseline = reset.y + reset.height / 2.0 + ink.centered(vars.value.font.family.as_str())?;
-    let rect = el(
-        "rect",
-        Attrs::new()
-            .set("x", px(x))
-            .set("y", px(field_y))
-            .set("width", px(reset.width))
-            .set("height", px(vars.input.height))
-            .set("rx", px(vars.input.border.radius))
-            .set("fill", vars.input.background.as_str())
-            .set("stroke", "none"),
-        vec![],
-    );
-    let text = text_el(
-        Attrs::new()
-            .set("x", px(x + vars.input.padding.left))
-            .set("y", px(baseline))
-            .set("font-size", px(ink.font_size))
-            .set("font-family", ink.value_family.as_str())
-            .set("fill", color.as_str()),
-        &word("controls.reset")?,
-    );
-    let attrs = Attrs::new()
-        .set("data-dbt-reset", "true")
-        .set_if(!enabled, "data-dbt-enabled", "false")
-        .set("opacity", "0");
-    let mut group = el("g", attrs, vec![rect]);
-    group.children.push(Child::Element(text));
-    Ok(group)
+        .set("data-dbt-y", px(y))
+        .set("data-dbt-width", px(width))
+        .set("data-dbt-height", px(height));
+    el("g", attrs, parts)
 }
 
 /// A button row, a checkbox and a slider are shapes, the rest are fields.
@@ -753,14 +879,15 @@ fn draw_field(
     placed: &Placed,
     (x, y, width, height): (f64, f64, f64, f64),
     align: Align,
+    bold: bool,
 ) -> Result<Vec<Element>, Diagnostic> {
     if !placed.segment_rows.is_empty() {
         return draw_buttons(ink, control, placed, (x, y, width), align);
     }
     match control.widget.sizing() {
-        Sizing::Checkbox => draw_checkbox(ink, control, x, y, height),
-        Sizing::Slider => draw_slider(ink, control, x, y, width, height),
-        _ => draw_text_field(ink, control, (x, y, width, height), true, None),
+        Sizing::Checkbox => draw_checkbox(ink, control, x, y, height, bold),
+        Sizing::Slider => draw_slider(ink, control, x, y, width, height, bold),
+        _ => draw_text_field(ink, control, (x, y, width, height), true, None, bold),
     }
 }
 
@@ -772,6 +899,7 @@ fn draw_text_field(
     (x, y, width, height): (f64, f64, f64, f64),
     ornamented: bool,
     text_at: Option<f64>,
+    bold: bool,
 ) -> Result<Vec<Element>, Diagnostic> {
     let vars = ink.vars();
     let baseline = y + height / 2.0 + ink.centered(vars.value.font.family.as_str())?;
@@ -802,6 +930,7 @@ fn draw_text_field(
             .set("x", px(text_at.unwrap_or(x + vars.input.padding.left)))
             .set("y", px(baseline))
             .set("font-size", px(ink.font_size))
+            .set_if(bold, "font-weight", SET_WEIGHT)
             .set("font-family", ink.value_family.as_str())
             .set("fill", color.as_str()),
         &shown,
@@ -862,14 +991,14 @@ fn draw_buttons(
     let selected_weight = weight_css(&input.selected_weight);
     let resting_weight = weight_css(&vars.value.font.weight);
     let label_end = x - vars.control_gap;
-    let run_on = if align == Align::End || !placed.labeled { None } else { Some(label_end + text_width(ink.book, " ", ink.font_size)?) };
+    let run_on = if align == Align::End || !placed.labeled || placed.band > 0.0 { None } else { Some(label_end + text_width(ink.book, " ", ink.font_size)?) };
     let rest_x = if align == Align::End { x + width - placed.value_width } else { x };
-    let at_rest = draw_text_field(ink, control, (rest_x, y, placed.value_width, field_height), false, run_on)?;
+    let at_rest = draw_text_field(ink, control, (rest_x, y, placed.value_width, field_height), false, run_on, false)?;
     let baseline_offset = ink.centered(vars.value.font.family.as_str())?;
     let mut drawn = Vec::new();
     let mut segments = control.segments.iter();
     for (index, widths) in placed.segment_rows.iter().enumerate() {
-        let row_y = placed.y + index as f64 * pitch + pad_y;
+        let row_y = placed.y + placed.band + index as f64 * pitch + pad_y;
         drawn.push(el(
             "rect",
             Attrs::new()
@@ -976,6 +1105,7 @@ fn value_text(
     x: f64,
     mid: f64,
     lead: Attrs,
+    bold: bool,
 ) -> Result<Element, Diagnostic> {
     let vars = ink.vars();
     let baseline = mid + ink.centered(vars.value.font.family.as_str())?;
@@ -983,6 +1113,7 @@ fn value_text(
         lead.set("x", px(x))
             .set("y", px(baseline))
             .set("font-size", px(ink.font_size))
+            .set_if(bold, "font-weight", SET_WEIGHT)
             .set("font-family", ink.value_family.as_str())
             .set("fill", vars.value.font.color.as_str()),
         &control.value,
@@ -996,6 +1127,7 @@ fn draw_checkbox(
     x: f64,
     y: f64,
     height: f64,
+    bold: bool,
 ) -> Result<Vec<Element>, Diagnostic> {
     let vars = ink.vars();
     let size = vars.input.widths.checkbox;
@@ -1036,7 +1168,7 @@ fn draw_checkbox(
         ));
     }
     let hidden = Attrs::new().set("data-dbt-ornament", "checkbox").set("opacity", "0");
-    Ok(vec![value_text(ink, control, x, y + height / 2.0, Attrs::new().set("data-dbt-at-rest", "true"))?, el("g", hidden, glyph)])
+    Ok(vec![value_text(ink, control, x, y + height / 2.0, Attrs::new().set("data-dbt-at-rest", "true"), bold)?, el("g", hidden, glyph)])
 }
 
 /// The value as text, then a hidden track with a thumb at it.
@@ -1047,6 +1179,7 @@ fn draw_slider(
     y: f64,
     width: f64,
     height: f64,
+    bold: bool,
 ) -> Result<Vec<Element>, Diagnostic> {
     let vars = ink.vars();
     let Bounds::Slider { fraction, .. } = control.bounds else {
@@ -1056,7 +1189,7 @@ fn draw_slider(
     let track_x = x + width - track;
     let mid = y + height / 2.0;
     Ok(vec![
-        value_text(ink, control, x, mid, Attrs::new().set("data-dbt-ornament", "slider-value"))?,
+        value_text(ink, control, x, mid, Attrs::new().set("data-dbt-ornament", "slider-value"), bold)?,
         el(
             "rect",
             Attrs::new()

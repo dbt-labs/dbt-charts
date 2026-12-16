@@ -20,11 +20,11 @@ from rich.console import Console
 from dbt_charts._docs_site import docs_site_url
 from dbt_charts.cli._error_format import emit_diagnostics_jsonl, print_diagnostics
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
-from dbt_charts.core.diagnostics.codes_query import (
+from dbt_charts.core.diagnostics.codes import (
     WARN_MISSING_JOIN_PREDICATE,
     WARN_REAGGREGATION,
+    WARN_TOO_MANY_COLOR_CATEGORIES,
 )
-from dbt_charts.core.diagnostics.codes_render import WARN_TOO_MANY_COLOR_CATEGORIES
 from dbt_charts.core.diagnostics.diagnostic import SourceRange
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")

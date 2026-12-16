@@ -11,6 +11,7 @@
 //! The title band is
 //! Vega's (`layout::chrome::vega_title`), which the chart's frame reserves ink for.
 
+use bind::context::Context;
 use std::collections::BTreeMap;
 
 use bind::bound::Custom;
@@ -61,6 +62,8 @@ type Padding = (f64, f64, f64, f64);
 /// namespace the chart's ids are minted in.
 #[derive(Clone)]
 pub struct CustomRun<'a> {
+    /// The board's zone, locales and week start, which the template's `format` and `d3` print in.
+    pub context: &'a Context,
     pub variables: &'a Map<String, Json>,
     pub link_context: Option<&'a bind::links::LinkContext>,
     /// The board's font family list, which `text_width()` measures with.
@@ -236,11 +239,14 @@ impl CustomCard<'_> {
             column_options: &custom.column_options,
             column_formats: &custom.column_formats,
             category_pins: &custom.category_pins,
+            board_colors: &custom.board_colors,
             palette: &custom.palette,
+            pattern: custom.pattern.as_ref(),
             canvas: &custom.canvas,
             style: &custom.style,
         };
         let job = template::Job {
+            context: run.context,
             rows: &custom.rows,
             variables: run.variables,
             link_context: run.link_context,
@@ -251,6 +257,7 @@ impl CustomCard<'_> {
             budget: run.budget,
             sub_unit_specs: run.sub_unit_specs,
             board_ink: run.board_ink,
+            scope: run.scope,
         };
         let rendered = template::render(&chart, &job, fonts).map_err(|failure| match failure {
             template::RenderError::Failed(reason) => Box::<DrawError>::from(fail(diag::err_custom_render(id, reason))),
@@ -265,7 +272,8 @@ impl CustomCard<'_> {
                 Child::Text(text) => Node::chars(text),
             })
             .collect();
-        let content = scope_template_ids(content, run.placement_suffix);
+        // The patterns `pattern_for` handed out are the engine's markup, unique in this placement's scope already.
+        let content: Vec<Node> = rendered.defs.into_iter().chain(scope_template_ids(content, run.placement_suffix)).collect();
         let clip_id = format!("custom-clip-{}", run.scope);
         let clip = Node::new(
             Role::Chrome,
@@ -288,24 +296,9 @@ impl CustomCard<'_> {
         };
         let nodes = std::iter::once(clip).chain(title.nodes(m.title_pos, origin)).chain([body]).collect();
         let data_box = Rect { x: origin.0, y: origin.1, width: m.plot_w, height: m.plot_h };
-        let mut warnings = warnings;
-        warnings.extend(color_mismatch(custom, &rendered.color_for));
         note_color_for(id, &rendered.color_for);
         Layout::boxed(vec![frame.svg(nodes)], |_| data_box, min_height, None, (), warnings).map_err(Into::into)
     }
-}
-
-/// `WARN-CUSTOM-COLOR-MISMATCH` naming each `color_for(value, column)` call whose color differs from the one the board's category
-/// plan paints that value of that column with; `None` when every call agrees, or names no column the plan seats.
-fn color_mismatch(custom: &Custom, calls: &[template::ColorFor]) -> Option<Diagnostic> {
-    let values: Vec<String> = calls
-        .iter()
-        .filter_map(|call| {
-            let board = custom.board_colors.get(call.column.as_ref()?)?.get(&call.value)?;
-            (!board.eq_ignore_ascii_case(&call.color)).then(|| format!("`{}` {} (the board's charts: {board})", call.value, call.color))
-        })
-        .collect();
-    (!values.is_empty()).then(|| diag::warn_custom_color_mismatch(custom.id.as_str(), values.join(", ")))
 }
 
 /// The chart's `color_for` calls, noted for the text document's record of what it drew (`layout::observed`).

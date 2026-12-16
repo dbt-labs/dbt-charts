@@ -66,9 +66,9 @@ pub struct RunInput {
     pub linked_legends: IndexMap<String, LinkedLegend>,
     #[serde(default)]
     pub focused_item: Option<usize>,
-    /// `{plan key: the host's error text}`.
+    /// `{plan key: execute error}`, each as a `chart_errors` value is.
     #[serde(default)]
-    pub query_errors: Option<IndexMap<String, String>>,
+    pub query_errors: Option<Map<String, Value>>,
     /// What each text listing call returns, `{board path: {boards, folders}}` (`bind::run::TextListings`).
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(with = "Option<Map<String, Value>>"))]

@@ -6,13 +6,9 @@ from __future__ import annotations
 
 import pytest
 
+from dbt_charts.core.text.board_text import board_word, language_scope
 from dbt_charts.core.text.case import apply_case
-from dbt_charts.core.text.format_d3 import board_word, language_scope
 from dbt_charts.core.text.humanize import slug_to_text
-from dbt_charts.core.text.predefined_formats import (
-    PREDEFINED_NATIVE,
-    PredefinedNumberFormat,
-)
 
 
 def test_humanized_names_speak_the_board_language() -> None:
@@ -110,15 +106,6 @@ charts:
 rows:
   - c
 """
-
-
-def test_unit_letters_and_words_come_from_the_catalog() -> None:
-    native = PREDEFINED_NATIVE
-    assert native[PredefinedNumberFormat.duration].python(3725) == ("1h 2m", "")
-    assert native[PredefinedNumberFormat.bytes].python(1_530_000) == ("1.53", " MB")
-    with language_scope("fr"):
-        assert native[PredefinedNumberFormat.duration].python(3725) == ("1h 2min", "")
-        assert native[PredefinedNumberFormat.bytes].python(1_530_000) == ("1.53", " Mo")
 
 
 @pytest.mark.parametrize(

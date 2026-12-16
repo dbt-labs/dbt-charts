@@ -62,17 +62,9 @@ _MARKUP_PATTERNS = (_DOC_MARKER, _OPEN_WITH_ATTR, _SELF_CLOSING, _CLOSING)
 # the legitimate Class-2/3 reason.
 _RENDER = DBT_CHARTS_PKG_DIR / "core" / "render"
 _ALLOWLIST: dict[Path, str] = {
-    # WHY: font_selection reads finished markup to decide which boards an export
-    # carries, so its <style> pattern matches markup rather than authoring any —
-    # the CSS-rule scan is scoped to style blocks because an unscoped one walked
-    # the whole document from every "." in a table of decimals.
-    (_RENDER / "font_selection.py").resolve(): (
-        "reads emitted markup (a <style> matcher, not authored HTML)"
-    ),
-    # WHY: _dedupe_repeated_style_rules matches an SVG <style> block mdsvg already
+    # WHY: _dedupe_repeated_style_rules matches an SVG <style> block the markdown renderer already
     # emitted and re-wraps a subset of its own lines in the same literal tags — it
-    # never composes new markup, only drops already-rendered CSS lines. Same SVG
-    # <style> category as font_selection.py above, applied post-render.
+    # never composes new markup, only drops already-rendered CSS lines.
     (_RENDER / "boards.py").resolve(): (
         "SVG <style> element dedup (reads + re-wraps already-rendered CSS, not authored HTML)"
     ),
@@ -191,7 +183,7 @@ def test_detector_ignores_prose_tag_mentions() -> None:
     prose_samples = [
         '"""Canonical data URL: /data/<source>/<schema>/<table>/."""',
         'd = "PRAGMA table_info(<table>) lists columns"',
-        'note = "mdsvg strips <script>/event-handlers as a best-effort guard"',
+        'note = "the sanitizer strips <script>/event-handlers as a best-effort guard"',
         'ref = "the dot-joined <source>.<schema>.<table> location"',
         's = "wrap the body in a <div> by default"',  # bare mention, no attr/close
     ]

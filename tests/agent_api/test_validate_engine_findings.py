@@ -307,3 +307,23 @@ rows:
     result = _validate_one(tmp_path, board, _DUCKDB)
     assert result.success
     assert [w for w in result.warnings if w.code.startswith("WARN-RESTATED")] == []
+
+
+def test_a_float_filter_bar_written_collapsed_validates(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "dbt_charts.yml").write_text(
+        "locked_schema_version: preview\nsources:\n  s:\n    type: duckdb\n    path: x.duckdb\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "charts").mkdir()
+    (tmp_path / "charts/board.yml").write_text(
+        "variables:\n  v:\n    input: text\n    default: a\n"
+        "style:\n  variables:\n    position: float\n    collapsed: true\n"
+        "queries:\n  q:\n    sql: select 1 as a, 2 as b\n    source: s\n"
+        "charts:\n  c:\n    type: bar\n    query: q\n    x: a\n    y: b\nrows:\n  - c\n",
+        encoding="utf-8",
+    )
+    with ProjectSession.from_project(FilesystemProject(tmp_path)) as session:
+        [result] = session.validate_paths(None, warehouse=False)
+    assert result.success and result.errors == []

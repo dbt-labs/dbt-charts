@@ -38,6 +38,7 @@ pub mod focus;
 pub mod format_checks;
 pub mod document;
 pub mod hoist;
+pub mod geo_registry;
 pub mod host_facts;
 pub mod ids;
 pub mod index;

@@ -12,6 +12,7 @@ from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 
 from ..._run import Run
+from .._svg_render import without_fold_alt
 
 _BOARD = """
 variables:
@@ -35,7 +36,7 @@ text: "{{{{ name }}}}"
 def _draw(tmp_path: Path, enabled: str) -> str:
     board_text = _BOARD.format(enabled=enabled)
     run = Run(board_text, build_exec_env(FilesystemProject(tmp_path)))
-    rendered = render(run.ctx, run.ledger, format="svg", options={"controls": True})
+    rendered = render(run.ctx, run.ledger, format="svg", controls=True)
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     return rendered.output
@@ -44,10 +45,10 @@ def _draw(tmp_path: Path, enabled: str) -> str:
 @pytest.mark.parametrize(
     ("enabled", "disabled_markers"),
     [
-        ("false", 2),
-        ("name == 'x'", 1),
-        ("name == 'z'", 2),
-        ("{query: gate, column: open}", 1),
+        ("false", 1),
+        ("name == 'x'", 0),
+        ("name == 'z'", 1),
+        ("{query: gate, column: open}", 0),
     ],
     ids=["static", "expression-true", "expression-false", "probe"],
 )
@@ -56,4 +57,8 @@ def test_an_input_field_and_a_computed_enabled_are_the_engines_draw(
 ) -> None:
     engine = _draw(tmp_path, enabled)
     assert 'data-dbt-input="input"' in engine
-    assert engine.count('data-dbt-enabled="false"') == disabled_markers
+    # Only the control itself carries the marker: Reset all is a runtime link and no longer a drawn,
+    # disabled group of its own.
+    assert (
+        without_fold_alt(engine).count('data-dbt-enabled="false"') == disabled_markers
+    )

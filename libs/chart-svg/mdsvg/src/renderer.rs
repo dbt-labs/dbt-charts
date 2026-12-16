@@ -3,31 +3,20 @@
 //! that escapes and serializes. `render_content` is the single layout pass;
 //! the extent it reserves is `RenderResult::height`.
 //!
-//! Layout transliterated from `libs/markdown-svg/src/mdsvg/renderer.py`. Ports
-//! headings, paragraphs, fenced code blocks (plain and highlighted),
-//! blockquotes, ordered/unordered lists, tables, and horizontal rules —
-//! every block kind the ladder's snippets reach: `RenderResult`,
-//! `RenderContext`, `TableRowLayout`, `_apply_case`, `_round_half`,
-//! `_numeric_weight`, `_wrap_colored_line`, `_truncate_segments`,
-//! `SVGRenderer`'s constructor/measurement/text-block machinery and every
-//! `_render_*` block arm above (including `_render_table`/`_render_
-//! horizontal_rule` and their own `_table_cell_runs`/`_measure_table_row_
-//! layout`/`_render_table_row` helpers, which lay a cell out through the
-//! one `_layout_lines`/`_emit_lines` prose reads), and
-//! `TextRun`. Every run is measured in the face the style paints it in (`text_font`, `code_font`),
-//! shaped by `measure::shaped`.
+//! Headings, paragraphs, fenced code blocks (plain and highlighted),
+//! blockquotes, ordered/unordered lists, tables, and horizontal rules. Every
+//! run is measured in the face the style paints it in (`text_font`,
+//! `code_font`), shaped by `measure::shaped`; a table cell lays out through the
+//! one line layout prose reads.
 //!
-//! `measure_blocks`/`render_block_window` are also ported — the public
-//! contract a column packer needs (mdsvg owns line breaking; a caller
-//! decides where the breaks go); a table/hr counts as ONE unsplittable
-//! block there, same as a heading or a code block, so porting `render_
-//! block`'s own table/hr arms is what the packer needed, not a separate
-//! measure-side port. Pygments-driven code highlighting (`highlight.py`,
-//! gated on `style.code_highlight`) is ported for YAML only: a fence naming
+//! `measure_blocks`/`render_block_window` are the public contract a column
+//! packer needs (this crate owns line breaking; a caller decides where the
+//! breaks go); a table/hr counts as ONE unsplittable block there, same as a
+//! heading or a code block. Pygments-driven code highlighting (gated on
+//! `style.code_highlight`) is ported for YAML only: a fence naming
 //! any other language Pygments resolves refuses by name while it is on, and
 //! an alias Pygments does not know takes the plain branch. A raw HTML block
-//! paints as the escaped text of its source (`_render_raw_html_block` with
-//! `allow_raw_html=False`, the constructor default and the only value the
+//! paints as the escaped text of its source (`allow_raw_html=False`, the constructor default and the only value the
 //! `none` and `safe_subset` tiers reach); with `allow_raw_html=True`
 //! (`trusted_raw`) it is the `foreignObject` of `raw_html::sanitize`. Block and inline
 //! images paint at their authored, `data:`-decoded (`images.rs`), or
@@ -267,8 +256,7 @@ fn compute_class_prefix(style: &Style) -> String {
     sha256_hex8(&css)
 }
 
-// Vertical chip geometry constants — see Python's docstring for the
-// measured-font derivation.
+// Vertical chip geometry constants, derived from the measured fonts.
 /// The served monospace face a code stack falls back on.
 const MONO_FACE: &str = "'Source Code Pro'";
 
@@ -292,7 +280,7 @@ fn list_item_count(block: &AnyBlock) -> Option<usize> {
     }
 }
 
-/// `renderer.py::_list_window`: the `count` items of list `block` from `start`,
+/// The `count` items of list `block` from `start`,
 /// numbered as they are in `block`.
 fn list_window(block: &AnyBlock, start: usize, count: usize) -> Result<AnyBlock, String> {
     let window = |items: &[ListItem]| items.iter().skip(start).take(count).cloned().collect();
@@ -412,7 +400,7 @@ fn truncate_segments(segments: &[CodeSegment], max_len: i64) -> Vec<CodeSegment>
     out
 }
 
-/// `renderer.py::TableRowLayout`: measured layout for one rendered table
+/// Measured layout for one rendered table
 /// row — `cell_lines[cell]` is that cell's laid-out lines.
 struct TableRowLayout {
     cell_lines: Vec<Vec<Line>>,
@@ -485,7 +473,7 @@ impl RenderResult {
         let mut children = vec![newline()];
         children.extend(indented_nodes(&lines));
         children.push(newline());
-        // Markdown-svg writes the root size to 0.01, unlike a chart's root, which prints in full.
+        // The markdown root's size is written to 0.01, unlike a chart's root, which prints in full.
         let on_grid = |v: f64| print::geometry(v).parse::<f64>().held("geometry prints a number");
         let extent = Extent { width: on_grid(self.width), height: on_grid(self.height) };
         Node::new(Role::Chrome, Attrs::new(), Shape::Svg { extent, children })
@@ -499,8 +487,7 @@ impl RenderResult {
 /// render draws; a list reports one height per item, and a slice of it draws
 /// those heights plus `item_gap` between each two. An unsplittable block
 /// reports a single advance, its whole height, so a packer can treat every
-/// block the same way
-/// (`renderer.py::BlockMetrics`).
+/// block the same way.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BlockMetrics {
     pub line_advances: Vec<f64>,
@@ -555,15 +542,15 @@ impl RenderContext {
     }
 }
 
-/// `renderer.py::InlineImage`: an inline image's resolved on-page box.
+/// An inline image's resolved on-page box.
 #[derive(Debug, Clone)]
 pub struct InlineImage {
     pub url: String,
     pub alt: String,
     pub width: f64,
     pub height: f64,
-    /// Python holds a `data:` image's decoded width as an `int` until
-    /// scaling makes it a float, and `sum()` adds an int without compensation.
+    /// A `data:` image's decoded width stays an integer until scaling makes it a float, and
+    /// CPython's `sum()` adds an int without compensation.
     pub width_is_int: bool,
 }
 
@@ -592,7 +579,7 @@ pub struct TextRun {
     pub image: Option<InlineImage>,
 }
 
-/// `renderer.py::_Line`: one wrapped line, its baseline `ascent` below its
+/// One wrapped line, its baseline `ascent` below its
 /// top and its `height`.
 #[derive(Debug, Clone)]
 struct Line {
@@ -601,7 +588,7 @@ struct Line {
     height: f64,
 }
 
-/// `renderer.py::_separator_run`: the run a space between two runs paints
+/// The run a space between two runs paints
 /// in; it is measured as this run.
 fn separator_run(previous: &TextRun, run: &TextRun, separator: &str) -> TextRun {
     if previous.same_style(run) {
@@ -666,24 +653,23 @@ pub struct SVGRenderer<'a> {
     ascent_em: f64,
     descent_em: f64,
     max_content_width: Cell<f64>,
-    /// Python's `fetch_image_sizes` (default false): whether an image block asks
-    /// its source for an intrinsic size. Off, an image is sized by its authored
+    /// Whether an image block asks its source for an intrinsic size (default false). Off, an image is sized by its authored
     /// `{width= height=}` or the style alone. On is not ported and refuses.
     fetch_image_sizes: bool,
-    /// Python's `allow_raw_html` (default false): whether a raw HTML block is sanitized into a `foreignObject`
+    /// Whether a raw HTML block (default false) is sanitized into a `foreignObject`
     /// (`board.html_policy == "trusted_raw"`) rather than painted as the text of its source.
     allow_raw_html: bool,
-    /// Python's `dash_fitter`: the host's law for stretching a divider's dash pattern to the
+    /// The host's law for stretching a divider's dash pattern to the
     /// rule's length. Unset, the authored pattern is drawn as is.
     dash_fit: Option<fn(&str, f64) -> String>,
 }
 
 impl<'a> SVGRenderer<'a> {
-    /// Mirrors `SVGRenderer.__init__(style=...)`: every run is measured in the face `style` paints it
+    /// Every run is measured in the face `style` paints it
     /// with, shaped by `book`.
     pub fn new(style: Style, book: &'a FontBook) -> Result<Self, String> {
         // The `ValueError` of `Style.__post_init__` is reported as
-        // `ERR-STYLE-CSS-VALUE-INVALID` (`codes_compile.py`, message_template
+        // `ERR-STYLE-CSS-VALUE-INVALID` (`diagnostic/codes/compile.yaml`, template
         // `Invalid style value for markdown text: {detail}.`), so a style that
         // fails validation is refused here with the same code.
         style.validate_css().map_err(|detail| {
@@ -751,7 +737,6 @@ impl<'a> SVGRenderer<'a> {
 
     /// Measure text width in the font it paints in: `text_font` for a run of text, `code_font` for
     /// a code run.
-    // Same eight-parameter signature as `renderer.py::_measure_text`.
     #[allow(clippy::too_many_arguments)]
     fn measure_text(
         &self,
@@ -810,7 +795,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((svg_elements, total_height))
     }
 
-    /// `renderer.py::max_content_width`: the narrowest width at which `blocks`
+    /// The narrowest width at which `blocks`
     /// lay out with no line wrapped (CSS max-content) — every paragraph,
     /// heading, list item and table cell on one line, plus the indents and
     /// padding the renderer puts around them. A block image asks for its set
@@ -826,7 +811,7 @@ impl<'a> SVGRenderer<'a> {
             .try_fold(0.0_f64, |widest, block| Ok(widest.max(self.block_max_content(block)?)))
     }
 
-    /// `renderer.py::_one_line_width`: width of `runs` on one line, the
+    /// Width of `runs` on one line, the
     /// pieces wrapping would lay out. Runs are built for no available width,
     /// so an inline image keeps its natural size rather than shrinking to fit.
     fn one_line_width(
@@ -845,7 +830,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(py_sum(widths) + py_float_sum(&separators))
     }
 
-    /// `renderer.py::_table_column_extents`: each column's narrowest and
+    /// Each column's narrowest and
     /// widest width, padding included, rounded up to 0.01px.
     fn table_column_extents(&self, table: &Table) -> Result<(Vec<f64>, Vec<f64>), String> {
         let padding = 2.0 * self.style.table_cell_padding;
@@ -869,7 +854,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((mins.iter().map(round_up).collect(), maxs.iter().map(round_up).collect()))
     }
 
-    /// `renderer.py::min_content_width`: the narrowest whole-pixel width at which no word of
+    /// The narrowest whole-pixel width at which no word of
     /// `blocks` is split mid-glyph, the widest unbreakable token of any block in the font it paints
     /// in. A table's floor is each column at its widest cell word plus padding; a rule, an image,
     /// a code block and raw HTML wrap nothing and have none.
@@ -881,7 +866,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(floor.ceil())
     }
 
-    /// `renderer.py::_widest_token`: the widest whitespace-delimited token of any run, in the run's
+    /// The widest whitespace-delimited token of any run, in the run's
     /// own face, with an inline-code chip's padding on both sides.
     fn widest_token(&self, runs: &[TextRun], font_size: f64, font_weight: Option<&str>, is_heading: bool) -> Result<f64, String> {
         let mut widest = 0.0_f64;
@@ -895,7 +880,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(widest)
     }
 
-    /// `renderer.py::_block_min_width`. Python sizes the runs' inline images for the font size.
+    /// The runs' inline images are sized for the font size.
     fn block_min_width(&self, block: &AnyBlock) -> Result<f64, String> {
         let size = self.style.base_font_size;
         match block {
@@ -932,7 +917,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(widest)
     }
 
-    /// `renderer.py::_table_column_widths`: content-sized columns, wrapping
+    /// Content-sized columns, wrapping
     /// only when `available` forces it.
     fn table_column_widths(&self, table: &Table, available: f64) -> Result<Vec<f64>, String> {
         let (mins, maxs) = self.table_column_extents(table)?;
@@ -1046,7 +1031,7 @@ impl<'a> SVGRenderer<'a> {
     /// Measure each block's lines at `width`. The measure half of a
     /// measure-then-place pair — a caller that needs to fill fixed-height
     /// boxes measures once here, decides its own breaks, then draws runs of
-    /// lines with `render_block_window` (`renderer.py::measure_blocks`).
+    /// lines with `render_block_window`.
     pub fn measure_blocks(
         &self,
         blocks: &Document,
@@ -1120,7 +1105,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(metrics)
     }
 
-    /// `renderer.py::SVGRenderer._column_lift`.
+    /// How far a column block lifts its content.
     fn column_lift(&self, block: &AnyBlock, width: f64) -> Result<f64, String> {
         let margin = self.heading_margins(block).0;
         let AnyBlock::Heading(heading) = block else {
@@ -1139,8 +1124,7 @@ impl<'a> SVGRenderer<'a> {
     /// A list's window counts items, and an ordered list keeps its numbering.
     /// An unsplittable block ignores the window and renders whole — asking
     /// for a slice of something indivisible is a caller error the caller
-    /// can already avoid by reading `BlockMetrics::splittable`
-    /// (`renderer.py::render_block_window`).
+    /// can already avoid by reading `BlockMetrics::splittable`.
     pub fn render_block_window(
         &self,
         block: &AnyBlock,
@@ -1189,7 +1173,6 @@ impl<'a> SVGRenderer<'a> {
     }
 
     /// Painted size of an inline-code run sitting in text of `host_font_size`.
-    /// `renderer.py::_chip_inset`.
     fn chip_inset(&self, run: &TextRun) -> f64 {
         if run.chip && !run.text.is_empty() {
             self.style.inline_code_padding
@@ -1228,7 +1211,7 @@ impl<'a> SVGRenderer<'a> {
             &s.code_font_weight
         };
         // An attribute value, not a CSS declaration: Python
-        // (`renderer.py:1448`) does not route the family through
+        // does not route the family through
         // `css_font_family_stack`.
         let mut attrs = vec![
             ("font-family", t(family.to_string())),
@@ -1268,8 +1251,8 @@ impl<'a> SVGRenderer<'a> {
     /// Split a code block into one `(text, color)` segment list per source
     /// line. Python colors the lines with Pygments when `style.code_highlight`
     /// is on and the fence names a language Pygments resolves; an unknown
-    /// alias falls through to the plain block (`renderer.py:815-821`).
-    /// `renderer.py::_code_line_height`: the glyph's own leading, rounded up to
+    /// alias falls through to the plain block.
+    /// The glyph's own leading, rounded up to
     /// whole body lines.
     fn code_line_height(&self, font_size: f64) -> f64 {
         let body_line = self.style.base_font_size * self.style.line_height;
@@ -1408,7 +1391,7 @@ impl<'a> SVGRenderer<'a> {
         (margin_top, margin_bottom)
     }
 
-    /// `renderer.py::_heading_lines`: a heading's laid-out lines, the shift
+    /// A heading's laid-out lines, the shift
     /// that moves them down inside their block, and the block's text extent.
     /// With `heading_grid_px` the block is a whole number of gridlines and the
     /// last baseline sits where body text's baseline sits in the last of them.
@@ -1435,7 +1418,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((lines, shift, box_height))
     }
 
-    /// `renderer.py::first_baseline`: how far below a document's top edge its
+    /// How far below a document's top edge its
     /// first baseline sits, the number the first line was drawn with at
     /// `width`. A heading opening the document collapses its top margin, and
     /// an inline image taller than the text pushes the baseline down with it;
@@ -1488,9 +1471,17 @@ impl<'a> SVGRenderer<'a> {
             .map_or(self.baseline_offset(font_size, multiplier), |line| line.ascent))
     }
 
-    /// `renderer.py::heading_text_box`: the `(top, height)` of a heading's text
+    /// The `(top, height)` of a heading's text
     /// inside its block at `width`, from the block's top edge with the top
     /// margin collapsed.
+    /// How far below the heading's top the middle of its first line's box sits at `width`.
+    pub fn heading_first_line_middle(&self, heading: &Heading, width: f64) -> Result<f64, String> {
+        let (lines, shift, _) = self.heading_lines(heading, width)?;
+        let size = self.style.get_heading_size(heading.level);
+        let fallback = size * self.style.heading_line_height.unwrap_or(self.style.line_height);
+        Ok(shift + lines.first().map_or(fallback, |line| line.height) / 2.0)
+    }
+
     pub fn heading_text_box(&self, heading: &Heading, width: f64) -> Result<(f64, f64), String> {
         let (lines, shift, _) = self.heading_lines(heading, width)?;
         Ok((shift, lines.iter().map(|line| line.height).sum()))
@@ -1528,7 +1519,7 @@ impl<'a> SVGRenderer<'a> {
         }
     }
 
-    /// `renderer.py::_get_image_size` (`:2425`): no size when the aspect ratio
+    /// The size of an image: none when the aspect ratio
     /// is enforced; a `data:` URI decoded from its own payload either way
     /// (`images.rs`); any other source only when sizes are fetched, which is
     /// not ported and refuses by name.
@@ -1545,8 +1536,8 @@ impl<'a> SVGRenderer<'a> {
         Ok(None)
     }
 
-    /// `image_fallback_aspect_ratio`, refused where Python divides by zero or
-    /// paints a negative box.
+    /// `image_fallback_aspect_ratio`, refused where it would divide by zero or
+    /// paint a negative box.
     fn fallback_aspect_ratio(&self) -> Result<f64, String> {
         let ratio = self.style.image_fallback_aspect_ratio;
         if ratio <= 0.0 {
@@ -1555,7 +1546,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(ratio)
     }
 
-    /// `renderer.py::_render_image_block` (`:2224-2291`). Width is the authored
+    /// An image block's box. Width is the authored
     /// `{width=}` else `style.image_width`, each capped to the column, else the
     /// column; height is the authored `{height=}` (never capped), else the
     /// decoded aspect ratio when a width was authored, else
@@ -1585,7 +1576,7 @@ impl<'a> SVGRenderer<'a> {
         ))
     }
 
-    /// `renderer.py::_image_elements`: one `<image>`, plus a `<title>` for a
+    /// One `<image>`, plus a `<title>` for a
     /// non-empty alt — block or inline alike. The URL passes to `href`
     /// unmapped (no `image_url_mapper`).
     fn image_elements(
@@ -1622,7 +1613,7 @@ impl<'a> SVGRenderer<'a> {
         elements
     }
 
-    /// `renderer.py::_render_horizontal_rule`. A hidden rule keeps the space
+    /// A hidden rule keeps the space
     /// it occupies; a dashed one is a stroked `<line>` centered on the same
     /// band the solid `<rect>` fills.
     fn render_horizontal_rule(&self, ctx: &RenderContext) -> Result<(Vec<Element>, f64), String> {
@@ -1665,7 +1656,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((vec![element], space))
     }
 
-    /// `renderer.py::_render_table`: content-sized columns, a header
+    /// Content-sized columns, a header
     /// background, an outer border, and column/row separator lines.
     fn render_table(
         &self,
@@ -1775,7 +1766,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((elements, total_height))
     }
 
-    /// `renderer.py::_table_border_stroke`: the stroke attributes every table
+    /// The stroke attributes every table
     /// gridline shares. A width of 1 and a solid line add no attribute.
     fn table_border_stroke(&self) -> Vec<(&'static str, AttrValue)> {
         let mut stroke = vec![("stroke", t(self.style.table_border_color.clone()))];
@@ -1791,7 +1782,7 @@ impl<'a> SVGRenderer<'a> {
         stroke
     }
 
-    /// `renderer.py::_table_cell_runs`: forces bold widths for header cells; an inline image is sized for
+    /// Forces bold widths for header cells; an inline image is sized for
     /// `max_width`.
     fn table_cell_runs(&self, cell: &TableCell, is_header: bool, max_width: f64) -> Result<Vec<TextRun>, String> {
         Ok(self
@@ -1805,7 +1796,7 @@ impl<'a> SVGRenderer<'a> {
             .collect())
     }
 
-    /// `renderer.py::_measure_table_row_layout`: wraps each cell and
+    /// Wraps each cell and
     /// returns its rendered line layout.
     fn measure_table_row_layout(
         &self,
@@ -1836,7 +1827,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(TableRowLayout { cell_lines, row_height: content_height + (padding * 2.0) })
     }
 
-    /// `renderer.py::_render_table_row`.
+    /// One table row.
     #[allow(clippy::too_many_arguments)]
     fn render_table_row(
         &self,
@@ -1891,7 +1882,7 @@ impl<'a> SVGRenderer<'a> {
         )
     }
 
-    /// `renderer.py::_render_raw_html_block`. Without `allow_raw_html` the
+    /// Without `allow_raw_html` the
     /// block's source is one plain `Span`, so it is never parsed for markdown
     /// and reaches the SVG through the same escaping as any paragraph text;
     /// with it, the sanitized block is a `foreignObject` as tall as its lines.
@@ -2039,7 +2030,7 @@ impl<'a> SVGRenderer<'a> {
             // nondeterministic between runs and can collide when two renders
             // share one document (address reuse). Geometry disambiguates two
             // identical code blocks rendered at different positions in the
-            // same document. Mirrors Python's clip_hash exactly.
+            // same document.
             let clip_hash = sha256_hex8(
                 &[
                     code.code.as_str(),
@@ -2178,7 +2169,7 @@ impl<'a> SVGRenderer<'a> {
         )
     }
 
-    /// `renderer.py::_blockquote_text`: a blockquote paragraph's spans, case
+    /// A blockquote paragraph's spans, case
     /// transform applied, and the size it paints at.
     fn blockquote_text(&self, para: &Paragraph) -> (Vec<Span>, f64) {
         let bq_case = &self.style.blockquote_font_case;
@@ -2301,7 +2292,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((child_elements, child_y - item_height))
     }
 
-    /// `renderer.py::_item_lines`: a list item's lines, and how far its first
+    /// A list item's lines, and how far its first
     /// baseline sits below a plain text line's — an inline image makes that
     /// line taller, and the item's marker moves down with the words it labels.
     fn item_lines(&self, item: &ListItem, width: f64) -> Result<(Vec<Line>, f64), String> {
@@ -2500,8 +2491,7 @@ impl<'a> SVGRenderer<'a> {
     /// lines, drawn at the top of the box rather than at their original
     /// offsets — `count: None` means "to the end". Wrapping itself is
     /// unaffected: the same break positions are chosen either way, so a
-    /// windowed render is a slice of the whole, never a reflow
-    /// (`renderer.py::_render_text_block`'s own `line_window` contract).
+    /// windowed render is a slice of the whole, never a reflow.
     #[allow(clippy::too_many_arguments)]
     fn render_text_block(
         &self,
@@ -2531,7 +2521,7 @@ impl<'a> SVGRenderer<'a> {
         self.paint_text_lines(&lines, ctx, font_size, css_class, font_weight, is_heading)
     }
 
-    /// `renderer.py::_text_lines`: prose lines — paragraphs, headings, list
+    /// Prose lines — paragraphs, headings, list
     /// items — at `width`, each inline image sized for it.
     fn text_lines(
         &self,
@@ -2547,7 +2537,7 @@ impl<'a> SVGRenderer<'a> {
         self.layout_lines(&runs, width, font_size, text_ascent, font_size * line_height_multiplier, Some(font_weight), is_heading)
     }
 
-    /// `renderer.py::_layout_lines`, the one line layout prose and table cells read: `runs` wrapped at
+    /// The one line layout prose and table cells read: `runs` wrapped at
     /// `max_width`, each line `line_height` tall with its baseline `text_ascent` below its top, unless
     /// an inline image on it is taller than `text_ascent`: the image's bottom sits on the baseline, so
     /// the box grows upward by the difference.
@@ -2579,7 +2569,7 @@ impl<'a> SVGRenderer<'a> {
             .collect())
     }
 
-    /// `renderer.py::_paint_text_lines` + `_emit_lines`: paint `lines` downward
+    /// `_emit_lines`: paint `lines` downward
     /// from the block's top at its text alignment; return the height taken.
     fn paint_text_lines(
         &self,
@@ -2605,7 +2595,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((elements, height))
     }
 
-    /// `renderer.py::_emit_lines`: paint `lines` downward from `top`; return the height they took.
+    /// Paint `lines` downward from `top`; return the height they took.
     #[allow(clippy::too_many_arguments)]
     fn emit_lines(
         &self,
@@ -2627,7 +2617,7 @@ impl<'a> SVGRenderer<'a> {
         Ok(py_fsum(&lines.iter().map(|line| line.height).collect::<Vec<_>>()))
     }
 
-    /// `renderer.py::_emit_line`: one line's code chips, then its text on
+    /// One line's code chips, then its text on
     /// `baseline` at `anchor_x`. SVG has no `<image>` inside `<text>`, so a
     /// line holding an image walks left to right, emitting one start-anchored
     /// `<text>` per stretch of text runs and an `<image>` per image run,
@@ -2772,7 +2762,7 @@ impl<'a> SVGRenderer<'a> {
         text_el(attrs, self.tspan_content(runs, font_size, font_weight))
     }
 
-    /// `renderer.py::_emit_code_chips`: background boxes behind a line's chip
+    /// Background boxes behind a line's chip
     /// runs, before its text. The chip spans cap height above the baseline to
     /// the descender below, plus padding.
     fn emit_code_chips(
@@ -2811,7 +2801,7 @@ impl<'a> SVGRenderer<'a> {
         }
     }
 
-    /// `renderer.py::_strip_segment_leading_space`: a text segment opening
+    /// A text segment opening
     /// after an inline image (or opening its line) can carry the wrap's
     /// separator as a leading space. SVG collapses a `<text>`'s leading
     /// whitespace on screen but layout measured it, so it is stripped and
@@ -2841,7 +2831,7 @@ impl<'a> SVGRenderer<'a> {
         Ok((run.with_text(stripped), segment_x + ws_width))
     }
 
-    /// `renderer.py::_tspan_content`: a stretch of text runs as
+    /// A stretch of text runs as
     /// `<tspan>`/`<a>` inner nodes. A chip's padding is reserved in the line
     /// by a `dx` on its text and on the text after it.
     fn tspan_content(&self, runs: &[TextRun], font_size: f64, font_weight: Option<&str>) -> Vec<Child> {
@@ -2914,7 +2904,7 @@ impl<'a> SVGRenderer<'a> {
         tspan_parts
     }
 
-    /// `renderer.py::_build_text_runs`: spans to runs, each inline image sized
+    /// Spans to runs, each inline image sized
     /// for `max_width`.
     fn build_text_runs(&self, spans: &[Span], max_width: f64) -> Result<Vec<TextRun>, String> {
         spans
@@ -2946,7 +2936,7 @@ impl<'a> SVGRenderer<'a> {
             .collect()
     }
 
-    /// `renderer.py::_inline_image` (`:2514`): the on-page box of an inline
+    /// The on-page box of an inline
     /// image. Width is the authored `{width=}`, else the authored `{height=}`
     /// times the decoded (else fallback) aspect ratio, else the decoded width,
     /// else `style.image_width`, else `available_width` — an inline image
@@ -2990,7 +2980,7 @@ impl<'a> SVGRenderer<'a> {
         })
     }
 
-    /// `renderer.py::_run_pieces`: break runs into measured pieces, each
+    /// Break runs into measured pieces, each
     /// carrying the separator before it. Shared by wrapping and
     /// `max_content_width`, so the width a line is asked for is the width it
     /// is laid out at.
@@ -3002,9 +2992,7 @@ impl<'a> SVGRenderer<'a> {
         font_weight: Option<&str>,
         is_heading: bool,
     ) -> Result<Vec<WrapPiece<usize>>, String> {
-        // `meta` carries the originating run's index — the Rust
-        // instantiation of Python's `meta: Any` field on `WrapPiece`, which
-        // holds the `TextRun` itself there.
+        // `meta` carries the originating run's index.
         let mut pieces: Vec<WrapPiece<usize>> = Vec::new();
         let mut separator = String::new();
         let separator_width = |pieces: &[WrapPiece<usize>], separator: &str, run: &TextRun| {
@@ -3067,7 +3055,7 @@ impl<'a> SVGRenderer<'a> {
                     separator: separator.clone(),
                     separator_width,
                     meta: Some(run_index),
-                    // `renderer.py` 3029: a piece with no separator abuts the previous one.
+                    // A piece with no separator abuts the previous one.
                     glued: separator.is_empty() && !pieces.is_empty(),
                 });
                 separator.clear();
@@ -3109,7 +3097,7 @@ impl<'a> SVGRenderer<'a> {
                             0.0
                         },
                         meta: Some(run_index),
-                        // `renderer.py` 3052: only the first chunk can abut.
+                        // 3052: only the first chunk can abut.
                         glued: chunk_index == 0 && separator.is_empty() && !pieces.is_empty(),
                     });
                     separator.clear();

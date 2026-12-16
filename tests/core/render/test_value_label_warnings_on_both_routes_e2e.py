@@ -1,4 +1,4 @@
-"""Crowded, left-out and markerless value labels reach `RenderResult.warnings`."""
+"""Left-out and markerless value labels reach `RenderResult.warnings`."""
 
 from __future__ import annotations
 
@@ -12,11 +12,6 @@ _SERIES = [
 ]
 
 _CASES: dict[str, tuple[str, list[str]]] = {
-    "WARN-VALUE-LABELS-CROWD-WIDTH": (
-        "    type: line\n    x: c\n    y: v\n    style:\n      marks:\n        line:\n"
-        "          labels:\n            visible: true\n            position: top",
-        _CROWDED,
-    ),
     "WARN-VALUE-LABELS-LEFT-OUT": (
         "    type: line\n    x: c\n    y: v\n    style:\n      marks:\n        line:\n"
         "          labels:\n            visible: true",
@@ -41,10 +36,10 @@ def test_a_value_label_warning_reaches_the_result(code: str) -> None:
     assert code in {w.code for w in result.warnings}
 
 
-def test_a_crowded_chart_beside_one_that_fails_to_resolve_warns_for_the_drawn_chart_only() -> (
+def test_a_chart_that_leaves_labels_out_beside_one_that_fails_to_resolve_warns_for_the_drawn_chart_only() -> (
     None
 ):
-    labeled = _CASES["WARN-VALUE-LABELS-CROWD-WIDTH"][0]
+    labeled = _CASES["WARN-VALUE-LABELS-LEFT-OUT"][0]
     board = "title: T\nqueries:\n  q:\n    type: values\n    rows:\n"
     board += "".join(f"      - {row}\n" for row in _CROWDED)
     board += f"charts:\n  good:\n    query: q\n{labeled}\n"
@@ -55,7 +50,7 @@ def test_a_crowded_chart_beside_one_that_fails_to_resolve_warns_for_the_drawn_ch
     result = render_board_svg_result(board)
     assert result.chart_errors
     assert [
-        w.chart for w in result.warnings if w.code == "WARN-VALUE-LABELS-CROWD-WIDTH"
+        w.chart for w in result.warnings if w.code == "WARN-VALUE-LABELS-LEFT-OUT"
     ] == ["good"]
 
 
@@ -67,15 +62,10 @@ def _board(code: str) -> str:
 
 
 @pytest.mark.parametrize(
-    ("code", "field"),
-    [
-        ("WARN-VALUE-LABELS-CROWD-WIDTH", "v"),
-        ("WARN-VALUE-LABELS-LEFT-OUT", None),
-        ("WARN-VALUE-LABELS-NO-MARKERS", None),
-    ],
+    "code", ["WARN-VALUE-LABELS-LEFT-OUT", "WARN-VALUE-LABELS-NO-MARKERS"]
 )
 def test_a_value_label_warning_anchors_on_the_labels_style_of_the_mark_that_paints_them(
-    code: str, field: str | None
+    code: str,
 ) -> None:
     (found,) = [
         w for w in render_board_svg_result(_board(code)).warnings if w.code == code
@@ -83,22 +73,23 @@ def test_a_value_label_warning_anchors_on_the_labels_style_of_the_mark_that_pain
     assert (found.chart, found.path, found.field) == (
         "c",
         "charts.c.style.marks.line.labels",
-        field,
+        None,
     )
 
 
-def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure() -> None:
+def test_a_layers_left_out_labels_anchor_under_the_layer() -> None:
     layered = (
-        _board("WARN-VALUE-LABELS-CROWD-WIDTH")
+        _board("WARN-VALUE-LABELS-LEFT-OUT")
         .replace(
             "    type: line\n",
             "    type: line\n    layers:\n      - type: line\n        y: v\n"
             "        style:\n          marks:\n            line:\n              labels:\n"
-            "                visible: true\n                position: top\n",
+            "                visible: true\n"
+            '                format: ",.5f"\n',
             1,
         )
         .replace(
-            "      marks:\n        line:\n          labels:\n            visible: true\n            position: top",
+            "      marks:\n        line:\n          labels:\n            visible: true",
             "      marks:\n        line:\n          labels:\n            visible: false",
             1,
         )
@@ -106,11 +97,9 @@ def test_a_layers_crowded_labels_anchor_under_the_layer_and_name_its_measure() -
     found = [
         w
         for w in render_board_svg_result(layered).warnings
-        if w.code == "WARN-VALUE-LABELS-CROWD-WIDTH"
+        if w.code == "WARN-VALUE-LABELS-LEFT-OUT"
     ]
-    assert [(w.path, w.field) for w in found] == [
-        ("charts.c.layers.0.style.marks.line.labels", "v")
-    ]
+    assert [w.path for w in found] == ["charts.c.layers.0.style.marks.line.labels"]
 
 
 def test_a_point_map_and_a_scatter_that_leave_labels_out_both_warn_with_their_anchors() -> (

@@ -310,7 +310,7 @@ def implicit_dbt_source(
         profile = parse_dbt_project_profile(dbt_project_yaml)
     except ValueError as exc:
         # Lazy: the compile package is heavy; `dct` startup imports this module.
-        from dbt_charts.core.diagnostics.codes_compile import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_SOURCE_CONFIG_INVALID,
         )
         from dbt_charts.core.errors import CompilationError
@@ -398,7 +398,7 @@ def infer_dialect_from_dbt(
         return None
     default_target = profile.get(
         "target", "dev"
-    )  # type-state: silent_fallback — as _read_target_dict
+    )  # type-state: silent_fallback — as read_target_dict
     target_config = outputs.get(resolve_dbt_target_name(target_name) or default_target)
     if not isinstance(target_config, dict):
         return None

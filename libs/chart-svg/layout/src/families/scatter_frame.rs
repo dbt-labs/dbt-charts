@@ -36,14 +36,13 @@ const KEY_OVER_TITLE_CAPS: f64 = 20.0;
 const KEY_SYMBOL_X: f64 = 5.0;
 const KEY_NAME_X: f64 = 14.0;
 const KEY_ENTRY_GAP: f64 = 16.0;
-const HOLLOW_INSET: f64 = 0.5;
 
 /// The path of a series' open glyph at radius `r`, centered on the origin.
 pub fn series_path(symbol: ScatterSeriesSymbol, r: f64) -> PathData {
     let d = r * 1.05;
     match symbol {
         ScatterSeriesSymbol::HollowCircle => {
-            let rr = r - HOLLOW_INSET;
+            let rr = r - series_stroke(symbol) / 2.0;
             PathData::new().move_to(rr, 0.0).arc_to(rr, true, -rr, 0.0).arc_to(rr, true, rr, 0.0).close()
         }
         ScatterSeriesSymbol::Plus => PathData::new().move_to(-d, 0.0).line_to(d, 0.0).move_to(0.0, -d).line_to(0.0, d),
@@ -80,15 +79,16 @@ enum Glyph {
     Open(ScatterSeriesSymbol, f64),
 }
 
-/// A point's canvas ring under its glyph, and the glyph (`extra` its further attributes).
-fn point_nodes(glyph: Glyph, ink: &str, canvas: &str, halo: f64, at: (f64, f64), role: Role, extra: Attrs) -> [Node; 2] {
-    let (d, filled, sw) = match glyph {
-        Glyph::Solid(r) => (solid(r), true, 0.0),
-        Glyph::Open(symbol, r) => (series_path(symbol, r), false, series_stroke(symbol)),
+/// A filled point's canvas ring under its glyph (none under [`crate::plot::points::RING_MIN_AREA`]), and the glyph (`extra` its further attributes). A hollow glyph keeps the canvas
+/// inside it and wears no ring.
+fn point_nodes(glyph: Glyph, ink: &str, canvas: &str, halo: f64, at: (f64, f64), role: Role, extra: Attrs) -> (Option<Node>, Node) {
+    let (d, filled, sw, ringed) = match glyph {
+        Glyph::Solid(r) => (solid(r), true, 0.0, 4.0 * r * r >= crate::plot::points::RING_MIN_AREA),
+        Glyph::Open(symbol, r) => (series_path(symbol, r), false, series_stroke(symbol), false),
     };
-    let ring = Attrs::new().set("fill", if filled { canvas } else { "none" }).set("stroke", canvas).num("stroke-width", sw + 2.0 * halo).set("stroke-linejoin", "round").set("pointer-events", "none");
+    let ring = ringed.then(|| crate::plot::points::canvas_ring(&d, canvas, halo, at));
     let mark = if filled { Attrs::new().set("fill", ink) } else { Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", sw).set("stroke-linejoin", "round") };
-    [Node::path(Role::Chrome, d.clone(), ring).translate(at.0, at.1), Node::path(role, d, mark.extend(extra)).translate(at.0, at.1)]
+    (ring, Node::path(role, d, mark.extend(extra)).translate(at.0, at.1))
 }
 
 /// A framed axis: its ends, the faces its labels and title paint in, and the line they stand on.
@@ -152,7 +152,8 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
     let y = axis(card.id, &spec.y, &styles.y[0], plane.y()[0].title.as_deref())?;
     let [layer] = plane.layers() else { return Err(diag::err_internal(format!("chart {} draws one layer under its range frame", card.id))) };
     let point = plane.mark_style().points.as_ref().ok_or_else(|| diag::err_internal(format!("chart {} carries its point mark under its range frame", card.id)))?;
-    let radius = point.size.sqrt() / 2.0;
+    // The frame's margins and key take the largest point; the plotted ones follow the data box, known only after them.
+    let radius = point.size.unwrap_or(bind::bound::AUTO_POINT_MAX_AREA).sqrt() / 2.0;
     let halo = spec.halo;
 
     // A `cols` row's title shift (`title_shift.rs::shift_vega_payload`): the top padding grows by `body_dy` and the title rises back by
@@ -269,7 +270,8 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
     }
 
     let multi = !spec.symbols.is_empty();
-    let glyph_of = |series: usize| if multi { Glyph::Open(spec.symbols[series], radius) } else { Glyph::Solid(radius) };
+    let dot = crate::plot::points::point_area(plane, crate::geom::Size { width: pw, height: ph })?.sqrt() / 2.0;
+    let glyph_of = |series: usize| if multi { Glyph::Open(spec.symbols[series], dot) } else { Glyph::Solid(dot) };
     // A click on an entry filters the chart to its series; a view the board holds on the legend is refused by the bind.
     let view = plane.legends().first().and_then(|legend| legend.toggle.as_ref()).map(crate::legend_view::LegendView::of_toggle);
     if let Some(key) = key {
@@ -278,14 +280,14 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         for ((series, name), w) in key.entries.iter().zip(&key_widths) {
             let center = (key_x + KEY_SYMBOL_X, key_base - key.face.size * MIDDLE_DROP);
             let ink = plane.series()[*series].paint.css();
-            let [ring, mark] = point_nodes(Glyph::Open(spec.symbols[*series], radius), &ink, &canvas, halo, center, Role::Legend, crate::contract::legend_symbol_attrs(false));
+            let (ring, mark) = point_nodes(Glyph::Open(spec.symbols[*series], radius), &ink, &canvas, halo, center, Role::Legend, crate::contract::legend_symbol_attrs(false));
             let label = text_node(book, Role::Legend, (key_x + KEY_NAME_X, key_base), "start", &key.face, name)?;
             let attrs = crate::contract::legend_label_attrs(None, false);
             let attrs = match &view {
                 Some(view) => view.clickable(attrs, &plane.series()[*series].display),
                 None => attrs,
             };
-            body.extend([ring, mark, Node::group(Role::Legend, attrs, vec![label])]);
+            body.extend(ring.into_iter().chain([mark, Node::group(Role::Legend, attrs, vec![label])]));
             key_x += KEY_NAME_X + w + KEY_ENTRY_GAP;
         }
     }
@@ -297,9 +299,9 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         let drawn = &plane.series()[datum.series];
         let role = Role::Mark { layer: 0, series: multi.then(|| drawn.display.clone()), datum: Some(index) };
         let aria = aria_attrs(Some(&datum.tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?;
-        let [ring, mark] = point_nodes(glyph_of(datum.series), &drawn.paint.css(), &canvas, halo, at, role, aria);
+        let (ring, mark) = point_nodes(glyph_of(datum.series), &drawn.paint.css(), &canvas, halo, at, role, aria);
         let mark = linked(datum.href.as_ref(), point.link_open, mark);
-        body.push(ring);
+        body.extend(ring);
         body.push(mark_group("symbol", "marks", vec![mark]).map_err(diag::err_internal)?);
     }
 

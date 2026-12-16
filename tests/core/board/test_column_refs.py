@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_compile import ERR_COLUMN_REF_AMBIGUOUS
+from dbt_charts.core.diagnostics.codes import ERR_COLUMN_REF_AMBIGUOUS
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.query.column_match import match_column

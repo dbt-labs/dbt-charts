@@ -1,12 +1,12 @@
 //! The resolved axis slices every plot family reads: gridlines, their baseline rule and tear, and
 //! the axis title's style.
 
+use bind::context::Context;
 use scene::Attrs;
 use serde::Deserialize;
 use serde_json::Value;
 
 use ::bind::formats::ResolvedFormat;
-use ::bind::formats::locale::active_number_locale;
 use ::bind::rows::js_to_number;
 
 use super::axis_labels::AxisLabels;
@@ -369,11 +369,11 @@ impl AxisStyle {
     /// continuous x): an axis with a baked ruler or `tick_label` ladder paints
     /// the bare spec (`axis_to_vl`), every other the zero-bare affixed digits
     /// (`compose_axis_format`).
-    pub fn format_only_label(&self, slot: &ResolvedFormat, value: f64) -> Result<String, String> {
+    pub fn format_only_label(&self, context: &Context, slot: &ResolvedFormat, value: f64) -> Result<String, String> {
         if self.ruler.is_some() || self.tick_label.is_some() {
-            ::bind::formats::locale::d3_format(&slot.spec, value)
+            ::bind::formats::locale::d3_format(&context.number_locale, &slot.spec, value)
         } else {
-            slot.paint_tick(&active_number_locale(), value).map_err(|e| e.to_string())
+            slot.paint_tick(&context.number_locale, value).map_err(|e| e.to_string())
         }
     }
 

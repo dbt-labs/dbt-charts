@@ -15,16 +15,14 @@ from contextvars import ContextVar
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.diagnostics.codes_render import ERR_IMAGE_REF_UNRESOLVED
+from dbt_charts import _engine
+from dbt_charts.core.diagnostics.codes import ERR_IMAGE_REF_UNRESOLVED
 from dbt_charts.core.errors import CompilationError, ReferenceError
 from dbt_charts.core.file_refs import (
     is_local_image,
     resolve_image,
 )
-from dbt_charts.core.parse.markdown_blocks import image_urls
 from dbt_charts.core.utils import IMAGE_SUFFIXES
-from mdsvg import parse as parse_markdown
-from mdsvg.images import get_image_size
 
 if TYPE_CHECKING:
     from dbt_charts.core.project import Project
@@ -51,22 +49,22 @@ def image_scope(project: Project) -> Generator[None]:
 
 def _unresolved(ref: str, reason: str) -> CompilationError:
     # A data: ref is named by its header and size: echoing the payload turns a
-    # one-line error into pages of base64 that mdsvg must wrap, slowly.
+    # one-line error into pages of base64 the renderer must wrap, slowly.
     if ref.lower().startswith("data:"):
         ref = f"{ref.partition(',')[0]},… ({max(1, round(len(ref) / 1024))} KB)"
     return CompilationError.from_code(ERR_IMAGE_REF_UNRESOLVED, ref=ref, reason=reason)
 
 
 def _validate_embeddable(url: str, ref: str) -> None:
-    """Raise ``CompilationError`` if mdsvg cannot parse *url*'s own image payload.
+    """Raise ``CompilationError`` if the engine cannot parse *url*'s own image payload.
 
-    mdsvg's size probe raises ``ValueError`` on a malformed payload (a renamed
+    The engine's size probe raises ``ValueError`` on a malformed payload (a renamed
     non-SVG ``.svg``, a truncated export, a raster header declaring a zero
     dimension, a hand-typed ``data:`` URI with garbage bytes). Left uncaught it
     surfaces deep inside painting as an internal error that names no ref.
     """
     try:
-        get_image_size(url)
+        _engine.image_size(url)
     except ValueError as exc:
         raise _unresolved(ref, f"malformed image data: {exc}") from exc
 
@@ -118,7 +116,7 @@ def project_images(markdown: str, base_dir: str | None) -> dict[str, str]:
     for any image the markdown writes, remote or ``data:`` ones included.
     """
     images: dict[str, str] = {}
-    for ref in image_urls(list(parse_markdown(markdown))):
+    for ref in _engine.markdown_image_urls(markdown):
         url = resolve_image_ref(ref, base_dir)
         if is_local_image(ref):
             images[ref] = url

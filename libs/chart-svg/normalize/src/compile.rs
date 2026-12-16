@@ -867,6 +867,11 @@ fn structure_found(
         crate::authoring_warnings::of_file(&as_written).map_err(|e| CompileError::internal(&e))?,
     );
     diagnostics.extend(crate::authoring_warnings::orphan_pins(&as_written, &patch));
+    let public = |key: &str| {
+        let (_, public) = index.public_ids.iter().find(|(id, _)| id.as_str() == key)?;
+        Some(public.clone())
+    };
+    diagnostics.extend(crate::authoring_warnings::self_filtering_links(&patch, &queries, &public));
     if !authored_focus {
         let queries_named: BTreeSet<&str> = queries
             .keys()
@@ -920,10 +925,6 @@ fn structure_found(
             .structural_title_level
             .extend(level.map(|level| (root, level)));
     }
-    let public = |key: &str| {
-        let (_, public) = index.public_ids.iter().find(|(id, _)| id.as_str() == key)?;
-        Some(public.clone())
-    };
     if let Some(found) = crate::palette_checks::palette_checks(&patch, &public) {
         return Err(CompileError::Invalid(vec![found]));
     }

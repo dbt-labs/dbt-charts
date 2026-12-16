@@ -68,6 +68,8 @@ impl<'a> Face<'a> {
 /// The rail's labels measured at the card's width: what the plot gives up and how each label reads.
 pub struct Measured<'a> {
     face: Face<'a>,
+    /// The series the column can name: the rail's own, then those that stop early, each of which joins it by name alone.
+    ends: Vec<&'a bound::RailEnd>,
     names: Vec<&'a str>,
     /// What each label is stamped as: a list `y:` measure by its raw column ([`Plane::rail_key`]).
     keys: Vec<&'a str>,
@@ -87,19 +89,30 @@ impl<'a> Measured<'a> {
         let Some(rail) = &plane.naming().rail else { return Ok(None) };
         // The face is the tier of the width the plot is sized at; the labels fit the card's own, which may be none.
         let face = Face::of(rail, plane.tier_width(width))?;
-        let names: Vec<&str> = rail.ends.iter().map(|end| plane.series()[end.series].display.as_str()).collect();
-        let keys: Vec<&str> = rail.ends.iter().map(|end| plane.rail_key(end.series)).collect();
+        let ends: Vec<&bound::RailEnd> = rail.ends.iter().chain(&rail.early).collect();
+        let names: Vec<&str> = ends.iter().map(|end| plane.series()[end.series].display.as_str()).collect();
+        let keys: Vec<&str> = ends.iter().map(|end| plane.rail_key(end.series)).collect();
         let entries: Vec<(String, Option<String>, String)> = rail
             .ends
             .iter()
             .zip(&names)
             .map(|(end, name)| (name.to_string(), rail.shows_values.then(|| end.value.clone()), name.to_string()))
             .collect();
-        let plans = plan_rail_labels(&entries, width, (&face.family, face.size, &face.weight), book).map_err(diag::err_internal)?;
-        let pane_w = rail_pane_width(&rail_reserved_lines(&plans), &face.family, face.size, &face.weight, book, width).map_err(diag::err_internal)?;
+        let mut plans = plan_rail_labels(&entries, width, (&face.family, face.size, &face.weight), book).map_err(diag::err_internal)?;
+        // An early series with no seat at its point is named on the column by name alone, so the column holds that name too.
+        let early: Vec<(String, Option<String>, String)> = names[rail.ends.len()..].iter().map(|name| (name.to_string(), None, name.to_string())).collect();
+        let mut lines = rail_reserved_lines(&plans);
+        lines.extend(early.iter().map(|(name, ..)| name.clone()));
+        let pane_w = rail_pane_width(&lines, &face.family, face.size, &face.weight, book, width).map_err(diag::err_internal)?;
+        plans.extend(plan_rail_labels(&early, width, (&face.family, face.size, &face.weight), book).map_err(diag::err_internal)?);
         let clear_ink = plane.naming().authored.style.base.label.element.font.color.as_ref().to_string();
-        let inks = rail.ends.iter().zip(&names).map(|(end, name)| crate::selected::ink(crate::plot::bars::series_recede(plane, name), &Face::fill(end))).collect();
-        Ok(Some(Measured { face, names, keys, plans, pane_w, clear_ink, inks }))
+        let inks = ends.iter().zip(&names).map(|(end, name)| crate::selected::ink(crate::plot::bars::series_recede(plane, name), &Face::fill(end))).collect();
+        Ok(Some(Measured { face, ends, names, keys, plans, pane_w, clear_ink, inks }))
+    }
+
+    /// The names' family, size, weight and style.
+    pub fn type_of(&self) -> (String, f64, String, &'static str) {
+        (self.face.family.clone(), self.face.size, self.face.weight.clone(), self.face.style)
     }
 
     /// The gap between the plot's pane and the rail's.
@@ -109,24 +122,28 @@ impl<'a> Measured<'a> {
 
     /// The rail's group at plot height `height` (translate it to the pane): each label at its cascaded position on the
     /// y scale `y`, whose cascade range `bounds` the cascade clamps into. `room_below` is how far below the plot a folded
-    /// rail's "+N more" may reach inside the card. Returns the group and whether the rail folded.
-    pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, book: &FontBook) -> Result<(Node, bool), Diagnostic> {
+    /// rail's "+N more" may reach inside the card. `joining` indexes the early series that take a label here too, each stacked
+    /// by its last value. Returns the group and whether the rail folded.
+    pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, joining: &[usize], book: &FontBook) -> Result<(Node, bool), Diagnostic> {
         let scale = crate::plot::value_axis::unit_scale(y);
         let t = |v: f64| scale.transformed(v);
         let (y_lo, y_hi) = (y.bounds.extent.lo(), y.bounds.extent.hi());
         let span = (t(y_hi) - t(y_lo)).abs();
         let px_per_unit = (span > 0.0).then(|| (height / span).abs());
-        let anchors: Vec<(String, f64)> = self.names.iter().zip(&self.face.rail.ends).map(|(name, end)| (name.to_string(), t(end.anchor))).collect();
+        let own = self.face.rail.ends.len();
+        let shown: Vec<usize> = (0..own).chain(joining.iter().map(|early| own + early)).collect();
+        let anchors: Vec<(String, f64)> = shown.iter().map(|&at| (self.names[at].to_string(), t(self.ends[at].anchor))).collect();
+        let planned: HashMap<String, RailPlan> = shown.iter().filter_map(|&at| self.plans.get_key_value(self.names[at])).map(|(name, plan)| (name.clone(), plan.clone())).collect();
         let gap = self.face.size * ENDPOINT_LABEL_LINE_HEIGHT_MULTIPLIER;
         let down = |value: f64| crate::plot::tear::down(tear.as_ref(), y, value, height);
         let high_on_top = down(y_hi) <= down(y_lo);
         // The rail places in the scale's transformed space, where a pixel gap is the same span at every height.
         let floor = Floor { value: t(if high_on_top { y_lo } else { y_hi }), room_px: room_below };
         let RailPlacement { placed, plans, forcing, fold } =
-            place_rail_labels(chart_id, &anchors, &self.plans, gap, line_height(self.face.size), px_per_unit, (t(bounds.0), t(bounds.1)), high_on_top, floor).map_err(diag::err_internal)?;
+            place_rail_labels(chart_id, &anchors, &planned, gap, line_height(self.face.size), px_per_unit, (t(bounds.0), t(bounds.1)), high_on_top, floor).map_err(diag::err_internal)?;
         let placed: Vec<(String, f64)> = placed.into_iter().map(|(name, v)| (name, scale.untransformed(v))).collect();
         let fold = fold.map(|fold| RailFold { at: scale.untransformed(fold.at), ..fold });
-        let keys: Vec<String> = self.names.iter().map(|name| name.to_string()).collect();
+        let keys: Vec<String> = shown.iter().map(|&at| self.names[at].to_string()).collect();
         warn_rail_plan(chart_id, if self.face.rail.field.is_some() { "color" } else { "y" }, &keys, |key| key.to_string(), &plans, &forcing);
         let face = RailFace { family: &self.face.family, size: self.face.size, weight: &self.face.weight, style: self.face.style };
         let mut nodes = Vec::new();
@@ -145,7 +162,7 @@ impl<'a> Measured<'a> {
                 .hidden
                 .iter()
                 .map(|name| {
-                    let end = self.face.rail.ends.iter().zip(&self.names).find(|(_, n)| *n == name).map(|(end, _)| end).expect("a hidden series is one of the rail's");
+                    let end = self.ends.iter().zip(&self.names).find(|(_, n)| *n == name).map(|(end, _)| end).expect("a hidden series is one of the rail's");
                     MoreSeries { name: name.clone(), ink: Face::fill(end), value: self.face.rail.shows_values.then(|| end.value.clone()) }
                 })
                 .collect();

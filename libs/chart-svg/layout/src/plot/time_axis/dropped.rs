@@ -2,9 +2,9 @@
 //! `time_unit: none`): the grain still settles how crowded the labels are, but the ticks are its
 //! own. The curated ladder's labels stand at their dates when the axis keeps it
 //! (`keeps_dropped_grain_ladder`); otherwise d3's rung and multi-scale text, as a continuous axis over no
-//! grain. A scatter names the data's end points beside either (`scatter_axis.rs`, `edge_points`); a line does
-//! not.
+//! grain. Beside either, the data's end points are named where there is room (`with_end_points`).
 
+use bind::context::Context;
 use diagnostic::Diagnostic;
 use d3rs::calendar::days_from_civil;
 
@@ -17,24 +17,24 @@ use crate::time_labels::ladder_tick;
 impl TimeAxis<'_> {
     /// The ticks and labels of a dropped-grain axis `plot` across.
     pub(super) fn place_dropped(
-        &self,
+        &self, context: &Context,
         grained: &Grained,
         ladder: bool,
         plot: Size,
     ) -> Result<Placement, Diagnostic> {
         let (ticks, slots) = if ladder {
-            self.ladder_slots(grained)?
+            self.ladder_slots(context, grained)?
         } else {
-            self.d3_slots(plot.width)?
+            self.d3_slots(context, plot.width)?
         };
-        // An authored cadence pins the labels (`labels_unpinned`); a line names no end point.
-        let slots = if self.pinned() || self.is_line() {
+        // An authored cadence pins the labels (`labels_unpinned`).
+        let slots = if self.pinned() {
             slots
         } else {
-            self.with_end_points(grained, slots, &ticks, plot.width)?
+            self.with_end_points(context, grained, slots, &ticks, plot.width)?
         };
         let labels = self.on_tick_labels(grained, &slots, plot)?;
-        let gutter = super::gutter_of(&labels, plot.width);
+        let gutter = super::gutter_of(&labels, plot.width, self.spill);
         Ok(Placement {
             ticks,
             labels,
@@ -45,7 +45,7 @@ impl TimeAxis<'_> {
     }
 
     /// The curated ladder's labels at the dates that open them (`ladder_bare_ticks`).
-    fn ladder_slots(&self, grained: &Grained) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
+    fn ladder_slots(&self, context: &Context, grained: &Grained) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
         let Grained {
             data,
             fiscal_start,
@@ -54,7 +54,7 @@ impl TimeAxis<'_> {
             ..
         } = grained;
         let mut slots = Vec::new();
-        for (at, rows) in labeled(
+        for (at, rows) in labeled(context,
             span,
             *data,
             cadence,
@@ -71,9 +71,9 @@ impl TimeAxis<'_> {
     }
 
     /// d3's ticks over the extent, each in d3's multi-scale text.
-    fn d3_slots(&self, width: f64) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
+    fn d3_slots(&self, context: &Context, width: f64) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
         let slots: Vec<Slot> = self
-            .plain_ticks(&self.instants(width)?)?
+            .plain_ticks(context, &self.instants(context, width)?)?
             .into_iter()
             .map(|t| Slot {
                 day: t.day,

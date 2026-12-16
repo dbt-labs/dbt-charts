@@ -1,9 +1,7 @@
-//! Rust port of `libs/markdown-svg/src/mdsvg` (the Python `mdsvg` package): a
-//! Markdown parser and a layout that emits `scene::Element` nodes, measured
-//! through the `measure` crate. `print` is the only serializer; this crate
-//! writes no markup and escapes nothing. The parser, CSS and highlight modules
-//! are pinned against the Python library; see `docs/laws-board.md`'s
-//! `## mdsvg crate` section for the module/function mapping table.
+//! A layout that emits `scene::Element` nodes from `mdparse`'s Markdown tree,
+//! measured through the `measure` crate. `print` is the only serializer; this
+//! crate writes no markup and escapes nothing. See `docs/laws-board.md`'s
+//! `## mdsvg crate` section for the module layout.
 
 #![cfg_attr(
     not(test),

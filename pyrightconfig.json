@@ -6,9 +6,7 @@
   "include": [
     "src",
     "tests",
-    "scripts",
-    "libs/markdown-svg",
-    "libs/d3-format"
+    "scripts"
   ],
   "exclude": [
     "**/node_modules",

@@ -6,9 +6,10 @@
 //! Bind owns the domain's final bounds; the rungs of a `BySize` ladder are
 //! chosen here, because they follow the axis's pixel length.
 
+use bind::context::Context;
 use bind::formats::locale::NumberLocale;
 use bind::formats::ResolvedFormat;
-use bind::bound::{AxisLabeling, BoundsReason, Extent, GutterEstimate, Ladder, Pad, PinReason, Rung, ValueDomain};
+use bind::bound::{AxisLabeling, BoundsReason, Extent, GutterEstimate, Ladder, Pad, PinReason, Rung, ValueDomain, ValueScale};
 use d3rs::scale::Continuous;
 use d3rs::ticks::nice_tick_values;
 use diagnostic::{diag, Diagnostic};
@@ -18,9 +19,9 @@ use scene::Bounds;
 use crate::labels_expr::speak_tick;
 use crate::chrome::axis_title::extra_title_lines;
 use crate::text_ink;
-use crate::geom::{Insets, Size};
+use crate::geom::{EdgePad, Insets, Size};
 use crate::plot::label::{
-    drawn_labels, flush_align, parity_advance, tilted_anchor, tilted_y_anchor, vega_baseline, vega_line, vega_space,
+    drawn_labels, flush_align, log_grid_visible, parity_advance, tilted_anchor, tilted_y_anchor, vega_baseline, vega_line, vega_space,
     vega_turn, Align, Baseline,
 };
 
@@ -370,7 +371,7 @@ pub struct ValueAxis<'a> {
     shaped_parity: bool,
     /// The pixels a horizontal axis's range keeps off each plot edge: a line's continuous x seats its
     /// ends there rather than padding its domain, as a scatter's does.
-    inset: f64,
+    inset: EdgePad,
     /// `labels.visible: false`: the ticks and grid stay, no label is drawn and none reserves a gutter or a label padding.
     hidden: bool,
     /// The angle a left or right axis's labels turn to about their anchors, in degrees (0 draws them flat).
@@ -469,7 +470,7 @@ impl<'a> ValueAxis<'a> {
             start_outer: false,
             parity_reads_rise: true,
             shaped_parity: false,
-            inset: 0.0,
+            inset: EdgePad::default(),
             angle: 0.0,
             tear: None,
             rung_length: None,
@@ -482,7 +483,7 @@ impl<'a> ValueAxis<'a> {
     }
 
     /// The axis whose range keeps `inset` px off each plot edge.
-    pub fn inset(self, inset: f64) -> Self {
+    pub fn inset(self, inset: EdgePad) -> Self {
         Self { inset, ..self }
     }
 
@@ -514,7 +515,7 @@ impl<'a> ValueAxis<'a> {
 
     /// The texts of the fixed ladder's rungs inside the domain's `gutter` bounds, which size the gutter in place of
     /// the drawn rungs; `None` where the domain states none.
-    fn gutter_rungs(&self) -> Result<Option<Vec<String>>, Diagnostic> {
+    fn gutter_rungs(&self, context: &Context) -> Result<Option<Vec<String>>, Diagnostic> {
         let Some(gutter) = &self.domain.gutter else { return Ok(None) };
         let (lo, hi) = (gutter.bounds.lo(), gutter.bounds.hi());
         let slack = (hi - lo) * 1e-9;
@@ -523,12 +524,12 @@ impl<'a> ValueAxis<'a> {
             (None, Ladder::Fixed(fixed)) => fixed.rungs(),
             (None, _) => return Err(diag::err_internal("a gutter's own bounds read a fixed ladder")),
         };
-        rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| self.cased(&self.spelled(r)?)).collect::<Result<_, _>>().map(Some)
+        rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| self.cased(&self.spelled(context, r)?)).collect::<Result<_, _>>().map(Some)
     }
 
     /// A rung's text with its ruler padding composed: the invisible spaces that match the width of
     /// the magnitude word an anchor rung wears, measured in the labels' face (`compose_suffix_reservation`).
-    fn spelled(&self, rung: &Rung) -> Result<String, Diagnostic> {
+    fn spelled(&self, context: &Context, rung: &Rung) -> Result<String, Diagnostic> {
         let family = self.labels.font.family;
         match &rung.pad {
             None => Ok(rung.text.clone()),
@@ -539,19 +540,19 @@ impl<'a> ValueAxis<'a> {
             Some(Pad::Decimals { precision }) => {
                 let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&self.book.stack_measurer(family), family, self.labels.font.features).map_err(diag::err_internal)?;
                 let table = d3rs::numeral_pad::build_decimal_pad_table(*precision, &digit_unit, &dot_unit);
-                Ok(format!("{}{}", rung.text, crate::chrome::axis_ladder::axis_decimal_pad(&table, &rung.text)))
+                Ok(format!("{}{}", rung.text, crate::chrome::axis_ladder::axis_decimal_pad(context, &table, &rung.text)))
             }
         }
     }
 
     /// The rungs of a stack's fixed ladder that lie past its flush-pinned top or its tallest total, which are not drawn. An authored
     /// `labels.expr` speaks the whole ladder, as `bar/axes.rs::format_tick_labels` measures it.
-    fn rungs_beyond(&self) -> Result<Vec<(f64, String)>, Diagnostic> {
+    fn rungs_beyond(&self, context: &Context) -> Result<Vec<(f64, String)>, Diagnostic> {
         let bounds = self.domain.bounds.extent;
         let (lo, hi) = (bounds.lo(), bounds.hi());
         let slack = (hi - lo) * 1e-9;
         let undrawn: Vec<(f64, String)> = match &self.domain.ladder {
-            Ladder::Fixed(fixed) => fixed.undrawn().iter().map(|r| Ok((r.value, self.cased(&self.spelled(r)?)?))).collect::<Result<_, Diagnostic>>()?,
+            Ladder::Fixed(fixed) => fixed.undrawn().iter().map(|r| Ok((r.value, self.cased(&self.spelled(context, r)?)?))).collect::<Result<_, Diagnostic>>()?,
             _ => Vec::new(),
         };
         let flush = self.domain.max.as_ref().is_some_and(|pin| pin.reason == PinReason::FlushTop);
@@ -569,8 +570,8 @@ impl<'a> ValueAxis<'a> {
             _ if !undrawn.is_empty() => &[],
             _ => return Ok(Vec::new()),
         };
-        let ladder: Vec<(f64, String)> = ladder.iter().map(|r| Ok((r.value, self.spelled(r)?))).collect::<Result<_, Diagnostic>>()?;
-        let spoken = self.speak(ladder)?;
+        let ladder: Vec<(f64, String)> = ladder.iter().map(|r| Ok((r.value, self.spelled(context, r)?))).collect::<Result<_, Diagnostic>>()?;
+        let spoken = self.speak(context, ladder)?;
         let mut beyond: Vec<(f64, String)> = spoken.into_iter().filter(|(value, _)| *value < lo - slack || *value > hi + slack).collect();
         beyond.extend(undrawn);
         Ok(beyond)
@@ -578,14 +579,14 @@ impl<'a> ValueAxis<'a> {
 
     /// The texts of `rungs` under the authored `labels.expr`, each at its index among them
     /// (`AxisLabels::apply_expr`); as they are with none.
-    fn speak(&self, rungs: Vec<(f64, String)>) -> Result<Vec<(f64, String)>, Diagnostic> {
+    fn speak(&self, context: &Context, rungs: Vec<(f64, String)>) -> Result<Vec<(f64, String)>, Diagnostic> {
         let count = rungs.len();
         rungs
             .into_iter()
             .enumerate()
             .map(|(index, (value, label))| {
                 let spoken = match self.labels.expr {
-                    Some(LabelExpr { src, scale, spec }) => speak_tick(scale, src, spec, value, label, index, count).map_err(Diagnostic::refused)?,
+                    Some(LabelExpr { src, scale, spec }) => speak_tick(context, scale, src, spec, value, label, index, count).map_err(Diagnostic::refused)?,
                     None => label,
                 };
                 Ok((value, self.cased(&spoken)?))
@@ -633,46 +634,53 @@ impl<'a> ValueAxis<'a> {
     /// rungs below the zero floor
     /// too, which Vega never draws but which take part in label parity and add their ink to the fit (`bar/vertical.rs`, `label_ink`
     /// over `tick_values`). Their labels speak through `labels.expr` among the whole ladder, as `format_tick_labels` speaks it.
-    fn fitted_rungs(&self, length: f64) -> Result<Vec<(f64, String)>, Diagnostic> {
-        let Some(kept) = self.layer_kept() else { return self.rungs(length) };
+    fn fitted_rungs(&self, context: &Context, length: f64) -> Result<Vec<(f64, String)>, Diagnostic> {
+        let Some(kept) = self.layer_kept() else { return self.rungs(context, length) };
         let bounds = self.domain.bounds.extent;
         let slack = (bounds.hi() - bounds.lo()) * 1e-9;
-        let spelled = kept.iter().filter(|rung| rung.value <= bounds.hi() + slack).map(|rung| Ok((rung.value, self.spelled(rung)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
-        self.speak(spelled)
+        let spelled = kept.iter().filter(|rung| rung.value <= bounds.hi() + slack).map(|rung| Ok((rung.value, self.spelled(context, rung)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
+        self.speak(context, spelled)
     }
 
     /// Rungs outside the bounds are not drawn (Vega's `validTicks`). An authored `labels.expr` then
     /// speaks each rung's text.
-    pub fn rungs(&self, length: f64) -> Result<Vec<(f64, String)>, Diagnostic> {
+    pub fn rungs(&self, context: &Context, length: f64) -> Result<Vec<(f64, String)>, Diagnostic> {
         let length = self.rung_length.unwrap_or(length);
         let bounds = self.domain.bounds.extent;
         let (lo, hi) = (bounds.lo(), bounds.hi());
         if self.layer_kept().is_some() {
             let slack = (hi - lo) * 1e-9;
-            return Ok(self.fitted_rungs(length)?.into_iter().filter(|(value, _)| lo - slack <= *value).collect());
+            return Ok(self.fitted_rungs(context, length)?.into_iter().filter(|(value, _)| lo - slack <= *value).collect());
         }
         let slack = (hi - lo) * 1e-9;
         let inside = |rungs: &[Rung]| -> Result<Vec<(f64, String)>, Diagnostic> {
-            rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| Ok((r.value, self.spelled(r)?))).collect()
+            rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| Ok((r.value, self.spelled(context, r)?))).collect()
         };
         let ValueLabels { format, locale, labeling, .. } = self.labels;
         let ticks = || ladder_ticks(self.domain, length).expect("a numeric ladder ticks");
         let rungs = match &self.domain.ladder {
             Ladder::Authored(rungs) => inside(rungs),
             Ladder::Fixed(fixed) => inside(fixed.rungs()),
-            Ladder::Log { rungs, .. } => inside(rungs),
-            Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counts => inside(&format.label_unbaked(locale, ticks(), labeling, self.domain.max.is_some())?),
+            Ladder::Log { rungs, cadence } => inside(rungs).map(|rungs| match self.domain.scale {
+                ValueScale::Log { base } if *cadence => {
+                    let values: Vec<f64> = rungs.iter().map(|rung| rung.0).collect();
+                    let per_power = self.inset.span(length) / (hi / lo).log(base);
+                    rungs.into_iter().zip(log_grid_visible(base, &values, per_power)).filter_map(|(rung, drawn)| drawn.then_some(rung)).collect()
+                }
+                _ => rungs,
+            }),
+            Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counts => inside(&format.label_unbaked(context, locale, ticks(), labeling, self.domain.max.is_some())?),
             Ladder::Counted(_) => inside(&format.counted_rungs(locale, ticks(), labeling)?),
-            Ladder::Dates { count } => crate::time_ladder::zone_instants(lo, hi, count.unwrap_or_else(|| default_tick_count(length)), None)
+            Ladder::Dates { count } => crate::time_ladder::zone_instants(context, lo, hi, count.unwrap_or_else(|| default_tick_count(length)), None)
                 .map_err(diag::err_internal)?
                 .into_iter()
-                .map(|tick| Ok((tick, crate::time_labels::date_tick_label(tick.floor() as i64).map_err(diag::err_internal)?)))
+                .map(|tick| Ok((tick, crate::time_labels::date_tick_label(context, tick.floor() as i64).map_err(diag::err_internal)?)))
                 .collect::<Result<Vec<_>, Diagnostic>>(),
             Ladder::None => Err(diag::err_internal(
                 "a value axis with no data-chosen ladder (log, independent panels) is not laid out here",
             )),
         }?;
-        self.speak(rungs)
+        self.speak(context, rungs)
     }
 
     /// The widest label that could plausibly be drawn on an unbaked axis, plus the
@@ -719,7 +727,7 @@ impl<'a> ValueAxis<'a> {
 
     /// A mirror's `format` over a baked ladder: one decision over every rung (a preset such as `number` writes `2,000`, not the
     /// compact `2k` a rung painted alone gets); Vega's own ticks paint alone, so none there.
-    fn spell_relabel(&self, own: Option<&ResolvedFormat>, texts: &[(f64, String, f64, f64)]) -> Result<Option<Vec<bind::bound::Spelling>>, Diagnostic> {
+    fn spell_relabel(&self, context: &Context, own: Option<&ResolvedFormat>, texts: &[(f64, String, f64, f64)]) -> Result<Option<Vec<bind::bound::Spelling>>, Diagnostic> {
         let baked = matches!(self.domain.ladder, Ladder::Fixed(_) | Ladder::Authored(_));
         let rungs: Vec<f64> = texts.iter().map(|(value, ..)| *value).collect();
         // A mirror forms no column of its own (every nonzero rung wears an affix) and reads no `labels.expr` of the primary's: its own
@@ -727,7 +735,7 @@ impl<'a> ValueAxis<'a> {
         let ghost = bind::bound::AxisLabeling { column_forming: false, label_expr: false, ..self.labels.labeling.clone() };
         match own.filter(|_| baked) {
             Some(format) if !bind::families::cartesian::takes_ruler(format, &ghost, &rungs)? => {
-                Ok(Some(bind::families::cartesian::rung_text(format, &ghost, &rungs, &rungs, self.domain.max.is_some())?))
+                Ok(Some(bind::families::cartesian::rung_text(context, format, &ghost, &rungs, &rungs, self.domain.max.is_some())?))
             }
             _ => Ok(None),
         }
@@ -735,7 +743,7 @@ impl<'a> ValueAxis<'a> {
 
     /// Rung `index`'s label under a mirror's relabeling: its own `format` (one decision over a baked ladder's rungs, `spelled`), then
     /// the `expr` it speaks through, which reads the label at the tick's place among all the rungs.
-    fn relabeled(&self, index: usize, (own, expr, spelled): (Option<&ResolvedFormat>, Option<&str>, Option<&[bind::bound::Spelling]>), texts: &[(f64, String, f64, f64)]) -> Result<String, Diagnostic> {
+    fn relabeled(&self, context: &Context, index: usize, (own, expr, spelled): (Option<&ResolvedFormat>, Option<&str>, Option<&[bind::bound::Spelling]>), texts: &[(f64, String, f64, f64)]) -> Result<String, Diagnostic> {
         let (value, text, ..) = &texts[index];
         let base = match (spelled, own) {
             (Some(spelled), _) => spelled[index].text.clone(),
@@ -744,7 +752,7 @@ impl<'a> ValueAxis<'a> {
         };
         let spoken = match expr {
             None => base,
-            Some(src) => crate::labels_expr::speak_value("y", src, *value, &base, index, texts.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused)?,
+            Some(src) => crate::labels_expr::speak_value(context, "y", src, *value, &base, index, texts.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused)?,
         };
         self.cased(&spoken)
     }
@@ -753,7 +761,7 @@ impl<'a> ValueAxis<'a> {
     /// limit, and the widest reach of a left-aligned one, slide included; `None` when none is shown: the ghost reuses the
     /// primary's parity mask, so a label the primary hides reserves nothing.
     fn ghost_labels(
-        &self,
+        &self, context: &Context,
         mirror: Mirror<'a>,
         texts: &[(f64, String, f64, f64)],
         shown: &[bool],
@@ -763,11 +771,11 @@ impl<'a> ValueAxis<'a> {
             Mirror::Repeat | Mirror::Swapped { .. } => (None, None),
             Mirror::Relabel { format, expr } => (format, expr),
         };
-        let spelled = self.spell_relabel(own, texts)?;
+        let spelled = self.spell_relabel(context, own, texts)?;
         let mut labels = Vec::new();
         let mut widths = Vec::new();
         for (index, ((_, _, advance, y), _)) in texts.iter().zip(shown).enumerate().filter(|(_, (_, &shown))| shown) {
-            let text = self.relabeled(index, (own, expr, spelled.as_deref()), texts)?;
+            let text = self.relabeled(context, index, (own, expr, spelled.as_deref()), texts)?;
             widths.push(if own.is_none() && expr.is_none() { *advance } else { self.book.run(&text, &font).map_err(diag::err_internal)?.advance });
             labels.push(GhostLabel { y: *y, text, dx: 0.0 });
         }
@@ -798,19 +806,19 @@ impl<'a> ValueAxis<'a> {
     /// `BySize` ladder sizes its gutter by [`Self::estimated_gutter`], the
     /// rungs Vega will draw not being known: always for `Right`, and for
     /// `RightAway` when the rule says `Estimated`.
-    pub fn place(&self, plot: Size) -> Result<Placement, Diagnostic> {
-        self.place_over(plot, true)
+    pub fn place(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
+        self.place_over(context, plot, true)
     }
 
     /// [`Self::place`] with the gutter measured over the drawn rungs alone, which is the ink Vega measures: a concat's pane takes
     /// its axis's extent from what is drawn, where [`Self::place`] also reserves the rungs of a stack's baked ladder past its top.
-    pub fn place_drawn(&self, plot: Size) -> Result<Placement, Diagnostic> {
-        self.place_over(plot, false)
+    pub fn place_drawn(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
+        self.place_over(context, plot, false)
     }
 
-    fn place_over(&self, plot: Size, baked: bool) -> Result<Placement, Diagnostic> {
+    fn place_over(&self, context: &Context, plot: Size, baked: bool) -> Result<Placement, Diagnostic> {
         if matches!(self.labels.side, Side::Bottom | Side::Top) {
-            return self.place_across(plot);
+            return self.place_across(context, plot);
         }
         let ValueLabels {
             font,
@@ -827,7 +835,7 @@ impl<'a> ValueAxis<'a> {
         let mut texts = Vec::new();
         let (lo, hi) = (self.domain.bounds.extent.lo(), self.domain.bounds.extent.hi());
         let mut drawn_at = Vec::new();
-        for (value, text) in self.fitted_rungs(plot.height)? {
+        for (value, text) in self.fitted_rungs(context, plot.height)? {
             drawn_at.push(lo - (hi - lo) * 1e-9 <= value);
             let advance = if hidden { 0.0 } else { self.book.run(&text, &font).map_err(diag::err_internal)?.advance };
             texts.push((
@@ -841,9 +849,9 @@ impl<'a> ValueAxis<'a> {
         let plain = match mirror {
             Some(Mirror::Swapped { format: own, expr }) => {
                 let plain = texts.clone();
-                let spelled = self.spell_relabel(own, &texts)?;
+                let spelled = self.spell_relabel(context, own, &texts)?;
                 for (index, label) in texts.iter_mut().enumerate() {
-                    let text = self.relabeled(index, (own, expr, spelled.as_deref()), &plain)?;
+                    let text = self.relabeled(context, index, (own, expr, spelled.as_deref()), &plain)?;
                     label.2 = self.book.run(&text, &font).map_err(diag::err_internal)?.advance;
                     label.1 = text;
                 }
@@ -854,7 +862,7 @@ impl<'a> ValueAxis<'a> {
         // A stack's gutter is sized over its resolved ladder, before the flush-pinned top drops the
         // rungs past it (`vertical.rs`, `drawn_tick_values`), so those rungs still reserve their width.
         let mut measured: Vec<f64> = texts.iter().filter(|_| !self.hidden).map(|t| t.2).collect();
-        let beyond = if baked && !self.hidden { self.rungs_beyond()? } else { Vec::new() };
+        let beyond = if baked && !self.hidden { self.rungs_beyond(context)? } else { Vec::new() };
         for (_, text) in &beyond {
             measured.push(self.book.run(text, &font).map_err(diag::err_internal)?.advance);
         }
@@ -863,7 +871,7 @@ impl<'a> ValueAxis<'a> {
         // `scatter/layout.rs`; `gutter_of`, `bar/vertical.rs` and `line/layout.rs`).
         let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false, features: &[] };
         // A layer's re-nice comes after that measure: a domain that states its gutter bounds sizes it over those rungs.
-        let gutter_rungs = if self.hidden { None } else { self.gutter_rungs()? };
+        let gutter_rungs = if self.hidden { None } else { self.gutter_rungs(context)? };
         let sized: Vec<&str> = match &gutter_rungs {
             Some(rungs) => rungs.iter().map(String::as_str).collect(),
             None => texts.iter().filter(|_| !self.hidden).map(|t| t.1.as_str()).collect(),
@@ -1005,8 +1013,8 @@ impl<'a> ValueAxis<'a> {
         let ghost_shown: Vec<bool> = shown.iter().zip(&drawn_at).map(|(shown, drawn)| *shown && *drawn).collect();
         let ghost = match mirror {
             None => None,
-            Some(Mirror::Swapped { .. }) => self.ghost_labels(Mirror::Repeat, plain.as_deref().unwrap_or(&texts), &ghost_shown)?,
-            Some(mirror) => self.ghost_labels(mirror, &texts, &ghost_shown)?,
+            Some(Mirror::Swapped { .. }) => self.ghost_labels(context, Mirror::Repeat, plain.as_deref().unwrap_or(&texts), &ghost_shown)?,
+            Some(mirror) => self.ghost_labels(context, mirror, &texts, &ghost_shown)?,
         };
         // A ghost whose labels start at its x stands on their decimal marks; one that ends its labels there does not slide.
         let aligned_reach = aligned_gutter.filter(|_| ghost.is_some()).map(|gutter| tick + gutter);
@@ -1196,7 +1204,7 @@ impl<'a> ValueAxis<'a> {
     /// and the title's baseline sits the label size plus its padding past theirs (`axis_title_flat`), or
     /// its near edge `padding` off the plot edge when nothing is rung, since no tick is drawn. The
     /// outermost ticks' stroke is the caller's.
-    fn place_across(&self, plot: Size) -> Result<Placement, Diagnostic> {
+    fn place_across(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
         let ValueLabels {
             font,
             side,
@@ -1229,10 +1237,10 @@ impl<'a> ValueAxis<'a> {
         // A turned label anchors where Vega-Lite's default puts a label of its angle (`bare_label_anchor`).
         let turn = (self.angle != 0.0).then(|| tilted_anchor(self.angle.rem_euclid(360.0), below));
         let (mut vega, mut placed) = (Vec::new(), Vec::new());
-        for (value, text) in self.rungs(plot.width)? {
-            let span = (plot.width - 2.0 * self.inset).max(0.0);
-            let x = pixel(self.domain, value, self.inset, self.inset + span);
-            let along = x - self.inset;
+        for (value, text) in self.rungs(context, plot.width)? {
+            let span = self.inset.span(plot.width);
+            let x = pixel(self.domain, value, self.inset.left, self.inset.left + span);
+            let along = x - self.inset.left;
             let align = turn.map_or_else(|| flush_align(along, span, flush), |(align, _)| align);
             let advance = if hidden { 0.0 } else { self.book.run(&text, &font).map_err(diag::err_internal)?.advance };
             let numeral = if hidden || turn.is_some() { 0.0 } else { self.numeral(&text, align, advance, self.labels.expr.is_some())? };
@@ -1304,7 +1312,7 @@ impl<'a> ValueAxis<'a> {
             gutter.left = gutter.left.max(-space.x1);
             gutter.right = gutter.right.max(space.x2 - plot.width);
         }
-        let mut mirror = self.across_mirror(&rungs, plot)?;
+        let mut mirror = self.across_mirror(context, &rungs, plot)?;
         for space in mirror.iter().map(|r| r.space) {
             if below {
                 gutter.top = gutter.top.max(-space.y1);
@@ -1375,7 +1383,7 @@ impl<'a> ValueAxis<'a> {
     /// The mirror's labels on the edge opposite a bottom or top axis: the primary's shown rungs, relabeled by the mirror's own
     /// `format` and `expr`, on the far edge's anchor, with the primary's alignment and parity verdict and no title
     /// (`mirror_axis.py` overrides only `orient`, `grid` and `title`).
-    fn across_mirror(&self, rungs: &[PlacedRung], plot: Size) -> Result<Vec<PlacedRung>, Diagnostic> {
+    fn across_mirror(&self, context: &Context, rungs: &[PlacedRung], plot: Size) -> Result<Vec<PlacedRung>, Diagnostic> {
         let Some(mirror) = self.labels.mirror else { return Ok(Vec::new()) };
         if matches!(mirror, Mirror::Swapped { .. }) {
             return Err(diag::err_internal("a swapped mirror reached a bottom or top value axis"));
@@ -1386,7 +1394,7 @@ impl<'a> ValueAxis<'a> {
         let baseline = if below { Baseline::Top } else { Baseline::Bottom };
         let texts: Vec<(f64, String, f64, f64)> = rungs.iter().map(|rung| (rung.value, rung.text.clone(), rung.width, rung.x)).collect();
         let shown: Vec<bool> = rungs.iter().map(|rung| rung.visible).collect();
-        let Some((labels, ..)) = self.ghost_labels(mirror, &texts, &shown)? else { return Ok(Vec::new()) };
+        let Some((labels, ..)) = self.ghost_labels(context, mirror, &texts, &shown)? else { return Ok(Vec::new()) };
         let height = self.ascent + self.descent;
         labels
             .into_iter()

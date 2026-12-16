@@ -21,7 +21,7 @@ from dbt_charts.core.diagnostics import (
     Diagnostic,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import ERR_TOOL_ARGUMENTS_INVALID
+from dbt_charts.core.diagnostics.codes import ERR_TOOL_ARGUMENTS_INVALID
 from dbt_charts.core.project import (
     BOARD_CANDIDATE_SUFFIXES as BOARD_CANDIDATE_SUFFIXES,
     CHARTS_SUBDIR as CHARTS_SUBDIR,
@@ -269,7 +269,7 @@ def partition_defaults_files(paths: list[Path]) -> tuple[list[Path], list[Path]]
 
 def defaults_file_skip_diagnostics(paths: list[Path]) -> list[Diagnostic]:
     """Build a WARN-DEFAULTS-FILE-GIVEN-AS-BOARD Diagnostic per skipped path."""
-    from dbt_charts.core.diagnostics.codes_compile import (
+    from dbt_charts.core.diagnostics.codes import (
         WARN_DEFAULTS_FILE_GIVEN_AS_BOARD,
     )
 
@@ -288,13 +288,13 @@ def defaults_file_skip_diagnostics(paths: list[Path]) -> list[Diagnostic]:
 
 def nothing_to_render_diagnostic() -> Diagnostic:
     """Build the ERR-NOTHING-TO-RENDER Diagnostic for an all-defaults-files argv."""
-    from dbt_charts.core.diagnostics.codes_compile import ERR_NOTHING_TO_RENDER
+    from dbt_charts.core.diagnostics.codes import ERR_NOTHING_TO_RENDER
 
     return DbtChartsError.from_code(ERR_NOTHING_TO_RENDER).to_diagnostic()
 
 
 def empty_stdin_diagnostic() -> Diagnostic:
-    from dbt_charts.core.diagnostics.codes_compile import ERR_EMPTY_YAML_DOCUMENT
+    from dbt_charts.core.diagnostics.codes import ERR_EMPTY_YAML_DOCUMENT
 
     return DbtChartsError.from_code(
         ERR_EMPTY_YAML_DOCUMENT, path="stdin"
@@ -308,7 +308,7 @@ def ignore_code_diagnostics(ignore_codes: set[str]) -> list[Diagnostic]:
     proceeds, as in authored YAML); any other unregistered code yields an error.
     """
     from dbt_charts.core.diagnostics import REGISTRY
-    from dbt_charts.core.diagnostics.codes_compile import (
+    from dbt_charts.core.diagnostics.codes import (
         ERR_IGNORE_ERROR_CODE,
         ERR_UNKNOWN_WARNING_CODE,
         WARN_RETIRED_IGNORE_CODE,

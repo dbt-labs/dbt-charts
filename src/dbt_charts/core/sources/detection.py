@@ -17,6 +17,7 @@ Surfaces (playground, cloud, CLI) import from here rather than implementing thei
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path  # noqa: TID251 — reads dbt profiles.yml/dbt_project.yml
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
@@ -530,7 +531,10 @@ def detect_dbt_connection_string(cwd: Path) -> tuple[str, str] | None:
         # an unrendered literal `{{ ... }}` would be used verbatim as the connection.
         # An unset var with no default raises here for normal fields; dbt defers
         # `password` keypaths, so a missing password fails at connect, not here.
-        target = render_dbt_jinja_in_dict(target)
+        target = render_dbt_jinja_in_dict(
+            target,
+            env=os.environ,  # noqa: TID251 — local profiles.yml env_var() reads the process environment
+        )
         db_type = target.get("type", "duckdb")
 
         if db_type == "duckdb":

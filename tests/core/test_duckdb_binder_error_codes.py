@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_COLUMN
+from dbt_charts.core.diagnostics.codes import ERR_BINDER_UNKNOWN_COLUMN
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.query_result import QueryResult
 from dbt_charts.core.query.normalized import SqlQuery
@@ -29,7 +29,7 @@ class TestDuckDBBinderErrorCodes:
 
     def test_unknown_column_returns_binder_unknown_column_code(self) -> None:
         """BinderException for a missing column → ERR-BINDER-UNKNOWN-COLUMN."""
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_BINDER_UNKNOWN_COLUMN,
         )
 
@@ -49,7 +49,7 @@ class TestDuckDBBinderErrorCodes:
 
     def test_group_by_mismatch_returns_binder_group_by_code(self) -> None:
         """A bare column beside an aggregate is a GROUP BY fix, not a missing column."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_GROUP_BY
+        from dbt_charts.core.diagnostics.codes import ERR_BINDER_GROUP_BY
 
         adapter = DuckDBRunner(source_config=DuckDBSourceConfig(type="duckdb"))
         try:
@@ -67,7 +67,7 @@ class TestDuckDBBinderErrorCodes:
         """TypeMismatchException → ERR-BINDER-TYPE-MISMATCH (via _classify_duckdb_error)."""
         import duckdb
 
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_BINDER_TYPE_MISMATCH,
         )
         from dbt_charts.core.execute.backends.duckdb_local import _statement_error
@@ -83,7 +83,7 @@ class TestDuckDBBinderErrorCodes:
 
     def test_missing_table_returns_binder_unknown_relation_code(self) -> None:
         """CatalogException (missing table) → ERR-BINDER-UNKNOWN-RELATION."""
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_BINDER_UNKNOWN_RELATION,
         )
 
@@ -101,7 +101,7 @@ class TestDuckDBBinderErrorCodes:
 
     def test_missing_function_stays_a_catalog_unknown_reference(self) -> None:
         """A missing function is a CatalogException too, but not a missing relation."""
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_BINDER_UNKNOWN_COLUMN,
         )
 
@@ -117,7 +117,7 @@ class TestDuckDBBinderErrorCodes:
         """Non-binder DuckDB exceptions fall back to ERR-WAREHOUSE-RUNTIME."""
         import duckdb
 
-        from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_RUNTIME
+        from dbt_charts.core.diagnostics.codes import ERR_WAREHOUSE_RUNTIME
         from dbt_charts.core.execute.backends.duckdb_local import _statement_error
 
         exc = duckdb.IOException("could not open file: /no/such/path")
@@ -166,7 +166,7 @@ class TestDuckDBBinderErrorCodes:
         """The guard's UnparseableSqlError keeps ERR-UNPARSEABLE-SQL and its
         sql_line/sql_start_col/sql_end_col fields, not the generic
         ERR-WAREHOUSE-RUNTIME fallback."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_UNPARSEABLE_SQL
+        from dbt_charts.core.diagnostics.codes import ERR_UNPARSEABLE_SQL
 
         adapter = DuckDBRunner(source_config=DuckDBSourceConfig(type="duckdb"))
         try:
@@ -183,7 +183,7 @@ class TestDuckDBBinderErrorCodes:
     def test_mutating_sql_error_keeps_its_own_code(self) -> None:
         """Same for MutatingSqlError — a non-read-only statement must not
         collapse into ERR-WAREHOUSE-RUNTIME either."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_MUTATING_SQL
+        from dbt_charts.core.diagnostics.codes import ERR_MUTATING_SQL
 
         adapter = DuckDBRunner(source_config=DuckDBSourceConfig(type="duckdb"))
         try:

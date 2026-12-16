@@ -263,6 +263,25 @@ impl Chart {
             Self::Callout(_) => return None,
         })
     }
+
+    /// The chart's `title:`, for the families that take one (not a KPI, which labels itself, or a callout).
+    pub fn title(&self) -> Option<&str> {
+        let shared = match self {
+            Self::Scatter(c) => &c.cartesian.shared,
+            Self::Bar(c) | Self::Histogram(c) | Self::Funnel(c) => &c.cartesian.shared,
+            Self::Line(c) => &c.cartesian.shared,
+            Self::Area(c) => &c.cartesian.shared,
+            Self::Heatmap(c) => &c.cartesian.shared,
+            Self::Pie(c) | Self::Donut(c) => &c.radial.shared,
+            Self::SparkBar(c) => &c.shared,
+            Self::Table(c) => &c.shared,
+            Self::Geoshape(c) | Self::Map(c) => &c.map.shared,
+            Self::PointMap(c) | Self::BubbleMap(c) => &c.map.shared,
+            Self::Custom(c) => &c.shared,
+            Self::Kpi(_) | Self::Callout(_) => return None,
+        };
+        shared.title.as_ref().map(DisplayText::as_str)
+    }
 }
 
 impl ChartPatch {

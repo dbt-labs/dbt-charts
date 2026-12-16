@@ -168,6 +168,23 @@ def test_an_unbound_field_keeps_every_option_and_color_after_a_filter() -> None:
     _assert_filter_keeps_every_option_and_color(_HEAD + _ONE_CHART)
 
 
+def test_a_stacked_bar_lists_only_the_options_it_can_draw() -> None:
+    stacked = _ONE_CHART.replace(
+        '    link: "?metric={{ color }}"\n',
+        '    link: "?metric={{ color }}"\n'
+        "    style:\n"
+        "      stack: zero\n"
+        "      key:\n"
+        "        legend:\n"
+        "          position:\n"
+        "            edge: top\n",
+    )
+    strict = _legends(_svg(_HEAD + stacked, "strict"))
+    lenient = _legends(_svg(_HEAD + stacked, "lenient"))
+    assert sorted(label for label, _ in strict) == sorted(_OPTIONS)
+    assert sorted(lenient) == sorted(strict)
+
+
 def test_a_failing_options_query_is_a_board_error_not_an_exception() -> None:
     yaml_content = """
 variables:

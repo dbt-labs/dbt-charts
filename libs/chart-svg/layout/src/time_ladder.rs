@@ -2,6 +2,7 @@
 //!
 //! An axis's ticks and a `labels.expr` scale's `ticks()` walk the same ladder, so both read it here.
 
+use ::bind::context::Context;
 use ::bind::temporal::TimeUnit;
 use d3rs::calendar::MS_PER_DAY;
 use d3rs::time::{Interval, Unit};
@@ -11,14 +12,13 @@ use jiff::tz::TimeZone;
 /// The zone a time axis over instants ticks in: the board zone when the axis's values are `aware` (each carries
 /// `Z` or an offset) and the board is outside UTC; `None` otherwise, UTC days, where a naive wall clock reads as
 /// UTC and a calendar bucket is a bare date.
-pub fn ladder_zone(aware: bool) -> Option<TimeZone> {
-    let zone = ::bind::time_zone::active_time_zone();
-    (aware && zone != TimeZone::UTC).then_some(zone)
+pub fn ladder_zone(context: &Context, aware: bool) -> Option<TimeZone> {
+    (aware && context.zone != TimeZone::UTC).then(|| context.zone.clone())
 }
 
-/// The zone and week start a [`ladder_zone`] ticks with: the board zone or UTC, and the active week start in either.
-pub fn ladder_clock(zone: Option<&TimeZone>) -> (TimeZone, u8) {
-    (zone.cloned().unwrap_or(TimeZone::UTC), ::bind::time_locale::active_week_start())
+/// The zone and week start a [`ladder_zone`] ticks with: the board zone or UTC, and the context's week start in either.
+pub fn ladder_clock(context: &Context, zone: Option<&TimeZone>) -> (TimeZone, u8) {
+    (zone.cloned().unwrap_or(TimeZone::UTC), context.week_start)
 }
 
 /// Fractional days to whole milliseconds, the way d3's dates hold them.
@@ -30,12 +30,13 @@ pub fn ms_of(day: f64) -> i64 {
 /// every aligned instant of `[lo, hi]`: the day, week, month and year rungs fall on the zone's midnights across its
 /// transitions, and a span finer than the ladder ticks the milliseconds `tickStep` divides.
 pub fn zone_instants(
+    context: &Context,
     lo: f64,
     hi: f64,
     count: usize,
     zone: Option<&TimeZone>,
 ) -> Result<Vec<f64>, String> {
-    let (zone, week_start) = ladder_clock(zone);
+    let (zone, week_start) = ladder_clock(context, zone);
     let ms = d3rs::time::ticks(ms_of(lo), ms_of(hi), count, &zone, week_start)?;
     Ok(last_of_each_second(&ms))
 }
@@ -98,13 +99,13 @@ pub fn every_instants(
 }
 
 /// Every tick of an authored `interval` inside `[lo, hi]`, as instants: in the [`ladder_zone`], or in UTC.
-pub fn interval_instants(
+pub fn interval_instants(context: &bind::context::Context, 
     interval: UtcTickInterval,
     lo: f64,
     hi: f64,
     zone: Option<&TimeZone>,
 ) -> Result<Vec<f64>, String> {
-    let (zone, week_start) = ladder_clock(zone);
+    let (zone, week_start) = ladder_clock(context, zone);
     let (unit, step) = interval.unit_step(week_start);
     every_instants(unit, step, &zone, lo, hi)
 }
@@ -149,10 +150,10 @@ impl AuthoredTickCadence {
     /// axis the grain's `tickMinStep`, so a number `tickCount` is capped at `floor(span / minStep) + 1`
     /// (vega-scale `tickCount`), the ladder's 2-day rung strides epoch days (`utcTicks`) and
     /// a span of a couple of days ticks the hours.
-    pub fn bucketed_ticks(self, grain: TimeUnit, extent: (f64, f64)) -> Result<Vec<f64>, String> {
+    pub fn bucketed_ticks(self, context: &bind::context::Context, grain: TimeUnit, extent: (f64, f64)) -> Result<Vec<f64>, String> {
         let (lo, hi) = extent;
         match self {
-            Self::Interval(interval) => interval_instants(interval, lo, hi, None),
+            Self::Interval(interval) => interval_instants(context, interval, lo, hi, None),
             Self::Count(count) | Self::UncappedCount(count) => {
                 let capped = match self {
                     Self::Count(_) => count.min(min_step_ticks(hi - lo, tick_min_step_days(grain))),

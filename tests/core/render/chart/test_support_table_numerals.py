@@ -1,7 +1,7 @@
 """Shared-scale magnitude handling on the support_table strip.
 
 A strip row declares its unit once, on the first cell it actually draws, and
-leaves the rest bare — the ANCHOR half of ``core/text/numeral_scale.py``, which
+leaves the rest bare — the ANCHOR half of ``d3rs::numeral_scale``, which
 until now only the vertical ruler used.
 """
 
@@ -12,7 +12,7 @@ import re
 import pytest
 
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_SUPPORT_TABLE_LABEL_IGNORED,
 )
 from dbt_charts.core.render.render_result import RenderResult

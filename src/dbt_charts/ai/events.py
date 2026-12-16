@@ -88,6 +88,11 @@ class AgentDone:
 
 AGENT_ERROR_MESSAGE = "An error occurred while processing your request."
 
+INVALID_FILE_MESSAGE = (
+    "An attached file couldn't be read. It may be corrupted or in an "
+    "unsupported format. Remove it and try again."
+)
+
 
 @dataclass(slots=True)
 class AgentError:

@@ -1,6 +1,6 @@
 """Shared helpers for the callout style-dedup tests: a constrained CSS resolver
 that answers "which color actually wins" instead of the weaker "does this
-substring appear somewhere" a mdsvg cascade collision can pass by accident.
+substring appear somewhere" a markdown class-scope cascade collision can pass by accident.
 """
 
 from __future__ import annotations

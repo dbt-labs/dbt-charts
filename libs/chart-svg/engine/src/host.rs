@@ -2,6 +2,7 @@
 //! placement's total family style and the scopes layout reads. The Python host calls it through
 //! `_engine.render_board`, and the engine's tests call it too, so what they prove is what the Python host runs.
 
+use bind::context::Context;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -130,7 +131,7 @@ impl Derived {
     /// `NumberLocale` as its wire JSON) and each chart's positional channel shapes.
     pub fn host_facts(&self, compiled: &normalize::CompiledBoard) -> Result<normalize::host_facts::HostFacts, Diagnostic> {
         let board = self.board(compiled)?;
-        let number = crate::scope::number_locale(board.regional.as_ref())?;
+        let number = bind::context::number_locale(board.regional.as_ref())?;
         let format_locale = serde_json::to_string(&number).map_err(|e| diag::err_internal(e.to_string()))?;
         let mut facts = compiled.host_facts(format_locale)?;
         positional(&mut facts, compiled, &board);
@@ -196,11 +197,11 @@ impl EngineFacts for Facts {
     }
 }
 
-/// The error card of the chart `chart` that failed with `error` (`code`, `fields`, a host's `hint`, and
-/// `query_name` when a query failed): the registered code and its fields, over the `query_name`
-/// and `chart_id` the host stamps on it. An error with no `query_name` is a chart-local failure
-/// (an unknown font or color token), which has no query to name.
-pub fn failure(error: &Value, chart: &str) -> Result<Diagnostic, String> {
+/// The execute error `error` (`code`, `fields`, a host's `hint`, and `query_name` when a query failed): the
+/// registered code and its fields, over the `query_name` and, for the error card of a chart, the `chart_id` the
+/// host stamps on it. An error with no `query_name` is a chart-local failure (an unknown font or color token),
+/// which has no query to name.
+pub fn failure(error: &Value, chart: Option<&str>) -> Result<Diagnostic, String> {
     let id = error["code"]
         .as_str()
         .ok_or("an execute error has no code")?;
@@ -242,7 +243,10 @@ pub fn failure(error: &Value, chart: &str) -> Result<Diagnostic, String> {
         Some(Value::String(hint)) => diagnostic.with_hint(hint.as_str()),
         Some(other) => return Err(format!("{id}: hint is not a string: {other}")),
     };
-    let diagnostic = diagnostic.with_sink_param("chart_id", json!(chart));
+    let diagnostic = match chart {
+        Some(chart) => diagnostic.with_sink_param("chart_id", json!(chart)),
+        None => diagnostic,
+    };
     match error.get("query_name") {
         None => Ok(diagnostic),
         Some(Value::String(query_name)) => Ok(diagnostic.with_sink_param("query_name", json!(query_name))),
@@ -261,7 +265,7 @@ fn decoded_errors(by_public: &BTreeMap<String, ChartId>, errors: &serde_json::Ma
         .iter()
         .map(|(chart, error)| {
             let id = by_public.get(chart).ok_or_else(|| format!("chart_errors: the board has no chart {chart}"))?;
-            Ok((id.clone(), failure(error, chart)?))
+            Ok((id.clone(), failure(error, Some(chart))?))
         })
         .collect()
 }
@@ -301,7 +305,7 @@ pub struct RunFacts {
     pub geo: IndexMap<String, bind::geo_source::GeoInput>,
     pub images: bind::run::Images,
     pub image_failures: BTreeMap<String, String>,
-    pub query_errors: IndexMap<String, String>,
+    pub query_errors: serde_json::Map<String, Value>,
     pub listings: IndexMap<String, bind::run::TextListings>,
     pub builtins: serde_json::Map<String, Value>,
     pub env: RenderEnv,
@@ -328,7 +332,7 @@ impl RunFacts {
             geo: IndexMap::new(),
             images: BTreeMap::new(),
             image_failures: BTreeMap::new(),
-            query_errors: IndexMap::new(),
+            query_errors: serde_json::Map::new(),
             listings: IndexMap::new(),
             builtins: serde_json::Map::new(),
             env: RenderEnv {
@@ -442,11 +446,11 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, mut facts:
         query_errors: facts
             .query_errors
             .into_iter()
-            .map(|(key, cause)| {
+            .map(|(key, error)| {
                 if !board.body.queries.contains_key(&key) {
                     return Err(format!("query error {key}: the board has no query with that plan key"));
                 }
-                Ok((normalize::sql::query_id(&key, &compiled.structure.file).map_err(|e| format!("query error {key}: {e:?}"))?, cause))
+                Ok((normalize::sql::query_id(&key, &compiled.structure.file).map_err(|e| format!("query error {key}: {e:?}"))?, failure(&error, None)?))
             })
             .collect::<Result<_, String>>()?,
         listings: facts
@@ -465,10 +469,11 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, mut facts:
     };
     // The filters' words are the board's language and time locale's.
     let scope = crate::scope::of(board.regional.as_ref()).map_err(|e| format!("empty filters: {e:?}"))?;
+    let context = Context::of(board.regional.as_ref()).map_err(|e| format!("empty filters: {e:?}"))?;
     let mut host = compiled.host_facts(String::new()).map_err(|e| format!("run facts: {e:?}"))?;
     positional(&mut host, compiled, board);
     let document = compiled.document().map_err(|e| format!("run facts: {e:?}"))?;
-    run.empty_filters = scope.within(|| empty_filters(board, &host, &document, &run))?;
+    run.empty_filters = scope.within(|| empty_filters(&context, board, &host, &document, &run))?;
     run.preset_windows = preset_windows(board, &host, &document, &run)?;
     let links = auto_links(compiled, &host, &document, &run, &link_facts)?;
     run.automatic_links = links.automatic;
@@ -536,7 +541,7 @@ fn auto_links(compiled: &normalize::CompiledBoard, host: &normalize::host_facts:
 
 /// For each chart, by its public id, the filters that reach it and hold a value: each variable its query or text reads that is not
 /// at its default, as the variable bar's label and the text it displays (`bind::variables::filter_text`), in declaration order.
-fn empty_filters(board: &Board, host: &normalize::host_facts::HostFacts, document: &normalize::document::Document, run: &RunResult) -> Result<IndexMap<String, Vec<(String, String)>>, String> {
+fn empty_filters(context: &Context, board: &Board, host: &normalize::host_facts::HostFacts, document: &normalize::document::Document, run: &RunResult) -> Result<IndexMap<String, Vec<(String, String)>>, String> {
     fn declared<'a>(body: &'a BoardBody, out: &mut BTreeMap<&'a str, &'a board_model::variable::Variable>) {
         out.extend(body.variables.iter().map(|(n, v)| (n.as_str(), v)));
         for placement in board_model::board::items(body, &board_model::ids::ItemId::root()) {
@@ -551,7 +556,7 @@ fn empty_filters(board: &Board, host: &normalize::host_facts::HostFacts, documen
     let mut held: Vec<(&str, String, String)> = Vec::new();
     for variable in &host.variables {
         let Some(declaration) = variables.get(variable.name.as_str()).filter(|_| depended.contains(variable.name.as_str())) else { continue };
-        if let Some(text) = bind::variables::filter_text(&variable.name, declaration, run).map_err(|e| format!("empty filters: variable {}: {e:?}", variable.name))? {
+        if let Some(text) = bind::variables::filter_text(context, &variable.name, declaration, run).map_err(|e| format!("empty filters: variable {}: {e:?}", variable.name))? {
             held.push((variable.name.as_str(), variable.display_label.clone(), text));
         }
     }
@@ -681,7 +686,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
                 let placed = styles.at(&at)?;
                 // A host's cell height is a request: the card draws at the larger of it and its `min_height`, and the host reads the height back.
                 let id = styles.public_id(&chart_id)?;
-                let (extent, content, diagnostics) = crate::compose::kpi_card(placed, kpi, id, crate::slot::row_labeled(board, &at)?, cell.inset, grown(cell), book)?;
+                let (extent, content, diagnostics) = crate::compose::kpi_card(placed, kpi, id, (crate::slot::row_labeled(board, &at)?, None), cell.inset, grown(cell), book)?;
                 let svg = scene::Node::new(scene::Role::Chrome, scene::Attrs::new(), scene::Shape::Svg { extent, children: content });
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height: extent.height, diagnostics })
             }
@@ -694,7 +699,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
                 let body = crate::slot::body_placing(board, &at)?;
                 let id = styles.public_id(&chart_id)?;
                 // No cell height is the card's own: its content's.
-                let (extent, content, diagnostics) = crate::compose::callout_card(styles.at(&at)?, body, callout, id, images, None, grown(cell), book)?;
+                let (extent, content, diagnostics) = crate::compose::callout_card(styles.at(&at)?, body, crate::compose::CalloutSource { callout, id, images, scope: None }, grown(cell), book)?;
                 let svg = scene::Node::new(scene::Role::Chrome, scene::Attrs::new(), scene::Shape::Svg { extent, children: content });
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height: extent.height, diagnostics })
             }
@@ -716,9 +721,9 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             Ok(bind::bound::Family::Pie(pie)) => {
                 let body = crate::slot::body_placing(board, &at)?;
                 let chart = board.body.charts.get(chart_id.as_str()).ok_or_else(|| diag::err_internal(format!("the chart {chart_id} is not on the board")))?;
-                let site = crate::slot::ChartSite { body, chart, placed: styles.at(&at)?, id: chart_id.as_str(), placement: ordinal, title_width: cell.width };
+                let site = crate::slot::ChartSite { context: &styles.context, body, chart, placed: styles.at(&at)?, id: chart_id.as_str(), placement: ordinal, title_width: cell.width, cut: None };
                 let heights = crate::slot::Heights::of_total(crate::slot::total_style(body)?);
-                let (height, svg, _, diagnostics) = crate::compose::pie_card(&site, &site, &heights, pie, grown(cell), true, cell.title_shift, book)?;
+                let (height, svg, _, diagnostics) = crate::compose::pie_card(&site, &site, &heights, pie, crate::compose::PieCell { cell: grown(cell), stretched: true, shift: cell.title_shift }, book)?;
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height, diagnostics })
             }
             Ok(bind::bound::Family::Geoshape(_)) if cell.title_shift != TitleShift::default() => {
@@ -728,7 +733,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             Ok(bind::bound::Family::Geoshape(geo)) => {
                 let body = crate::slot::body_placing(board, &at)?;
                 let chart = board.body.charts.get(chart_id.as_str()).ok_or_else(|| diag::err_internal(format!("the chart {chart_id} is not on the board")))?;
-                let site = crate::slot::ChartSite { body, chart, placed: styles.at(&at)?, id: chart_id.as_str(), placement: ordinal, title_width: cell.width };
+                let site = crate::slot::ChartSite { context: &styles.context, body, chart, placed: styles.at(&at)?, id: chart_id.as_str(), placement: ordinal, title_width: cell.width, cut: None };
                 let heights = crate::slot::Heights::of_total(crate::slot::total_style(body)?);
                 let (height, svg, _, diagnostics) = crate::compose::geoshape_card(&site, &heights, geo, grown(cell), TitleShift::default(), book)?;
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height, diagnostics })
@@ -739,7 +744,7 @@ pub fn render_chart_in_cell(board: &Board, styles: &ChartStyles, run: &RunResult
             Ok(bind::bound::Family::PointMap(map)) => {
                 let body = crate::slot::body_placing(board, &at)?;
                 let chart = board.body.charts.get(chart_id.as_str()).ok_or_else(|| diag::err_internal(format!("the chart {chart_id} is not on the board")))?;
-                let site = crate::slot::ChartSite { body, chart, placed: styles.at(&at)?, id: chart_id.as_str(), placement: ordinal, title_width: cell.width };
+                let site = crate::slot::ChartSite { context: &styles.context, body, chart, placed: styles.at(&at)?, id: chart_id.as_str(), placement: ordinal, title_width: cell.width, cut: None };
                 let heights = crate::slot::Heights::of_total(crate::slot::total_style(body)?);
                 let (height, svg, _, diagnostics) = crate::compose::point_map_card(&site, &heights, map, grown(cell), TitleShift::default(), book)?;
                 Ok(InCell { svg: print::print(std::slice::from_ref(&svg)), height, diagnostics })

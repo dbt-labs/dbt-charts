@@ -31,7 +31,6 @@ from dbt_charts.ai.openai_gateway import (
     ResponsesRequest,
     TextDelta,
     _llm_timeout,
-    early_stop_reason,
 )
 
 
@@ -496,7 +495,7 @@ def test_early_stop_event_raises_after_counting_usage(
 
     Parametrized over all three shapes so a narrowed EARLY_STOP_EVENTS tuple,
     or a typo in one of its members, fails the raise-routing itself here —
-    not only the formatting covered by the early_stop_reason-specific tests.
+    not only the formatting covered by the early-stop message tests.
     """
     gateway, stub = _gateway_with_stub()
     stub.create = lambda **kwargs: iter([event])
@@ -507,56 +506,47 @@ def test_early_stop_event_raises_after_counting_usage(
     assert (gateway.total_input_tokens, gateway.total_output_tokens) == expected_usage
 
 
-def test_early_stop_reason_reads_dict_shaped_events_too() -> None:
-    """`early_stop_reason` stays public — any surface driving its own raw
-    Responses stream needs the same three-shape detection."""
+def _early_stop_message(event: Any) -> str:
+    gateway, stub = _gateway_with_stub()
+    stub.create = lambda **kwargs: iter([event])
+    with pytest.raises(GatewayError) as raised:
+        list(gateway.stream(_request(stream=True)))
+    return str(raised.value)
+
+
+def test_early_stop_reads_dict_shaped_events_too() -> None:
     event = {
         "type": "response.incomplete",
         "response": {"incomplete_details": {"reason": "content_filter"}},
     }
-    assert "content_filter" in early_stop_reason(event)
+    assert "content_filter" in _early_stop_message(event)
 
 
-def test_early_stop_reason_reports_bare_error_message() -> None:
-    event = SimpleNamespace(type="error", message="server_error while streaming")
-    assert early_stop_reason(event) == "server_error while streaming"
-
-
-def test_early_stop_reason_reports_absent_error_message_as_absent() -> None:
+def test_early_stop_reports_absent_error_message_as_absent() -> None:
     """``ResponseErrorEvent.message`` is required by the schema, but the SDK
     does not trust it on the wire and neither does this — a dict-shaped
     payload without it must not render "stopped early: None"."""
-    assert early_stop_reason({"type": "error"}) == "the provider reported an error"
+    assert "the provider reported an error" in _early_stop_message({"type": "error"})
 
 
-def test_early_stop_reason_reports_failed_response_message() -> None:
-    event = SimpleNamespace(
-        type="response.failed",
-        response=SimpleNamespace(
-            error=SimpleNamespace(message="upstream model overloaded")
-        ),
-    )
-    assert early_stop_reason(event) == "upstream model overloaded"
-
-
-def test_early_stop_reason_reports_absent_failed_message_as_absent() -> None:
+def test_early_stop_reports_absent_failed_message_as_absent() -> None:
     """``Response.error`` is Optional too — the `failed` twin of the bare-error case."""
     event = SimpleNamespace(
         type="response.failed", response=SimpleNamespace(error=None)
     )
-    assert early_stop_reason(event) == "the response failed without an error"
+    assert "the response failed without an error" in _early_stop_message(event)
 
 
-def test_early_stop_reason_reports_unstated_incomplete_reason() -> None:
+def test_early_stop_reports_unstated_incomplete_reason() -> None:
     """Dereferencing ``incomplete_details`` blind would raise AttributeError —
     a stack trace naming NoneType instead of a truncated turn."""
     event = SimpleNamespace(
         type="response.incomplete",
         response=SimpleNamespace(incomplete_details=None),
     )
-    reason = early_stop_reason(event)
-    assert reason == "the response was incomplete for an unstated reason"
-    assert "NoneType" not in reason
+    message = _early_stop_message(event)
+    assert "the response was incomplete for an unstated reason" in message
+    assert "NoneType" not in message
 
 
 def test_llm_timeout_defaults_and_env_override(monkeypatch: pytest.MonkeyPatch) -> None:

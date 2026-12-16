@@ -31,7 +31,6 @@ from dbt_charts.core.diagnostics import (
     SourceRange,
     WarningCode,
 )
-from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.diagnostic import RelatedLocation
 from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.engine.document import Document, parse_document
@@ -164,7 +163,7 @@ def _source_zones(declared: ProjectSourcesConfig) -> dict[str, tuple[str, str | 
     """Each typed source's `(type, authored time zone)`, for the engine's time-zone warnings.
 
     The engine decides which types run a session in the board's zone, so a declaration with a
-    `type` is listed. Its zone is read from the parsed source (templates rendered); a source
+    `type` is listed. Its zone is read from the parsed source; a source
     that does not parse has none, and is reported where it is used.
     """
     zones: dict[str, tuple[str, str | None]] = {}
@@ -479,9 +478,9 @@ def engine_document(board: BoardFile, project: Project) -> Document | None:
 def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:
     """An engine finding as the `Diagnostic` `ValidateResult` carries.
 
-    The engine ships `code`, `params` and where the finding sits; the registered template
-    words it. An error keeps its `params` as `fields`, bar the foreign `detail` text (what
-    `DbtChartsError` does); a warning keeps the params its message does not print.
+    The engine ships the finished `message`, `fix`, `hint` and where the finding sits. An
+    error keeps its `params` as `fields`, bar the foreign `detail` text; a warning keeps the
+    params its message does not print.
     """
     code = REGISTRY.get(wire["code"])  # raises KeyError for an unregistered code
     params = wire["params"]
@@ -489,29 +488,26 @@ def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:
     if hint is not None:
         # The engine reads no environment, so its docs link is the shipped default.
         hint = hint.replace(DEFAULT_DOCS_SITE_URL, docs_site_url())
-    elif code.hint_generator is not None:
-        hint = code.hint_generator(**params)
     located = {
         "path": wire.get("path"),
         "range": SourceRange.model_validate(wire["range"]) if "range" in wire else None,
         "related": tuple(RelatedLocation.model_validate(r) for r in wire["related"]),
         "hint": hint,
         "field": wire.get("field"),
+        "message": wire["message"],
+        "fix": wire.get("fix"),
     }
     if isinstance(code, ErrorCode):
         # `detail` is foreign text: it rides `Diagnostic.detail`, never `fields`.
         detail = params.get("detail")
         fields = {k: v for k, v in params.items() if k != "detail"}
-        error = DbtChartsError.from_code(code, detail=detail, **fields)
-        # A code built with a `field_path` param, not located by the engine, still names it.
-        located["path"] = located["path"] or error.field_path or None
         if code is ERR_UNRESOLVED_REFERENCE and "context" in fields:
             # `fields` holds the bare place; only the message's `{context}` carries " in ".
             fields["context"] = fields["context"].removeprefix(" in ")
+        # A code built with a `field_path` param, not located by the engine, still names it.
+        located["path"] = located["path"] or fields.get("field_path") or None
         return Diagnostic.from_code(
             code,
-            message=str(error),
-            fix=code.fix_template,
             query=fields.get("query_name"),
             fields=fields,
             detail=detail,
@@ -529,8 +525,6 @@ def wire_diagnostic(wire: _engine.CompileDiagnostic) -> Diagnostic:
     restated = code in _RESTATED_CODES
     return Diagnostic.from_code(
         code,
-        message=code.message_template.format(**params),
-        fix=code.fix_template.format(**params),
         query=params.get("query_name"),
         # The chart a per-chart `warnings_ignore` is matched against.
         chart=params.get("chart_id"),

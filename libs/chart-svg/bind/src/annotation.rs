@@ -7,6 +7,7 @@
 //!
 //! The engine's reasons are `ERR-ANNOTATION-INVALID`'s, word for word.
 
+use crate::context::Context;
 use board_model::chart::annotation::{
     Anchor, AnchorScalar, AggregateFn, Annotation, AnnotationBase, ClockAnchorPatch, ClockFn, ClockUnit, AnnotationPlane as AuthoredPlane, NoteAnchor, NoteConnector, NoteEnclose, SeriesSelection, TrendAnnotation,
 };
@@ -355,7 +356,7 @@ pub struct ColumnReads<'a> {
 /// `resolve_annotations` for a line's rules, bands and notes, in authored order, over each facet panel's
 /// points (`panels` is one entry for a chart with no `multiples:`): the annotations each panel draws, in order. A computed
 /// anchor resolves once per panel (`_scopes`); a literal one resolves once and every panel draws it. `panels` is never empty.
-pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<Vec<bound::Annotation>>, Vec<Diagnostic>), Diagnostic> {
+pub fn bake(context: &Context, panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<Vec<bound::Annotation>>, Vec<Diagnostic>), Diagnostic> {
     let first = &panels[0];
     let mut baked: Vec<Vec<bound::Annotation>> = vec![Vec::new(); panels.len()];
     let mut gaps = Vec::new();
@@ -409,7 +410,7 @@ pub fn bake(panels: &[Plotted<'_>], annotations: &[Annotation]) -> Result<(Vec<V
                         (Some(AuthoredPlane::Background), _) | (None, AnnotationKind::Band) => bound::AnnotationPlane::Background,
                         (Some(AuthoredPlane::Foreground), _) | (None, _) => bound::AnnotationPlane::Foreground,
                     };
-                    let text = base.text.as_ref().map(|text| text_of(plotted, text.as_str(), placement.value.as_ref(), scope.name, placement.on_y)).transpose().map_err(|failure| match failure {
+                    let text = base.text.as_ref().map(|text| text_of(context, plotted, text.as_str(), placement.value.as_ref(), scope.name, placement.on_y)).transpose().map_err(|failure| match failure {
                         Failure::Reason(reason) => diag::err_annotation_invalid(plotted.chart_id, index, reason),
                         Failure::Diagnostic(diagnostic) => diagnostic,
                     })?;
@@ -471,11 +472,11 @@ fn describe(series: Option<&str>, panel: Option<&str>) -> String {
 
 /// The texts of `annotations` printed again through `y_format`, the format the y axis' own ladder gives `{{ value | format }}`
 /// (`render`, after the axes resolve). A value on x keeps its first-pass text, printed in the x axis' own format.
-pub fn retext(annotations: &mut [Vec<bound::Annotation>], chart_id: &str, y_format: &ResolvedFormat, formats: Formats<'_>) -> Result<(), Diagnostic> {
+pub fn retext(context: &Context, annotations: &mut [Vec<bound::Annotation>], chart_id: &str, y_format: &ResolvedFormat, formats: Formats<'_>) -> Result<(), Diagnostic> {
     for annotation in annotations.iter_mut().flatten() {
         let Some(source) = annotation.text_source.as_ref().filter(|source| source.on_y) else { continue };
         let reads = annotation_text::Reads { number_format: y_format, formats, colored: source.colored };
-        annotation.text = Some(annotation_text::render(&source.template, source.value.as_ref(), source.series.as_deref(), &reads).map_err(|failure| match failure {
+        annotation.text = Some(annotation_text::render(context, &source.template, source.value.as_ref(), source.series.as_deref(), &reads).map_err(|failure| match failure {
             Failure::Reason(reason) => diag::err_annotation_invalid(chart_id, annotation.index, reason),
             Failure::Diagnostic(diagnostic) => diagnostic,
         })?);
@@ -484,8 +485,8 @@ pub fn retext(annotations: &mut [Vec<bound::Annotation>], chart_id: &str, y_form
 }
 
 /// [`bake`] for a chart with no `multiples:`: its one list of annotations.
-pub fn bake_one(plotted: Plotted<'_>, annotations: &[Annotation]) -> Result<(Vec<bound::Annotation>, Vec<Diagnostic>), Diagnostic> {
-    let (mut lists, gaps) = bake(std::slice::from_ref(&plotted), annotations)?;
+pub fn bake_one(context: &Context, plotted: Plotted<'_>, annotations: &[Annotation]) -> Result<(Vec<bound::Annotation>, Vec<Diagnostic>), Diagnostic> {
+    let (mut lists, gaps) = bake(context, std::slice::from_ref(&plotted), annotations)?;
     Ok((lists.remove(0), gaps))
 }
 
@@ -506,10 +507,10 @@ fn single_value(x: &Option<AnnotationAnchor>, y: &Option<AnnotationAnchor>) -> O
     single(y).or_else(|| single(x))
 }
 
-fn text_of(plotted: &Plotted<'_>, text: &str, value: Option<&AnnotationScalar>, series: Option<&str>, on_y: bool) -> Result<String, Failure> {
+fn text_of(context: &Context, plotted: &Plotted<'_>, text: &str, value: Option<&AnnotationScalar>, series: Option<&str>, on_y: bool) -> Result<String, Failure> {
     let colored = matches!(plotted.series, Series::Colored { .. });
     let number_format = if on_y { plotted.y_format } else { plotted.x_format.unwrap_or(plotted.y_format) };
-    annotation_text::render(text, value, series, &annotation_text::Reads { number_format, formats: plotted.formats, colored })
+    annotation_text::render(context, text, value, series, &annotation_text::Reads { number_format, formats: plotted.formats, colored })
 }
 
 /// Where a range pins an axis whose data spans `data`: nowhere when it meets the data, else at its edge nearest
@@ -1175,7 +1176,12 @@ fn literal_value(axis: Axis, scalar: &AnchorScalar, x: XKind<'_>) -> Result<Anno
         }
         (Axis::X, AnchorScalar::Text(text)) => {
             let year = text.strip_suffix('\n').unwrap_or(text);
-            Ok(AnnotationScalar::Date(if is_year_text(year) { format!("{year}-01-01") } else { iso_text(text)? }))
+            if is_year_text(year) {
+                return Ok(AnnotationScalar::Date(format!("{year}-01-01")));
+            }
+            // A labeled bucket (`Sep 2026`, `2026-Q3`) anchors at the first day a time axis rewrites it to.
+            let iso = iso_text(text).or_else(|refused| crate::temporal::parse_bucket_string(text).map(|(y, m, d)| format!("{y:04}-{m:02}-{d:02}")).ok_or(refused))?;
+            Ok(AnnotationScalar::Date(iso))
         }
         (Axis::X, AnchorScalar::Date(text)) => Ok(AnnotationScalar::Date(iso_text(text)?)),
         (_, AnchorScalar::Aggregate(_) | AnchorScalar::Clock(_)) => Err(internal("a computed anchor is not a literal")),
@@ -1203,6 +1209,11 @@ fn date_text(date: jiff::civil::Date) -> String {
 
 fn datetime_text(at: jiff::civil::DateTime) -> String {
     format!("{}T{:02}:{:02}:{:02}", date_text(at.date()), at.hour(), at.minute(), at.second())
+}
+
+/// The ISO date, or timestamp, `days` after the epoch names.
+pub(crate) fn day_text(days: f64) -> Result<String, Diagnostic> {
+    iso_days(days).map_err(|_| diag::err_internal(format!("the day {days} is outside the calendar")))
 }
 
 /// Whole days are a date, anything else a timestamp to the second.

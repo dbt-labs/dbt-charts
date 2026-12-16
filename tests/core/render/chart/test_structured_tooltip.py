@@ -1,10 +1,9 @@
 """Golden aria-label tests for the LUT-driven structured tooltip builder.
 
 Walking-skeleton scope: line, multi-series line, bar (vertical + horizontal,
-grouped + stacked), and pie/donut. Asserts on the **rendered SVG aria-label**,
-following the same pattern as ``test_tooltip_dedup.py`` — the structured
-builder's output is VL's native ``description`` channel, not an appended
-``encoding.tooltip`` array.
+grouped + stacked), and pie/donut. Asserts on the **rendered SVG aria-label**:
+the structured builder's output is VL's native ``description`` channel, not an
+appended ``encoding.tooltip`` array.
 
 Header/series rows are role-tagged with zero-width Unicode markers (the
 ``ROLE_*`` constants below) and carry a bare value with

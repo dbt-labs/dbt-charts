@@ -11,6 +11,7 @@
 //! A house SI `labels.format` prints each rung by its own magnitude (`ladderless_tick_label`); a descending authored domain stays
 //! descending (its ladder starts at the authored first end).
 
+use crate::context::Context;
 use board_model::board::Board;
 use board_model::chart::{ChartQuery, LayerQuery};
 use column_types::Dataset;
@@ -75,6 +76,23 @@ pub fn cut_warning(chart_id: &str, column: &str, data: (f64, f64), domain: (f64,
         None => ["charts", chart_id, "style", "axis_y", "scale", "continuous", "domain"].map(String::from).to_vec(),
     };
     diag::warn_layer_data_outside_domain(chart_id, column, data.0, data.1, authored_end(lo), authored_end(hi)).at_path(diagnostic::ModelPath(path)).with_field(column)
+}
+
+/// `WARN-DATA-OUTSIDE-X-DOMAIN` for the base column whose `values` leave the authored x pair `domain`, `None` when all lie inside it.
+/// A time x's values and pair are days, which the warning prints as ISO dates.
+pub fn x_cut_warning(chart_id: &str, column: &str, values: impl IntoIterator<Item = f64>, domain: (f64, f64), dated: bool) -> Result<Option<Diagnostic>, Diagnostic> {
+    let (lo, hi) = (domain.0.min(domain.1), domain.0.max(domain.1));
+    let (min, max) = values.into_iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(v), b.max(v)));
+    if min.is_infinite() || (lo <= min && max <= hi) {
+        return Ok(None);
+    }
+    // An end left open (`±inf`) is the data's own: it cuts nothing, and prints as the extent it fits.
+    let (lo, hi) = (if lo.is_infinite() { min } else { lo }, if hi.is_infinite() { max } else { hi });
+    let end = |value: f64| -> Result<serde_json::Value, Diagnostic> {
+        if dated { crate::annotation::day_text(value).map(serde_json::Value::from) } else { Ok(authored_end(value)) }
+    };
+    let path = ["charts", chart_id, "style", "axis_x", "scale", "continuous", "domain"].map(String::from).to_vec();
+    Ok(Some(diag::warn_data_outside_x_domain(chart_id, column, end(min)?, end(max)?, end(lo)?, end(hi)?).at_path(diagnostic::ModelPath(path)).with_field(column)))
 }
 
 /// One warning per chart, column and domain: the findings of one chart that share them (a panel or color group each) fold into one that spans
@@ -295,13 +313,13 @@ pub fn declared(board: &Board, chart_query: Option<&QueryId>, layer: Layer<'_>, 
 /// The format a layer prints its values in where it authors its own `axis_y.labels.format` or its query declares one for its `y:`
 /// column (`axis_format`): the authored over the declared, voted over `values` (its hover's `voted`, its axis' none);
 /// neither leaves the base's.
-pub fn own_format(p: &Prelude<'_>, layer: Layer<'_>, declared: Option<&AuthoredFormat>, values: &[f64]) -> Result<Option<ResolvedFormat>, Diagnostic> {
+pub fn own_format(context: &Context, p: &Prelude<'_>, layer: Layer<'_>, declared: Option<&AuthoredFormat>, values: &[f64]) -> Result<Option<ResolvedFormat>, Diagnostic> {
     let authored = layer.base().axis_y.as_ref().and_then(|axis| axis.labels.as_ref()).and_then(|labels| labels.format.as_ref());
     let own = authored.map(|spec| authored_over(&[Tri::Value(spec)]).ok_or_else(|| diag::err_internal("a set `format:` reads as a format"))).transpose()?;
     if own.is_none() && declared.is_none() {
         return Ok(None);
     }
-    column_format(Kind::Number, Tiers { own: own.as_ref(), column: declared, ..Tiers::default() }, p.formats(), None, None, values).map(Some)
+    column_format(Kind::Number, Tiers { own: own.as_ref(), column: declared, ..Tiers::default() }, p.formats(context), None, None, values).map(Some)
 }
 
 /// The side each layer stands on and the side the base moves to (`YSides::of`).
@@ -347,6 +365,7 @@ pub fn own_axes(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), (s
 /// A layer over a category y stands alone on its scale, which fits and rounds as the shared one of a numeric y does: the smart-zero verdict
 /// over the layer's own values, a rung ladder at its count, the bounds the shared law leaves.
 fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, count): (&Own<'_>, usize), side: Edge, placed: &Placed<'_>) -> Result<((f64, f64), Vec<f64>), Diagnostic> {
+    let context = placed.context;
     let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, format, true, Some(side))?;
     let axis = domain::Axis {
         scale: ValueScale::Linear,
@@ -365,7 +384,7 @@ fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, coun
         empty_base: false,
         mark: domain::Mark::Points,
     };
-    let shared = cartesian::linear_domain(&axis, &own.values, format, &labeling, "layer y domain")?;
+    let shared = cartesian::linear_domain(context, &axis, &own.values, format, &labeling, "layer y domain")?;
     let bounds = shared.bounds.extent;
     let rungs = match &shared.ladder {
         Ladder::Fixed(fixed) => fixed.rungs().iter().map(|rung| rung.value).filter(|value| (bounds.lo()..=bounds.hi()).contains(value)).collect(),
@@ -376,6 +395,7 @@ fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, coun
 
 #[allow(clippy::too_many_arguments)]
 fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, (own, index): (&Own<'_>, usize), side: Edge, nominal_base: bool) -> Result<(Scale, AxisStyle), Diagnostic> {
+    let context = placed.context;
     let (base_format, base_composed) = base;
     let authored = own.layer.base().axis_y.as_ref();
     let extent = own.values.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
@@ -385,6 +405,9 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
         (None, Some(Count::N(count))) => count.max(1),
         (None, Some(Count::Auto) | None) => Count::Auto.target(),
     };
+    let own_format = own_format(context, p, own.layer, own.declared, &[])?;
+    // A rung step finer than the format prints would repeat a label (`3% 3%`): the ladder steps no finer than it.
+    let min_step = d3rs::numeral_scale::tick_min_step_for_format(&own_format.as_ref().unwrap_or(base_format).spec);
     let domain = authored.and_then(|axis| axis.scale.as_ref()).and_then(|scale| scale.domain.as_ref());
     let (bounds, ticks, authored_domain) = match domain {
         Some(pair) => {
@@ -392,19 +415,19 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             let sorted = (lo.min(hi), lo.max(hi));
             let extent = Extent::new(sorted.0, sorted.1).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
             // A descending pair keeps its direction: its ladder runs from the authored start (d3's ticks of a reversed pair).
-            (sorted, d3rs::ticks::d3_ticks(lo, hi, count), Some(Authored { extent, reversed: lo > hi }))
+            (sorted, d3rs::ticks::d3_ticks(lo, hi, d3rs::ticks::vega_tick_count(sorted.0, sorted.1, count, min_step)), Some(Authored { extent, reversed: lo > hi }))
         }
         None if nominal_base => {
             let (bounds, ticks) = shared_law(p, family, base_format, (own, count), side, placed)?;
             (bounds, ticks, None)
         }
         None => {
-            let (bounds, ticks) = layers::own_ticks(extent, count);
+            let (bounds, ticks) = layers::own_ticks(extent, count, min_step);
             (bounds, ticks, None)
         }
     };
     // The layer stands on a side of its own, so it is labeled by that edge's facts, not the base's.
-    let (format, composed, texts) = match own_format(p, own.layer, own.declared, &[])? {
+    let (format, composed, texts) = match own_format {
         Some(format) => {
             // The resolved format, an alias's affix and sign included, is what the engine's validation reads.
             if !format.prefix.is_empty() && format.sign_placement == Some(crate::formats::SignPlacement::BeforePrefix) && format.repeat == Some(crate::formats::Repeat::Anchor) {
@@ -412,11 +435,11 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             }
             // No house tick label trims a layer's own format (`affix_tick_label`): every rung prints through it, a house SI ladder
             // at its shared tier with the zero rung wearing the affix too (`ladderless_tick_label`).
-            let locale = crate::formats::locale::active_number_locale();
+            let locale = &context.number_locale;
             let texts = if format.is_house_si() {
-                ticks.iter().map(|tick| format.paint_house(&locale, *tick)).collect::<Result<_, _>>()?
+                ticks.iter().map(|tick| format.paint_house(locale, *tick)).collect::<Result<_, _>>()?
             } else {
-                cartesian::affix_text(&format, &locale, &ticks, &ticks, false)?
+                cartesian::affix_text(&format, locale, &ticks, &ticks, false)?
             };
             (format, true, texts)
         }
@@ -425,9 +448,9 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             // A base that prints through a ruler or tick label leaves the layer its format's spec alone (`base_bare`); any other prints
             // the rungs through the base's format with no ruler (`format_y_label` over the layer's own, absent, tick label).
             let texts = if base_composed {
-                ticks.iter().map(|tick| crate::formats::locale::d3_format(&base_format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()?
+                ticks.iter().map(|tick| crate::formats::locale::d3_format(&context.number_locale, &base_format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()?
             } else {
-                cartesian::layer_rung_text(base_format, &labeling, &ticks)?
+                cartesian::layer_rung_text(context, base_format, &labeling, &ticks)?
             };
             (base_format.clone(), base_composed, texts)
         }

@@ -367,7 +367,7 @@ rows:
 # 10 distinct categories (fills vivid-10 exactly), pinned in the REVERSE of
 # their row (data) order — so slot 0 is the *last*-seen value and slot 9 the
 # *first*-seen one. Three rows repeat early categories so every share sits at
-# ~7.7%, under WEDGE_LABEL_MIN_SHARE (8%): every slice is unlabeled, which is
+# ~7.7%, under the 8% wedge-label threshold: every slice is unlabeled, which is
 # the documented "full_table" trigger (`labeled_mode == "none"`)
 # -- the honest way to force the attached table on, not internals-poking.
 _SWATCH_CATEGORIES = [f"V{i}" for i in range(10)]

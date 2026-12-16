@@ -137,7 +137,7 @@ For a shape no built-in type draws, read the custom-chart-build skill.
 - `query`: Query for this layer's data (overrides the chart-level query)
 - `label`: Name for this layer's measure wherever the layer is identified
 - `color`: Column whose values split this layer into colored series
-- `style` ({marks: {}}): Only `marks`: a bar layer's color is `marks: {bar: {fill: {color: '#hex'}}}`
+- `style` ({color: {categorical: {}}, marks: {}}): `marks` overrides the bar marks (a bar layer's color is `marks: {bar: {fill: {color: '#hex'}}}`); `color.categorical.palette` is the palette its series paint from
 Also exist: `axis_y`, `key`, `y_start`.
 Layer types: `bar`, `line`, `area`, `scatter`.
 Several measures with the same mark on one axis are one `y:` list (`y: [a, b]`), each a series of the base chart. A layer is an overlay, named in the legend: use one for a different mark, another query, a reference such as a target, or a second axis.
@@ -146,6 +146,8 @@ Several measures with the same mark on one axis are one `y:` list (`y: [a, b]`),
 - A bar `x` reads up to 50 values: draw 120 months as a `line`, or roll them up in SQL.
 
 Derived series (rolling averages, running totals, YoY) are window functions or extra columns, plotted as another column in the `y:` list. The delivered page is static: never caption anything as available "on hover".
+
+To tell lines apart without color, `style.charts.dashes` on the board gives each line series a dash pattern, in color order, cycling past the last: `[[], [6, 3], [2, 2]]` is solid, dashed, dotted. Line charts only; area keeps its fills.
 
 `annotations:` (bar, line, area, scatter) are `type: rule` (a line at `y: 25`, `y: avg()`, `x: <date>`), `band` (`from`/`to`), `note` (at `x` and `y`) or `trend` (`fit: linear()`), each with `text`. One target value is a rule; a target per bar or period is the targets recipe. Peak note: `y: max()`, no `x`; never paste a result.
 

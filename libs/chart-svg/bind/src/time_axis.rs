@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 
 use diagnostic::Diagnostic;
+use crate::context::Context;
 use crate::temporal::{extent_of, floor_day, floor_to_bucket_start, instant_iso, next_bucket, TimePart, TimeUnit};
 use d3rs::calendar::{civil_from_days, days_from_civil, parse_date_part, read_clock};
 pub use d3rs::calendar::{clock_fields, date_text_day};
@@ -19,13 +20,13 @@ pub use d3rs::calendar::{clock_fields, date_text_day};
 /// `"YYYY-MM-DD[T ]…"`. `None` for any other shape, a
 /// day the month does not have, and an instant whose clock does not parse or that lies outside the years the
 /// zone converts.
-pub fn parse_iso_date(s: &str) -> Option<(i32, u8, u8)> {
+pub fn parse_iso_date(zone: &jiff::tz::TimeZone, s: &str) -> Option<(i32, u8, u8)> {
     let b = s.as_bytes();
     if b.len() > 10 && (b[10] == b'T' || b[10] == b' ') {
         if !crate::time_zone::is_aware(s) {
             return parse_date_part(&s[..10]);
         }
-        let wall = crate::time_zone::wall_day(date_text_day(s)?).ok()?;
+        let wall = crate::time_zone::wall_day(zone, date_text_day(s)?).ok()?;
         return Some(civil_from_days(wall.floor() as i64));
     }
     parse_date_part(s)
@@ -100,16 +101,16 @@ impl Instant {
         !self.timed && format!("{:04}-{:02}-{:02}", self.date.0, self.date.1, self.date.2) == self.key
     }
 
-    fn read(text: &str, grain: Grain) -> Result<Self, Unreadable> {
+    fn read(context: &Context, text: &str, grain: Grain) -> Result<Self, Unreadable> {
         let (at, timed, written) = read_clock(text).ok_or_else(|| Unreadable::NotADate(text.to_string()))?;
         let absolute = text.len() <= 10 || crate::time_zone::is_aware(text);
         let (wall, timed, date) = if crate::time_zone::is_aware(text) {
-            let wall = crate::time_zone::wall_day(at).map_err(|_| Unreadable::OutsideYears(text.to_string()))?;
+            let wall = crate::time_zone::wall_day(&context.zone, at).map_err(|_| Unreadable::OutsideYears(text.to_string()))?;
             (wall, ((wall * 86_400_000.0).round() as i64).rem_euclid(86_400_000) >= 1000, civil_from_days(wall.floor() as i64))
         } else {
             (at, timed, written)
         };
-        let floor = grain.unit.map(|tu| floor_day(wall.floor() as i64, tu));
+        let floor = grain.unit.map(|tu| floor_day(context.week_start, wall.floor() as i64, tu));
         let pos = match (floor, grain.part) {
             (Some(day), _) => day as f64,
             (None, Some(part)) => part.instant(wall),
@@ -169,6 +170,8 @@ fn timestamp_text(at: f64) -> String {
 /// and tooltips carry; sorted by instant on demand.
 #[derive(Clone, Debug)]
 pub struct TimeAxis {
+    /// The zone its aware instants read in and the day its weeks start on.
+    context: Context,
     grain: Grain,
     /// A labeled bucket or year the x-type law rewrote to its ISO start; the raw label stays the key.
     rewritten: HashMap<String, String>,
@@ -179,8 +182,8 @@ pub struct TimeAxis {
 }
 
 impl TimeAxis {
-    pub fn new(grain: Grain, rewritten: HashMap<String, String>) -> Self {
-        Self { grain, rewritten, instants: HashMap::new(), dates_only: HashMap::new() }
+    pub fn new(context: Context, grain: Grain, rewritten: HashMap<String, String>) -> Self {
+        Self { context, grain, rewritten, instants: HashMap::new(), dates_only: HashMap::new() }
     }
 
     pub fn grain(&self) -> Grain {
@@ -198,8 +201,8 @@ impl TimeAxis {
             return Ok(());
         }
         let text = self.rewritten.get(key).map_or(key, String::as_str);
-        let instant = Instant::read(text, self.grain).map_err(|e| {
-            if let Some(date) = parse_iso_date(text) {
+        let instant = Instant::read(&self.context, text, self.grain).map_err(|e| {
+            if let Some(date) = parse_iso_date(&self.context.zone, text) {
                 self.dates_only.insert(key.to_string(), date);
             }
             match e {
@@ -217,8 +220,8 @@ impl TimeAxis {
     }
 
     /// The calendar date a text leads with, read by the axis's own parser; `None` for text that leads with none.
-    pub fn leading_date(text: &str) -> Option<(i32, u8, u8)> {
-        parse_iso_date(text)
+    pub fn leading_date(zone: &jiff::tz::TimeZone, text: &str) -> Option<(i32, u8, u8)> {
+        parse_iso_date(zone, text)
     }
 
     /// The UTC instant of a key read already; `None` for one the axis could not read.
@@ -232,8 +235,8 @@ impl TimeAxis {
     }
 
     /// An axis of no grain over `texts`, for a domain no chart axis holds: a text that names no date stays unread.
-    pub fn over(texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
-        let mut axis = Self::new(Grain::default(), HashMap::new());
+    pub fn over(context: Context, texts: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        let mut axis = Self::new(context, Grain::default(), HashMap::new());
         for text in texts {
             axis.add(text.as_ref()).ok();
         }
@@ -248,7 +251,8 @@ impl TimeAxis {
 
     /// The start of the bucket of `tu` holding the UTC day of `key`, as a date.
     pub fn floor(&mut self, key: &str, tu: TimeUnit) -> Result<String, Unreadable> {
-        let day = floor_day(self.read(key)?.at.floor() as i64, tu);
+        let week_start = self.context.week_start;
+        let day = floor_day(week_start, self.read(key)?.at.floor() as i64, tu);
         Ok(instant_iso_day(day as f64))
     }
 
@@ -469,8 +473,8 @@ pub struct Dates {
 
 impl Dates {
     /// The instants of a domain no chart axis holds ([`TimeAxis::over`]).
-    pub fn read(texts: &[String]) -> Self {
-        TimeAxis::over(texts).dates(texts)
+    pub fn read(context: &Context, texts: &[String]) -> Self {
+        TimeAxis::over(context.clone(), texts).dates(texts)
     }
 
     pub fn len(&self) -> usize {
@@ -529,8 +533,8 @@ impl Dates {
 mod tests {
     use super::*;
 
-    fn axis(unit: Option<TimeUnit>) -> TimeAxis {
-        TimeAxis::new(Grain { unit, part: None, band: false }, HashMap::new())
+    fn axis(context: &crate::context::Context, unit: Option<TimeUnit>) -> TimeAxis {
+        TimeAxis::new(context.clone(), Grain { unit, part: None, band: false }, HashMap::new())
     }
 
     fn read(axis: &mut TimeAxis, key: &str) -> Instant {
@@ -541,7 +545,8 @@ mod tests {
     /// One parser per row shape: every spelling of an instant reads as the same UTC day fraction.
     #[test]
     fn every_row_shape_reads_as_its_utc_instant() {
-        let mut axis = axis(None);
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, None);
         let noon = days_from_civil(2024, 3, 5) as f64 + 0.5;
         for text in [
             "2024-03-05T12:00",
@@ -566,7 +571,8 @@ mod tests {
     /// Equal instants are equal floats, whatever their spelling.
     #[test]
     fn every_spelling_of_an_instant_is_the_same_float() {
-        let mut axis = axis(None);
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, None);
         let reference = read(&mut axis, "2024-03-05T10:17:33.123Z").at;
         for text in ["2024-03-05 10:17:33.123", "2024-03-05T15:47:33.123+05:30", "2024-03-05T05:17:33,123-0500", "2024-03-05T10:17:33.1230"] {
             assert_eq!(read(&mut axis, text).at.to_bits(), reference.to_bits(), "{text}");
@@ -575,7 +581,8 @@ mod tests {
 
     #[test]
     fn a_value_that_is_no_date_is_unreadable_by_its_own_text() {
-        let mut axis = axis(None);
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, None);
         for text in ["nope", "", "2024-02-30", "2023-02-29", "2024-13-01", "2024-03-01T25:00", "2024-03-01X10:00", "2024-03-01T10:00+", "2024-3-1"] {
             assert_eq!(axis.add(text), Err(Unreadable::NotADate(text.to_string())), "{text}");
         }
@@ -584,7 +591,8 @@ mod tests {
 
     #[test]
     fn a_domain_sorts_by_instant_not_by_text() {
-        let mut axis = axis(None);
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, None);
         // As text "2024-03-05T13:00:00+05:00" sorts last; as an instant (08:00Z) it is first.
         let mut domain: Vec<String> = ["2024-03-05T09:00:00Z", "2024-03-05T13:00:00+05:00", "2024-03-04", "2024-03-05T10:00"].map(String::from).to_vec();
         for key in &domain {
@@ -596,7 +604,8 @@ mod tests {
 
     #[test]
     fn two_spellings_of_one_instant_stay_two_keys() {
-        let mut axis = axis(None);
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, None);
         let (a, b) = (read(&mut axis, "2024-03-01"), read(&mut axis, "2024-03-01T00:00:00Z"));
         assert_eq!(a.at, b.at);
         assert_eq!((a.iso.as_str(), b.iso.as_str()), ("2024-03-01", "2024-03-01T00:00:00"));
@@ -605,10 +614,11 @@ mod tests {
     /// The bucket is the UTC instant's: a timestamp late in the evening west of Greenwich opens the next day.
     #[test]
     fn a_grain_buckets_the_utc_instant() {
-        let mut axis = axis(Some(TimeUnit::YearMonthDate));
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, Some(TimeUnit::YearMonthDate));
         let late = read(&mut axis, "2024-03-01T23:30:00-05:00");
         assert_eq!((late.pos, late.end), (days_from_civil(2024, 3, 2) as f64, Some(days_from_civil(2024, 3, 3) as f64)));
-        let mut months = self::axis(Some(TimeUnit::YearMonth));
+        let mut months = self::axis(context, Some(TimeUnit::YearMonth));
         let edge = read(&mut months, "2024-01-31T22:00:00-05:00");
         assert_eq!((edge.pos, edge.end), (days_from_civil(2024, 2, 1) as f64, Some(days_from_civil(2024, 3, 1) as f64)));
         assert_eq!(edge.iso, "2024-02-01T03:00:00");
@@ -616,11 +626,12 @@ mod tests {
 
     #[test]
     fn a_part_axis_sits_on_its_cycle() {
-        let mut axis = TimeAxis::new(Grain { unit: None, part: Some(TimePart::MonthOfYear), band: false }, HashMap::new());
+    let context = &crate::context::Context::default();
+        let mut axis = TimeAxis::new(context.clone(), Grain { unit: None, part: Some(TimePart::MonthOfYear), band: false }, HashMap::new());
         let march = read(&mut axis, "2023-03-17");
         assert_eq!((march.pos, march.end), (days_from_civil(2012, 3, 1) as f64, Some(days_from_civil(2012, 4, 1) as f64)));
         assert_eq!(march.at, days_from_civil(2023, 3, 17) as f64);
-        let mut hours = TimeAxis::new(Grain { unit: None, part: Some(TimePart::HourOfDay), band: false }, HashMap::new());
+        let mut hours = TimeAxis::new(context.clone(), Grain { unit: None, part: Some(TimePart::HourOfDay), band: false }, HashMap::new());
         let nine = read(&mut hours, "2024-03-01T09:00:00-05:00");
         assert_eq!(nine.pos, days_from_civil(2012, 1, 1) as f64 + 14.0 / 24.0);
         assert_eq!(nine.end, Some(nine.pos + 1.0 / 24.0));
@@ -628,8 +639,8 @@ mod tests {
 
     #[test]
     fn an_aware_timestamp_prints_on_its_board_zone_date() {
-        let _ny = crate::time_zone::zone_scope("America/New_York");
-        let dates = testing::dates(&["2024-03-10T03:00:00Z", "2024-03-10T03:00:00"]);
+        let context = &crate::context::Context::in_zone("America/New_York");
+        let dates = testing::dates(context, &["2024-03-10T03:00:00Z", "2024-03-10T03:00:00"]);
         assert_eq!((dates.civil(0), dates.civil(1)), (Some((2024, 3, 9)), Some((2024, 3, 10))));
     }
 
@@ -637,7 +648,7 @@ mod tests {
     /// wall clock, a naive value's as written. Tokyo's midnight of February 1 is still January 31 in UTC.
     #[test]
     fn a_date_reads_on_the_board_wall_clock_beside_its_utc_instant() {
-        let _tokyo = crate::time_zone::zone_scope("Asia/Tokyo");
+        let context = &crate::context::Context::in_zone("Asia/Tokyo");
         let texts: Vec<String> = [
             "2024-01-31T15:00:00Z",
             "2024-02-01T00:00:00",
@@ -651,34 +662,37 @@ mod tests {
         ]
         .map(String::from)
         .to_vec();
-        let dates = Dates::read(&texts);
+        let dates = Dates::read(context, &texts);
         assert_eq!(dates.civil(0), Some((2024, 2, 1)));
         assert_eq!(dates.day[0], Some(days_from_civil(2024, 1, 31) as f64 + 15.0 / 24.0));
         assert_eq!((dates.civil(4), dates.day[4]), (Some((2024, 2, 1)), None));
-        let outside = Dates::read(&["0000-06-01T12:00:00".to_string()]);
+        let outside = Dates::read(context, &["0000-06-01T12:00:00".to_string()]);
         assert_eq!((outside.civil(0), outside.day[0]), (Some((0, 6, 1)), None));
         for (i, text) in texts.iter().enumerate() {
-            assert_eq!((dates.civil(i), dates.day[i]), (parse_iso_date(text), date_text_day(text)), "{text}");
+            assert_eq!((dates.civil(i), dates.day[i]), (parse_iso_date(&context.zone, text), date_text_day(text)), "{text}");
         }
     }
 
     #[test]
     fn a_labeled_bucket_reads_as_its_start_under_its_own_key() {
-        let mut axis = TimeAxis::new(Grain::default(), HashMap::from([("2024-Q2".to_string(), "2024-04-01".to_string())]));
+    let context = &crate::context::Context::default();
+        let mut axis = TimeAxis::new(context.clone(), Grain::default(), HashMap::from([("2024-Q2".to_string(), "2024-04-01".to_string())]));
         let q2 = read(&mut axis, "2024-Q2");
         assert_eq!((q2.at, q2.iso.as_str()), (days_from_civil(2024, 4, 1) as f64, "2024-04-01"));
     }
 
     #[test]
     fn a_year_below_100_has_no_position_over_a_calendar_grain() {
-        let mut axis = axis(Some(TimeUnit::YearMonth));
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, Some(TimeUnit::YearMonth));
         assert!(read(&mut axis, "0050-03-01").nan);
-        assert!(!read(&mut self::axis(None), "0050-03-01").nan);
+        assert!(!read(&mut self::axis(context, None), "0050-03-01").nan);
     }
 
     #[test]
     fn a_timestamp_the_years_cannot_print_is_refused() {
-        let mut axis = axis(None);
+    let context = &crate::context::Context::default();
+        let mut axis = axis(context, None);
         let err = axis.add("9999-12-31T23:00:00-05:00").unwrap_err();
         assert!(matches!(err, Unreadable::OutsideYears(_)));
         assert!(err.diagnostic("c", "x", "bar").to_string().contains("outside years 0001 to 9999"));
@@ -714,64 +728,73 @@ mod tests {
 
     #[test]
     fn parse_full_date() {
-        assert_eq!(parse_iso_date("2024-03-15"), Some((2024, 3, 15)));
+    let context = &crate::context::Context::default();
+        assert_eq!(parse_iso_date(&context.zone, "2024-03-15"), Some((2024, 3, 15)));
     }
 
     #[test]
     fn parse_yearmonth() {
-        assert_eq!(parse_iso_date("2024-03"), Some((2024, 3, 1)));
+    let context = &crate::context::Context::default();
+        assert_eq!(parse_iso_date(&context.zone, "2024-03"), Some((2024, 3, 1)));
     }
 
     #[test]
     fn parse_year_only() {
-        assert_eq!(parse_iso_date("2024"), Some((2024, 1, 1)));
+    let context = &crate::context::Context::default();
+        assert_eq!(parse_iso_date(&context.zone, "2024"), Some((2024, 1, 1)));
     }
 
     #[test]
     fn parse_invalid() {
-        assert_eq!(parse_iso_date("not-a-date"), None);
-        assert_eq!(parse_iso_date("Jan"), None);
-        assert_eq!(parse_iso_date("2025-01-06X00:00:00"), None);
-        assert_eq!(parse_iso_date("2025-1-06 00:00:00"), None);
+    let context = &crate::context::Context::default();
+        assert_eq!(parse_iso_date(&context.zone, "not-a-date"), None);
+        assert_eq!(parse_iso_date(&context.zone, "Jan"), None);
+        assert_eq!(parse_iso_date(&context.zone, "2025-01-06X00:00:00"), None);
+        assert_eq!(parse_iso_date(&context.zone, "2025-1-06 00:00:00"), None);
     }
 
     #[test]
     fn parse_datetime_takes_date_part() {
+    let context = &crate::context::Context::default();
         // The ISO datetime pattern accepts "YYYY-MM-DD" followed by "T"
         // or " "; grain detection uses the date part.
-        assert_eq!(parse_iso_date("2025-01-06 00:00:00"), Some((2025, 1, 6)));
-        assert_eq!(parse_iso_date("2025-01-06T12:30:00"), Some((2025, 1, 6)));
+        assert_eq!(parse_iso_date(&context.zone, "2025-01-06 00:00:00"), Some((2025, 1, 6)));
+        assert_eq!(parse_iso_date(&context.zone, "2025-01-06T12:30:00"), Some((2025, 1, 6)));
     }
 
-    fn domain(range: [&str; 2], unit: Option<TimeUnit>, dates: &[&str]) -> Option<(String, String)> {
+    fn domain(context: &crate::context::Context, range: [&str; 2], unit: Option<TimeUnit>, dates: &[&str]) -> Option<(String, String)> {
         let iso = |day: i64| {
             let (y, m, d) = civil_from_days(day);
             format!("{y:04}-{m:02}-{d:02}")
         };
-        range_domain(&mut axis(None), range, unit, dates, 1).unwrap().map(|(lower, upper)| (iso(lower), iso(upper)))
+        range_domain(&mut axis(context, None), range, unit, dates, 1).unwrap().map(|(lower, upper)| (iso(lower), iso(upper)))
     }
 
     #[test]
     fn a_bucketed_range_runs_from_the_start_bucket_to_the_end_of_the_end_bucket() {
+    let context = &crate::context::Context::default();
         let dates = ["2024-01-01", "2024-02-01", "2024-05-01"];
-        assert_eq!(domain(["2024-01-15", "2024-05-20"], Some(TimeUnit::YearMonth), &dates), Some(("2024-01-01".into(), "2024-06-01".into())));
+        assert_eq!(domain(context, ["2024-01-15", "2024-05-20"], Some(TimeUnit::YearMonth), &dates), Some(("2024-01-01".into(), "2024-06-01".into())));
     }
 
     #[test]
     fn an_unbucketed_range_runs_over_its_whole_days() {
-        assert_eq!(domain(["2024-02-10", "2024-04-20"], None, &["2024-02-10", "2024-04-20"]), Some(("2024-02-10".into(), "2024-04-21".into())));
+    let context = &crate::context::Context::default();
+        assert_eq!(domain(context, ["2024-02-10", "2024-04-20"], None, &["2024-02-10", "2024-04-20"]), Some(("2024-02-10".into(), "2024-04-21".into())));
     }
 
     #[test]
     fn a_range_a_date_falls_outside_is_left_to_the_data() {
-        assert_eq!(domain(["2024-02-10", "2024-04-20"], None, &["2024-01-01", "2024-03-01"]), None);
+    let context = &crate::context::Context::default();
+        assert_eq!(domain(context, ["2024-02-10", "2024-04-20"], None, &["2024-01-01", "2024-03-01"]), None);
     }
 
     /// A week's mark sits on the Sunday on or before its bucket, and the week buckets step 7 days from the data's first day.
     #[test]
     fn a_weekly_range_floors_its_marks_to_sundays() {
+    let context = &crate::context::Context::default();
         let dates = ["2024-01-03", "2024-01-10", "2024-01-17"];
-        assert_eq!(domain(["2024-01-03", "2024-01-17"], Some(TimeUnit::YearWeek), &dates), Some(("2023-12-31".into(), "2024-01-21".into())));
+        assert_eq!(domain(context, ["2024-01-03", "2024-01-17"], Some(TimeUnit::YearWeek), &dates), Some(("2023-12-31".into(), "2024-01-21".into())));
     }
 }
 
@@ -805,13 +828,13 @@ pub mod testing {
     }
 
     /// Date texts with their instants, for a test that hands the ladder a domain.
-    pub fn dates<T: AsRef<str>>(texts: &[T]) -> super::Dates {
-        super::Dates::read(&texts.iter().map(|t| t.as_ref().to_string()).collect::<Vec<_>>())
+    pub fn dates<T: AsRef<str>>(context: &crate::context::Context, texts: &[T]) -> super::Dates {
+        super::Dates::read(context, &texts.iter().map(|t| t.as_ref().to_string()).collect::<Vec<_>>())
     }
 
     /// An axis of no grain over texts, for a test that hands a mark its axis.
-    pub fn axis<T: AsRef<str>>(texts: &[T]) -> super::TimeAxis {
-        super::TimeAxis::over(texts)
+    pub fn axis<T: AsRef<str>>(context: &crate::context::Context, texts: &[T]) -> super::TimeAxis {
+        super::TimeAxis::over(context.clone(), texts)
     }
 
     /// Every positioning attribute of an SVG, in document order: the drawn geometry with the

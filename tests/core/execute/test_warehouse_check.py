@@ -22,7 +22,7 @@ from google.api_core.exceptions import BadRequest, Forbidden, NotFound
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType, literal_schema
 from dbt_charts.core.config import ProjectSourcesConfig
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_IDENTIFIER_OPTIONS_UNAVAILABLE,
     ERR_WAREHOUSE_CONNECTION,
     ERR_WAREHOUSE_RUNTIME,
@@ -1245,7 +1245,7 @@ class TestWarehouseCheckSqlServer:
         assert "metadata could not be determined" in result.reason
 
     def test_a_connection_failure_is_unchecked(self):
-        from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_CONNECTION
+        from dbt_charts.core.diagnostics.codes import ERR_WAREHOUSE_CONNECTION
 
         registry = _sqlserver_registry(
             QueryResult(

@@ -1,8 +1,5 @@
 """Tests for the filter() Jinja macro helper — the parameterized path
 (the make_filter_helper closure in parameterized.py, over a collector emitter).
-
-The legacy unparameterized _filter_helper from jinja.py raises CompilationError
-on any call — it uses string interpolation and is no longer supported.
 """
 
 from datetime import date, datetime
@@ -12,12 +9,7 @@ import pytest
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.dialects.postgres import PostgresDialect
-from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.template.daterange import BoardClock, board_clock
-from dbt_charts.core.template.jinja import (
-    _filter_date_range_helper,
-    _filter_helper,
-)
 from dbt_charts.core.template.parameterized import (
     _NullValue,
     _ParameterCollector,
@@ -39,25 +31,6 @@ def _make_helper(collector: _ParameterCollector | None = None):
     if collector is None:
         collector = _collector()
     return make_filter_helper(collector.add_param, get_dialect("postgres"))
-
-
-# ===========================================================================
-# _filter_helper (jinja.py) — legacy path now raises
-# ===========================================================================
-
-
-class TestFilterHelperJinja:
-    def test_raises_compilation_error(self):
-        """The legacy string-interpolation filter() helper must raise on any call."""
-        with pytest.raises(CompilationError, match="filter.*no longer supported"):
-            _filter_helper("col", "value")
-
-    def test_date_range_raises_compilation_error(self):
-        """The legacy string-interpolation filter_date_range() must raise on any call."""
-        with pytest.raises(
-            CompilationError, match="filter_date_range.*no longer supported"
-        ):
-            _filter_date_range_helper("col", ["2025-01-01", "2025-03-31"])
 
 
 # ===========================================================================

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import ERR_MUTATING_SQL
+from dbt_charts.core.diagnostics.codes import ERR_MUTATING_SQL
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.dbt_utils import DbtRefResolver
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer

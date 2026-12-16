@@ -18,11 +18,12 @@
 //!
 //! `engine`'s `tests/it/derived.rs` replays `derived_recording.json`, the derivation's answers per chart.
 
+use crate::context::Context;
 use board_model::board::BoardBody;
 use board_model::chart::Chart;
 use board_model::primitives::{CategoricalColorStyle, PaletteChoice};
 use board_model::rule::Auto;
-use board_model::style::key::{DirectPosition, KeyType};
+use board_model::style::key::{DirectPosition, DirectEdge, KeyType};
 use board_model::style::marks::SeriesLabelFontStyle;
 use board_model::style::legend::LegendStyle;
 use board_model::style::style::Style;
@@ -99,11 +100,21 @@ pub struct Placed<'a> {
     pub rhythm_slot: Option<u32>,
     /// The author asked for the chart's value labels (`ChartStyles::asks_labels`): one left out is told.
     pub asks_labels: bool,
+    /// The author set the ink of the line or area value labels (`ChartStyles::inks_labels`).
+    pub inks_labels: bool,
+    /// The author asked for the chart's stack totals (`ChartStyles::asks_totals`): one left out is told.
+    pub asks_totals: bool,
+    /// The theme looks the author set (`authored_looks`): a look a chart cannot draw is its error only when the author asked for it.
+    pub authored_looks: &'a [&'static str],
+    /// The family label `visible`s a board above the chart sets (`ChartStyles::board_layer_labels`): they label its layers too.
+    pub board_layer_labels: &'a [&'static str],
     /// The chart's `Chart.id`: the name the engine writes in its errors, which for an inline
     /// chart is not its position.
     pub public_id: &'a str,
     /// The board's chart styles: the queries a chart's text reads.
     pub styles: &'a crate::board::ChartStyles,
+    /// The board's context, with the week start the chart's rows take.
+    pub context: &'a Context,
 }
 
 /// The leaves of a chart's direct key: the endpoint rail's gap to the plot, its strip height and its label font.
@@ -111,6 +122,8 @@ pub struct Placed<'a> {
 pub struct DirectKey {
     pub offset: f64,
     pub height: f64,
+    /// Where a horizontal stacked bar's label strip stands.
+    pub edge: DirectEdge,
     pub font: SeriesLabelFontStyle,
     /// Where a line or area names its series: beside the lines' end, over the plot, or `auto` to pick. A bar has none.
     pub position: Engine<DirectPosition, Auto>,
@@ -122,6 +135,7 @@ pub struct DirectKey {
 struct DirectTier<'a> {
     offset: Option<f64>,
     height: Option<f64>,
+    edge: Option<DirectEdge>,
     font: &'a Patch<SeriesLabelFontStyle>,
     position: Option<Engine<DirectPosition, Auto>>,
     overlay_x: Vec<(String, board_model::chart::annotation::AnchorScalar)>,
@@ -158,19 +172,40 @@ pub(crate) fn secondary_ink(style: &Style) -> Result<String, Diagnostic> {
         .ok_or_else(|| diag::err_internal("style.fonts.secondary.color is unset after the theme cascade".to_string()))
 }
 
+/// The looks some charts of a family cannot draw (a heatmap's `label_divides` on a date x, a map's `tints` over a category value, a
+/// scatter's `frame: range` over dots sized by a value),
+/// as the ones `patch`, a tier an author wrote (a chart's own `style:` or a board's), sets for a chart in the family slot `slot`.
+/// A theme sets them for every chart, and one a chart cannot draw stays off; one the author sets is that chart's error.
+pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
+    use model_core::IsAuthored;
+    let (heatmap, geoshape, scatter) = (&patch.charts.heatmap, &patch.charts.geoshape, &patch.charts.scatter);
+    let looks: Vec<(&'static str, bool)> = match slot {
+        "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored())],
+        "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored())],
+        "scatter" => vec![("frame", scatter.frame.is_authored())],
+        _ => Vec::new(),
+    };
+    looks.into_iter().filter_map(|(look, set)| set.then_some(look)).collect()
+}
+
 impl<'a> Placed<'a> {
+    /// Whether the author set `look` (`authored_looks`), so a chart that cannot draw it is that chart's error.
+    pub fn authored(&self, look: &str) -> bool {
+        self.authored_looks.contains(&look)
+    }
+
     /// A title or subtitle as drawn (`filled_chart_text`): its template filled from the run's
     /// variables and the queries it reads, in the scope's formats; none when it is empty.
-    pub fn chart_text(&self, id: &ChartId, text: Option<&DisplayText>, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+    pub fn chart_text(&self, context: &Context, id: &ChartId, text: Option<&DisplayText>, run: &RunResult) -> Result<Option<String>, Diagnostic> {
         let aliases = crate::formats::aliases(&self.scope().formats);
-        crate::display_text::filled_chart_text(id, text.map(DisplayText::as_str), self.styles, run, &aliases)
+        crate::display_text::filled_chart_text(context, id, text.map(DisplayText::as_str), self.styles, run, &aliases)
     }
 
     /// A layer's `label:` as drawn (`resolve_layer_labels`): its template filled like the chart's title; none when there is no label or
     /// it renders empty, which leaves the layer named by its y column's title.
-    pub fn layer_label(&self, id: &ChartId, label: Option<&str>, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+    pub fn layer_label(&self, context: &Context, id: &ChartId, label: Option<&str>, run: &RunResult) -> Result<Option<String>, Diagnostic> {
         let aliases = crate::formats::aliases(&self.scope().formats);
-        crate::display_text::filled_chart_text(id, label, self.styles, run, &aliases)
+        crate::display_text::filled_chart_text(context, id, label, self.styles, run, &aliases)
     }
 
     /// The body that places the chart, whose style it draws with.
@@ -200,7 +235,7 @@ impl<'a> Placed<'a> {
                 (*scope.total).clone()
             }
         };
-        unasked_labels_off(&mut total, &upper);
+        unasked_labels_off(&mut total, &upper, self.board_layer_labels);
         Ok(read(&total).clone())
     }
 
@@ -264,16 +299,16 @@ impl<'a> Placed<'a> {
         let own = &self.own.charts;
         let tiers = match self.chart {
             Chart::Bar(_) | Chart::Funnel(_) => [
-                set(&own.bar.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x: Vec::new() }),
-                style.charts.bar.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x: Vec::new() }),
+                set(&own.bar.keyed.key).map(|k| DirectTier { edge: k.direct.edge, offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x: Vec::new() }),
+                style.charts.bar.keyed.key.as_ref().map(|k| DirectTier { edge: k.direct.edge, offset: k.direct.base.offset, height: k.direct.height, font: &k.direct.base.font, position: None, overlay_x: Vec::new() }),
             ],
             Chart::Line(_) => [
-                set(&own.line.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: k.direct.overlay_x.iter().filter_map(|(series, anchor)| anchor.clone().map(|anchor| (series.clone(), anchor))).collect() }),
-                style.charts.line.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: Vec::new() }),
+                set(&own.line.keyed.key).map(|k| DirectTier { edge: None, offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: k.direct.overlay_x.iter().filter_map(|(series, anchor)| anchor.clone().map(|anchor| (series.clone(), anchor))).collect() }),
+                style.charts.line.keyed.key.as_ref().map(|k| DirectTier { edge: None, offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: Vec::new() }),
             ],
             Chart::Area(_) => [
-                set(&own.area.keyed.key).map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: k.direct.overlay_x.iter().filter_map(|(series, anchor)| anchor.clone().map(|anchor| (series.clone(), anchor))).collect() }),
-                style.charts.area.keyed.key.as_ref().map(|k| DirectTier { offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: Vec::new() }),
+                set(&own.area.keyed.key).map(|k| DirectTier { edge: None, offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: k.direct.overlay_x.iter().filter_map(|(series, anchor)| anchor.clone().map(|anchor| (series.clone(), anchor))).collect() }),
+                style.charts.area.keyed.key.as_ref().map(|k| DirectTier { edge: None, offset: k.direct.base.offset, height: None, font: &k.direct.base.font, position: k.direct.position.clone(), overlay_x: Vec::new() }),
             ],
             _ => return Err(diag::err_internal("the direct key is asked of a bar, line or area chart")),
         };
@@ -309,6 +344,7 @@ impl<'a> Placed<'a> {
         Ok(DirectKey {
             offset: tiers.iter().flatten().find_map(|t| t.offset).unwrap_or(total.base.base.offset),
             height: tiers.iter().flatten().find_map(|t| t.height).unwrap_or(total.height),
+            edge: tiers.iter().flatten().find_map(|t| t.edge).unwrap_or(total.edge),
             font,
             position: tiers.iter().flatten().find_map(|t| t.position.clone()).unwrap_or_else(|| total.base.position.clone()),
             overlay_x: tiers.iter().flatten().find(|t| !t.overlay_x.is_empty()).map_or_else(Vec::new, |t| t.overlay_x.clone()),
@@ -448,16 +484,23 @@ impl<'a> Placed<'a> {
     /// the theme's. An unauthored `charts.background` is only the board background echoed, which
     /// the board canvas already holds, so it is not composited again.
     pub fn canvas(&self, own: &Tri<Color>, scope: &Style) -> Result<String, Diagnostic> {
-        let chain = self
-            .chain
-            .iter()
-            .map(|body| body.style.as_deref().map(|style| style.background.as_str()).ok_or_else(|| diag::err_internal("a normalized board carries its total style")))
-            .collect::<Result<Vec<_>, _>>()?;
         let own = match own {
             Tri::Value(own) => Some(own.as_str()),
             Tri::Unset | Tri::Null => None,
         };
-        board_model::palette::canvas_over(own, self.card_authored().then_some(scope.charts.background.as_str()), &chain, &self.styles.theme_background).map_err(diag::err_internal)
+        board_model::palette::canvas_over(own, self.card_authored().then_some(scope.charts.background.as_str()), &self.backgrounds()?, &self.styles.theme_background).map_err(diag::err_internal)
+    }
+
+    /// The board canvas the chart's card sits on: each body's background over its parent's, the root's over the theme's.
+    pub fn board_canvas(&self) -> Result<String, Diagnostic> {
+        board_model::palette::canvas_over(None, None, &self.backgrounds()?, &self.styles.theme_background).map_err(diag::err_internal)
+    }
+
+    fn backgrounds(&self) -> Result<Vec<&str>, Diagnostic> {
+        self.chain
+            .iter()
+            .map(|body| body.style.as_deref().map(|style| style.background.as_str()).ok_or_else(|| diag::err_internal("a normalized board carries its total style")))
+            .collect()
     }
 
     /// `card_authored`: some layer of this lineage wrote `charts.background`.
@@ -488,9 +531,14 @@ impl<'a> Placed<'a> {
         color::parse_css_color(&self.single_series_ink()?).map_err(diag::err_internal)
     }
 
+    /// Whether [`Self::single_series_ink`] is a chrome token the theme paints in the ink (`gray_series: light_ink`).
+    pub fn single_series_gray(&self) -> Result<bool, Diagnostic> {
+        Ok(self.single_ink(|| self.rhythm_slot.ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot")))?.1)
+    }
+
     /// [`Self::single_series_fill`] as authored: the text the engine's `series_fill` carries.
     pub fn single_series_ink(&self) -> Result<String, Diagnostic> {
-        self.single_ink(|| self.rhythm_slot.ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot")))
+        Ok(self.single_ink(|| self.rhythm_slot.ok_or_else(|| diag::err_internal("normalize gives every single-ink chart a rhythm slot")))?.0)
     }
 
     /// How many colors the chart's own `style.color.categorical.single_series_palette` lists (0 where it sets none):
@@ -505,7 +553,7 @@ impl<'a> Placed<'a> {
         };
         let Tri::Value(categorical) = &own.color.categorical else { return Ok(0) };
         match categorical.single_series_palette.as_ref() {
-            Some(PaletteChoice::Colors(colors)) => Ok(colors.len()),
+            Some(PaletteChoice::Colors(colors) | PaletteChoice::Grayed(colors, _)) => Ok(colors.len()),
             Some(PaletteChoice::Name(name)) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
             None => Ok(0),
         }
@@ -514,10 +562,10 @@ impl<'a> Placed<'a> {
     /// [`Self::single_series_ink`] for a chart that may split its series (a `color:` or a `pattern:` naming them), which
     /// holds the field's default slot, 0, where normalize gave it none.
     pub fn pattern_ink(&self) -> Result<String, Diagnostic> {
-        self.single_ink(|| Ok(self.rhythm_slot.unwrap_or(0)))
+        Ok(self.single_ink(|| Ok(self.rhythm_slot.unwrap_or(0)))?.0)
     }
 
-    fn single_ink(&self, rhythm_slot: impl FnOnce() -> Result<u32, Diagnostic>) -> Result<String, Diagnostic> {
+    fn single_ink(&self, rhythm_slot: impl FnOnce() -> Result<u32, Diagnostic>) -> Result<(String, bool), Diagnostic> {
         let (own, paint, family) = match self.chart {
             Chart::Bar(_) | Chart::Histogram(_) | Chart::Funnel(_) => {
                 let own = &self.own.charts.bar;
@@ -569,13 +617,13 @@ impl<'a> Placed<'a> {
             Some(Engine::Rule(_)) | None => None,
         };
         // A pie is no single-ink family, so it holds the field's default slot, 0.
-        self.fill(&own.color.categorical, self.style.charts.pie.color.categorical.as_ref(), paint, self.scope(), false, || Ok(self.rhythm_slot.unwrap_or(0)))
+        Ok(self.fill(&own.color.categorical, self.style.charts.pie.color.categorical.as_ref(), paint, self.scope(), false, || Ok(self.rhythm_slot.unwrap_or(0)))?.0)
     }
 
-    fn fill(&self, categorical: &Tri<Patch<CategoricalColorStyle>>, family: Option<&CategoricalColorStyle>, paint: Option<&Color>, scope: &Style, has_layers: bool, rhythm_slot: impl FnOnce() -> Result<u32, Diagnostic>) -> Result<String, Diagnostic> {
-        let parse = |c: &str| Ok(c.to_string());
+    fn fill(&self, categorical: &Tri<Patch<CategoricalColorStyle>>, family: Option<&CategoricalColorStyle>, paint: Option<&Color>, scope: &Style, has_layers: bool, rhythm_slot: impl FnOnce() -> Result<u32, Diagnostic>) -> Result<(String, bool), Diagnostic> {
+        let parse = |c: &str, gray: bool| Ok((c.to_string(), gray));
         if let Some(fixed) = paint {
-            return parse(fixed.as_str());
+            return parse(fixed.as_str(), false);
         }
         let board = scope
             .charts
@@ -584,14 +632,14 @@ impl<'a> Placed<'a> {
             .as_ref()
             .ok_or_else(|| diag::err_internal("the total style holds `charts.color.categorical`"))?;
         let colors = |choice: &PaletteChoice| match choice {
-            PaletteChoice::Colors(colors) => Ok(colors.iter().map(|c| c.as_str().to_string()).collect::<Vec<_>>()),
+            PaletteChoice::Colors(colors) | PaletteChoice::Grayed(colors, _) => Ok(colors.iter().map(|c| c.as_str().to_string()).collect::<Vec<_>>()),
             PaletteChoice::Name(name) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
         };
         if let Tri::Value(own) = categorical {
             if let Some(palette) = &own.palette {
                 // An empty authored palette names no stop, as in the engine's `if chart_palette:`.
                 if let Some(first) = colors(palette)?.first() {
-                    return parse(first);
+                    return parse(first, palette.gray_slots().contains(&0));
                 }
             }
         }
@@ -600,30 +648,33 @@ impl<'a> Placed<'a> {
         if has_layers {
             let palette = crate::palette_of(scope)?;
             let first = palette.first().ok_or_else(|| diag::err_internal("the board's categorical palette is empty"))?;
-            return parse(first);
+            return parse(first, board.palette.gray_slots().contains(&0));
         }
         let own_ink = match categorical {
             Tri::Value(own) => own.single_series_palette.as_ref(),
             Tri::Unset | Tri::Null => None,
         };
-        let ink = colors(own_ink.unwrap_or(&family.unwrap_or(board).single_series_palette))?;
-        parse(&ink[rhythm_slot()? as usize % ink.len()])
+        let choice = own_ink.unwrap_or(&family.unwrap_or(board).single_series_palette);
+        let ink = colors(choice)?;
+        let at = rhythm_slot()? as usize % ink.len();
+        parse(&ink[at], choice.gray_slots().contains(&at))
     }
 }
 
-/// Each value-label `visible` a layer reads (`Placed::layer_marks`) turned off in `total` where the layer's own `layer` leaves it unset.
-fn unasked_labels_off(total: &mut Style, layer: &StylePatch) {
+/// Each value-label `visible` a layer reads (`Placed::layer_marks`) turned off in `total` where neither the layer's own `layer` nor a
+/// board above the chart (`board`, `value_labels::board_layer_labels`) sets it: a theme's default never reaches a layer.
+fn unasked_labels_off(total: &mut Style, layer: &StylePatch, board: &[&str]) {
     use board_model::style::marks::LabelVisible;
-    let off = |visible: &mut Engine<LabelVisible, Auto>, asked: &Option<Engine<LabelVisible, Auto>>| {
-        if asked.is_none() {
+    let off = |family: &str, visible: &mut Engine<LabelVisible, Auto>, asked: &Option<Engine<LabelVisible, Auto>>| {
+        if asked.is_none() && !board.contains(&family) {
             *visible = Engine::Value(LabelVisible::Off);
         }
     };
     let (charts, asked) = (&mut *total.charts, &*layer.charts);
-    off(&mut charts.line.marks.line.labels.base.visible, &asked.line.marks.line.labels.base.visible);
-    off(&mut charts.line.marks.point.labels.base.visible, &asked.line.marks.point.labels.base.visible);
-    off(&mut charts.area.marks.line.labels.base.visible, &asked.area.marks.line.labels.base.visible);
-    off(&mut charts.area.marks.point.labels.base.visible, &asked.area.marks.point.labels.base.visible);
-    off(&mut charts.bar.marks.bar.labels.labels.base.visible, &asked.bar.marks.bar.labels.labels.base.visible);
-    off(&mut charts.scatter.marks.point.point.labels.base.visible, &asked.scatter.marks.point.point.labels.base.visible);
+    off("line.line", &mut charts.line.marks.line.labels.base.visible, &asked.line.marks.line.labels.base.visible);
+    off("line.point", &mut charts.line.marks.point.labels.base.visible, &asked.line.marks.point.labels.base.visible);
+    off("area.line", &mut charts.area.marks.line.labels.base.visible, &asked.area.marks.line.labels.base.visible);
+    off("area.point", &mut charts.area.marks.point.labels.base.visible, &asked.area.marks.point.labels.base.visible);
+    off("bar", &mut charts.bar.marks.bar.labels.labels.base.visible, &asked.bar.marks.bar.labels.labels.base.visible);
+    off("scatter", &mut charts.scatter.marks.point.point.labels.base.visible, &asked.scatter.marks.point.point.labels.base.visible);
 }

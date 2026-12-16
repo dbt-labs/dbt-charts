@@ -2,6 +2,7 @@
 //! cascade that spreads them clear of one another along the y scale, and the step the whole rail reads at. Line, area
 //! and bar share this one law.
 
+use bind::context::Context;
 use crate::contract::{more_series_attrs, MoreSeries};
 use crate::plot::constants::{ENDPOINT_LABEL_MAX_WIDTH_FRACTION, ENDPOINT_LABEL_VALUE_MAX_WIDTH_FRACTION};
 use diagnostic::codes;
@@ -154,31 +155,39 @@ fn fill_line(first: String, words: &[&str], fits: &impl Fn(&str) -> Result<bool,
     Ok((line, taken))
 }
 
-/// The one wrap law of a label that outgrows its cap: the name on one line, else wrapped at a
-/// word boundary onto two, else (when `may_cut`) cut with an ellipsis at the end of line two, or
-/// of line one when no word fits it. `None` when it fits neither and may not be cut.
-pub fn two_line_label(
+/// The one wrap law of a label that outgrows its cap: the name on one line, else wrapped at word
+/// boundaries onto at most `max_lines`, else (when `may_cut`) cut with an ellipsis at the end of the
+/// last line, or of the first line no word fits. `None` when it fits neither and may not be cut.
+pub fn lined_label(
     name: &str,
     fits: &impl Fn(&str) -> Result<bool, String>,
     cut: &impl Fn(&str) -> Result<String, String>,
     may_cut: bool,
+    max_lines: usize,
 ) -> Result<Option<Vec<String>>, String> {
-    if fits(name)? {
-        return Ok(Some(vec![name.to_string()]));
-    }
-    let words: Vec<&str> = name.split(' ').collect();
-    let (first, taken) = fill_line(String::new(), &words, fits)?;
-    if taken == 0 {
-        return may_cut.then(|| cut(name).map(|cut| vec![cut])).transpose();
-    }
-    let rest = words[taken..].join(" ");
-    if fits(&rest)? {
-        return Ok(Some(vec![first, rest]));
+    let mut lines = Vec::new();
+    let mut rest = name.to_string();
+    loop {
+        if fits(&rest)? {
+            lines.push(rest);
+            return Ok(Some(lines));
+        }
+        if lines.len() + 1 >= max_lines {
+            break;
+        }
+        let words: Vec<&str> = rest.split(' ').collect();
+        let (line, taken) = fill_line(String::new(), &words, fits)?;
+        if taken == 0 {
+            break;
+        }
+        rest = words[taken..].join(" ");
+        lines.push(line);
     }
     if !may_cut {
         return Ok(None);
     }
-    Ok(Some(vec![first, cut(&rest)?]))
+    lines.push(cut(&rest)?);
+    Ok(Some(lines))
 }
 
 /// The layouts one rail label can take. The value, when there is one, leads: `{value} {name}`
@@ -194,12 +203,12 @@ pub fn plan_rail_label(
 ) -> Result<RailPlan, String> {
     let (family, size, weight) = font;
     let measured = |text: &str| fonts.painted(text, family, size, weight);
-    let truncated = |text: &str, cap: f64| crate::chrome::axis_labels::truncate_label_with(text, cap, |s| fonts.raw(s, family, size));
+    let truncated = |text: &str, cap: f64| measure::fit::truncate(text, cap, |s| fonts.raw(s, family, size));
     let fits_rail = |text: &str| Ok(measured(text)? <= rail_cap(chart_w));
     let words: Vec<&str> = name.split(' ').collect();
     let name_alone = |may_cut: bool| {
         let cut = |text: &str| truncated(text, rail_cap(chart_w));
-        two_line_label(name, &fits_rail, &cut, may_cut)
+        lined_label(name, &fits_rail, &cut, may_cut, 2)
     };
     let Some(value) = value else {
         let whole = name_alone(false)?;
@@ -281,14 +290,14 @@ pub fn warn_rail_values_dropped(chart_id: &str, authored_field: &str, names: &[S
 /// through the y axis's tick-label law (`format_y_label`: ruler, then
 /// `tick_label`, then `labels.format`, then the default) as the sole tick of
 /// its axis, so an anchored affix such as a currency symbol always shows.
-pub fn rail_value_text(value: f64, ax_y: &crate::chrome::axis_style::AxisStyle) -> Result<String, String> {
+pub fn rail_value_text(context: &Context, value: f64, ax_y: &crate::chrome::axis_style::AxisStyle) -> Result<String, String> {
     if let Some(slot) = ax_y.labels.format.as_ref().filter(|slot| slot.is_house() && slot.spec.ends_with('s')) {
         let narrative = bind::formats::ResolvedFormat { notation: None, ..slot.clone() };
-        return bind::value_labels::format_mark_label(Some(&narrative), value, true);
+        return bind::value_labels::format_mark_label(context, Some(&narrative), value, true);
     }
     let trimmed = ax_y.labels.format.as_ref().and_then(bind::formats::ResolvedFormat::trimmed_house_percent);
     let format = trimmed.as_ref().or(ax_y.labels.format.as_ref());
-    crate::chrome::axis_ladder::format_y_label(value, ax_y.ruler.as_ref(), ax_y.tick_label.as_ref(), format, 0, 1)
+    crate::chrome::axis_ladder::format_y_label(context, value, ax_y.ruler.as_ref(), ax_y.tick_label.as_ref(), format, 0, 1)
 }
 
 pub const RAIL_LABEL_GAP: f64 = 4.0;

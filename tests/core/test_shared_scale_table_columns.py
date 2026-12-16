@@ -9,17 +9,7 @@ tasks/workstreams/graph-library/tasks/wire-table-columns-onto-the-shared-scale-r
 
 from __future__ import annotations
 
-from dbt_charts.core.format_value import format_kpi_parts
-
 from ._engine_render import render_chart_svg
-
-
-class TestFormatKpiParts:
-    def test_si_split_for_millions(self) -> None:
-        prefix, number_str, suffix = format_kpi_parts(
-            3_500_000, ".3~s", default_number=True
-        )
-        assert (prefix, number_str, suffix) == ("", "3.5", "M")
 
 
 class TestSharedScaleAnchorsRender:

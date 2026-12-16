@@ -655,23 +655,6 @@
     it blank. Widen or drop the chart-level domain.
   summary: Fired when a line layer's values all fall outside the chart's pinned y domain.
   docs_topic: charts
-- code: ERR-LAYERS-AMBIGUOUS-Y-DOMAIN
-  level: error
-  title: Chart-level y domain is ambiguous with independent layer scales
-  template: Chart {chart_id!r} sets axis_y.scale.continuous.domain={domain!r} but a layer
-    pins its y axis to one side, so the chart has two independent y scales and one chart-level
-    domain cannot apply to both. Remove the chart-level axis_y.scale.continuous.domain and
-    set axis_y.scale.domain on each layer's own axis_y; the base series' domain cannot be
-    pinned once a layer sets axis_y.position.
-  doc: Fired when a chart sets `axis_y.scale.continuous.domain` at the chart level and any
-    layer pins its y axis to a side with `axis_y.position`. The base chart takes the opposite
-    side, so the chart has two independent y scales and a single chart-level domain is ambiguous.
-    Remove the chart-level `axis_y.scale.continuous.domain` and set `axis_y.scale.domain`
-    on each layer's own `axis_y`; the base series' domain cannot be pinned once a layer sets
-    `axis_y.position`.
-  summary: Fired when a chart sets a chart-level y-axis domain but a side-pinned layer gives
-    it two independent y scales.
-  docs_topic: charts
 - code: ERR-SUPPORT-TABLE-POSITION-INVALID
   level: error
   title: style.support_table.position is invalid for the chart's orientation
@@ -846,14 +829,14 @@
   docs_topic: charts
 - code: ERR-PERCENT-ENTRY-NOT-FUNNEL
   level: error
-  title: A percent support-table column is for funnels only
-  template: 'Chart {chart_id!r}: support_table `percent: {column}` shows a stage as a
-    share of the first stage, so it belongs to a `type: funnel` chart. Use `source:`
-    for a plain column.'
-  doc: 'Fired when a support_table entry authors `percent:` on a chart that is not a
-    funnel. A percent column shows each stage as a share of the first, which only a
-    funnel has.'
-  summary: Fired when a support-table percent column is authored off a funnel.
+  title: A percent or change-of-previous support-table column is for funnels only
+  template: 'Chart {chart_id!r}: support_table `{key}: {column}` reads a funnel''s stages
+    against the first stage or the one above, so it belongs to a `type: funnel` chart.
+    Use `source:` for a plain column.'
+  doc: 'Fired when a support_table entry authors `percent:` or `change_of_previous:`
+    on a chart that is not a funnel. Both columns compare a stage with another stage,
+    which only a funnel has.'
+  summary: Fired when a support-table percent or change-of-previous column is authored off a funnel.
   docs_topic: charts
 - code: ERR-RIBBON-LABELS-FUNNEL-ONLY
   level: error
@@ -2034,6 +2017,14 @@
     would then decide what scheme the browser navigates to. Start the link with a board path
     or a fixed https:// prefix instead.
   summary: Fired when a link template's scheme is decided by data.
+  docs_topic: charts
+- code: WARN-LINK-FILTERS-OWN-QUERY
+  level: warning
+  title: A chart's link sets a variable its own query reads
+  template: Chart {chart_id!r}'s link sets {variable!r}, which its own query reads, so after a click the chart shows only what was clicked as if it were the whole.
+  fix: Let this chart's query read every value of {variable!r}, so a click marks the clicked value in place, or link to a variable this chart's query does not read.
+  doc: Fires at compile time when a chart's `link:` is exactly `?name={{ channel }}` and `name` is a variable the chart's own query reads (directly, through a query it embeds, or through a layer's query). After a click the chart re-runs filtered to the clicked value, so a pie becomes one 100% wedge and a bar chart one bar, each reading as the whole. Emitted by `normalize/src/authoring_warnings.rs`.
+  summary: Fired when a chart's link filters the chart's own query.
   docs_topic: charts
 - code: WARN-LINK-TARGET-NOT-FOUND
   level: warning

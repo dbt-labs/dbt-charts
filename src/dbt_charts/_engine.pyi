@@ -1,6 +1,6 @@
 """Type stub for the PyO3 extension `dbt_charts._engine` (crate at libs/chart-svg/python)."""
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, NotRequired, Protocol, TypedDict
 
@@ -15,17 +15,51 @@ class DiagnosticRelated(TypedDict):
 class CompileDiagnostic(TypedDict):
     """A compile finding or refusal: where it sits (`path`, `range` as
     `{file, start_line, end_line, columns?}`, `related` as `[{path?, range?, message}]`) in
-    Python's wire shape; `message` and `fix` are rendered from `code` and `params`, and a
-    `source_needle` rides in `params`."""
+    Python's wire shape, with its finished `message` and `fix`; a `source_needle` rides in
+    `params`."""
 
     code: str
     params: dict[str, Any]
+    message: str
+    fix: NotRequired[str]
     level: str
     related: list[dict[str, Any]]
     path: NotRequired[str]
     range: NotRequired[dict[str, Any]]
     hint: NotRequired[str]
     field: NotRequired[str]
+
+class DiagnosticCodeRow(TypedDict):
+    """One row of the diagnostic code table, as `diagnostic/codes/*.yaml` authors it."""
+
+    code: str
+    level: str
+    domain: str
+    title: str
+    message_template: str
+    fix_template: str | None
+    doc: str
+    summary: str | None
+    docs_topic: str
+    hint: str | None
+    redundant: bool
+
+class PredefinedNumberSpec(TypedDict):
+    """A predefined number format member that resolves to a d3 spec: the spec, the unit glued
+    after the digits, and whether the name is a kind of value (an id, a rating) rather than a look."""
+
+    name: str
+    d3: str
+    suffix: str
+    kind: bool
+
+class PredefinedFormats(TypedDict):
+    number: list[PredefinedNumberSpec]
+    native: list[str]
+    python_only_native: list[str]
+    time: dict[str, str]
+    grain: list[str]
+    text: list[str]
 
 class RenderDiagnosticError(ValueError):
     code: str
@@ -335,7 +369,7 @@ class RunFacts:
     `images` / `image_failures` the project images the board's text writes and why the others failed;
     `truncations` the queries the host cut, `{query name: {kept_row_count, reason, upstreams}}` in its order;
     `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
-    `query_errors` `{plan key: why the query failed}`, which a variable's options query reads; `listings` `{board id: TextListings}` what each board's `glob_boards` / `glob_folders` calls return, resolved against the directory its text was written in; `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
+    `query_errors` `{plan key: execute error}`, which a variable's options query and a text that reads the query read; `listings` `{board id: TextListings}` what each board's `glob_boards` / `glob_folders` calls return, resolved against the directory its text was written in; `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
     `geo` the geo sources the board's maps draw,
     `{source a chart names: GeoInput}` as JSON text; `focused_item` the top-level layout item the board was narrowed to (a markdown fence). A `PreparedBoard` draws each
     chart over it."""
@@ -362,7 +396,7 @@ class RunFacts:
         default_view: DefaultView,
         linked_legends: Mapping[str, LinkedLegend],
         focused_item: int | None = None,
-        query_errors: Mapping[str, str] | None = None,
+        query_errors: Mapping[str, Mapping[str, Any]] | None = None,
         listings: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None: ...
 
@@ -435,6 +469,7 @@ def load_rows(rows_json: str) -> Rows: ...
 def svg_to_png(svg: str, scale: float, fonts_dir: Path) -> bytes: ...
 def svg_to_pdf(svg: str, fonts_dir: Path) -> bytes: ...
 def geometry_decodes() -> int: ...
+def resolve_geo_source(registry: str, source: str) -> str: ...
 def check_template(source: str) -> None: ...
 def board_json_schema() -> str: ...
 def board_design_schema() -> str: ...
@@ -447,13 +482,74 @@ def languages() -> list[str]: ...
 def language_for_time_locale(name: str | None) -> str: ...
 def number_locales() -> list[str]: ...
 def time_locales() -> list[str]: ...
-def number_locale(tag: str) -> str: ...
+def number_locale(tag: str) -> str:
+    """The number locale `tag` names as its wire JSON: d3's locale definition plus the
+    magnitude words it prints. An unknown tag raises `ValueError`."""
+    ...
+
 def time_locale(tag: str) -> str: ...
+def format_number(locale: str, spec: str, value: float) -> str:
+    """d3-format `spec` of `value` in `locale`, a number locale's wire JSON
+    (`number_locale`'s, or the host facts' `format_locale`). A malformed locale or a spec
+    d3 refuses raises `ValueError`."""
+    ...
+
+def predefined_formats() -> PredefinedFormats:
+    """The predefined format names the engine owns (`d3rs/src/predefined_formats.rs`): `number` the
+    members with a d3 spec, `native` those that bypass d3 (`python_only_native` the ones a
+    chart-painted slot cannot carry), `time` each time member's strftime spec, `grain` the
+    `date_<grain>` names that carry none, `text` the names that mark linkable text."""
+    ...
+
+def diagnostic_codes() -> list[DiagnosticCodeRow]:
+    """Every diagnostic code, sorted by id. `hint` names a Python hint generator; `summary` is
+    None where the first sentence of `doc` reads as one."""
+    ...
+
 def magnitude_words(tag: str) -> tuple[list[str], list[str]]: ...
 def week_start(tag: str) -> int: ...
 def has_chart_fence(text: str) -> bool:
     """Whether markdown `text` holds a chart fence, without reading what is in it."""
     ...
+
+def render_markdown(text: str, width: float, padding: float, fonts: ShapedFonts) -> str:
+    """Markdown `text` drawn as a standalone `<svg>` `width` wide in the default markdown
+    style, with `padding` around it, in the faces of `fonts`."""
+    ...
+
+def markdown_image_urls(text: str) -> list[str]:
+    """The image destinations markdown `text` writes, standalone or inline, in document order;
+    text in a code span or fence is not an image."""
+    ...
+
+def image_size(url: str) -> tuple[float, float] | None:
+    """The intrinsic `(width, height)` in pixels of the image a `data:` URI carries, or None for an
+    intact payload with no measurable size (an unknown format, an SVG with no pixel size). A
+    malformed payload, or a URL that is not a `data:` URI, raises `ValueError`."""
+    ...
+
+class FontMeasurer:
+    """Text widths and vertical metrics of one font face, at a variable font's `weight` when given.
+
+    A font file that is missing or does not parse raises `RuntimeError`; a `weight` on a font with
+    no `wght` axis raises `ValueError`."""
+
+    supports_weight: bool
+    ascent_em: float
+    descent_em: float
+    def __init__(
+        self, font_path: str, font_number: int = 0, weight: float | None = None
+    ) -> None: ...
+    def measure(
+        self, text: str, font_size: float, features: Sequence[str] = ()
+    ) -> float:
+        """The width in pixels of `text` at `font_size` with the OpenType `features` on. A feature
+        that is not a four-letter tag raises `ValueError`."""
+        ...
+
+    def has_glyph(self, ch: str) -> bool:
+        """Whether the one character `ch` maps to a real glyph; the empty string has none."""
+        ...
 
 def is_markdown_board_content(text: str, in_boards: bool, named: bool) -> bool: ...
 def read_markdown_board(

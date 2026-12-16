@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from dbt_charts.core.text.format_d3 import board_word
+from dbt_charts.core.text.board_text import board_word
 
 # A unit suffix or abbreviation is a symbol that reads the same in every
 # language, or the id of the catalog message the board language spells it with.

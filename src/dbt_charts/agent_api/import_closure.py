@@ -4,8 +4,9 @@ Returns every file the board pulls in (directly or transitively) via layout
 imports (``rows``/``cols``/``grid.items`` strings ending in
 ``.yml``/``.yaml``) and cross-file refs (bare strings and ``{ref: ...}``
 dicts in ``queries``/``charts``/``variables``), plus ``extends:`` file refs,
-the ``templates/<name>.svg.j2`` file each ``type: custom`` chart names, and
-the boards a ``glob_boards``/``glob_folders`` call in its text lists.
+the ``templates/<name>.svg.j2`` file each ``type: custom`` chart names,
+the boards a ``glob_boards``/``glob_folders`` call in its text lists, and the
+``meta.yml`` cascade of every file walked.
 
 The result includes the root board itself as the first entry and is
 deduplicated — a file imported via multiple paths appears once.
@@ -18,6 +19,7 @@ from typing import TYPE_CHECKING
 from dbt_charts.core.board_listings import listing_dependencies
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.file_refs import resolve_ref
+from dbt_charts.core.parse.meta import find_meta_files
 from dbt_charts.core.template.custom_template import (
     TEMPLATE_FILE_SUFFIX,
     TEMPLATES_DIR,
@@ -31,7 +33,8 @@ def board_import_closure(board_path: ProjectPath) -> list[ProjectPath]:
     """Return all files in the transitive import closure of *board_path*.
 
     The list begins with *board_path* itself, followed by every file it imports
-    (directly or transitively), in depth-first order with duplicates removed.
+    (directly or transitively), in depth-first order, then the ``meta.yml``
+    chain of each walked file and what those import, with duplicates removed.
     Raises ``CompilationError`` on import cycles, unresolvable refs, or YAML
     errors.
     """
@@ -39,6 +42,7 @@ def board_import_closure(board_path: ProjectPath) -> list[ProjectPath]:
     seen: set[str] = set()
     # A file reached through ``extends:`` from several folders lists from each.
     visited: set[tuple[str, str]] = set()
+    walked: list[tuple[ProjectPath, ProjectDirectory]] = []
     resolving: set[str] = set()
 
     def add(path: ProjectPath) -> None:
@@ -57,6 +61,7 @@ def board_import_closure(board_path: ProjectPath) -> list[ProjectPath]:
         if (relpath, listing_dir.relpath) in visited:
             return
         visited.add((relpath, listing_dir.relpath))
+        walked.append((path, listing_dir))
         add(path)
         resolving.add(relpath)
 
@@ -78,4 +83,10 @@ def board_import_closure(board_path: ProjectPath) -> list[ProjectPath]:
         resolving.discard(relpath)
 
     walk(board_path, board_path.parent)
+    root = board_path.project.directory(".")
+    # Outside the walk: a file a meta.yml extends has that meta in its own chain.
+    for path, listing_dir in walked:
+        if not path.is_meta:
+            for meta in find_meta_files(path, root):
+                walk(meta, listing_dir)
     return result

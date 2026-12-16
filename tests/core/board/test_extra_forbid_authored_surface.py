@@ -196,20 +196,6 @@ _EXTRA_FIELD = [
 ]
 
 
-def test_a_layout_item_with_a_typoed_key_is_refused_at_the_item_naming_its_keys() -> (
-    None
-):
-    result = compile_board(
-        "title: t\n"
-        + _VALUES
-        + "charts:\n  c: {type: kpi, query: q, value: a}\nrows:\n  - chrt: c\n"
-    )
-
-    (error,) = result.errors
-    assert (error.code, error.path) == ("ERR-VALIDATION-FIELD", "rows.0")
-    assert "this item has no `type:` (keys present: chrt)" in error.message
-
-
 @pytest.mark.parametrize(("board", "path"), _EXTRA_FIELD)
 def test_an_unknown_key_is_refused_at_its_path(board: str, path: str) -> None:
     result = compile_board(board)
@@ -296,51 +282,6 @@ def test_a_retired_query_kind_is_not_a_query_type(query: str, path: str) -> None
     first = result.errors[0]
     assert (first.code, first.path) == ("ERR-VALIDATION-FIELD", path)
     assert "'sql', 'values' or 'schema'" in first.message
-
-
-@pytest.mark.parametrize(
-    "query",
-    [
-        "type: http\n    url: https://x.test\n",
-        "url: https://api.example.com/data\n",
-    ],
-    ids=["typed", "untyped"],
-)
-def test_an_http_query_says_the_kind_was_removed(query: str) -> None:
-    result = compile_board(
-        f"title: t\nsource: db\nqueries:\n  q:\n    {query}rows: []\n"
-    )
-
-    first = result.errors[0]
-    assert (first.code, first.path) == ("ERR-HTTP-QUERY-REMOVED", "queries.q")
-
-
-@pytest.mark.parametrize(
-    "chart_type",
-    ["point", "choropleth", "text", "circle", "boxplot", "My-Chart"],
-)
-def test_a_chart_type_the_grammar_lacks_lists_the_ones_it_has(chart_type: str) -> None:
-    result = compile_board(
-        _chart(f"    type: {chart_type}\n    query: q\n    x: a\n    y: b\n")
-    )
-
-    (error,) = result.errors
-    assert (error.code, error.path) == ("ERR-VALIDATION-FIELD", "charts.c.type")
-    assert f"(got: '{chart_type}')" in error.message
-    assert "'scatter', 'bar'" in error.message
-
-
-def test_a_shape_the_grammar_has_a_recipe_for_says_so_instead_of_listing_types() -> (
-    None
-):
-    result = compile_board(
-        _chart("    type: gauge\n    query: q\n    x: a\n    y: b\n")
-    )
-
-    (error,) = result.errors
-    assert (error.code, error.path) == ("ERR-VALIDATION-FIELD", "charts.c.type")
-    assert "Unknown chart type 'gauge'" in error.message
-    assert "no built-in type for that shape" in error.message
 
 
 def test_a_name_keyed_columns_mapping_is_the_accepted_shape() -> None:

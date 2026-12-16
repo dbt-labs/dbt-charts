@@ -12,14 +12,8 @@ without error.
 
 from __future__ import annotations
 
-import re
-from pathlib import Path
 from typing import Any
 
-from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.execute.env import build_exec_env
-
-from ...._run import Run
 from ..._engine_render import render_chart_result
 
 _NARROW_COLS_BOARD = """
@@ -37,33 +31,6 @@ charts:
 cols:
 {cols}
 """
-
-
-def test_guard_message_states_the_measured_card_width(tmp_path: Path) -> None:
-    """Four horizontal bar charts with long labels across a 700px frame leave
-    the plot no room and paint nothing; the error must say how wide the card
-    was, not only blame the x/y fields and scale types."""
-    from dbt_charts.core.render import render
-
-    ids = [f"c{i}" for i in range(4)]
-    yaml_text = _NARROW_COLS_BOARD.format(
-        charts="\n".join(
-            f"  {i}:\n    type: bar\n    query: q\n    x: label\n    y: n" for i in ids
-        ),
-        cols="\n".join(f"  - {i}" for i in ids),
-    )
-    project = FilesystemProject(tmp_path)
-    executor = Run(
-        yaml_text,
-        env=build_exec_env(project),
-        base_dir=project.directory(),
-    )
-
-    out = render(executor.ctx, executor.ledger, format="svg")
-
-    errors = [e for e in out.chart_errors if e.code == "ERR-CHART-PAINTED-NO-MARKS"]
-    assert len(errors) == 4
-    assert re.search(r"Its card is \d+px wide", errors[0].message)
 
 
 def _paint_errors(

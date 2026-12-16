@@ -522,7 +522,7 @@ def test_lakecompute_without_its_extra_names_the_install_command(
 def test_a_coded_driver_error_during_the_probe_fails_the_connection_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DRIVER_CHECKSUM_MISMATCH
+    from dbt_charts.core.diagnostics.codes import ERR_DRIVER_CHECKSUM_MISMATCH
     from dbt_charts.core.diagnostics.execution import ExecutionError
 
     def _raise(config: ResolvedSourceConfig) -> tuple[bool, None]:

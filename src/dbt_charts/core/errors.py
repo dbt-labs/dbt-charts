@@ -70,7 +70,7 @@ class CompilationError(DbtChartsError):
         self.fields: dict[str, Any] = {}
         super().__init__(self.message)
         if self.code is None:
-            from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
+            from dbt_charts.core.diagnostics.codes import ERR_INTERNAL
 
             self.code = ERR_INTERNAL
 
@@ -192,7 +192,7 @@ class ReferenceError(CompilationError):
         context: str | None = None,
         ref_path: Sequence[str] = (),
     ) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_UNRESOLVED_REFERENCE,
         )
 
@@ -230,7 +230,7 @@ class JinjaError(CompilationError):
     template: str | None = None
 
     def __init__(self, message: str, template: str | None = None) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import ERR_JINJA_ERROR
+        from dbt_charts.core.diagnostics.codes import ERR_JINJA_ERROR
 
         self.template = template
         jinja_msg = ERR_JINJA_ERROR.message_template.format(message=message)
@@ -251,7 +251,7 @@ class TemplateOutputTooLargeError(CompilationError):
     """
 
     def __init__(self, *, emitted_bytes: int, ceiling: int) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_TEMPLATE_OUTPUT_TOO_LARGE,
         )
 

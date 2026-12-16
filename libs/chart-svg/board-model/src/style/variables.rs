@@ -11,13 +11,18 @@ use model_core::{Cx, FromNode, Leaf, Merge, Node, ReadScalar, Scalar, Spell, Typ
 use model_derive::Model;
 
 string_enum!(
-    /// Variables strip placement.
-    VariablesPosition { Top = "top", Bottom = "bottom", TitleInline = "title_inline" }
+    /// Variables strip placement: `inline` shares the title's line, `block` is a band of its own, `float` a chip.
+    VariablesPosition { Block = "block", Inline = "inline", Float = "float" }
 );
 
 string_enum!(
     /// How a daterange offers its presets.
     PresetsDisplay { Buttons = "buttons", Menu = "menu" }
+);
+
+string_enum!(
+    /// Where a control's label sits in an inline or block strip: `above` its field or `beside` it.
+    LabelPlacement { Beside = "beside", Above = "above" }
 );
 
 string_enum!(
@@ -103,16 +108,24 @@ model_core::build_leaf!(Presets);
 #[derive(Debug, Clone, PartialEq, Model)]
 #[model(constraint(range(compact_height, gt = 0)))]
 pub struct VariablesStyle {
-    /// Variables strip placement: stacked under the title (top/bottom) or on
-    /// one horizontal band with the board title (title_inline).
+    /// Variables strip placement: on one horizontal band with the board title
+    /// (inline), in a band of its own below the title and the board text and
+    /// above the charts (block), or a chip at the window's top right that
+    /// opens the filters on click or hover (float).
     pub position: VariablesPosition,
-    /// Bottom padding in pixels added below the title_inline band.
+    /// Whether the filters start folded: an inline or block strip to a caret and a read-out of the set
+    /// filters, a float bar to its chip (`false` opens the menu when the page loads). Readers can always
+    /// fold and unfold a strip, and open and close the menu.
+    #[model(absent = "open for an inline or block strip, closed for a float bar")]
+    pub collapsed: Option<bool>,
+    /// Bottom padding in pixels added below the inline band.
     pub title_inline_band_bottom_pad: f64,
     /// Gap between variable controls in pixels.
     pub gap: f64,
-    /// Position of labels relative to their input controls (e.g. 'left', 'top').
-    pub label_position: String,
-    /// When position is title_inline: max title column width in px. 0 means no cap.
+    /// Where a control's label sits in an inline or block strip: `above` its
+    /// field or `beside` it. Only the label moves; both use the same grid.
+    pub label_placement: LabelPlacement,
+    /// When position is inline: max title column width in px. 0 means no cap.
     pub title_inline_title_max_width: f64,
     /// Variables panel base font style overrides.
     #[model(inherit_slot = "Style.font")]

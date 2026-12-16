@@ -43,6 +43,26 @@ pub struct Size {
     pub height: f64,
 }
 
+/// The pixels a continuous x range keeps off each plot edge; the two ends are decided apart.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EdgePad {
+    pub left: f64,
+    pub right: f64,
+}
+
+impl From<f64> for EdgePad {
+    fn from(both: f64) -> Self {
+        EdgePad { left: both, right: both }
+    }
+}
+
+impl EdgePad {
+    /// The width the range leaves between the two pads, never negative.
+    pub fn span(self, width: f64) -> f64 {
+        (width - (self.left + self.right)).max(0.0)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize)]
 pub struct Insets {
     pub top: f64,

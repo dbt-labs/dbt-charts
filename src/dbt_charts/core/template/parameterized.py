@@ -33,7 +33,6 @@ Security Notes:
       module
     - Operator validation uses VALID_OPERATORS allowlist
     - Column/table names are validated to prevent injection via identifiers
-    - Legacy filter helpers in jinja.py should NOT be used (deprecated)
 
 Dependencies:
     - jinja2
@@ -57,11 +56,9 @@ from jinja2 import (
     UndefinedError,
 )
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_FILTER_DATE_RANGE_TIMESTAMP,
     ERR_IDENTIFIER_NOT_A_VARIABLE,
-)
-from dbt_charts.core.diagnostics.codes_execute import (
     ERR_IDENTIFIER_OPTIONS_UNAVAILABLE,
     ERR_IDENTIFIER_VALUE_INVALID,
     ERR_VARIABLE_VALUE_NOT_IN_OPTIONS,
@@ -408,18 +405,59 @@ class _ParameterizedValue:
     def __ne__(self, other: Any) -> bool:
         return self._value != other
 
+    def _refuse_ordering(
+        self,
+        *_: object,  # type-state: object_annotation — unused dunder operand
+    ) -> NoReturn:
+        raise JinjaError(
+            f"Variable '{self._name}': ordering ('<', '>', '| sort', '| min', "
+            f"'| max', '| unique') is not supported on a parameterized variable: "
+            f"its value is bound by the warehouse. Compare or sort in SQL instead."
+        )
+
+    __lt__ = __le__ = __gt__ = __ge__ = __hash__ = _refuse_ordering
+
     def __bool__(self) -> bool:
         return bool(self._value)
 
-    def __iter__(self) -> Iterator[Any]:
-        if hasattr(self._value, "__iter__"):
-            return iter(self._value)
-        raise TypeError(f"'{type(self._value).__name__}' is not iterable")
+    # Elements stay wrapped: a raw element would inline viewer input into SQL.
+    def __iter__(self) -> Iterator[_ParameterizedValue]:
+        self._refuse_text("iteration")
+        return (
+            _ParameterizedElement(f"{self._name}[{i}]", item, self._collector)
+            for i, item in enumerate(self._value)
+        )
 
-    def __getitem__(self, key: Any) -> Any:
-        if hasattr(self._value, "__getitem__"):
-            return self._value[key]
-        raise TypeError(f"'{type(self._value).__name__}' is not subscriptable")
+    def __getitem__(
+        self,
+        key: Any,  # type-state: explicit_any — Jinja subscript: index, slice or key
+    ) -> _ParameterizedValue:
+        self._refuse_text("indexing")
+        index = (
+            ":".join("" if p is None else str(p) for p in (key.start, key.stop))
+            if isinstance(key, slice)
+            else key
+        )
+        return _ParameterizedElement(
+            f"{self._name}[{index}]", self._value[key], self._collector
+        )
+
+    def __contains__(
+        self,
+        item: Any,  # type-state: explicit_any — Jinja `in` operand of any type
+    ) -> bool:
+        return item in self._value
+
+    def __len__(self) -> int:
+        return len(self._value)
+
+    def _refuse_text(self, operation: str) -> None:
+        if isinstance(self._value, str):
+            raise JinjaError(
+                f"Variable '{self._name}': {operation} of a text value is not "
+                f"supported: its pieces would reach SQL unbound. Use the whole "
+                f"value, and SQL string functions for parts of it."
+            )
 
     def __int__(self) -> int:
         # Jinja's | int filter calls int(value) and catches TypeError, returning
@@ -446,6 +484,11 @@ class _ParameterizedValue:
             f"variable — it would silently return 0.0. Use SQL arithmetic on the variable "
             f"directly instead: {{{{ {self._name} }}}} * 1.0 or cast in SQL."
         )
+
+
+class _ParameterizedElement(_ParameterizedValue):
+    """A part of a variable: binds like one, but `identifier()` takes only whole
+    variables."""
 
 
 def _refuse_json(
@@ -759,6 +802,12 @@ def make_identifier_helper(
                 ERR_IDENTIFIER_NOT_A_VARIABLE, where="", argument=count
             )
         (arg,) = args
+        if isinstance(arg, _ParameterizedElement):
+            raise CompilationError.from_code(
+                ERR_IDENTIFIER_NOT_A_VARIABLE,
+                where="",
+                argument=f"the element {arg._name}",
+            )
         if not isinstance(arg, _ParameterizedValue | _NullValue):
             raise CompilationError.from_code(
                 ERR_IDENTIFIER_NOT_A_VARIABLE,

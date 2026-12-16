@@ -1,0 +1,5 @@
+kind: Features
+body: 'A chart whose `link:` sets a variable its own query reads now warns at compile time (`WARN-LINK-FILTERS-OWN-QUERY`): after a click such a chart shows only what was clicked as if it were the whole.'
+time: 2026-12-10T13:00:00.000000000Z
+custom:
+    Feature: none

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -98,6 +99,7 @@ class TestSearchExamples:
         """Two queries that between them land in all three tiers, so each
         branch's score is pinned: deleting any of them changes a list."""
         assert [(h.slug, h.score) for h in search_examples("table").hits] == [
+            ("tables/table-cell-tooltip", 1.0),
             ("tables/table-list-columns", 1.0),
             ("tables/table-style-variants", 1.0),
             ("boards/kpi-overview", 0.8),
@@ -126,20 +128,24 @@ def test_specimens_exist() -> None:
     assert SPECIMENS, f"no specimens found under {_EXAMPLES_DIR_PATH}"
 
 
-def _source_keys(node: object, trail: str = "") -> list[str]:
-    """Every path at which ``node`` carries a `source` key, at any depth."""
+def _source_keys(node: object, packaged: set[str], trail: str = "") -> list[str]:
+    """Every path at which ``node`` names a `source` other than a *packaged* file."""
     if isinstance(node, dict):
-        found = [f"{trail}.source" for key in node if key == "source"]
+        found = [
+            f"{trail}.source"
+            for key, value in node.items()
+            if key == "source" and value not in packaged
+        ]
         return found + [
             hit
             for key, value in node.items()
-            for hit in _source_keys(value, f"{trail}.{key}")
+            for hit in _source_keys(value, packaged, f"{trail}.{key}")
         ]
     if isinstance(node, list):
         return [
             hit
             for index, value in enumerate(node)
-            for hit in _source_keys(value, f"{trail}[{index}]")
+            for hit in _source_keys(value, packaged, f"{trail}[{index}]")
         ]
     return []
 
@@ -148,14 +154,18 @@ def _source_keys(node: object, trail: str = "") -> list[str]:
 def test_specimen_declares_no_source(specimen: Path) -> None:
     """A specimen naming a `source:` teaches agents to copy a source that does
     not exist in their project — the cargo-cult hole this registry must not open.
-    Specimens carry inline `columns`/`values` data instead.
+    Specimens carry inline `columns`/`values` data instead; a recipe may name
+    a data file shipped beside it as an inline file source.
 
     Walks the parsed mapping rather than scanning lines: a line scan misses
     `{source: db}` and `- source: db`, which are the shapes a future edit is
     most likely to introduce.
     """
     parsed = yaml.safe_load(specimen.read_text(encoding="utf-8"))
-    offenders = _source_keys(parsed)
+    packaged = {
+        path.name for path in specimen.parent.iterdir() if path.suffix != ".yml"
+    }
+    offenders = _source_keys(parsed, packaged)
     assert offenders == [], f"{specimen}: declares a source at {offenders}"
 
 
@@ -190,11 +200,19 @@ def test_specimen_renders_standalone(
 
 @pytest.mark.parametrize("specimen", SPECIMENS, ids=lambda p: str(p.name))
 def test_specimen_validates_without_warnings(
-    specimen: Path, local_project: Callable[..., FilesystemProject]
+    specimen: Path,
+    local_project: Callable[..., FilesystemProject],
+    tmp_path: Path,
 ) -> None:
     """Agents copy a specimen key for key, so a key that restates a default
-    is a habit the specimen teaches."""
-    result = validate(specimen, project=local_project(specimen.parent))
+    is a habit the specimen teaches. Specimens track the grammar in flight, so
+    they validate against the preview grammar, not the last release."""
+    root = tmp_path / "project"
+    shutil.copytree(specimen.parent, root)
+    (root / "dbt_charts.yml").write_text(
+        "name: specimens\nlocked_schema_version: preview\n"
+    )
+    result = validate(root / specimen.name, project=local_project(root))
     assert result.success, result.errors
     assert [w.message for w in result.warnings] == []
 

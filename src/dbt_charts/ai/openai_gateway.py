@@ -375,19 +375,6 @@ def _early_stop(event_type: str, raw_event: Any) -> tuple[str, TokenUsage | None
     return (f"the response was incomplete: {reason}", usage)
 
 
-def early_stop_reason(event: Any) -> str:
-    """Why a response ended without completing, phrased for the reader.
-
-    Public because any surface driving the Responses stream has to read
-    these three events or it cannot tell a truncated turn from a finished
-    one, and a reason parsed correctly here is parsed correctly for every
-    one of them.
-    """
-    event_type = _TypedEvent.model_validate(event).type
-    reason, _usage = _early_stop(event_type, event)
-    return reason
-
-
 def _reasoning_block(item_id: str, summary_index: int | str) -> str:
     """Identity of one reasoning summary block: its item, then its part index.
 

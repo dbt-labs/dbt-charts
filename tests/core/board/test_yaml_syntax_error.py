@@ -10,7 +10,7 @@ import pytest
 from dbt_charts.agent_api.import_closure import board_import_closure
 from dbt_charts.agent_api.project_session import ProjectSession
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_compile import ERR_YAML_SYNTAX
+from dbt_charts.core.diagnostics.codes import ERR_YAML_SYNTAX
 from dbt_charts.core.errors import CompilationError
 
 from ._compile_board import compile_board

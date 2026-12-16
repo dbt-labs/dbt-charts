@@ -114,19 +114,21 @@ pub fn series_field<'a>(pattern: Option<&'a str>, color: Option<&'a str>, axes: 
 
 /// The series a theme that binds `palettes.fill_category` (`fill_bound`) patterns a chart that authors no `pattern:` by:
 /// its `color:` field where no drawn axis names it, else the measure name of
-/// several `y:` columns, which the wide fold labels. Hue tells the series apart otherwise.
+/// several `y:` columns, which the wide fold labels. Hue tells the series apart otherwise. An axis that names the `color:` field
+/// tells its series apart, but not gray ones: `gray_slots` of two or more draw their ladder steps whatever axis names them.
 pub fn identity_series<'a>(
     fill_bound: bool,
     pattern: Option<&str>,
     color: Option<&'a str>,
     axes: &[&str],
     many_measures: bool,
+    gray_slots: usize,
 ) -> Option<&'a str> {
     if !fill_bound || pattern.is_some() {
         return None;
     }
     match color {
-        Some(color) => (!axes.contains(&color)).then_some(color),
+        Some(color) => (!axes.contains(&color) || gray_slots >= 2).then_some(color),
         None => many_measures.then_some(WIDE_LABEL_FIELD),
     }
 }
@@ -240,12 +242,13 @@ mod tests {
     #[test]
     fn a_pattern_identity_patterns_by_the_series_a_chart_authors_no_pattern_for() {
         let axes = ["region", "sales"];
-        assert_eq!(identity_series(true, None, Some("tier"), &axes, false), Some("tier"));
-        assert_eq!(identity_series(true, None, None, &axes, true), Some(WIDE_LABEL_FIELD));
-        assert_eq!(identity_series(true, None, Some("region"), &axes, false), None);
-        assert_eq!(identity_series(true, None, None, &axes, false), None);
-        assert_eq!(identity_series(true, Some("tier"), Some("tier"), &axes, false), None);
-        assert_eq!(identity_series(false, None, Some("tier"), &axes, false), None);
+        assert_eq!(identity_series(true, None, Some("tier"), &axes, false, 0), Some("tier"));
+        assert_eq!(identity_series(true, None, None, &axes, true, 0), Some(WIDE_LABEL_FIELD));
+        assert_eq!(identity_series(true, None, Some("region"), &axes, false, 0), None);
+        assert_eq!(identity_series(true, None, Some("region"), &axes, false, 2), Some("region"));
+        assert_eq!(identity_series(true, None, None, &axes, false, 0), None);
+        assert_eq!(identity_series(true, Some("tier"), Some("tier"), &axes, false, 0), None);
+        assert_eq!(identity_series(false, None, Some("tier"), &axes, false, 0), None);
     }
 
     #[test]

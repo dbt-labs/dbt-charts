@@ -2,8 +2,7 @@
 the real render pipeline, instead of piling every label onto the domain
 edges or silently dropping some with no signal.
 
-Proves the full seam — board text -> render() -> RenderResult.warnings, matching
-the pattern in ``test_table_overflow_warning_e2e.py``.
+Proves the full seam — board text -> render() -> RenderResult.warnings.
 """
 
 from __future__ import annotations

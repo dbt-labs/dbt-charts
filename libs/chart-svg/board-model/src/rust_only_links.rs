@@ -1,4 +1,4 @@
-//! The inherit links the generated cascade (`cascade.rs`) carries and the retired Python inherit graph
+//! The inherit links the generated cascade (`cascade.rs`) carries and the Python inherit graph
 //! did not: where a fallback is read at its consumer, the spine links it once. The inherit
 //! ratchet (`tests/it/inherit/`) admits exactly these, and a host that reads the cascade as
 //! the Python graph shaped it (`bind::style_tree`) drops them.

@@ -2,6 +2,7 @@
 //! `resolve_annotations` for a bar, vertical or horizontal): the category x is a slot per band, the
 //! `y` the measure on either axis. The shapes the engine's layout does not follow yet refuse by name here.
 
+use crate::context::Context;
 use board_model::chart::{BarChart, Columns};
 use board_model::style::bar::StackMode;
 use color::Rgba;
@@ -54,7 +55,7 @@ pub struct Plotted<'a> {
 }
 
 /// The chart's annotations baked, and the gaps they draw nothing in.
-pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<Diagnostic>), Diagnostic> {
+pub fn bake(context: &Context, plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<Diagnostic>), Diagnostic> {
     let chart = plotted.chart;
     if chart.annotations.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -70,7 +71,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
     // `min()`/`max()` and a trend's samples are dates the layout places by interpolating over the bands' own days. A row whose x
     // reads as no date stands in no band and anchors nothing.
     let dated_band = plotted.time_x.is_none() && plotted.number_x.is_none() && plotted.x_type == ChannelType::Temporal;
-    let dates = dated_band.then(|| TimeAxis::over(plotted.dataset.rows.iter().map(|row| row_str(row, plotted.x_field))));
+    let dates = dated_band.then(|| TimeAxis::over(context.clone(), plotted.dataset.rows.iter().map(|row| row_str(row, plotted.x_field))));
     let point = |row: usize, y: f64| {
         if let Some(number) = plotted.number_x {
             let Some(Pos::Num(at)) = number[row] else { return Err(err_internal("every row of a number x has a number")) };
@@ -182,7 +183,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<D
             formats: plotted.formats,
         })
         .collect();
-    let mut baked = annotation::bake(&panels, &chart.annotations)?;
+    let mut baked = annotation::bake(context, &panels, &chart.annotations)?;
     // Once a layer pins a side every layer reads its own scale: a y anchor naming a layer's column sits on that layer's axis.
     if crate::layer_axis::pins_a_side(&layers) {
         for annotation in baked.0.iter_mut().flatten() {

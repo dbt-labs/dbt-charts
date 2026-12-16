@@ -1,0 +1,5 @@
+kind: Features
+body: 'A `curve: step` line or area layer draws on horizontal bars, so a ranked bar list can mark each bar''s own goal or target.'
+time: 2026-12-09T23:42:27.803540036Z
+custom:
+    Feature: none

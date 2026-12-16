@@ -1,0 +1,3 @@
+kind: Fixes
+body: Schema queries and table links read the warehouse through the backend `extra_routes` supplies; under `st_board(session=)` they raise instead of opening their own dbt connection.
+time: 2026-12-07T17:26:38.321728-08:00

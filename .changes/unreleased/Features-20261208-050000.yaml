@@ -1,0 +1,3 @@
+kind: Features
+body: A category axis of weekday or month names that is out of calendar order now raises `WARN-PERIOD-ORDER`, naming the column. Names sort alphabetically unless the query orders them, so an unordered query reads Apr, Aug, Dec. The axis keeps the order the query gave it. Calendar order, its reverse and a rotation such as a fiscal year opening in July stay silent.
+time: 2026-12-08T05:00:00.000000000Z

@@ -1,8 +1,8 @@
 //! Histogram: one bar per bin of a quantitative x, as tall as the rows that land in it. The engine's
 //! laws composed: d3's `bin()` at Vega-Lite's `autoMaxBins` (10) over the x (a constant column takes
-//! vega-statistics' one-step extent), the x scale ticked at every bin edge, and a count axis from zero to
-//! d3's nice of the tallest bin. A row with a null x lands in no bin yet joins the count domain as a group
-//! of its own. The count axis never bakes a headroom or a count, and a binned scale ticks every edge whatever
+//! vega-statistics' one-step extent), the x scale ticked at every bin edge (at each bar's center for
+//! whole numbers in unit-wide bins), and a count axis from zero to d3's nice of the tallest bin. A row
+//! with a null x lands in no bin yet joins the count domain as a group of its own. The count axis never bakes a headroom or a count, and a binned scale ticks every edge whatever
 //! `ticks.count` says. An empty bin draws nothing but keeps its place on the x scale.
 //!
 //! A nominal `color:` stacks each bin: one series per value, ranked by the rows that carry it (highest
@@ -40,7 +40,8 @@ use crate::decode::decode;
 use crate::derived::{DerivedChart, Placed};
 use crate::effective_palette;
 use crate::families::cartesian::{self, axis_format, hex, no_data, single_series, value, Prelude};
-use crate::formats::locale::{active_number_locale, d3_format};
+use crate::formats::locale::d3_format;
+use crate::style::axis::TicksShown;
 use crate::legend::legend_order;
 use crate::pie::field_display_text;
 use crate::run::RunResult;
@@ -91,7 +92,7 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String],
     let mut series = Vec::new();
     let has_null = cells.iter().zip(xs).any(|(cell, x)| cell.is_none() && x.is_some());
     if has_null {
-        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None });
+        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None, gray: false });
     }
     let base = series.len();
     for (name, fill) in names.iter().zip(fills) {
@@ -105,6 +106,7 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String],
             paint: Paint::Solid(paint),
             ink: color::parse_css_color(&ink).map_err(diag::err_internal)?,
             authored: None,
+            gray: false,
         });
     }
     let of_row = cells
@@ -117,7 +119,8 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String],
     let top_first: Vec<&str> = names.iter().rev().map(String::as_str).collect();
     let order = legend_order(derived.legend.base.values.as_deref(), &top_first, None);
     let entries = order.into_iter().map(|at| LegendEntry { series: base + names.len() - 1 - at, label: top_first[at].to_string() }).collect();
-    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
+    let top_down = if derived.legend.base.values.is_none() { (base..base + names.len()).collect() } else { Vec::new() };
+    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), top_down, circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
 }
 
 /// Each row's color cell as text: a nominal or date-like column reads as text, and decode keeps no other cell.
@@ -149,7 +152,7 @@ fn ordinal_color(cells: &[Option<&str>], xs: &[Option<f64>], derived: &DerivedCh
             let paint = color::parse_css_color(&d3rs::color::rgb_text(d3rs::color::quantize_sample(&d3rs::vega_schemes::BLUES, count, rank))).map_err(diag::err_internal)?;
             let ink = color::label_ink(&hex(paint), &canvas, board_ink).map_err(diag::err_internal)?;
             let key = value.map_or(Key::Null, |text| Key::Text(text.to_string()));
-            Ok(Series { key: SeriesKey::Value(key), display: name(value), slot: 0, rung: None, paint: Paint::Solid(paint), ink: color::parse_css_color(&ink).map_err(diag::err_internal)?, authored: None })
+            Ok(Series { key: SeriesKey::Value(key), display: name(value), slot: 0, rung: None, paint: Paint::Solid(paint), ink: color::parse_css_color(&ink).map_err(diag::err_internal)?, authored: None, gray: false })
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let of_row = cells.iter().map(|cell| ascending.iter().position(|value| value == cell).map_or(0, |rank| count - 1 - rank)).collect();
@@ -157,7 +160,8 @@ fn ordinal_color(cells: &[Option<&str>], xs: &[Option<f64>], derived: &DerivedCh
     let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
     let order = legend_order(derived.legend.base.values.as_deref(), &name_refs, None);
     let entries = order.into_iter().map(|rank| LegendEntry { series: count - 1 - rank, label: names[rank].clone() }).collect();
-    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
+    let top_down = if derived.legend.base.values.is_none() { (0..count).collect() } else { Vec::new() };
+    Ok(Colored { title: title.clone(), drawn: vec![true; series.len()], series, gradient: None, hinge_problem: None, legend: Some(Legend { folds: true, title: Some(title), entries, sections: Vec::new(), top_down, circles: Vec::new(), toggle: None, stamps_series: false }), of_row })
 }
 
 /// A number `color:`, or any under an authored `style.color.gradient`, as the engine's continuous stack:
@@ -176,7 +180,7 @@ fn continuous_color(values: &[Option<f64>], xs: &[Option<f64>], scale: &Continuo
     let mut drawn = vec![paints; series.len()];
     let null_at = series.len();
     if binned.iter().any(Option::is_none) {
-        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None });
+        series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None, gray: false });
         drawn.push(false);
     }
     // Only a binned row's series is read; a row outside every bin may carry a value no binned row has.
@@ -187,9 +191,10 @@ fn continuous_color(values: &[Option<f64>], xs: &[Option<f64>], scale: &Continuo
 /// `chart` bound over its run, in the style of the board body that places it. No rows is
 /// [`bound::Cartesian::NoData`] in the chart's frame, once the chart's own style has passed the refusals.
 pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, placed: &Placed<'_>) -> Result<bound::Chart, Diagnostic> {
+    let context = placed.context;
     let color_field = chart.cartesian.color.as_ref().map(ColorColumn::as_str);
-    let title = placed.chart_text(id, chart.cartesian.shared.title.as_ref(), run)?;
-    let subtitle = placed.chart_text(id, chart.cartesian.shared.subtitle.as_ref(), run)?;
+    let title = placed.chart_text(context, id, chart.cartesian.shared.title.as_ref(), run)?;
+    let subtitle = placed.chart_text(context, id, chart.cartesian.shared.subtitle.as_ref(), run)?;
     let p = Prelude::counting(&chart.cartesian, board, ChannelType::Quantitative, placed)?;
     for (axis, scale) in [("x", p.x_scale), ("y", p.y_scale)] {
         if scale.is_log() {
@@ -199,7 +204,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     }
     p.reject_unfitted_open_domain()?;
     let x_field = p.x_field;
-    let x_format = axis_format(&p.x_ladder, p.formats())?;
+    let x_format = axis_format(&p.x_ladder, p.formats(context))?;
     let dataset = cartesian::dataset(id, &chart.cartesian, run)?;
     if dataset.rows.is_empty() {
         return Ok(no_data(placed.derive()?, placed.public_id, run, title, subtitle));
@@ -209,7 +214,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         return Err(diag::err_histogram_non_numeric(placed.public_id, x_field, x_type.name()));
     }
     crate::checks::histogram_preaggregated(placed.public_id, x_field, color_field, &dataset.schema, &dataset.rows)?;
-    let decoded = decode(dataset)?;
+    let decoded = decode(context, dataset)?;
     // The engine bins only the rows whose x is a JSON number (`row_num`); any other cell in a column that reads as numbers (a boolean, a text or a date) lands in no bin, as a null does.
     let keys = decoded.keys(x_field)?;
     let non_number = |key: &Key| !matches!(key, Key::Null | Key::Int(_) | Key::Num { .. });
@@ -250,10 +255,16 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     // The engine bakes no tick labels into a histogram's x axis: the edges are labeled from the axis slot's
     // format alone, every edge at one shared tier.
     let x_labeling = cartesian::axis_labeling(&p.x_ladder, placed, "histogram", true, false, &x_format, false, None)?;
+    // Whole numbers in unit-wide bins read as counts: one integer centered under each bar, since an edge
+    // tick between two bars is ambiguous. Any other binning ticks its edges.
+    let unit_bins = span.is_some() && numbers.iter().all(|x| x.is_nan() || x.fract() == 0.0) && bins.iter().all(|bin| bin.x1 - bin.x0 == 1.0);
     let x_kind = match span {
         Some((start, stop)) => {
-            let edges: Vec<f64> = bins.iter().map(|bin| bin.x0).chain([stop]).collect();
-            let rungs = x_format.label_unbaked(&active_number_locale(), edges, &x_labeling, false)?;
+            let edges: Vec<f64> = if unit_bins { bins.iter().map(|bin| bin.x0).collect() } else { bins.iter().map(|bin| bin.x0).chain([stop]).collect() };
+            let mut rungs = x_format.label_unbaked(context, &context.number_locale, edges, &x_labeling, false)?;
+            if unit_bins {
+                rungs.iter_mut().for_each(|rung| rung.value += 0.5);
+            }
             let x_extent = Extent::new(start, stop).map_err(bound::Invalid::within("histogram x extent"))?;
             let x_domain = ValueDomain {
                 scale: ValueScale::Linear,
@@ -285,9 +296,14 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         bounds: Bounds { extent: Extent::new(0.0, top).map_err(bound::Invalid::within("histogram y bounds"))?, reason: BoundsReason::Niced },
         gutter: None,
     };
-    let y_format = axis_format(&p.y_ladder, p.formats())?;
+    let y_format = axis_format(&p.y_ladder, p.formats(context))?;
     let y_labeling = cartesian::axis_labeling(&p.y_ladder, placed, "histogram", false, false, &y_format, true, None)?;
-    let (axis_styles, [x_shown, y_shown]) = cartesian::axes(&p, Some(&y_domain), placed.scope, "histogram", true, false, false, true, false, false)?;
+    let (mut axis_styles, [x_shown, y_shown]) = cartesian::axes(context, &p, Some(&y_domain), placed.scope, "histogram", true, false, false, true, false, false)?;
+    // A number on each bar names it as a column chart's category does, so it draws no tick mark, as a column
+    // chart's x axis draws none; an authored `ticks.visible` still wins.
+    if unit_bins && matches!(p.x_ladder.ticks_shown(), Some(TicksShown::Auto)) {
+        axis_styles.x.ticks = None;
+    }
     // `measure_axis_to_vl` bakes a measured `labelPadding` for an own-side `labels.align` over a concrete `labels.format` and an
     // authored domain, which it reads before any data: the gutter is the cover ladder over that domain.
     let mut y_estimate = None;
@@ -300,7 +316,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     }
 
     let counts: Vec<f64> = bins.iter().map(|bin| bin.members.len() as f64).collect();
-    let tooltip_format = p.tooltip_format(&counts)?;
+    let tooltip_format = p.tooltip_format(context, &counts)?;
     let derived = placed.derive()?;
     // An authored gradient makes the channel a continuous scale over the column's numbers whatever its type.
     let gradient = crate::channels::style_gradient(placed.chart, placed.own);
@@ -332,9 +348,9 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                         })
                         .collect();
                     // The query's declared format prints the color's legend and tooltip.
-                    let color_format = p.color_format(board, field, &values.iter().flatten().copied().collect::<Vec<_>>())?;
+                    let color_format = p.color_format(context, board, field, &values.iter().flatten().copied().collect::<Vec<_>>())?;
                     let painted = |v: f64, plain: Result<String, Diagnostic>| match &color_format {
-                        Some(format) => format.paint(&crate::formats::locale::active_number_locale(), v),
+                        Some(format) => format.paint(&context.number_locale, v),
                         None => plain,
                     };
                     let extent = |values: &mut dyn Iterator<Item = f64>| values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
@@ -347,7 +363,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             let target = ScaleTarget::of(gradient);
                             let scale = ContinuousColor::gradient(&target, all, kept, legend_drawn).map_err(Diagnostic::refused)?;
                             // A gradient's value prints through d3's default format (`quantitative_text`).
-                            let colored = continuous_color(&values, &xs, &scale, |v| painted(v, d3_format("", v).map_err(diag::err_internal)), &derived, title.clone(), placed.ink())?;
+                            let colored = continuous_color(&values, &xs, &scale, |v| painted(v, d3_format(&context.number_locale, "", v).map_err(diag::err_internal)), &derived, title.clone(), placed.ink())?;
                             let hinge_problem = crate::color_scale::hinge_problem(&target.palette, target.hinge.as_ref(), (target.min.or(all.map(|all| all.0)), target.max.or(all.map(|all| all.1))), None).map(|problem| (field.to_string(), problem));
                             Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, hinge_problem, ..colored }
                         }
@@ -364,7 +380,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                     let kept = values.iter().zip(&xs).filter(|(_, x)| x.is_some_and(f64::is_finite)).filter_map(|(v, _)| *v).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
                     let aware = date_column_aware(&dataset.schema, &dataset.rows, field).map_err(diag::err_internal)?;
                     let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, kept.0, kept.1, aware);
-                    let colored = continuous_color(&values, &xs, &scale, |day| date_label(day, aware, true).map_err(diag::err_internal), &derived, title.clone(), placed.ink())?;
+                    let colored = continuous_color(&values, &xs, &scale, |day| date_label(context, day, aware, true).map_err(diag::err_internal), &derived, title.clone(), placed.ink())?;
                     Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, None)?, ..colored }
                 }
             })
@@ -385,11 +401,11 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     };
     // Under an affixed tooltip format an SI bin end under one prints in its sub-unit spec (`histogram/bind.rs`, `fmt`).
     let affixed = tooltip_format.has_affix();
-    let locale = active_number_locale();
+    let locale = &context.number_locale;
     let span_end = |spec: &str, v: f64| -> Result<String, Diagnostic> {
         let sub_unit = affixed && v.abs() < 1.0 && d3rs::format::parse_parts(spec).is_ok_and(|parts| parts.type_ == 's');
         let spec = if sub_unit { d3rs::format::sub_unit_specs(spec).map_err(diag::err_internal)?.0 } else { spec.to_string() };
-        d3_format(&spec, v).map_err(diag::err_internal)
+        d3_format(&context.number_locale, &spec, v).map_err(diag::err_internal)
     };
     let mut datums = Vec::new();
     for (index, bin) in bins.iter().enumerate().filter(|(_, bin)| !bin.members.is_empty()) {
@@ -410,7 +426,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
             };
             for (href, rows) in runs {
                 // An affixed tooltip format paints the count itself, affix and all (`histogram/bind.rs`).
-                let count_text = if affixed { tooltip_format.paint_hover(&locale, rows as f64)? } else { d3_format(&y_format.spec, rows as f64).map_err(diag::err_internal)? };
+                let count_text = if affixed { tooltip_format.paint_hover(locale, rows as f64)? } else { d3_format(&context.number_locale, &y_format.spec, rows as f64).map_err(diag::err_internal)? };
                 let mut entries = vec![TooltipEntry { title: p.x_title.clone(), value: span.clone() }, TooltipEntry { title: p.y_title.clone(), value: count_text }];
                 if let Some(colored) = &colored {
                     entries.push(TooltipEntry { title: colored.title.clone(), value: colored.series[series].display.clone() });
@@ -445,7 +461,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let bar = &placed.style.charts.histogram.marks.bar;
     let (radius, band_width) = (bar.border.radius, bar.band_width);
     let baselines = Baselines { zero: false, unity: false, x_threshold: false, x_unity: false };
-    let plot = bound::Plane::new(bound::PlaneParts {
+    let plot = bound::Plane::new(context, bound::PlaneParts {
         rows: dataset.rows.len(),
         orient: Orient::Vertical,
         x: Scale { kind: x_kind, title: x_shown },

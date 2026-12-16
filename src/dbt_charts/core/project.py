@@ -927,6 +927,16 @@ class Project(ABC):
         """
         return self
 
+    def missing_manifest_reason(self, relpath: str) -> str | None:
+        """Why the manifest at *relpath* does not exist, for a host that builds
+        it rather than reading one ``dbt parse`` wrote.
+
+        Default: ``None``, which means the manifest is a dbt artifact this
+        project should have, so ``ref()`` reports ERR-DBT-MANIFEST-MISSING. A
+        reason turns that into ERR-DBT-MANIFEST-UNAVAILABLE carrying it.
+        """
+        return None
+
     @abstractmethod
     def iter_files(
         self,

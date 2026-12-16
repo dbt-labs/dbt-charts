@@ -10,6 +10,7 @@
 //! under the KPI's compaction policy. A row count, value column or cell type the engine fails on
 //! is the chart's error card.
 
+use crate::context::Context;
 use crate::board::{declared_query, ChartStyles};
 use board_model::board::Board;
 use board_model::chart::kpi::{KpiBackground, KpiSupportConfig};
@@ -46,11 +47,12 @@ use crate::table_text_format;
 /// which the chart's own layer is not folded into). A row count or a column the engine fails on is that chart's
 /// error card, a query that returned no rows included (`bind` adds the zero-rows warning beside it).
 pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
+    let context = placed.context;
     let (style, own, scope) = (placed.style, placed.own, placed.scope());
     let kpi = &style.charts.kpi;
     // The board's `style.formats`: the names a KPI's format may take beyond the engine's own.
     let aliases = crate::formats::aliases(&scope.formats);
-    let formats = Formats::new(Some(&aliases));
+    let formats = Formats::new(&context.number_locale, Some(&aliases));
     let query = crate::hoisted(chart.base.query.as_ref())?;
     let dataset: &Dataset = run.rows_of(query, id)?;
     let failure = |diagnostic: Diagnostic| {
@@ -124,7 +126,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                 Err(error) => return internal_error(error),
             },
         };
-        let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
+        let title = crate::display_text::filled_chart_text(context, id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
         let null_value = chart.value.as_ref().filter(|_| !dataset.rows.is_empty()).map(|value| value.as_str().to_string());
         return match empty_card(chart, placed, (painted, patch), (title, null_value), board, run) {
             Ok(card) => Ok(Ok(card)),
@@ -224,7 +226,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
                 return good_needs_number("good", column, cell_repr(cell, dataset.schema.get(column).map_err(Diagnostic::from)?)?);
             }
             let parsed = table_dates::parse_temporal(text.trim(), dataset.schema.get(column).map_err(Diagnostic::from)?);
-            let painted = match paint_date(id, parsed, &text, tiers, formats, true) {
+            let painted = match paint_date(context, id, parsed, &text, tiers, formats, true) {
                 Ok(painted) => painted,
                 Err(error) => return data_error(error),
             };
@@ -243,20 +245,20 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             let native = wrote_spec && unnotated.notation.is_none() && !unnotated.is_house_si();
             let sub_unit_specs = board_sub_unit_specs(formats)?;
             let options = PartsOptions { native, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
-            let lanes = match format_kpi_parts(value, &format.parts(), &options) {
+            let lanes = match format_kpi_parts(&context.number_locale, value, &format.parts(), &options) {
                 Ok(lanes) => lanes,
                 Err(error) => return data_error(error),
             };
             // One string for a host that prints no lanes: the affixes keep the gaps their author wrote.
             let kept = PartsOptions { keep_affix_gaps: true, ..options };
-            let whole = match format_kpi_parts(value, &format.parts(), &kept) {
+            let whole = match format_kpi_parts(&context.number_locale, value, &format.parts(), &kept) {
                 Ok(lanes) => format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix),
                 Err(error) => return data_error(error),
             };
             (lanes.prefix, lanes.number, lanes.suffix, whole, false)
         }
     };
-    let title = crate::display_text::filled_chart_text(id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
+    let title = crate::display_text::filled_chart_text(context, id, chart.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?;
     let painted = match gradient_fill(kpi, channels.background.as_deref(), row, &value_spec) {
         Ok(painted) => painted,
         Err(error) => return scale_error(error),
@@ -266,7 +268,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         Err(error) => return internal_error(error),
     };
     let support = match &chart.support {
-        Some(support) => match bind_support(id, support, &patch, style, row, dataset, (support_column, support_tier.as_ref(), formats, crate::display_text::filled_chart_text(id, support.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?.unwrap_or_default())) {
+        Some(support) => match bind_support(context, id, support, &patch, style, row, dataset, (support_column, support_tier.as_ref(), formats, crate::display_text::filled_chart_text(context, id, support.label.as_ref().map(|label| label.as_str()), styles, run, &aliases)?.unwrap_or_default())) {
             Ok(support) => support,
             Err(error) => return data_error(error),
         },
@@ -359,7 +361,8 @@ fn non_finite_repr(tag: Option<&CellTag>, declared: &ColumnType) -> Option<Strin
 /// `resolve_support_row`: the support value as one string
 /// (affix gaps kept), its glyph, the explainer and the inks each paints in. `None` when all three
 /// are empty.
-fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, style: &Style, row: &serde_json::Map<String, Value>, dataset: &Dataset, (column, column_tier, formats, explainer): (Option<&str>, Option<&AuthoredFormat>, Formats<'_>, String)) -> Result<Option<KpiSupport>, Diagnostic> {
+#[allow(clippy::too_many_arguments)]
+fn bind_support(context: &Context, id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, style: &Style, row: &serde_json::Map<String, Value>, dataset: &Dataset, (column, column_tier, formats, explainer): (Option<&str>, Option<&AuthoredFormat>, Formats<'_>, String)) -> Result<Option<KpiSupport>, Diagnostic> {
     let kpi = &style.charts.kpi;
     let secondary = crate::derived::secondary_ink(style)?;
     let (cell, declared) = match column {
@@ -392,19 +395,23 @@ fn bind_support(id: &ChartId, support: &KpiSupportConfig, patch: &CardPatch, sty
         Value::Null => String::new(),
         Value::String(text) => match table_dates::parse_temporal(text.trim(), declared) {
             Ok(None) => text.clone(),
-            parsed => paint_date(id, parsed, text, Tiers { own: format.as_ref(), column: column_tier, ..Tiers::default() }, formats, false)?,
+            parsed => paint_date(context, id, parsed, text, Tiers { own: format.as_ref(), column: column_tier, ..Tiers::default() }, formats, false)?,
         },
         Value::Number(n) => {
             let number = n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?;
             let sub_unit_specs = board_sub_unit_specs(formats)?;
             let options = PartsOptions { keep_affix_gaps: true, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
-            let lanes = format_kpi_parts(number, &resolved.clone().unwrap_or_default().parts(), &options)?;
+            let lanes = format_kpi_parts(&context.number_locale, number, &resolved.clone().unwrap_or_default().parts(), &options)?;
             format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix)
         }
         // `str(value)` of a boolean; any other cell shape is not a column kind a KPI reads.
         Value::Bool(flag) => if *flag { "True" } else { "False" }.to_string(),
         Value::Array(_) | Value::Object(_) => cell_to_display(cell),
     };
+    // A number that prints as zero (`+0` for 0.004) shows no change, so its sign is zero's: no arrow and no tone.
+    let zero = Value::from(0);
+    let printed_zero = cell.is_number() && value.chars().any(|c| c.is_ascii_digit()) && value.chars().all(|c| !c.is_ascii_digit() || c == '0');
+    let cell = if printed_zero { &zero } else { cell };
     // `good` sees a number cell alone: numeric text matches no sign rule.
     let cell_or_null = Some(cell).filter(|cell| cell.is_number());
     let signed = match (support.good, support.value.is_some()) {
@@ -778,7 +785,7 @@ fn headline(cell: &Value, declared: &ColumnType, tag: Option<&CellTag>) -> Resul
 /// (`resolve_support_row`, `kpi_value_text`). A number format over a date, an invalid spec or a directive the painter does not
 /// reach is not modeled. A number format over a date is the engine's `ERR-KPI-FORMAT-KIND-MISMATCH` on the support
 /// value; on the headline, whose format may be a board-wide default shared by every KPI, it falls back to `date_short`.
-fn paint_date(id: &ChartId, parsed: Result<Option<table_dates::Moment>, table_dates::TemporalError>, text: &str, tiers: Tiers, formats: Formats<'_>, headline: bool) -> Result<String, Diagnostic> {
+fn paint_date(context: &Context, id: &ChartId, parsed: Result<Option<table_dates::Moment>, table_dates::TemporalError>, text: &str, tiers: Tiers, formats: Formats<'_>, headline: bool) -> Result<String, Diagnostic> {
     let mut dated = column_format(Kind::Time, tiers, formats, None, None, &[])?;
     if !table_dates::is_time_format(&dated.spec) {
         if !headline {
@@ -787,7 +794,7 @@ fn paint_date(id: &ChartId, parsed: Result<Option<table_dates::Moment>, table_da
         }
         dated = column_format(Kind::Time, Tiers::default(), formats, None, None, &[])?;
     }
-    match table_dates::paint_cell(parsed, &dated.spec, &dated.prefix, &dated.suffix) {
+    match table_dates::paint_cell(context, parsed, &dated.spec, &dated.prefix, &dated.suffix) {
         Ok(Some(painted)) => Ok(painted),
         Ok(None) => Err(diag::err_internal(format!("the date {text:?} holds no date"))),
         // A modifier on a directive that takes none, a trailing `%`, or an instant outside years 1 to 9999 in UTC has no date to print.

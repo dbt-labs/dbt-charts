@@ -15,7 +15,7 @@ text: |
 queries:
   sales: |
     SELECT
-      DATE_TRUNC('month', order_date)::VARCHAR AS month,
+      DATE_TRUNC('month', order_date) AS month,
       region,
       SUM(revenue) AS total_revenue,
       COUNT(*) AS order_count

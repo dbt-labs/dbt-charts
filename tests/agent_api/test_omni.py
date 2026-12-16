@@ -1371,6 +1371,8 @@ def test_a_personal_access_token_gets_a_bundle_without_the_dashboard_layout(
         "dashboard filters",
         "every page but the first",
         "at each query's saved filters",
+        "set each control's default from the filter line on `png/dashboard.png`",
+        "conditional formatting and number formats: read them off `png/dashboard.png`",
         "An Omni org API key fetches all of these.",
     ):
         assert expected in outline, expected

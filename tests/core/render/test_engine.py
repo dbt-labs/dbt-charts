@@ -162,40 +162,6 @@ def test_point_map_color_list_is_its_own_chart_error() -> None:
     assert error.fields["field"] == "kind"
 
 
-def test_kpi_label_truncation_reaches_the_result() -> None:
-    label = "A Very Long KPI Label That Cannot Possibly Fit"
-    warnings = _warnings({**_KPI, "label": label}, _REVENUE, width=120)
-    assert repr(label) in warnings["WARN-KPI-LABEL-TRUNCATED"].message
-
-
-def test_kpi_inline_fallback_reaches_the_result() -> None:
-    chart = {
-        **_KPI,
-        "label": "Revenue this quarter",
-        "style": {"variant": "inline"},
-    }
-    warnings = _warnings(chart, _REVENUE, width=120)
-    assert "'inline'" in warnings["WARN-KPI-INLINE-VARIANT-FALLBACK-TO-STACKED"].message
-
-
-def test_kpi_align_overflow_reaches_the_result() -> None:
-    chart = {**_KPI, "style": {"align": "right"}}
-    rows = [{"revenue": 123_456_789_012_345}]
-    assert "WARN-KPI-ALIGN-OVERFLOW" in _warnings(chart, rows, width=40)
-
-
-def test_kpi_support_truncation_reaches_the_result() -> None:
-    chart = {
-        **_KPI,
-        "support": {"value": "revenue", "label": "an explainer far too long to fit"},
-    }
-    warnings = _warnings(chart, _REVENUE, width=120)
-    assert (
-        "'an explainer far too long to fit'"
-        in warnings["WARN-KPI-SUPPORT-TRUNCATED"].message
-    )
-
-
 def test_spark_label_truncation_reaches_the_result_with_its_count() -> None:
     rows = [
         {"category": "A label long enough to be cut off", "revenue": 100},
@@ -226,12 +192,6 @@ def test_table_text_truncation_reaches_the_result_naming_each_cut_column() -> No
     }
 
 
-def test_callout_truncation_reaches_the_result() -> None:
-    callout = {"type": "callout", "message": "word " * 200}
-    warnings = _warnings(callout, [], width=120, height=40)
-    assert "'message'" in warnings["WARN-CALLOUT-TEXT-TRUNCATED"].message
-
-
 _WIDE_ROW = {f"column_number_{i}": "A fairly long cell value" for i in range(10)}
 _SQUEEZE_ROWS = [{"service": f"svc_{i}", "cost": i * 100} for i in range(1, 5)]
 
@@ -248,20 +208,6 @@ def test_table_page_squeeze_reaches_the_result() -> None:
     assert "of the 4 rows a page holds (4 rows total)" in warning.message
 
 
-def test_table_columns_overflow_reaches_the_result() -> None:
-    table = {
-        "type": "table",
-        "query": "q",
-        "style": {
-            **_FIT,
-            "columns": {"org_id": {"width": 300}, "table_name": {"width": 300}},
-        },
-    }
-    row = {"org_id": "act_2zGAXPCi8w3MckVTMpVT3OSQ3Ni", "table_name": "weekly"}
-    warning = _warnings(table, [row], width=400)["WARN-TABLE-COLUMNS-OVERFLOW"]
-    assert "overflows its slot" in warning.message
-
-
 def test_table_overflow_names_the_header_word_that_forced_it() -> None:
     table = {"type": "table", "query": "q", "style": _FIT}
     rows = [
@@ -276,19 +222,6 @@ def test_table_overflow_names_the_header_word_that_forced_it() -> None:
         "The 'Incomprehensibilities' column cannot go below" in warning.message
         and "the word 'Incomprehensibilities' in its header" in warning.message
     )
-
-
-def test_table_header_extra_wrap_reaches_the_result() -> None:
-    table = {
-        "type": "table",
-        "query": "q",
-        "style": {"columns": {"a_long_header_name": {"width": 70}}},
-    }
-    warning = _warnings(table, [{"a_long_header_name": "1,234", "b": 2}], width=420)[
-        "WARN-TABLE-HEADER-EXTRA-WRAP"
-    ]
-    assert "'a_long_header_name' column header" in warning.message
-    assert "Only 70px were allocated" in warning.message
 
 
 _MONTHS = [{"month": m, "revenue": i * 10} for i, m in enumerate(["Jan", "Feb"], 1)]

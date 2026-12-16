@@ -6,11 +6,11 @@
 //! joined to zero unless the axis turns zero off; a label is the axis' authored format, else the house narrative SI at two
 //! significant digits (80, 7.6k, 412k), the two ends told apart by up to two extra digits.
 
+use crate::context::Context;
 use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 
 use crate::bound::{Ladder, SeriesKey, Face, FrameEnds, FrameKey, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, ValueScale};
-use crate::formats::locale::active_number_locale;
 use crate::formats::ResolvedFormat;
 use crate::plot::zero::Setting;
 use crate::style::axis::AxisLadder;
@@ -35,7 +35,8 @@ pub(super) struct Framed<'a> {
 
 /// The frame of `plane` (`x` and `y` the axes' ladders) over the formats of its labels, `id` naming the chart in an error. The
 /// checks run in the order the engine's do: the shapes, the axis keys, each axis' range, the halo, the series' glyphs and key.
-pub(super) fn range_frame(id: &str, plane: &Plane, halo: Option<f64>, symbols: Option<&[ScatterSeriesSymbol]>, planned: bool, x: &Framed<'_>, y: &Framed<'_>) -> Result<RangeFrame, Diagnostic> {
+#[allow(clippy::too_many_arguments)]
+pub(super) fn range_frame(context: &Context, id: &str, plane: &Plane, halo: Option<f64>, symbols: Option<&[ScatterSeriesSymbol]>, planned: bool, x: &Framed<'_>, y: &Framed<'_>) -> Result<RangeFrame, Diagnostic> {
     refuse_shape(id, plane)?;
     let [layer] = plane.layers() else { return Err(diag::err_scatter_frame_shape(id, "`layers:`")) };
     let datums = &layer.panels[0];
@@ -48,7 +49,7 @@ pub(super) fn range_frame(id: &str, plane: &Plane, halo: Option<f64>, symbols: O
     let styles = plane.axis_styles();
     refuse_axis(id, x, &styles.x, (Side::Bottom, &plane.x().kind))?;
     refuse_axis(id, y, &styles.y[0], (Side::Left, &plane.y()[0].kind))?;
-    let (x_ends, y_ends) = (ends(id, x, &xs)?, ends(id, y, &ys)?);
+    let (x_ends, y_ends) = (ends(context, id, x, &xs)?, ends(context, id, y, &ys)?);
     let Some(halo) = halo else {
         return Err(diag::err_scatter_frame_halo(id));
     };
@@ -161,33 +162,33 @@ fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<(f64, f64
 }
 
 /// What a framed axis over `values` stands on and says at its two ends.
-fn ends(id: &str, axis: &Framed<'_>, values: &[f64]) -> Result<FrameEnds, Diagnostic> {
+fn ends(context: &Context, id: &str, axis: &Framed<'_>, values: &[f64]) -> Result<FrameEnds, Diagnostic> {
     let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
     let domain = domain(id, axis, extent)?;
     if domain.0 == domain.1 {
         return Err(diag::err_scatter_frame_one_value(id, axis.name));
     }
-    Ok(FrameEnds { domain, extent, labels: end_labels(axis, extent)? })
+    Ok(FrameEnds { domain, extent, labels: end_labels(context, axis, extent)? })
 }
 
 /// An axis's two end labels: each end in the authored format, else by the range-end rule.
-fn end_labels(axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<[String; 2], Diagnostic> {
-    let locale = active_number_locale();
+fn end_labels(context: &Context, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<[String; 2], Diagnostic> {
+    let locale = &context.number_locale;
     match axis.format {
-        Some(authored) => Ok([authored.paint_tick(&locale, lo)?, authored.paint_tick(&locale, hi)?]),
-        None => range_end_labels(lo, hi),
+        Some(authored) => Ok([authored.paint_tick(locale, lo)?, authored.paint_tick(locale, hi)?]),
+        None => range_end_labels(context, lo, hi),
     }
 }
 
 /// The range-end rule over both ends of an axis. Two different values that print alike gain one digit together, up to
 /// [`MAX_EXTRA_DIGITS`], keeping trailing zeros so both show the same decimals; ends still alike after that print the plain rule.
-fn range_end_labels(lo: f64, hi: f64) -> Result<[String; 2], Diagnostic> {
-    let plain = [range_end_label(lo, 0, true)?, range_end_label(hi, 0, true)?];
+fn range_end_labels(context: &Context, lo: f64, hi: f64) -> Result<[String; 2], Diagnostic> {
+    let plain = [range_end_label(context, lo, 0, true)?, range_end_label(context, hi, 0, true)?];
     if lo == hi || plain[0] != plain[1] {
         return Ok(plain);
     }
     for extra in 1..=MAX_EXTRA_DIGITS {
-        let pair = [range_end_label(lo, extra, false)?, range_end_label(hi, extra, false)?];
+        let pair = [range_end_label(context, lo, extra, false)?, range_end_label(context, hi, extra, false)?];
         if pair[0] != pair[1] {
             return Ok(pair);
         }
@@ -197,12 +198,12 @@ fn range_end_labels(lo: f64, hi: f64) -> Result<[String; 2], Diagnostic> {
 
 /// The range-end rule for one end with no authored format: the house narrative SI register at two significant digits, never fewer
 /// than the integer digits of the mantissa shown (80, 7.6k, 412k), plus `extra` digits; trailing zeros are trimmed unless `trim` is off.
-fn range_end_label(v: f64, extra: usize, trim: bool) -> Result<String, Diagnostic> {
+fn range_end_label(context: &Context, v: f64, extra: usize, trim: bool) -> Result<String, Diagnostic> {
     let exponent = if v.abs() < 1.0 { 0.0 } else { (v.abs().log10() / 3.0).floor().min(8.0) * 3.0 };
     let mantissa_digits = (v.abs() / 10f64.powf(exponent)).log10().floor().max(0.0) as usize + 1;
     let spec = format!(".{}{}s", mantissa_digits.max(2) + extra, if trim { "~" } else { "" });
     let slot = ResolvedFormat { spec, raw: Some("number".into()), ..ResolvedFormat::default() };
-    crate::value_labels::format_mark_label(Some(&slot), v, true).map_err(|e| diag::err_internal(format!("a range frame end label of {v}: {e}")))
+    crate::value_labels::format_mark_label(context, Some(&slot), v, true).map_err(|e| diag::err_internal(format!("a range frame end label of {v}: {e}")))
 }
 
 /// The glyph each series draws and the key that names them. One series draws solid circles and no key. Several draw the open glyph

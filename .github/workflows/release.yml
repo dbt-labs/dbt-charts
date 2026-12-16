@@ -21,14 +21,14 @@ name: Release to PyPI
 # this repo's own `release: published` event is what actually ships it.
 #
 # Only the nightly export's push to main publishes `X.Y.Z.devN` artifacts
-# (version from the nearest dbt-charts-v* tag, stamped by _build_backend.py) via
+# (version from the nearest dbt-charts-v* tag, stamped by build_backend/backend.py) via
 # `pypi-dev`. A release export pushes its commit before mirroring its tag, so
 # each job sees the tag or not depending on when it checks out; only the GitHub
 # Release publishes the stable version.
 #
 # The package ships the Rust extension `dbt_charts._engine` as cp311-abi3
 # wheels: one per platform below, plus an sdist. maturin-action builds them
-# (manylinux_2_28 in its container on Linux); _build_backend.py then stamps
+# (manylinux_2_28 in its container on Linux); build_backend/backend.py then stamps
 # each with the tag version and the vendored peer packages, exactly as
 # `uv build --wheel` would. Every wheel is audited and import-tested before
 # anything is uploaded.
@@ -169,7 +169,7 @@ jobs:
           args: --profile dist --locked --out dist
 
       - name: Stamp the tag version and vendored packages
-        run: uv run --no-project --with "maturin>=1.15,<2" --with "setuptools-scm>=8" python _build_backend.py dist/*.whl
+        run: uv run --no-project --with "maturin>=1.15,<2" --with "setuptools-scm>=8" python build_backend/backend.py dist/*.whl
 
       - name: Audit built artifact
         # --python pins the floor: _STDLIB reflects the executor's interpreter, so a

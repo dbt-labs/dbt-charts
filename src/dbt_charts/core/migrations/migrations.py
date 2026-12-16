@@ -4,8 +4,8 @@ The `migrate` crate (``libs/chart-svg/migrate``) recognizes which retained
 grammar a document was authored against and rewrites it to the current one;
 its declarations live in ``libs/chart-svg/migrate/src/v*.rs``. This module is
 the Python glue: the in-memory call every board load goes through
-(``prepare_board_mapping``), the notice plumbing, the retired-key report, and
-``dct migrate``'s text writer, which is the engine's too.
+(``prepare_board_mapping``), the notice plumbing, and ``dct migrate``'s text
+writer, which is the engine's too.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def _engine_call(call: Callable[P, T], *args: P.args, **kwargs: P.kwargs) -> T:
     """Run an engine call, raising its refusal as the coded ``ParseError``."""
     from dbt_charts import _engine
     from dbt_charts.core.diagnostics import ERR_INTERNAL
-    from dbt_charts.core.diagnostics.codes_compile import ERR_YAML_VALUE_UNSUPPORTED
+    from dbt_charts.core.diagnostics.codes import ERR_YAML_VALUE_UNSUPPORTED
     from dbt_charts.core.errors import ParseError
 
     try:
@@ -133,41 +133,6 @@ def warn_migration(message: str, *, stacklevel: int) -> None:
         warnings.warn(message, SchemaMigrationWarning, stacklevel=stacklevel + 1)
     else:
         sink.append(MigrationNotice(message=message, file=_NOTICE_FILE.get()))
-
-
-@dataclasses.dataclass(frozen=True)
-class RetiredKey:
-    """A key the grammar retired, as found in one document.
-
-    ``successor`` is the concrete document path the declaration moves it to, or
-    ``None`` for a removal; ``retired_in`` is the grammar version that dropped it.
-    """
-
-    path: tuple[str, ...]
-    retired_in: str
-    successor: tuple[str, ...] | None
-    reason: str | None
-
-
-def retired_keys(mapping: Mapping[str, JsonValue]) -> dict[tuple[str, ...], RetiredKey]:
-    """Every key in *mapping* a declaration would fire on, by concrete document path.
-
-    "Retired" means exactly "the migration would act here": the engine's own
-    recognition gates. It reads only, so it works on files migration declined
-    to touch (mixed old/new keys, a grammar past the support window).
-    """
-    from dbt_charts import _engine
-
-    found = _engine_call(_engine.retired_keys, mapping, "retired_keys")
-    return {
-        tuple(path): RetiredKey(
-            tuple(path),
-            retired_in,
-            None if successor is None else tuple(successor),
-            reason,
-        )
-        for path, retired_in, successor, reason in found
-    }
 
 
 def retired_theme_renames() -> dict[str, str]:

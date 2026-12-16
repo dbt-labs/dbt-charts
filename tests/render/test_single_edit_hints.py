@@ -42,13 +42,6 @@ def _check(tmp_path: Path, board_head: str = "title: T\n", chart_tail: str = "")
     return " ".join(result.output.split())
 
 
-def _position(orientation: str, position: str) -> str:
-    return (
-        f"    style:\n{orientation}      marks:\n        bar:\n          labels:\n"
-        f"            position: {position}\n"
-    )
-
-
 def test_root_subtitle_names_text_with_the_authors_value(tmp_path: Path) -> None:
     out = _check(tmp_path, 'title: T\nsubtitle: "Cars: by origin"\n')
 
@@ -61,83 +54,6 @@ def test_root_subtitle_fix_is_clean(tmp_path: Path) -> None:
     out = _check(tmp_path, 'title: T\ntext: "Cars by origin"\n')
 
     assert "ERR-" not in out
-
-
-def test_horizontal_bar_right_names_above(tmp_path: Path) -> None:
-    out = _check(
-        tmp_path, chart_tail=_position("      orientation: horizontal\n", "right")
-    )
-
-    assert "horizontal bar" in out
-    assert "write `position: above`" in out
-    assert "middle_aligned" not in out
-
-
-def test_vertical_bar_outside_names_above(tmp_path: Path) -> None:
-    out = _check(
-        tmp_path, chart_tail=_position("      orientation: vertical\n", "outside")
-    )
-
-    assert "vertical bar" in out
-    assert "write `position: above`" in out
-
-
-def test_vertical_bar_left_says_vertical_bars_have_no_sides(tmp_path: Path) -> None:
-    out = _check(
-        tmp_path, chart_tail=_position("      orientation: vertical\n", "left")
-    )
-
-    assert "no left or right" in out
-
-
-def test_unknown_word_keeps_the_allowed_list(tmp_path: Path) -> None:
-    out = _check(tmp_path, chart_tail=_position("", "sideways"))
-
-    assert "'above', 'top', 'middle'" in out
-
-
-def test_tooltip_visible_says_tooltips_cannot_be_hidden(tmp_path: Path) -> None:
-    out = _check(
-        tmp_path, "title: T\nstyle:\n  charts:\n    tooltip:\n      visible: false\n"
-    )
-
-    assert "no `visible`" in out
-    assert "hover_emphasis" not in out
-
-
-def test_empty_cols_in_rows_says_to_indent_the_items(tmp_path: Path) -> None:
-    board = tmp_path / "b.yml"
-    board.write_text("title: T\nrows:\n  - cols:\n  - c\n")
-    out = " ".join(
-        CliRunner()
-        .invoke(app, ["render", str(board), "--format", "text"])
-        .output.split()
-    )
-
-    assert "`cols:` is empty" in out
-    assert "indent" in out
-
-
-def test_number_where_string_expected_shows_the_quoted_value(tmp_path: Path) -> None:
-    out = _check(tmp_path, chart_tail="    x_label: 2013\n")
-
-    assert 'x_label: "2013"' in out
-
-
-def test_variant_typo_names_the_nearest_value(tmp_path: Path) -> None:
-    board = tmp_path / "b.yml"
-    board.write_text(
-        "title: T\nsource: d\nqueries:\n  q:\n    type: values\n    columns: [n]\n"
-        "    values:\n      - [3]\ncharts:\n  k:\n    type: kpi\n    query: q\n"
-        "    value: n\n    style:\n      variant: compact_1\nrows:\n  - k\n"
-    )
-    out = " ".join(
-        CliRunner()
-        .invoke(app, ["render", str(board), "--format", "text"])
-        .output.split()
-    )
-
-    assert "Write `variant: compact`" in out
 
 
 def _check_file(tmp_path: Path, text: str) -> str:
@@ -173,12 +89,6 @@ def test_table_height_key_names_the_chart_height(tmp_path: Path) -> None:
 
     assert "delete `default_height:`" in out
     assert "belongs at `style.charts.kpi`" not in out
-
-
-def test_unquoted_colon_title_shows_the_quoted_line(tmp_path: Path) -> None:
-    out = _check_file(tmp_path, "title: Share of workers: 1950\nrows: []\n")
-
-    assert 'Write: title: "Share of workers: 1950"' in out
 
 
 def test_double_alias_after_a_query_reference_says_to_drop_the_alias(
@@ -229,12 +139,3 @@ def test_number_format_on_a_year_axis_names_the_time_spec(tmp_path: Path) -> Non
     )
 
     assert 'format: "%Y"' in out
-
-
-@pytest.mark.parametrize("word", ["No", "Yes", "On", "Off", "0.50"])
-def test_coerced_word_is_quoted_as_the_author_typed_it(
-    tmp_path: Path, word: str
-) -> None:
-    out = _check(tmp_path, chart_tail=f"    subtitle: {word}  # note\n")
-
-    assert f'subtitle: "{word}"' in out

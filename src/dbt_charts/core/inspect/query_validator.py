@@ -16,7 +16,7 @@ Parses SQL and detects structural issues that indicate likely query bugs:
   and window functions and FILTER pivots do not collapse rows, so none fire.
 - **WARN-PARSE-ERROR**: SQL that SQLGlot cannot parse.
 
-The codes above are registered in core/diagnostics/codes_query.py — this
+The codes above are declared in core/diagnostics/codes.py — this
 module imports them rather than declaring its own vocabulary, so a suppressed
 or reported code here is always a real entry in the unified registry.
 
@@ -44,7 +44,7 @@ from dbt_charts.core.column_refs import (
     name_dbt_nodes,
     parse_sql_statements,
 )
-from dbt_charts.core.diagnostics.codes_query import (
+from dbt_charts.core.diagnostics.codes import (
     WARN_DATE_AS_TEXT,
     WARN_MISSING_JOIN_PREDICATE,
     WARN_PARSE_ERROR,
@@ -84,8 +84,8 @@ _QUERY_CODES = frozenset(
 class QueryDiagnostic:
     """A single diagnostic finding from query validation.
 
-    ``code`` is one of the WARN-* codes registered in
-    core/diagnostics/codes_query.py — every
+    ``code`` is one of the WARN-* codes declared in
+    core/diagnostics/codes.py — every
     construction site below sets it from one of those constants.
     """
 
@@ -742,7 +742,7 @@ def _replacement(
 def _detect_date_as_text(
     select: exp.Select, x_columns: frozenset[str], dialect: str | None
 ) -> list[QueryDiagnostic]:
-    """WARN-DATE-AS-TEXT over the outermost projections; rules in codes_query.py."""
+    """WARN-DATE-AS-TEXT over the outermost projections; rules in the registry."""
     wanted = {name.lower() for name in x_columns}
     family = Dialect.get_or_raise(dialect)
     takes_numbers = isinstance(family, _NUMBER_FORMATTING_DIALECTS)

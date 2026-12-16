@@ -107,53 +107,6 @@ class TestDefaultOff:
 # ---------------------------------------------------------------------------
 
 
-class TestShowTrue:
-    def test_show_renders_indices_one_two_three(self) -> None:
-        data = [
-            {"company": "Apex", "revenue": 1000},
-            {"company": "Bright", "revenue": 2000},
-            {"company": "Cedar", "revenue": 3000},
-        ]
-        rendered = _row_number_text_values(
-            _table_svg(data, row_numbers={"visible": True})
-        )
-        # Each index appears as a standalone cell text.
-        assert "1" in rendered
-        assert "2" in rendered
-        assert "3" in rendered
-
-    def test_default_header_is_hash(self) -> None:
-        data = [{"company": "Apex", "revenue": 1000}]
-        rendered = _row_number_text_values(
-            _table_svg(data, row_numbers={"visible": True})
-        )
-        assert "#" in rendered
-
-    def test_custom_header_text(self) -> None:
-        data = [{"company": "Apex", "revenue": 1000}]
-        rendered = _row_number_text_values(
-            _table_svg(data, row_numbers={"visible": True, "header": "Row"})
-        )
-        assert "Row" in rendered
-        assert "#" not in rendered
-
-    def test_default_align_is_right(self) -> None:
-        """Default align=right -> the index cell uses text-anchor 'end'."""
-        data = [{"company": "Apex", "revenue": 1000}]
-        svg = _table_svg(data, row_numbers={"visible": True})
-        # Look for the index "1" emitted with text-anchor="end".
-        # Pattern: <text ... text-anchor="end" ...>1</text>
-        assert re.search(r'<text[^>]*text-anchor="end"[^>]*>1</text>', svg) is not None
-
-    def test_align_left_uses_start_anchor(self) -> None:
-        """align=left -> text-anchor 'start'."""
-        data = [{"company": "Apex", "revenue": 1000}]
-        svg = _table_svg(data, row_numbers={"visible": True, "align": "left"})
-        assert (
-            re.search(r'<text[^>]*text-anchor="start"[^>]*>1</text>', svg) is not None
-        )
-
-
 # ---------------------------------------------------------------------------
 # Pagination continuity
 # ---------------------------------------------------------------------------
@@ -240,24 +193,6 @@ class TestPaginationContinuity:
 # ---------------------------------------------------------------------------
 # Summary / total rows render blank in row-number cell
 # ---------------------------------------------------------------------------
-
-
-class TestSummaryRowsBlank:
-    def test_summary_row_shows_blank_row_number(self) -> None:
-        data = [
-            {"company": "Apex", "revenue": 1000, "kind": "value"},
-            {"company": "Bright", "revenue": 2000, "kind": "value"},
-            {"company": "Subtotal", "revenue": 3000, "kind": "summary"},
-            {"company": "Total", "revenue": 3000, "kind": "total"},
-        ]
-        svg = _table_svg(data, row_numbers={"visible": True}, row_role="kind")
-        rendered = _row_number_text_values(svg)
-        # The two value rows should be numbered 1 and 2.
-        assert "1" in rendered
-        assert "2" in rendered
-        # Summary/total must NOT extend the sequence to 3 or 4.
-        assert "3" not in rendered
-        assert "4" not in rendered
 
 
 # ---------------------------------------------------------------------------

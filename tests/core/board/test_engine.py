@@ -132,30 +132,19 @@ def test_a_refusal_hint_links_the_docs_site_the_environment_names(
     )
 
 
-def test_a_wire_warning_is_worded_by_the_registry_template(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from dbt_charts.core.diagnostics import REGISTRY
+def test_a_wire_warning_carries_the_engines_words() -> None:
     from dbt_charts.core.engine.compile import wire_diagnostic
 
     wire: Any = {
         "code": "WARN-UNREFERENCED-CHART",
         "params": {"chart_id": "orphan"},
+        "message": "the engine's words",
+        "fix": "the engine's fix",
         "related": [],
         "chart": "orphan",
     }
-    default = wire_diagnostic(wire)
-    assert "'orphan'" in default.message
-    assert wire_diagnostic({**wire, "params": {"chart_id": "placed"}}).message != (
-        default.message
-    )
-
-    monkeypatch.setattr(
-        REGISTRY.get("WARN-UNREFERENCED-CHART"),
-        "message_template",
-        "Chart {chart_id!r} never appears.",
-    )
-    assert wire_diagnostic(wire).message == "Chart 'orphan' never appears."
+    found = wire_diagnostic(wire)
+    assert (found.message, found.fix) == ("the engine's words", "the engine's fix")
 
 
 class _Denied(FilesystemProject):

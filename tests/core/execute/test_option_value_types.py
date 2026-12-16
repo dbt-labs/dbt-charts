@@ -10,7 +10,9 @@ import pytest
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.agent_api.query import query_board
 from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.core.execute.lookup import lookup_names
 from dbt_charts.core.execute.run import Failed
+from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
 from dbt_charts.core.project import InMemoryBoard
 
 from ..._run import Run as BoardRun
@@ -149,3 +151,71 @@ def test_an_options_query_reading_no_variable_runs_once_as_its_own_probe(
         outcomes = run.run_misses(run.lookup(["q", "flag_options"]), None)
     assert not any(isinstance(o, Failed) for o in outcomes.values()), outcomes
     assert runs == ["success", "success"]
+
+
+def test_an_options_query_reading_a_cached_query_runs_beside_its_consumer(
+    tmp_path: Path, local_project: LocalProject
+) -> None:
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  db:\n    type: duckdb\n    path: ':memory:'\n"
+    )
+    (tmp_path / "charts").mkdir()
+    (tmp_path / "charts" / "b.yml").write_text(
+        """
+title: T
+source: db
+variables:
+  period:
+    input: select
+    options:
+      query: periods
+      column: period
+    required: true
+    default: All
+queries:
+  periods:
+    sql: SELECT 'All' AS period UNION ALL SELECT n FROM {{ queries.items.cache }}
+  items:
+    sql: SELECT n FROM (VALUES ('a'), ('b')) AS t(n)
+  shown:
+    sql: SELECT n FROM {{ queries.items.cache }} WHERE {{ period }} = 'All'
+charts:
+  c:
+    query: shown
+    type: table
+rows:
+  - c
+"""
+    )
+    project = local_project(tmp_path)
+    with ProjectSession.from_project(project) as session:
+        run = BoardRun(
+            project.read_text("charts/b.yml"),
+            env=session.env,
+            result_cache=TrivialDuckDBCache(),
+        )
+        outcomes = run.run_misses(run.lookup(["shown"]), None)
+    assert not any(isinstance(o, Failed) for o in outcomes.values()), outcomes
+
+
+def test_an_incremental_options_query_a_render_resumes_is_not_settled_by_its_probe(
+    tmp_path: Path, local_project: LocalProject
+) -> None:
+    project = _project(tmp_path, local_project, options="(1), (2)")
+    text = project.read_text("charts/b.yml").replace(
+        "  flag_options:\n", "  flag_options:\n    incremental: value\n"
+    )
+    cache = TrivialDuckDBCache()
+    with ProjectSession.from_project(project) as session:
+        for value in ["1", "2"]:
+            run = BoardRun(
+                text, env=session.env, variables={"flag": value}, result_cache=cache
+            )
+            found = lookup_names(
+                run.under(None),
+                run.ledger,
+                ["q", "flag_options"],
+                resume_incremental=True,
+            )
+            outcomes = run.run_misses(found, None)
+            assert not any(isinstance(o, Failed) for o in outcomes.values())

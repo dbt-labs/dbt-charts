@@ -3,6 +3,7 @@
 //! and the link words. A code whose hint generator is not ported and that carries none is
 //! refused by name.
 
+use crate::context::Context;
 use board_model::chart::Chart;
 use board_model::facet::DisplayText;
 use board_model::style::board::ChartTitleStyle;
@@ -140,12 +141,12 @@ pub fn authored_title(chart: &Chart) -> Option<&str> {
 /// none, and none when filling it fails (it reads a query result), because the card reports the
 /// failure and raw template text is never drawn. A construct the engine does not fill stays the
 /// chart's refusal, as a healthy chart's title does.
-pub fn title(id: &board_model::ids::ChartId, chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String>, Diagnostic> {
+pub fn title(context: &Context, id: &board_model::ids::ChartId, chart: &Chart, run: &crate::run::RunResult) -> Result<Option<String>, Diagnostic> {
     let authored = authored_title(chart);
     let Some(text) = authored.filter(|text| !text.is_empty()) else { return Ok(None) };
-    match crate::display_text::render_text_in(text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new()) {
+    match crate::display_text::render_text_in(context, text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new()) {
         Ok(filled) => {
-            let chunks = crate::display_text::text_chunks(text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
+            let chunks = crate::display_text::text_chunks(context, text, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
             run.env.record(crate::run::Ledger::FailedTitle(id.clone()), chunks);
             Ok(Some(filled).filter(|filled| !filled.is_empty()))
         }

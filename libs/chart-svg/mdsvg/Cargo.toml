@@ -2,7 +2,7 @@
 name = "mdsvg"
 version = "0.1.0"
 edition = "2021"
-description = "Rust transliteration of libs/markdown-svg (Python mdsvg): markdown -> SVG, ladder-first parity port."
+description = "Markdown to SVG: the layout of an mdparse tree into scene nodes, with code highlighting and CSS helpers."
 
 [[bin]]
 name = "mdsvg-cli"

@@ -31,7 +31,7 @@ class TestRenderNoLayoutCarriesCode:
     def test_render_no_layout_carries_code(
         self, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.diagnostics.codes_render import ERR_NO_LAYOUT
+        from dbt_charts.core.diagnostics.codes import ERR_NO_LAYOUT
         from dbt_charts.core.render.renderer import render
 
         board_yaml = """\
@@ -62,7 +62,7 @@ class TestRenderFormatUnsupportedCarriesCode:
         """Boards with text-only layouts skip query execution, so we hit the
         format dispatch with a clean executor.
         """
-        from dbt_charts.core.diagnostics.codes_render import ERR_FORMAT_UNSUPPORTED
+        from dbt_charts.core.diagnostics.codes import ERR_FORMAT_UNSUPPORTED
         from dbt_charts.core.render.renderer import render
 
         board_yaml = """\
@@ -111,7 +111,7 @@ class TestFormatConversionFailureCarriesCode:
         raw_detail: str,
         expected_alt: str,
     ) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_FORMAT_CONVERSION_FAILED,
         )
 
@@ -159,8 +159,7 @@ class TestRenderPublicEntryPointPreservesPerSiteCodes:
         from unittest.mock import patch
 
         from dbt_charts.core.diagnostics.chart_data import ChartDataError
-        from dbt_charts.core.diagnostics.codes_render import ERR_KPI_MULTIROW
-        from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
+        from dbt_charts.core.diagnostics.codes import ERR_INTERNAL, ERR_KPI_MULTIROW
         from dbt_charts.core.render.renderer import render
 
         board_yaml = """\
@@ -200,7 +199,7 @@ class TestRenderInternalCarriesCode:
         """
         from unittest.mock import patch
 
-        from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
+        from dbt_charts.core.diagnostics.codes import ERR_INTERNAL
         from dbt_charts.core.render.renderer import render
 
         board_yaml = """\
@@ -246,7 +245,7 @@ def _table_error(
 
 class TestRenderTableDataErrorsCarryCode:
     def test_swatch_not_color(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import ERR_TABLE_SWATCH_NOT_COLOR
+        from dbt_charts.core.diagnostics.codes import ERR_TABLE_SWATCH_NOT_COLOR
 
         error = _table_error(
             [{"s": "#3164a3"}, {"s": "Mid"}],
@@ -262,7 +261,7 @@ class TestRenderTableDataErrorsCarryCode:
         }
 
     def test_spanner_unknown_column(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_TABLE_SPANNER_UNKNOWN_COLUMN,
         )
 
@@ -277,7 +276,7 @@ class TestRenderTableDataErrorsCarryCode:
         }
 
     def test_spanner_not_adjacent(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_TABLE_SPANNER_NOT_ADJACENT,
         )
 
@@ -292,7 +291,7 @@ class TestRenderTableDataErrorsCarryCode:
         }
 
     def test_transpose_row_count(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_TABLE_TRANSPOSE_ROW_COUNT,
         )
 
@@ -305,7 +304,7 @@ class TestRenderTableDataErrorsCarryCode:
         }
 
     def test_transpose_visible_unknown_column(self) -> None:
-        from dbt_charts.core.diagnostics.codes_render import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_TABLE_TRANSPOSE_VISIBLE_UNKNOWN_COLUMN,
         )
 

@@ -2,6 +2,7 @@
 //! data fact: no pixel, font or width. Types with an invariant keep their fields
 //! private behind a checked constructor, so layout never sees a broken value.
 
+use crate::context::Context;
 use std::cmp::Ordering;
 use std::hash::{Hash, Hasher};
 
@@ -687,6 +688,8 @@ pub struct Pie {
     pub center: Option<PieCenter>,
     /// What the data alone allows (`labeled_mode`); whether the box lets it stand is layout's call.
     pub labeled: PieLabeled,
+    /// The heading of the table that lists the slices the wheel does not label.
+    pub listing_heading: String,
     /// The table of every slice, which stands in for the labels when the box cannot hold them.
     pub full: Listed,
     /// The color column names more categories than a reader can tell apart (`WARN-TOO-MANY-COLOR-CATEGORIES`).
@@ -841,7 +844,7 @@ pub struct PieLabel {
     pub lines: Vec<String>,
     pub ink: String,
     /// The ink the label takes drawn on its wedge, reading on the wedge's flat fill; none when the label may only
-    /// be drawn outside (a donut, a patterned pie, a wedge painted below full opacity).
+    /// be drawn outside (a donut, a patterned pie, a wedge painted below full opacity, a slice at or under the label floor).
     pub on_fill: Option<String>,
     /// The CSS `font-weight` a matched rule paints the label at, over the label font's.
     pub weight: Option<String>,
@@ -1033,6 +1036,8 @@ pub struct Choropleth {
     pub key: Option<MapKey>,
     /// The `legend.values` entries the legend dropped for naming no entry (`WARN-LEGEND-VALUES-UNRESOLVED`).
     pub unresolved: Option<Diagnostic>,
+    /// A categorical map's text cells past what a reader can tell apart (`WARN-TOO-MANY-COLOR-CATEGORIES`).
+    pub excess_categories: Option<Diagnostic>,
 }
 
 /// A choropleth's legend: a categorical map's symbols, or a gradient map's color bar.
@@ -1152,6 +1157,8 @@ pub struct Table {
     pub page_runtime: bool,
     /// Each row's role, from the column `row_role` names; a table that names none has only `Value` rows.
     pub row_roles: Vec<RowRole>,
+    /// Each row's indent level, from the column `row_level` names; empty for a table that names none.
+    pub row_levels: Vec<u32>,
     /// What the chart's own `style:` and its data pin about the faces.
     pub pins: FacePins,
     /// The limit that cut the query's result short, which the pager says: its total reads with a trailing `+`.
@@ -1265,6 +1272,7 @@ pub struct TableColumn {
     pub key: String,
     pub header: String,
     pub cells: Vec<TableCell>,
+    pub lane: ColumnLane,
     /// `style.columns.<name>.align`; a column that authors none starts its text, and a number column ends it on its lane.
     pub align: CellAlign,
     /// `style.columns.<name>.width`: the column's own width, which the table does not size.
@@ -1299,6 +1307,9 @@ pub struct TableColumn {
     pub flaws: Vec<Option<Diagnostic>>,
     /// The format the column's own style or the table's column defaults name (a text host lists it beside the column's label); none where neither does.
     pub format: Option<String>,
+    /// `style.columns.<name>.tooltip`: by row, the hover rows (`ROLE_EXTRA label: value`) the cell adds to its card; a row no
+    /// query row filled has none. Empty for a column that authors no tooltip.
+    pub tips: Vec<Option<Vec<String>>>,
 }
 
 /// One cell's fill and text paint, the column's own `style.columns` paint under the rules that matched it
@@ -1397,22 +1408,28 @@ pub enum SortKind {
     Text,
 }
 
+/// Where a column's cells are placed: at its alignment, or in a lane they end at (a number's or a date's).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnLane {
+    Text,
+    /// Its numbers (and nulls) paint in a numeral lane (`ColMeta.is_numeric`).
+    Number,
+    /// A right-aligned date column (`ColMeta.is_date`): its dates end at one lane edge, in the numeral face, and its nulls
+    /// paint apart from the lane.
+    Date,
+}
+
 impl TableColumn {
-    /// The column paints its numbers (and nulls) in a numeral lane: it holds a number
-    /// (`ColMeta.is_numeric`).
     pub fn is_number_lane(&self) -> bool {
-        self.cells.iter().any(|cell| matches!(cell, TableCell::Number(_)))
+        self.lane == ColumnLane::Number
     }
 
-    /// The column is a right-aligned date column (`ColMeta.is_date`): its dates end at one lane edge, in the
-    /// numeral face, and its nulls paint apart from the lane.
     pub fn is_date_lane(&self) -> bool {
-        self.cells.iter().any(|cell| matches!(cell, TableCell::Date(_)))
+        self.lane == ColumnLane::Date
     }
 
-    /// The column has a lane its cells are placed in, a number's or a date's.
     pub fn has_lane(&self) -> bool {
-        self.is_number_lane() || self.is_date_lane()
+        self.lane != ColumnLane::Text
     }
 
     /// A number column's own `align: left` leaves its lane: each cell is one start-anchored run (a date lane never is).
@@ -1556,6 +1573,9 @@ pub struct Custom {
     pub board_colors: BTreeMap<String, BTreeMap<String, String>>,
     /// The scope's categorical palette.
     pub palette: Vec<String>,
+    /// The pattern a theme that binds `palettes.fill_category` tells series apart by, as bars do; `pattern_for` paints
+    /// with it. None where hue tells them apart.
+    pub pattern: Option<crate::pattern::ResolvedPattern>,
     /// The chart's opaque composited canvas, which `label_ink` reads against.
     pub canvas: String,
     /// The card fill the chart's marks root paints.
@@ -1695,8 +1715,9 @@ pub struct Plane {
     layer_gradients: Vec<LayerGradient>,
     pattern: Option<PlanePattern>,
     rows: usize,
-    /// The day (0 = Sunday) the plot's weekly buckets, ticks and labels stand on, as bound: layout draws under it.
-    week_start: u8,
+    /// The context the plot was bound under: its weekly buckets, ticks and labels stand on its week start, and layout
+    /// draws and prints under it.
+    context: Context,
     view: Option<Box<PlaneView>>,
     held: Option<HeldView>,
     /// The width a one-panel plot takes in a card that leaves it none (a grid's is [`Grid::view`]); unset where the family never asks.
@@ -1857,9 +1878,9 @@ impl Plane {
         self.rows
     }
 
-    /// The day (0 = Sunday) this plot's weeks start on.
-    pub fn week_start(&self) -> u8 {
-        self.week_start
+    /// The context the plot was bound under; its week start is the day (0 = Sunday) this plot's weeks start on.
+    pub fn context(&self) -> &Context {
+        &self.context
     }
 
     /// Every layer reads a scale in `y`, holds one datum list per panel, and every datum
@@ -1867,7 +1888,7 @@ impl Plane {
     /// series the plot holds. A plot with no datum is [`Cartesian::NoData`], not a `Plane`, and every
     /// panel is drawn in by some layer. A row whose value is null is still a datum (`defined:
     /// false`): "empty" means no rows.
-    pub fn new(parts: PlaneParts) -> Result<Self, Invalid> {
+    pub fn new(context: &Context, parts: PlaneParts) -> Result<Self, Invalid> {
         let PlaneParts {
             orient,
             x,
@@ -1986,7 +2007,7 @@ impl Plane {
             naming
                 .rail
                 .iter()
-                .flat_map(|rail| rail.ends.iter().map(|end| end.series)),
+                .flat_map(|rail| rail.ends.iter().chain(&rail.early).map(|end| end.series)),
         );
         if let Some(outside) = named.into_iter().find(|index| *index >= series.len()) {
             return Err(Invalid::NamingSeries {
@@ -2053,7 +2074,7 @@ impl Plane {
             layer_gradients,
             pattern,
             rows,
-            week_start: crate::time_locale::active_week_start(),
+            context: context.clone(),
             view,
             held,
             view_width: None,
@@ -2342,7 +2363,7 @@ impl Plane {
 
     /// This plane with each padded measure scale resolved on a plot `height` px tall, the plane layout draws and its marks stand
     /// on, with the warnings of the points its padded authored domain cuts; `None` where no y scale is padded.
-    pub fn y_at(&self, height: f64) -> Result<Option<(Plane, Vec<Diagnostic>)>, Diagnostic> {
+    pub fn y_at(&self, context: &Context, height: f64) -> Result<Option<(Plane, Vec<Diagnostic>)>, Diagnostic> {
         if !self.pads_y() {
             return Ok(None);
         }
@@ -2350,7 +2371,7 @@ impl Plane {
         let mut cuts = Vec::new();
         for (at, scale) in plane.y.iter_mut().enumerate() {
             if let ScaleKind::Padded(padded) = &scale.kind {
-                let axis = padded.at(height)?;
+                let axis = padded.at(context, height)?;
                 if let Some(cut) = &padded.cut {
                     cuts.push((at, (**cut).clone(), axis.domain.bounds.extent));
                 }
@@ -2719,6 +2740,13 @@ pub struct LayerLabels {
     pub slant: Option<board_model::style::font::FontSlant>,
     /// The captions in the layer's datum order.
     pub sites: Vec<LayerLabelSite>,
+    /// The author asked for the labels (`Placed::asks_labels`, or the layer's own `style`), so one left out is told.
+    pub asked: bool,
+    /// The labels name a constant line, unasked: one caption, at the line's left end, beside or above it.
+    pub constant: bool,
+    /// The area of the dot a printed value's point takes on a line that draws no points of its own over bars: a scatter
+    /// point's (`charts.scatter.marks.point.size`, [`AUTO_POINT_MAX_AREA`] where that is `auto`).
+    pub dot: f64,
 }
 
 /// One caption of a layer: the datum it sits on (its place among its panel's datums) and what it prints, which is blank
@@ -2871,6 +2899,15 @@ pub struct SizeScale {
     pub footnote: Option<SizeFootnote>,
 }
 
+/// The values a size legend lists and their number format: d3's five ticks of the domain, less zero, whose circle names no
+/// size, unless the domain is zero alone.
+pub fn size_ticks((low, high): (f64, f64)) -> (Vec<f64>, String) {
+    let ticks = d3rs::ticks::d3_ticks(low, high, 5);
+    let step = ticks.get(1).map_or(1.0, |&tick| tick - ticks[0]);
+    let spec = crate::formats::locale::vega_tick_spec(step);
+    (ticks.into_iter().filter(|&tick| tick != 0.0 || high == 0.0).collect(), spec)
+}
+
 /// The note under a size legend naming a scale whose circles are not proportional to the value, in the board's secondary ink.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeFootnote {
@@ -2913,6 +2950,9 @@ impl SizeScale {
 pub fn largest_area(constant: f64, sizes: Option<&SizeScale>) -> f64 {
     sizes.map_or(constant, |sizes| sizes.area(sizes.domain.1))
 }
+
+/// The largest area of an automatically sized point, which the room kept around the points is read off before the plot's size is known.
+pub const AUTO_POINT_MAX_AREA: f64 = 60.0;
 
 /// The gap a continuous x range keeps between its end marks and the plot edge (`common.rs`: `x_edge_pad`).
 const X_EDGE_GAP_PX: f64 = 2.0;
@@ -3144,6 +3184,8 @@ pub struct TopFit {
 /// The endpoint rail: each series named beside the plot at the value it ends on.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rail {
+    /// A horizontal stack's strip stands below the last row, not above the first.
+    pub below: bool,
     /// Whether a label leads with its series' last value (`{value} {name}`) or names the series alone (a layered
     /// chart's, a stack's).
     pub shows_values: bool,
@@ -3172,6 +3214,8 @@ pub struct Rail {
     /// One per series, in [`Plane::series`] order (first appearance of its `color:` value); an above rail's, the series with a
     /// segment in the top row, baseline first.
     pub ends: Vec<RailEnd>,
+    /// The series that stop before the last x, off the rail: each is named at its own last point.
+    pub early: Vec<RailEnd>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -3206,6 +3250,9 @@ pub struct Legend {
     /// A grouped bar's headings, each over the next `len` of `entries`; the entries past the last section (a layer's) have none.
     /// Empty for a legend that draws flat.
     pub sections: Vec<LegendSection>,
+    /// The series the entries list from the top of a pile down, as a column reads beside it; a row lists them from the
+    /// baseline up. Empty where no pile orders them, and under an authored `legend.values`.
+    pub top_down: Vec<usize>,
     /// The series whose entries a scatter layer turns into circles, where the legend beside a bar would draw its
     /// square (the engine's `circle_datums`). A stroke outranks one: layout draws a line layer's series as a stroke.
     pub circles: Vec<usize>,
@@ -3464,6 +3511,8 @@ pub const HOVER_BAND_TRIGGER_FRACTION: f64 = 0.02;
 pub struct BarStyle {
     /// The bar's thickness as a share of its band.
     pub band_width: f64,
+    /// The narrowest gap a patterned band bar keeps from its neighbor, in pixels: a narrower one closes to a shared edge.
+    pub gap: f64,
     /// The authored `size`: a band bar's thickness outright (`band_thickness`), whatever `max_size` caps; a horizontal bar's
     /// height floor reads it too.
     pub size: Option<f64>,
@@ -3673,6 +3722,8 @@ pub enum TimeSizing {
     /// A bar that kept its `timeUnit` spans its bucket, `band_width` of it, centered; an authored `size`
     /// centers on the bucket instead.
     Bucket,
+    /// As wide as its bucket's bar, centered on its instant: a bar layer under a scatter's points.
+    Centered,
     /// A bar centered on its instant (`Sizing::Instant`): as wide as the law's step over the closest pair of
     /// distinct instants' pixel gap, or its ceiling when there is no pair. `closest` is that pair, in days.
     Instant { width: crate::plot::bar_width::ContinuousWidth, closest: Option<(f64, f64)> },
@@ -3749,6 +3800,8 @@ pub struct BarLabels {
     pub color: Option<String>,
     /// The ink of a label outside its bar with no series color to take (`Placed::label_ink`).
     pub neutral: String,
+    /// The ink a value off its bar reads in, unless it takes its own color or its series'.
+    pub rest: String,
     /// The board's hex `style.roles.ink`, which an outside label's series ink keeps as written.
     pub board_ink: Option<String>,
     /// `None` paints at weight 400.
@@ -3768,6 +3821,12 @@ pub struct BarLabels {
     /// place in the theme's anchor list of the first anchor that picks it. Labels that still collide drop from the last rank up.
     /// `None` keeps every label where it is.
     pub kept: Option<Vec<(RowRef, usize)>>,
+    /// A labeled line layer is drawn over these stack totals: a total whose end it crosses only repeats the line's value.
+    pub restated: bool,
+    /// The author asked for the labels (`Placed::asks_labels`), so one left out is told.
+    pub asked: bool,
+    /// Beside another series' values, a layer's bar values past their bar take their series' ink.
+    pub series_ink: bool,
 }
 
 /// A run of value labels on every mark, with no format of their own, beside a value axis whose house SI format declares
@@ -3896,8 +3955,6 @@ pub struct LabelSite {
     pub value: f64,
     /// A stacked segment's `(start, end)`, which its label must fit inside; `None` off a stack.
     pub segment: Option<(f64, f64)>,
-    /// The segment ends its stack in its own direction, so a label too big for it has an outside to flip to.
-    pub outermost: bool,
     /// The measure value the label anchors at where that is not its value's own place: a colorless centered bar's drawn span.
     pub anchor: Option<f64>,
     /// A ranged bar's span, which anchors and shapes its label (`value` is then the span's magnitude).
@@ -3944,8 +4001,8 @@ impl Dash {
 /// density-adaptive law's, which layout derives from the cell.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LineStyle {
-    /// The canvas-colored halo's width as a multiple of the stroke's; 0 draws no halo.
-    pub halo_multiplier: f64,
+    /// Pixels the canvas-colored halo adds to the stroke's width, half on each side; 0 draws no halo.
+    pub halo_pad: f64,
     /// The curve through the points of each run.
     pub curve: d3rs::shape::Curve,
     /// The authored stroke width in pixels, over the adaptive one. Zero is the engine's "no stroke": no halo and no
@@ -4124,8 +4181,9 @@ pub struct BinStyle {
 /// A point mark's walked leaves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PointStyle {
-    /// The symbol's area in square pixels.
-    pub size: f64,
+    /// The authored symbol area in square pixels; `None` is `auto`, which layout sizes by the distinct positions per plot area, up to
+    /// [`AUTO_POINT_MAX_AREA`].
+    pub size: Option<f64>,
     pub opacity: f64,
     /// The outline width; 0 draws none, as an `auto` width does.
     pub stroke_width: f64,
@@ -4140,6 +4198,8 @@ pub struct PointStyle {
     pub patches: std::collections::HashMap<usize, crate::mark_conditional::MarkPatch>,
     /// The points' value labels: one per drawn point, placed against what the plot drew (`line_labels`).
     pub labels: Option<LineLabels>,
+    /// `style.marks.point.halo`: the width of the canvas-colored ring each solid, opaque point stands on.
+    pub halo: Option<f64>,
 }
 
 /// How an unfilled point mark paints: an interior fill under a ring in the series color, or in `stroke`.
@@ -4325,8 +4385,8 @@ impl BandDomain {
 
     /// Whether every key leads with an ISO calendar date: the engine routes such a band axis to the temporal label layout, which
     /// tilts only at an authored angle (`vertical.rs`: `leading_dates`).
-    pub fn all_dates(&self) -> bool {
-        self.keys.iter().all(|key| matches!(key, Key::Text(text) if crate::time_axis::TimeAxis::leading_date(text).is_some()))
+    pub fn all_dates(&self, context: &Context) -> bool {
+        self.keys.iter().all(|key| matches!(key, Key::Text(text) if crate::time_axis::TimeAxis::leading_date(&context.zone, text).is_some()))
     }
 
     pub fn text(&self) -> &[String] {
@@ -4415,7 +4475,7 @@ pub struct LogSpec {
 
 impl PaddedAxis {
     /// The domain on a plot `width` px across, the tear's widening included: what places a value on the plot.
-    pub fn domain_at(&self, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
+    pub fn domain_at(&self, context: &Context, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
         let raw = self.axis.domain.bounds.extent;
         let (lo, hi, reason) = match &self.rounding {
             PaddedRounding::Niced | PaddedRounding::NicedAt { .. } => {
@@ -4429,7 +4489,7 @@ impl PaddedAxis {
             PaddedRounding::Fitted => (raw.lo(), raw.hi(), self.axis.domain.bounds.reason),
             PaddedRounding::Logged(spec) => {
                 let data = self.axis.domain.extent;
-                let mut domain = crate::families::cartesian::log_domain(spec.base, spec.count, spec.authored, crate::families::cartesian::LogLaw { nice: spec.nice, rungs: spec.rungs.clone(), pad: Some((self.pad, width)) }, &[data.lo(), data.hi()], &spec.format, "padded log domain")?;
+                let mut domain = crate::families::cartesian::log_domain(context, spec.base, spec.count, spec.authored, crate::families::cartesian::LogLaw { nice: spec.nice, rungs: spec.rungs.clone(), pad: Some((self.pad, width)) }, &[data.lo(), data.hi()], &spec.format, "padded log domain")?;
                 domain.gutter = self.axis.domain.gutter.clone();
                 return Ok(domain);
             }
@@ -4461,15 +4521,15 @@ impl PaddedAxis {
     }
 
     /// [`PaddedAxis::domain_at`] before a tear widens it: the domain the ladder is chosen over.
-    pub fn fitted_at(&self, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
-        Self { tear: None, ..self.clone() }.domain_at(width)
+    pub fn fitted_at(&self, context: &Context, width: f64) -> Result<ValueDomain, diagnostic::Diagnostic> {
+        Self { tear: None, ..self.clone() }.domain_at(context, width)
     }
 
     /// The axis on a plot `width` px across. The ladder is the fitted domain's: a tear adds room, not rungs.
-    pub fn at(&self, width: f64) -> Result<ValueAxis, diagnostic::Diagnostic> {
-        let mut domain = self.domain_at(width)?;
+    pub fn at(&self, context: &Context, width: f64) -> Result<ValueAxis, diagnostic::Diagnostic> {
+        let mut domain = self.domain_at(context, width)?;
         if let PaddedRounding::Unrounded { target, min_step } | PaddedRounding::NicedAt { target, min_step } = &self.rounding {
-            domain.ladder = crate::families::scatter::x_ladder((*target, *min_step), &self.fitted_at(width)?, &self.axis.format, &self.axis.labeling)?;
+            domain.ladder = crate::families::scatter::x_ladder(context, (*target, *min_step), &self.fitted_at(context, width)?, &self.axis.format, &self.axis.labeling)?;
         }
         Ok(ValueAxis { domain, ..self.axis.clone() })
     }
@@ -4857,6 +4917,14 @@ impl Extent {
     }
 }
 
+/// How an authored time domain holds its ends, (low, high): `open` follows the data (the pinned day there is the data's own, which the
+/// axis widens to annotations as it does with no pin), `variable` came from a run variable.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PinEnds {
+    pub open: [bool; 2],
+    pub variable: [bool; 2],
+}
+
 #[derive(Debug, Clone)]
 pub struct TimeDomain {
     /// The x column the axis reads, which a collision warning names.
@@ -4892,6 +4960,8 @@ pub struct TimeDomain {
     /// The extent in days the axis is pinned to instead of the data's own: an authored `scale.continuous.domain` sets it, and
     /// any other law that fixes the ends can.
     pub pinned: Option<(f64, f64)>,
+    /// What `pinned` leaves to the data and to a variable (`TimeDomain::pin`).
+    pub ends: PinEnds,
     /// The pixels an authored `scale.padding` keeps off each plot edge (a scatter's), in place of the points' own edge pad.
     pub pad: Option<f64>,
 }
@@ -4933,7 +5003,7 @@ impl TimeLabelRules {
     /// The color of the label `text` at `day` (days since the epoch). A rule on x tests the label's `YYYY-MM-DD` text; a rule on
     /// another column tests the rows the label names: those on its own bucket, or, when the labels are coarser than the data
     /// (`coarse`), those from its day up to `next`, the day the following label starts.
-    pub fn fill(&self, text: &str, day: f64, (next, coarse): (f64, bool)) -> Result<Option<&str>, Diagnostic> {
+    pub fn fill(&self, context: &Context, text: &str, day: f64, (next, coarse): (f64, bool)) -> Result<Option<&str>, Diagnostic> {
         let (year, month, date) = d3rs::calendar::civil_from_days(day.floor() as i64);
         let tick = serde_json::Value::String(format!("{year:04}-{month:02}-{date:02}"));
         let named: Vec<usize> = if !self.reads_rows() {
@@ -4945,7 +5015,7 @@ impl TimeLabelRules {
             let named: Vec<usize> = (0..self.row_days.len()).filter(|&row| bucket <= self.row_days[row] && self.row_days[row] < bucket + 1.0).collect();
             // With no cadence no phase check can excuse a missing row, so a label without one is refused.
             let first = self.row_days.iter().copied().find(|day| !day.is_nan());
-            let phase = |unit, day: f64| day - crate::temporal::floor_day(day as i64, unit) as f64;
+            let phase = |unit, day: f64| day - crate::temporal::floor_day(context.week_start, day as i64, unit) as f64;
             let off_buckets = match (self.data_unit, first) {
                 (Some(unit), Some(first)) => phase(unit, first) != phase(unit, bucket),
                 (None, _) => true,
@@ -5122,6 +5192,9 @@ pub struct Series {
     pub ink: Rgba,
     /// The color string as the palette spelled it: a layer caption in the series' color keeps its spelling.
     pub authored: Option<String>,
+    /// The color is a chrome token the theme paints in the ink (`gray_series: light_ink`): `paint` is that ink, and a bar or area draws it as
+    /// the canvas under an ink outline.
+    pub gray: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

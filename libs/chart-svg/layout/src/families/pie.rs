@@ -29,6 +29,8 @@
 //! canvas, not the chart's own. A pie over no rows draws no wheel: its title and the shared "No results" card
 //! ([`crate::plot::empty::body`]).
 
+use bind::context::Context;
+use crate::board::cut_marker::CutMarker;
 use board_model::style::legend::LegendEdge;
 use std::convert::Infallible;
 
@@ -64,6 +66,11 @@ use crate::title::{chart_title, ChartTitle, TitleMetrics};
 const WHEEL_DOMINANCE_MIN_RATIO: f64 = 0.6;
 /// `HOLE_TOTAL_MARGIN_PX`: the gap the center total keeps from the inner ring.
 const HOLE_TOTAL_MARGIN_PX: f64 = 4.0;
+/// A label that collides with a seated one moves outward by a line height at a time, this many times,
+/// before it has no seat.
+const SEAT_PUSHES: usize = 3;
+/// The gap two labels' ink keeps between them.
+const SEAT_GAP_PX: f64 = 2.0;
 /// Two wedges whose angles differ by less than this are the same size.
 const TIE_RADIANS: f64 = 1e-9;
 /// `OUTER_FRACTION` in `core/constants/pie.py`: a wheel with nothing to make room for leaves its
@@ -144,6 +151,7 @@ impl PieFace {
 
 /// The chart's pie and the style it draws with.
 pub struct PieCard<'a> {
+    pub context: &'a Context,
     pub pie: &'a Pie,
     pub style: &'a PieChartStyle,
     /// The placement's total style, which the chart title slot is read from.
@@ -153,6 +161,8 @@ pub struct PieCard<'a> {
     pub placement: usize,
     /// The card width whose tier picks the title's face: the chart's first placement's under an equal style.
     pub title_width: f64,
+    /// A cut chart's marker, the last row of its title block.
+    pub cut: Option<&'a CutMarker>,
     /// The card's padding (left, right, top, bottom): the board's card padding and the chart's own.
     pub pad: (f64, f64, f64, f64),
     /// The boxes the size stage gives this pie at a card width.
@@ -241,6 +251,8 @@ struct Heading {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Attached {
     placement: Placement,
+    /// The slices the table names, whose labels the wheel beside it leaves out.
+    listed: Vec<usize>,
     /// The table drawn at `table_width`, its one root `<svg>`.
     laid: Vec<Node>,
     table_width: f64,
@@ -291,6 +303,8 @@ struct Placed {
     ink_y: (f64, f64),
     /// The radius along `mid` the label is drawn centered at inside its wedge; none for an outside callout.
     inside: Option<f64>,
+    /// How far past the rim an outside callout is anchored: the style's offset, and a line height more for each push to a seat.
+    offset: f64,
     /// The least gap the label keeps from its wedge's edges and rim when inside it.
     gap: f64,
     /// The text drawn and the inks and weight it is drawn in.
@@ -372,8 +386,8 @@ enum Unsolved {
 }
 
 struct Solved {
-    /// The slice whose label the pie's "Too small to label" table takes over.
-    dropped: Option<usize>,
+    /// The slices whose labels the pie's table takes over: a label with no room on its wedge, and a label with no seat.
+    dropped: Vec<usize>,
     wheel: radial_fit::Wheel,
     min_radius: Option<f64>,
     placed: Vec<Placed>,
@@ -383,8 +397,10 @@ struct Solved {
 }
 
 /// What a wheel's ink groups measure to, which any box fits a wheel around.
+#[derive(Clone)]
 struct Inked {
-    /// The pie lists its small slices in a table, which a slice with no room on its wedge may join.
+    /// A table beside the wheel lists slices, which a slice with no room on its wedge may join; a wheel with no table
+    /// lists none, so each of its slices keeps a label there.
     tabled: bool,
     placed: Vec<Placed>,
     /// Per slice drawn with an on-fill ink, its percent alone: what a slice shows where its label has no room.
@@ -397,10 +413,12 @@ struct Inked {
     stroke_w: f64,
     /// The smallest radius whose hole holds the total.
     min_radius: Option<f64>,
+    /// What a label moves outward by to find a seat.
+    line_height: f64,
 }
 
 /// The ink `parts` makes room for: the slice labels and the center total (`solve_wheel`).
-fn inked(card: &PieCard, book: &FontBook, parts: Parts) -> Result<Inked, Diagnostic> {
+fn inked(card: &PieCard, book: &FontBook, parts: Parts, omit: &[usize]) -> Result<Inked, Diagnostic> {
     let pie_ = card.pie;
     let faces = faces(card);
     let labels_style = &card.style.marks.slice.labels;
@@ -422,7 +440,7 @@ fn inked(card: &PieCard, book: &FontBook, parts: Parts) -> Result<Inked, Diagnos
         let (start, end, mid) = wedges[slice];
         let dy = if mid.cos() >= 0.0 { -n * line_height } else { 0.0 };
         let block = size + (n - 1.0) * line_height;
-        Ok(Placed { slice, start, end, mid, max_w, block, ink_y: (dy + b.y1, dy + b.y2 + (n - 1.0) * line_height), inside: None, gap: WEDGE_LABEL_MIN_GAP_EM * size, lines, ink, on_fill, weight })
+        Ok(Placed { slice, start, end, mid, max_w, block, ink_y: (dy + b.y1, dy + b.y2 + (n - 1.0) * line_height), inside: None, offset, gap: WEDGE_LABEL_MIN_GAP_EM * size, lines, ink, on_fill, weight })
     };
     let mut placed = Vec::new();
     let mut percents = Vec::new();
@@ -430,7 +448,7 @@ fn inked(card: &PieCard, book: &FontBook, parts: Parts) -> Result<Inked, Diagnos
     let mut center = None;
     if parts.labels {
         for (idx, slice) in pie_.slices.iter().enumerate() {
-            if let Some(label) = &slice.label {
+            if let Some(label) = slice.label.as_ref().filter(|_| !omit.contains(&idx)) {
                 placed.push(shaped(idx, label.lines.clone(), label.ink.clone(), label.on_fill.clone(), label.weight.clone())?);
                 insideable.push(label.on_fill.is_some());
             }
@@ -460,15 +478,15 @@ fn inked(card: &PieCard, book: &FontBook, parts: Parts) -> Result<Inked, Diagnos
             Callout {
                 sin: sl.mid.sin(),
                 cos: sl.mid.cos(),
-                offset,
+                offset: sl.offset,
                 dy: if sl.mid.cos() >= 0.0 { -lines * line_height } else { 0.0 },
                 ink: Ink { x1: b.x1, y1: b.y1, x2: b.x2, y2: b.y2 + (lines - 1.0) * line_height },
             }
         })
         .collect();
     let min_radius = radial_fit::min_radius_for_hole(&centered, HOLE_TOTAL_MARGIN_PX, pie_.hole);
-    let tabled = matches!(pie_.labeled, PieLabeled::Hybrid(_));
-    Ok(Inked { tabled, placed, percents, center, callouts, insideable, centered, stroke_w: SliceStroke::of(card).reserved(), min_radius })
+    let tabled = !omit.is_empty();
+    Ok(Inked { tabled, placed, percents, center, callouts, insideable, centered, stroke_w: SliceStroke::of(card).reserved(), min_radius, line_height })
 }
 
 impl Inked {
@@ -477,25 +495,74 @@ impl Inked {
     /// at the solved radius, and is an outside callout the wheel makes room for where it does not. Where exactly one
     /// such label has no room, the pie's table takes it over, else the slices show their percent on their wedges;
     /// where more than one has none, every label is an outside callout.
-    fn fit(&self, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Solved, Unsolved> {
+    ///
+    /// An outside callout seats where its ink clears the seated ones', the largest wedge first: one that collides
+    /// moves outward a line height at a time, up to `SEAT_PUSHES` times, and the wheel is solved anew around it.
+    /// One with no seat is left out, and its slice is `dropped` for the pie's table to name.
+    fn fit(&self, size: (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Solved, Unsolved> {
+        let mut pushes = vec![0; self.placed.len()];
+        loop {
+            let seated = self.seated(&pushes);
+            let mut solved = seated.fit_once(size, pad)?;
+            let Some(collider) = seated.collider(&solved.wheel, &solved.placed) else {
+                solved.dropped.extend(self.placed.iter().zip(&pushes).filter(|(_, &pushed)| pushed > SEAT_PUSHES).map(|(label, _)| label.slice));
+                solved.dropped.sort_unstable();
+                return Ok(solved);
+            };
+            pushes[self.placed.iter().position(|label| label.slice == collider).expect("a collider is one of the labels")] += 1;
+        }
+    }
+
+    /// These labels moved outward by `pushes` line heights, those pushed past `SEAT_PUSHES` left out.
+    fn seated(&self, pushes: &[usize]) -> Inked {
+        let mut seated = Inked { placed: Vec::new(), callouts: Vec::new(), insideable: Vec::new(), ..self.clone() };
+        for (at, &pushed) in pushes.iter().enumerate().filter(|(_, &pushed)| pushed <= SEAT_PUSHES) {
+            let mut label = self.placed[at].clone();
+            label.offset += pushed as f64 * self.line_height;
+            seated.callouts.push(Callout { offset: label.offset, ..self.callouts[at] });
+            seated.placed.push(label);
+            seated.insideable.push(self.insideable[at]);
+        }
+        seated
+    }
+
+    /// The slice of the first outside label, the largest wedge first, whose ink touches a seated label's.
+    fn collider(&self, wheel: &radial_fit::Wheel, placed: &[Placed]) -> Option<usize> {
+        let mut outside: Vec<&Placed> = placed.iter().filter(|label| label.inside.is_none()).collect();
+        outside.sort_by(|a, b| (b.end - b.start).total_cmp(&(a.end - a.start)));
+        let mut seats: Vec<Ink> = Vec::new();
+        for label in outside {
+            let (reach, rise) = (wheel.cx + label.mid.sin() * (wheel.r + label.offset), wheel.cy - label.mid.cos() * (wheel.r + label.offset));
+            let (x1, x2) = if label.mid.sin() >= 0.0 { (reach, reach + label.max_w) } else { (reach - label.max_w, reach) };
+            let ink = Ink { x1, y1: rise + label.ink_y.0, x2, y2: rise + label.ink_y.1 };
+            if seats.iter().any(|seat| ink.x1 < seat.x2 + SEAT_GAP_PX && seat.x1 < ink.x2 + SEAT_GAP_PX && ink.y1 < seat.y2 + SEAT_GAP_PX && seat.y1 < ink.y2 + SEAT_GAP_PX) {
+                return Some(label.slice);
+            }
+            seats.push(ink);
+        }
+        None
+    }
+
+    /// One solve of the wheel with the labels where they stand, none moved.
+    fn fit_once(&self, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Solved, Unsolved> {
         let plot = Ink { x1: pad.0, y1: pad.2, x2: w - pad.1, y2: h - pad.3 };
         let cap = (plot.x2 - plot.x1).min(plot.y2 - plot.y1) / 2.0 * OUTER_FRACTION;
-        let solved = |(wheel, placed): (radial_fit::Wheel, Vec<Placed>), dropped| Solved { dropped, wheel, min_radius: self.min_radius, placed, center: self.center.clone(), plot };
+        let solved = |(wheel, placed): (radial_fit::Wheel, Vec<Placed>), dropped: Vec<usize>| Solved { dropped, wheel, min_radius: self.min_radius, placed, center: self.center.clone(), plot };
         let mixed = self.cascade(plot, cap, self.insideable.clone(), None)?;
         let misfits: Vec<usize> = (0..self.placed.len()).filter(|&i| self.insideable[i] && mixed.1[i].inside.is_none()).collect();
         let [misfit] = misfits[..] else {
             return match misfits.is_empty() {
-                true => Ok(solved(mixed, None)),
-                false => Ok(solved(self.cascade(plot, cap, vec![false; self.placed.len()], None)?, None)),
+                true => Ok(solved(mixed, Vec::new())),
+                false => Ok(solved(self.cascade(plot, cap, vec![false; self.placed.len()], None)?, Vec::new())),
             };
         };
         if self.tabled {
-            return Ok(solved(self.cascade(plot, cap, self.insideable.clone(), Some(misfit))?, Some(self.placed[misfit].slice)));
+            return Ok(solved(self.cascade(plot, cap, self.insideable.clone(), Some(misfit))?, vec![self.placed[misfit].slice]));
         }
         let wheel = self.wheel(plot, cap, &self.insideable)?;
         match self.percents_on(&wheel, self.placed[misfit].slice) {
-            Some(placed) => Ok(solved((wheel, placed), None)),
-            None => Ok(solved(self.cascade(plot, cap, vec![false; self.placed.len()], None)?, None)),
+            Some(placed) => Ok(solved((wheel, placed), Vec::new())),
+            None => Ok(solved(self.cascade(plot, cap, vec![false; self.placed.len()], None)?, Vec::new())),
         }
     }
 
@@ -574,8 +641,8 @@ fn fit_inside(label: &Placed, r: f64) -> Option<f64> {
 }
 
 /// One solve of the wheel in `(w, h)` inside `pad`: [`inked`] then [`Inked::fit`].
-fn solve(card: &PieCard, book: &FontBook, size: (f64, f64), pad: (f64, f64, f64, f64), parts: Parts) -> Result<Solved, Unsolved> {
-    inked(card, book, parts).map_err(Unsolved::Failed)?.fit(size, pad)
+fn solve(card: &PieCard, book: &FontBook, size: (f64, f64), pad: (f64, f64, f64, f64), parts: Parts, omit: &[usize]) -> Result<Solved, Unsolved> {
+    inked(card, book, parts, omit).map_err(Unsolved::Failed)?.fit(size, pad)
 }
 
 /// The least height a wheel fits at, found from a `start` that may not: `fits` only gets easier as
@@ -638,7 +705,7 @@ struct Framed {
 
 fn framed(card: &PieCard, book: &FontBook, tier: f64, width: f64, pad: (f64, f64, f64, f64)) -> Result<Framed, Diagnostic> {
     // The title takes the top of the card's padding box, in the mode guard's solve as in the drawn one.
-    let title = chart_title(card.chart_id, card.pie.title.as_deref().unwrap_or_default(), card.pie.subtitle.as_deref(), card.placed, &card.placed.charts.title, tier, width - pad.0 - pad.1, book)?;
+    let title = chart_title(card.chart_id, card.pie.title.as_deref().unwrap_or_default(), card.pie.subtitle.as_deref(), card.cut, card.placed, &card.placed.charts.title, tier, width - pad.0 - pad.1, book)?;
     let title_h = title.as_ref().map_or(0.0, |t| t.band.height());
     Ok(Framed { title, title_at: (pad.0, pad.2), pad: (pad.0, pad.1, pad.2 + title_h, pad.3) })
 }
@@ -682,6 +749,13 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
     };
     // The swatch column is a constant (`swatch_width = 24`); the others fit their widest measured text.
     swatch.width = Some(ColumnWidth::Pixels(SWATCH_COLUMN_PX));
+    // A patterned wedge's row shows the wedge's own key, as a legend entry does.
+    let wedges = paints(card)?.wedges;
+    for (cell, &slice) in swatch.cells.iter_mut().zip(&listed.slices) {
+        if let Some(paint @ Paint::Pattern(_)) = wedges.get(slice) {
+            *cell = TableCell::Text(paint.swatch("none", 0.0).fill);
+        }
+    }
     share.width = Some(ColumnWidth::Pixels(column_width(&face, book, cell_texts(share), SHARE_COLUMN_FLOOR, pad)?));
     name.width = Some(ColumnWidth::Pixels(column_width(&face, book, cell_texts(name), NAME_COLUMN_FLOOR, pad)?));
     value.width = Some(ColumnWidth::Pixels(column_width(&face, book, listed.value_widths.iter().map(|text| text.as_str().into()), VALUE_COLUMN_FLOOR, pad)?));
@@ -713,7 +787,7 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
     let (pad_l, pad_r, pad_t, _) = card_pad;
     // The synthetic table is a chart cell of its own, `<id>__attached_table`, which names its scroll panes and clip.
     let attached_id = format!("{}__attached_table", card.chart_id);
-    let laid = TableCard { table: &table, style: &style, faces: &faces, cell: Some(Cell { id: &attached_id, placement: card.placement, padding: (0.0, 0.0, 0.0, 0.0) }) }.layout(&Constraints::natural(table_width), book).map_err(rekeyed)?;
+    let laid = TableCard { context: card.context, table: &table, style: &style, faces: &faces, cell: Some(Cell { id: &attached_id, placement: card.placement, padding: (0.0, 0.0, 0.0, 0.0) }) }.layout(&Constraints::natural(table_width), book).map_err(rekeyed)?;
     let table_height = laid.extent()?.height;
     let heading = listed.heading.as_ref().map(|text| Heading { text: text.clone(), size: faces.body.size, family: faces.body.family.clone(), weight: faces.header.weight.attr(), color: faces.body.color.clone() });
     let block = heading.as_ref().map_or(0.0, |heading| heading.size + 2.0 + HYBRID_HEADING_GAP);
@@ -723,11 +797,11 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
     // A table above the wheel lands below the title block, which the shifted wheel clears (`top_table_y`); one
     // below it once the wheel is solved.
     let table_y = match placement {
-        Placement::Top => pad_t + chart_title(card.chart_id, card.pie.title.as_deref().unwrap_or_default(), card.pie.subtitle.as_deref(), card.placed, &card.placed.charts.title, card.title_width, wheel_width - card_pad.0 - card_pad.1, book)?.map_or(0.0, |title| title.metrics.height()),
+        Placement::Top => pad_t + chart_title(card.chart_id, card.pie.title.as_deref().unwrap_or_default(), card.pie.subtitle.as_deref(), card.cut, card.placed, &card.placed.charts.title, card.title_width, wheel_width - card_pad.0 - card_pad.1, book)?.map_or(0.0, |title| title.metrics.height()),
         _ => 0.0,
     };
     let wheel_at = ((width - wheel_width) / 2.0, 0.0);
-    Ok(Attached { placement, height, laid: laid.nodes, table_width, wheel_width, wheel_height, align, wheel_at, table_at: (0.0, table_y), across: (width, pad_l, pad_r), heading, overridden })
+    Ok(Attached { placement, listed: listed.slices.clone(), height, laid: laid.nodes, table_width, wheel_width, wheel_height, align, wheel_at, table_at: (0.0, table_y), across: (width, pad_l, pad_r), heading, overridden })
 }
 
 /// A table pie is given no `cols` row title shift: it stays out of the title band.
@@ -743,7 +817,7 @@ impl PieCard<'_> {
     /// box and drawn in the `card` box keeps its mode, and its wheel `r` there sits below `WHEEL_DOMINANCE_MIN_RATIO` of the bare
     /// wheel in the whole card. A diagnostic never fails the render it describes: a card whose bare wheel finds no room reports nothing.
     fn sized_mode_warning(&self, book: &FontBook, mode: &'static str, r: f64, card: (f64, f64), pad: (f64, f64, f64, f64)) -> Option<Diagnostic> {
-        let free = solve(self, book, card, pad, BARE).ok()?;
+        let free = solve(self, book, card, pad, BARE, &[]).ok()?;
         let ratio = r / free.wheel.r;
         (ratio < WHEEL_DOMINANCE_MIN_RATIO).then(|| diag::warn_pie_sized_mode_misses_guard(self.chart_id, mode, ratio, WHEEL_DOMINANCE_MIN_RATIO))
     }
@@ -775,70 +849,75 @@ impl PieCard<'_> {
     /// total, however narrow its table leaves the wheel box; otherwise the pie is the full table, which
     /// always stands. A bare pie (a hidden key) is the wheel whatever the box holds.
     fn decide(&self, book: &FontBook, w: f64, mode_height: f64, whole: &Framed, shift: TitleShift) -> Result<PieDecisions, Diagnostic> {
-        let solve = |size: (f64, f64), frame: &Framed, parts: Parts| match solve(self, book, size, frame.pad, parts) {
+        let solve = |size: (f64, f64), frame: &Framed, parts: Parts, omit: &[usize]| match solve(self, book, size, frame.pad, parts, omit) {
             Ok(solved) => Ok(Ok(solved)),
             Err(Unsolved::NoRoom(why)) => Ok(Err(why)),
             Err(Unsolved::Failed(e)) => Err(e),
         };
         let sized = (w, mode_height);
-        let free = solve(sized, whole, BARE)?.map_err(Diagnostic::refused)?;
+        let free = solve(sized, whole, BARE, &[])?.map_err(Diagnostic::refused)?;
         let stands = |ink: &Solved| ink.wheel.r >= WHEEL_DOMINANCE_MIN_RATIO * free.wheel.r && ink.min_radius.is_none_or(|min| ink.wheel.r >= min);
         // A wheel beside, above or under its table, drawn in the box the table leaves it.
         let beside = |listed: &Listed, parts: Parts| -> Result<Result<(Attached, Solved), String>, Diagnostic> {
             refuse_shift(self.chart_id, shift)?;
             let attached = attach(self, book, listed.as_ref().map_err(Clone::clone)?, w, self.pad)?;
             let frame = self.table_frame(book, &attached)?;
-            Ok(solve((attached.wheel_width, attached.wheel_height), &frame, parts)?.map(|solved| (attached, solved)))
+            Ok(solve((attached.wheel_width, attached.wheel_height), &frame, parts, &attached.listed)?.map(|solved| (attached, solved)))
         };
         match &self.pie.labeled {
             PieLabeled::Bare => return Ok(PieDecisions::Direct),
-            PieLabeled::Direct => {
-                if solve(sized, whole, LABELED)?.is_ok_and(|ink| stands(&ink)) {
+            PieLabeled::None => {}
+            labeled @ (PieLabeled::Direct | PieLabeled::Hybrid(_)) => {
+                let small: Vec<usize> = match labeled {
+                    PieLabeled::Hybrid(small) => Listed::as_ref(small).map_err(Clone::clone)?.slices.clone(),
+                    _ => Vec::new(),
+                };
+                // The wheel with every label and no table: the pie stands as it is if every slice carries a label (none is
+                // too small to see) and each label has its seat.
+                let wheel = solve(sized, whole, LABELED, &[])?;
+                let labeled_all = small.iter().all(|&i| self.pie.slices[i].label.is_some());
+                if labeled_all && wheel.as_ref().is_ok_and(|ink| ink.dropped.is_empty() && stands(ink)) {
                     return Ok(PieDecisions::Direct);
                 }
-            }
-            PieLabeled::Hybrid(listed) => {
-                if let Ok((attached, ink)) = beside(listed, LABELED)? {
-                    match ink.dropped {
-                        Some(dropped) => {
-                            let extended = self.with_row(listed, dropped)?;
-                            // The wheel beside the longer table is solved anew; it stands only if it drops the same
-                            // slice, or that slice would be drawn twice or not at all.
-                            if let Ok((attached, ink)) = beside(&Ok(extended), LABELED)? {
-                                if ink.dropped == Some(dropped) && stands(&ink) {
-                                    return Ok(PieDecisions::Hybrid(attached));
-                                }
-                            }
-                        }
-                        None if stands(&ink) => return Ok(PieDecisions::Hybrid(attached)),
-                        None => {}
+                // Else the table names the unseated slices and every small one: the small slices are named together,
+                // all on the wheel or all in the table. The wheel beside the table draws the other labels. A slice once
+                // listed stays listed and off the wheel, so each slice is named once and the table only grows.
+                let mut listed = [small.as_slice(), wheel.as_ref().map_or(&[][..], |ink| ink.dropped.as_slice())].concat();
+                for _ in 0..self.pie.slices.len() {
+                    listed.sort_unstable();
+                    listed.dedup();
+                    if listed.is_empty() {
+                        break;
+                    }
+                    let Ok((attached, ink)) = beside(&Ok(self.listing(&listed)?), LABELED)? else { break };
+                    if !ink.dropped.is_empty() {
+                        listed.extend(&ink.dropped);
+                    } else if stands(&ink) {
+                        return Ok(PieDecisions::Hybrid(attached));
+                    } else {
+                        break;
                     }
                 }
             }
-            PieLabeled::None => {}
         }
         let (attached, _) = beside(&self.pie.full, NO_LABELS)?.map_err(Diagnostic::refused)?;
         Ok(PieDecisions::Full(attached))
     }
 
-    /// `listed` with a row for slice `dropped`, in the full table's row order.
-    fn with_row(&self, listed: &Listed, dropped: usize) -> Result<PieTable, Diagnostic> {
-        let listed = listed.as_ref().map_err(Clone::clone)?;
+    /// The full table cut to the rows of `slices` (ascending), under the heading of the slices the wheel does not label.
+    fn listing(&self, slices: &[usize]) -> Result<PieTable, Diagnostic> {
         let mut table = self.pie.full.as_ref().map_err(Clone::clone)?.clone();
-        let mut rows = listed.slices.clone();
-        rows.push(dropped);
-        rows.sort_unstable();
         for column in &mut table.table.columns {
-            column.cells = rows.iter().map(|&i| column.cells[i].clone()).collect();
-            column.paint = rows.iter().map(|&i| column.paint[i].clone()).collect();
+            column.cells = slices.iter().map(|&i| column.cells[i].clone()).collect();
+            column.paint = slices.iter().map(|&i| column.paint[i].clone()).collect();
             if !column.flaws.is_empty() {
-                column.flaws = rows.iter().map(|&i| column.flaws[i].clone()).collect();
+                column.flaws = slices.iter().map(|&i| column.flaws[i].clone()).collect();
             }
         }
-        table.table.row_roles = rows.iter().map(|&i| table.table.row_roles[i]).collect();
-        table.value_widths = rows.iter().map(|&i| table.value_widths[i].clone()).collect();
-        table.heading = listed.heading.clone();
-        table.slices = rows;
+        table.table.row_roles = slices.iter().map(|&i| table.table.row_roles[i]).collect();
+        table.value_widths = slices.iter().map(|&i| table.value_widths[i].clone()).collect();
+        table.heading = Some(self.pie.listing_heading.clone());
+        table.slices = slices.to_vec();
         Ok(table)
     }
 
@@ -851,9 +930,10 @@ impl PieCard<'_> {
         let (padded, lift) = shift.padded(pad);
         let mut frame = framed(self, book, self.title_width, w, padded)?;
         frame.title_at.1 -= lift;
-        let ink = inked(self, book, LABELED)?;
+        let ink = inked(self, book, LABELED, &[])?;
+        // A direct pie names every slice on the wheel: a height that leaves a label without its seat does not fit.
         let fits = |h: f64| match ink.fit((w, h), frame.pad) {
-            Ok(_) => Ok(true),
+            Ok(solved) => Ok(solved.dropped.is_empty()),
             Err(Unsolved::NoRoom(_)) => Ok(false),
             Err(Unsolved::Failed(e)) => Err(e),
         };
@@ -873,6 +953,9 @@ impl PieCard<'_> {
             Unsolved::NoRoom(why) => diag::err_chart_slot_too_small(why),
             Unsolved::Failed(e) => e,
         })?;
+        if !drawn.dropped.is_empty() {
+            return Err(diag::err_internal(format!("a direct pie drawn {h} tall leaves slices {:?} unnamed", drawn.dropped)));
+        }
         Ok((wheel_plan(self, drawn, frame, None, h), min_height))
     }
 
@@ -881,7 +964,7 @@ impl PieCard<'_> {
     fn tabled<'a>(&self, book: &FontBook, attached: &'a Attached, parts: Parts, shift: TitleShift, height: Height) -> Result<(Plan<'a>, f64), Diagnostic> {
         refuse_shift(self.chart_id, shift)?;
         let frame = self.table_frame(book, attached)?;
-        let solved = match solve(self, book, (attached.wheel_width, attached.wheel_height), frame.pad, parts) {
+        let solved = match solve(self, book, (attached.wheel_width, attached.wheel_height), frame.pad, parts, &attached.listed) {
             Ok(solved) => solved,
             Err(Unsolved::NoRoom(why)) => return Err(diag::err_chart_slot_too_small(why)),
             Err(Unsolved::Failed(e)) => return Err(e),
@@ -1015,12 +1098,11 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
             diagnostics.push(diag::warn_pie_total_exceeds_inner_radius(card.chart_id, center.value.as_str(), ink.value_w, hole_diameter, solved.plot.x2 - solved.plot.x1, solved.plot.y2 - solved.plot.y1));
         }
     }
-    let label_offset = card.style.marks.slice.labels.offset;
     // The box the whole wheel consumes around its center: the disk, the slice labels and the center
     // total (left, right, top, bottom). A table aligns on it, not on the disk.
     let total = solved.center.as_ref().map_or(0.0, |center| center.value_w.max(center.caption_w.unwrap_or(0.0)) / 2.0);
     let ink = solved.placed.iter().filter(|placed| placed.inside.is_none()).fold((wheel.r.max(total), wheel.r.max(total), wheel.r, wheel.r), |(left, right, top, bottom), placed| {
-        let (reach, rise) = (placed.mid.sin() * (wheel.r + label_offset), -placed.mid.cos() * (wheel.r + label_offset));
+        let (reach, rise) = (placed.mid.sin() * (wheel.r + placed.offset), -placed.mid.cos() * (wheel.r + placed.offset));
         let (top, bottom) = (top.max(-(rise + placed.ink_y.0)), bottom.max(rise + placed.ink_y.1));
         if reach >= 0.0 { (left, right.max(reach + placed.max_w), top, bottom) } else { (left.max(placed.max_w - reach), right, top, bottom) }
     });
@@ -1228,8 +1310,8 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook)
                 (plan.cx + placed.mid.sin() * t, plan.cy - placed.mid.cos() * t - placed.block / 2.0, "middle", on_fill.clone())
             }
             None => (
-                plan.cx + placed.mid.sin() * (radius + labels.offset),
-                plan.cy - placed.mid.cos() * (radius + labels.offset) + if top { -(lines * labels.line_height) } else { 0.0 },
+                plan.cx + placed.mid.sin() * (radius + placed.offset),
+                plan.cy - placed.mid.cos() * (radius + placed.offset) + if top { -(lines * labels.line_height) } else { 0.0 },
                 if right { "start" } else { "end" },
                 placed.ink.clone(),
             ),

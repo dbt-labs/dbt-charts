@@ -239,7 +239,7 @@ impl BandAxis {
         for text in labels.text {
             let mut cut = Vec::new();
             for row in text.split(LINE_SEP) {
-                let shown = book.truncate(row, &labels.font, labels.limit)?;
+                let shown = measure::fit::truncate(row, labels.limit, |t| book.advance(t, &labels.font))?;
                 let run = book.run(&shown, &labels.font)?;
                 ascent = ascent.max(run.ascent);
                 descent = descent.max(run.descent);
@@ -440,9 +440,9 @@ pub struct BandPlan<'a> {
     pub column_centers: Option<Vec<Option<f64>>>,
     /// The title arrives wrapped at the panel's width, its lines joined by `\n`; any other title is one line.
     pub wraps_title: bool,
-    /// A beside axis' names wider than the label limit, wrapped onto two rows, and the row height they need: the axis stands
-    /// so wherever the plot's band step holds both rows (`CategoryGutter::holds_two`), and cuts the name on one row elsewhere.
-    pub two_rows: Option<(Box<BandPlan<'a>>, f64)>,
+    /// A beside axis' names wider than the label limit, wrapped onto more rows: each wrapped plan with the height its rows
+    /// need, tallest first. The axis stands as the first the plot's band step holds, and cuts the name on one row elsewhere.
+    pub wrapped: Vec<(Box<BandPlan<'a>>, f64)>,
     /// The names the bands are called, before they wrap or are cut: what a cut label's hover reads.
     pub shown: Vec<String>,
     /// The width a name is cut at (`labels.max_width`).
@@ -462,15 +462,11 @@ pub struct BandPlan<'a> {
 }
 
 impl<'a> BandPlan<'a> {
-    /// The plan on a plot `height` tall: the wrapped one where a band step holds two rows of a name.
+    /// The plan on a plot `height` tall: the most wrapped one whose rows a band step holds.
     pub fn at(&self, height: f64) -> &BandPlan<'a> {
-        let Some((wrapped, row)) = &self.two_rows else { return self };
         let count = self.axis.drawn.len();
-        if count < 2 || (self.geometry.center(count, 1, height) - self.geometry.center(count, 0, height)).abs() >= 2.0 * row {
-            wrapped
-        } else {
-            self
-        }
+        let holds = |need: f64| count < 2 || (self.geometry.center(count, 1, height) - self.geometry.center(count, 0, height)).abs() >= need;
+        self.wrapped.iter().find(|(_, need)| holds(*need)).map_or(self, |(plan, _)| plan)
     }
 }
 

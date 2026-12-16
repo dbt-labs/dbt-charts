@@ -11,6 +11,8 @@ import sqlglot
 
 from dbt_charts.core.diagnostics.execution import MutatingSqlError, UnparseableSqlError
 from dbt_charts.core.query.sql_guard import (
+    validate_rendered_select_only,
+    validate_rendered_setup_sql,
     validate_select_only,
     validate_setup_sql,
 )
@@ -685,6 +687,23 @@ class TestValidateSetupSqlRejections:
 # ---------------------------------------------------------------------------
 
 
+class TestRenderedSql:
+    HIDDEN_DROP = "/* {# {{ */; DROP TABLE t; /* #} */"
+
+    def test_select_only_sees_a_statement_inside_jinja_comment_markers(self) -> None:
+        with pytest.raises(MutatingSqlError):
+            validate_rendered_select_only(f"SELECT 1 {self.HIDDEN_DROP}", "duckdb")
+
+    def test_setup_sees_a_statement_inside_jinja_comment_markers(self) -> None:
+        with pytest.raises(MutatingSqlError):
+            validate_rendered_setup_sql(
+                f"CREATE TEMP TABLE x AS SELECT 1 {self.HIDDEN_DROP}", "duckdb"
+            )
+
+    def test_jinja_delimiters_in_a_string_literal_are_text(self) -> None:
+        validate_rendered_select_only("SELECT '{% if' AS a, '{{ b }}' AS b", "duckdb")
+
+
 class TestBigQueryTempFunctionScript:
     """BigQuery allows CREATE TEMP FUNCTION ... ; SELECT ... as a read-only
     scripting pattern. validate_select_only must allow these scripts on the
@@ -862,7 +881,7 @@ def test_lakecompute_parses_as_duckdb() -> None:
 
 
 def test_unparseable_sql_fix_names_reserved_word_aliases_first() -> None:
-    from dbt_charts.core.diagnostics.codes_execute import ERR_UNPARSEABLE_SQL
+    from dbt_charts.core.diagnostics.codes import ERR_UNPARSEABLE_SQL
 
     fix = ERR_UNPARSEABLE_SQL.fix_template
     assert fix is not None

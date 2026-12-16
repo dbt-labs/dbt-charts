@@ -90,6 +90,9 @@ def validate_paths(
 ) -> list[ValidateResult]:
     """Validate N board files / directories, or default ``charts/`` when empty.
 
+    ``charts/`` itself, empty or named, also checks ``dbt_charts.yml``'s
+    ``server.nav_order``.
+
     Each argv path expands like the single-path verb did: a file validates
     directly, a directory walks recursively (skipping ``_*.yml`` partials and
     ejected inspect-template directories). Empty / ``None`` defaults to
@@ -107,7 +110,18 @@ def validate_paths(
     out: list[ValidateResult] = []
     for p in paths:
         out.extend(_validate_one_path(p, project, env))
+    named = {_relpath(p, project) for p in paths}
+    if CHARTS_SUBDIR in named and PROJECT_CONFIG_NAME not in named:
+        out.extend(_project_config_failure(project))
     return out
+
+
+def _relpath(path: Path, project: Project) -> str | None:
+    """*path* relative to the project; ``None`` outside it."""
+    try:
+        return resolve_board_path(path, project).relpath
+    except ValueError:
+        return None
 
 
 def _nav_order_errors(resolved: ProjectPath, project: Project) -> list[Diagnostic]:

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_CHART_CHANNELS_INCOMPLETE,
     ERR_CHART_CHANNELS_UNBOUND,
 )

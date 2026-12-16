@@ -162,6 +162,7 @@ fn ranked(
 
 #[cfg(test)]
 mod tests {
+    use crate::context::Context;
     use super::*;
     use crate::decode::decode;
     use column_types::{ColumnType, ColumnTypes, Dataset};
@@ -172,18 +173,18 @@ mod tests {
         v.as_array().unwrap().iter().map(|r| r.as_object().unwrap().clone()).collect()
     }
 
-    fn keys_of(rows: &[Map<String, Value>], declared: &ColumnType) -> Vec<Key> {
+    fn keys_of(context: &Context, rows: &[Map<String, Value>], declared: &ColumnType) -> Vec<Key> {
         let schema = ColumnTypes(HashMap::from([("c".to_string(), declared.clone())]));
         let dataset = Dataset { truncation: None, rows: rows.to_vec().into(), schema, cell_text: Vec::new() };
-        decode(&dataset).unwrap().keys("c").unwrap().to_vec()
+        decode(context, &dataset).unwrap().keys("c").unwrap().to_vec()
     }
 
-    fn domain(rows: &[Map<String, Value>], declared: &ColumnType, sort: Option<Sort>) -> Result<BandDomain, Diagnostic> {
-        band_domain(rows, &keys_of(rows, declared), sort, |k| format!("{k:?}"))
+    fn domain(context: &Context, rows: &[Map<String, Value>], declared: &ColumnType, sort: Option<Sort>) -> Result<BandDomain, Diagnostic> {
+        band_domain(rows, &keys_of(context, rows, declared), sort, |k| format!("{k:?}"))
     }
 
-    fn order(rows: &[Map<String, Value>], sort: Option<Sort>) -> Result<Vec<String>, Diagnostic> {
-        domain(rows, &ColumnType::String, sort).map(|d| {
+    fn order(context: &Context, rows: &[Map<String, Value>], sort: Option<Sort>) -> Result<Vec<String>, Diagnostic> {
+        domain(context, rows, &ColumnType::String, sort).map(|d| {
             d.keys().iter().map(|k| match k { Key::Text(s) => s.clone(), other => format!("{other:?}") }).collect()
         })
     }
@@ -192,56 +193,62 @@ mod tests {
 
     #[test]
     fn without_a_sort_the_order_is_first_appearance_and_a_null_category_has_no_band() {
+    let context = &Context::default();
         let r = rows(json!([{"c": "b"}, {"c": null}, {"c": "a"}, {"c": "b"}, {}]));
-        assert_eq!(order(&r, None).unwrap(), ["b", "a"]);
+        assert_eq!(order(context, &r, None).unwrap(), ["b", "a"]);
     }
 
     #[test]
     fn a_sort_ranks_by_the_aggregate_and_ties_keep_appearance() {
+    let context = &Context::default();
         let r = rows(json!([
             {"c": "a", "v": 2}, {"c": "x", "v": null}, {"c": "b", "v": 5},
             {"c": "b", "v": 1}, {"c": "d", "v": 2}
         ]));
         // min: b=1, a=2, d=2 (tie keeps a before d); x has no value, which Vega's `ascending`
         // ranks below every value: first ascending, last descending (`rows::min_ranked`).
-        assert_eq!(order(&r, Some(Sort { descending: false, ..MIN_DESC })).unwrap(), ["x", "b", "a", "d"]);
-        assert_eq!(order(&r, Some(MIN_DESC)).unwrap(), ["a", "d", "b", "x"]);
+        assert_eq!(order(context, &r, Some(Sort { descending: false, ..MIN_DESC })).unwrap(), ["x", "b", "a", "d"]);
+        assert_eq!(order(context, &r, Some(MIN_DESC)).unwrap(), ["a", "d", "b", "x"]);
         // sum: b=6, a=2, d=2; a category with no total trails.
         let sum = Sort { aggregate: Aggregate::Sum, ..MIN_DESC };
-        assert_eq!(order(&r, Some(sum)).unwrap(), ["b", "a", "d", "x"]);
+        assert_eq!(order(context, &r, Some(sum)).unwrap(), ["b", "a", "d", "x"]);
     }
 
     #[test]
     fn a_decimal_column_holds_two_and_two_point_zero_in_two_bands() {
+    let context = &Context::default();
         let r = rows(json!([{"c": 2}, {"c": 2.0}, {"c": 3}]));
-        assert_eq!(domain(&r, &ColumnType::Decimal, None).unwrap().keys().len(), 3);
+        assert_eq!(domain(context, &r, &ColumnType::Decimal, None).unwrap().keys().len(), 3);
     }
 
     #[test]
     fn timestamps_naming_one_instant_in_two_texts_are_two_bands() {
+    let context = &Context::default();
         let r = rows(json!([{"c": "2024-03-01T02:00:00Z"}, {"c": "2024-02-29T21:00:00-05:00"}]));
-        assert_eq!(domain(&r, &ColumnType::DatetimeTz, None).unwrap().keys().len(), 2);
+        assert_eq!(domain(context, &r, &ColumnType::DatetimeTz, None).unwrap().keys().len(), 2);
     }
 
     #[test]
     fn a_column_of_numbers_and_text_ranks_as_v8_sorts_it() {
+    let context = &Context::default();
         let r = rows(json!([{"c": "a", "v": 2}, {"c": "b", "v": "z"}]));
-        assert_eq!(order(&r, Some(MIN_DESC)).unwrap(), ["a", "b"]);
+        assert_eq!(order(context, &r, Some(MIN_DESC)).unwrap(), ["a", "b"]);
     }
 
     #[test]
     fn a_stacked_total_ranks_by_the_sum_where_the_minimum_ranks_otherwise() {
+    let context = &Context::default();
         // The engine render of this data (bar, color, style.stack: zero, sort by the measure
         // `v` desc) draws a, b, c; without the stack, b, a, c.
         let r = rows(json!([
             {"c": "a", "v": 5}, {"c": "a", "v": 7}, {"c": "b", "v": 9}, {"c": "c", "v": 1}
         ]));
         let sum = Sort { aggregate: Aggregate::Sum, ..MIN_DESC };
-        assert_eq!(order(&r, Some(sum)).unwrap(), ["a", "b", "c"]);
-        assert_eq!(order(&r, Some(MIN_DESC)).unwrap(), ["b", "a", "c"]);
+        assert_eq!(order(context, &r, Some(sum)).unwrap(), ["a", "b", "c"]);
+        assert_eq!(order(context, &r, Some(MIN_DESC)).unwrap(), ["b", "a", "c"]);
         // A total that overflows to infinity ranks as Python ranks inf: above every finite total.
         let huge = rows(json!([{"c": "a", "v": 1e308}, {"c": "a", "v": 1e308}, {"c": "b", "v": 5}]));
-        assert_eq!(order(&huge, Some(sum)).unwrap(), ["a", "b"]);
+        assert_eq!(order(context, &huge, Some(sum)).unwrap(), ["a", "b"]);
     }
 
     /// Vega keys a point scale's domain by the printed text: a null and the text `null` stand on one band, named by the one the rows
@@ -259,10 +266,11 @@ mod tests {
 
     #[test]
     fn a_sort_column_missing_from_any_row_refuses_but_a_null_is_present() {
+    let context = &Context::default();
         let ok = rows(json!([{"c": "a", "v": null}]));
-        assert!(order(&ok, Some(MIN_DESC)).is_ok());
+        assert!(order(context, &ok, Some(MIN_DESC)).is_ok());
         let bad = rows(json!([{"c": "a", "v": 1}, {"c": "b", "w": 1}]));
-        let err = order(&bad, Some(MIN_DESC)).unwrap_err();
+        let err = order(context, &bad, Some(MIN_DESC)).unwrap_err();
         assert_eq!(err.registered().unwrap().id, "ERR-SORT-FIELD-NOT-FOUND");
         assert_eq!(err.message().unwrap(), "sort.by column 'v' not found in the query result. Available columns: c, w.");
     }

@@ -17,7 +17,7 @@ from decimal import Decimal
 from typing import Any
 
 from dbt_charts.core.column_types import ColumnKind
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_VARIABLE_OPTIONS_COLUMN_MISSING,
     ERR_VARIABLE_VALUE_INVALID,
     ERR_VARIABLE_VALUE_NOT_IN_OPTIONS,

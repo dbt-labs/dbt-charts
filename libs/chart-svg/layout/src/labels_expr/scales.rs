@@ -1,7 +1,7 @@
 //! The scales an axis `labels.expr` reads through `scale()`, `invert()`, `domain()`, `range()` and
 //! `bandwidth()`: d3-scale's, as Vega registers them (vega-scale's band and point included).
 
-use super::val::{throws, EvalError, Res, Val};
+use super::val::{self, throws, EvalError, Res, Val};
 use d3rs::scale::{Band, Continuous, Transform};
 
 /// The most ticks a label expression may ask a scale for: far past any axis, short of an allocation that aborts.
@@ -252,9 +252,8 @@ impl Scale {
             Kind::Time | Kind::Utc => {
                 let (lo, hi) = (u.min(v) / 864e5, u.max(v) / 864e5);
                 // A `time` scale ticks JavaScript-local time; a `utc` one never leaves UTC.
-                let zone = crate::time_ladder::ladder_zone(self.kind == Kind::Time && ::bind::time_zone::expression_local());
-                let mut days = crate::time_ladder::zone_instants(lo, hi, count_n.max(1.0) as usize, zone.as_ref())
-                    .map_err(EvalError::Throws)?;
+                let zone = val::with_context(|context| Ok(crate::time_ladder::ladder_zone(context, self.kind == Kind::Time && ::bind::time_zone::expression_local())))?;
+                let mut days = val::with_context(|context| crate::time_ladder::zone_instants(context, lo, hi, count_n.max(1.0) as usize, zone.as_ref()).map_err(EvalError::Throws))?;
                 if v < u {
                     days.reverse();
                 }

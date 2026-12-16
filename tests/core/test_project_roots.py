@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_CONFIG_INVALID
+from dbt_charts.core.diagnostics.codes import ERR_SOURCE_CONFIG_INVALID
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.project_roots import (
     DCT_ROOT_MARKERS,

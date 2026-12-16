@@ -7,7 +7,6 @@ dbt_charts.ai.llm.normalize_openai_tools.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -41,7 +40,7 @@ from dbt_charts.agent_api.semantics import DescribeSemanticsArgs, describe_seman
 from dbt_charts.ai.context import DbtChartsAIContext
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.diagnostics.codes_execute import ERR_TOOL_ARGUMENTS_INVALID
+from dbt_charts.core.diagnostics.codes import ERR_TOOL_ARGUMENTS_INVALID
 from dbt_charts.core.project import InMemoryBoard
 
 ToolHandler = Callable[[dict[str, Any], DbtChartsAIContext], dict[str, Any]]
@@ -315,14 +314,6 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "list_diagnostic_codes": _handle_list_diagnostic_codes,
     "get_diagnostic_code": _handle_get_diagnostic_code,
 }
-
-
-def handle_tool_call(
-    function_name: str, function_args: dict[str, Any], *, context: DbtChartsAIContext
-) -> str:
-    return json.dumps(
-        dispatch_tool_call(function_name, function_args, context=context), default=str
-    )
 
 
 def tool_call_outcome(result: dict[str, Any]) -> Literal["ok", "partial", "error"]:

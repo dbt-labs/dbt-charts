@@ -4,7 +4,7 @@
 
 use crate::weighted::registry_family;
 
-/// `fonts.py::get_font_path` restricted to the one branch markdown measuring ever reaches
+/// Restricted to the one branch markdown measuring ever reaches
 /// (`numeric=False`): a "Source Serif" stack measures against the vendored Source Serif 4 file, every
 /// other family, including one we do not vendor, falls back to Inter Variable, the documented
 /// "closest honest estimate" default.

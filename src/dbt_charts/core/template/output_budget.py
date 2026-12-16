@@ -6,10 +6,9 @@ to construct a relatively small template that renders to a very large amount
 of output." A template with two nested `range(99999)` loops emits 10**10
 characters while each `range()` individually stays under the cap.
 
-A per-field cap does not close this: `resolve_jinja_template()` /
-`render_parameterized()` are called roughly fifteen times per board (compile,
-normalize, render, execute), so five hundred fields each just under a
-per-field cap still blow up. The bound here is cumulative per board render
+A per-field cap does not close this: `render_parameterized()` is called
+roughly fifteen times per board (compile, normalize, render, execute), so five
+hundred fields each just under a per-field cap still blow up. The bound here is cumulative per board render
 instead — a single budget every templated field in one render draws down,
 opened once around the render and reset on exit. This module is the sink;
 `core/config.py`'s `resolve_max_template_output_bytes()` resolves the
@@ -35,8 +34,7 @@ exhaustion classes need a process boundary, not a budget over emitted bytes.
 The one production opener is `render_dashboard()` (`core/board.py`), so the
 scope is live for a full board render: Cloud, the CLI, and MCP. It is NOT
 live for anything that only compiles or validates a board — `dct serve`'s
-own pre-render compile step (including a nested board's `file:` path,
-itself a `resolve_jinja_template()` call),
+own pre-render compile step (including a nested board's `file:` path),
 Cloud's compile-only request paths (`apps/cloud/apps/dashboards/service.py`,
 `board_index.py`), a host's own authorizing compile run before it hands the
 board to `render_dashboard()` (Cloud's
@@ -64,9 +62,9 @@ import jinja2
 class TemplateOutputBudgetExceeded(Exception):
     """Cumulative emitted template output crossed the open render's ceiling.
 
-    Raised by `draw_down_template_output()`; every caller of
-    `render_with_budget()` (`core/template/jinja.py`,
-    `core/template/parameterized.py`) catches this and re-raises `TemplateOutputTooLargeError`.
+    Raised by `draw_down_template_output()`; the caller of
+    `render_with_budget()` (`core/template/parameterized.py`) catches this and
+    re-raises `TemplateOutputTooLargeError`.
     Left as a plain exception (not a `DbtChartsError`) so this module stays
     free of the diagnostics layer — coding the error is the call sites' job.
     """
@@ -121,7 +119,7 @@ def template_output_budget(ceiling: int) -> Generator[None]:
     """Open a fresh cumulative output budget for the duration of one board
     render.
 
-    Every `resolve_jinja_template()` / `render_parameterized()` call inside
+    Every `render_parameterized()` call inside
     this scope draws down the same `ceiling`-byte budget; the instant the
     cumulative total crosses it, the next chunk raises
     `TemplateOutputBudgetExceeded` instead of continuing to emit. Pops the

@@ -72,7 +72,7 @@ from pydantic import BaseModel, ConfigDict
 
 from dbt_charts.core.attribution import attribute, attribution_payload
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BINDER_GROUP_BY,
     ERR_BINDER_QUERY_SHAPE,
     ERR_BINDER_TYPE_MISMATCH,

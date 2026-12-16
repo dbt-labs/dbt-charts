@@ -69,6 +69,9 @@ pub struct CategoryColorScale {
     /// A pin is written `category[N]`: it owns slot `N - 1`, and every value steps a pattern ladder or line palette by its slot.
     #[serde(default)]
     pub by_stop: bool,
+    /// Values pinned to a chrome token the theme draws in light ink: each paints the ink and draws the light form of its mark.
+    #[serde(default)]
+    pub gray: Vec<String>,
 }
 
 impl CategoryColorScale {
@@ -357,9 +360,16 @@ struct Seats<'a> {
     by_stop: bool,
 }
 
-/// The palette slot a pin claims: the stop a `category[N]` names, else the slot of a palette color it repeats.
+/// Whether `palette` lists `color` at every stop: a one-ink palette, whose stops a pattern or dash tells apart, not a color.
+fn one_ink(color: &str, palette: &[String]) -> bool {
+    palette.len() > 1 && palette.iter().all(|c| c.eq_ignore_ascii_case(color))
+}
+
+/// The palette slot a pin claims: the stop a `category[N]` names, else the slot of a palette color it repeats. The ink of a
+/// one-ink palette names no one slot: the pin takes a free slot like any color outside the palette.
 fn pin_slot(pin: &str, palette: &[String]) -> Option<usize> {
-    board_model::palette::category_stop(pin).or_else(|| palette.iter().position(|color| color.eq_ignore_ascii_case(pin)))
+    board_model::palette::category_stop(pin)
+        .or_else(|| palette.iter().position(|color| color.eq_ignore_ascii_case(pin)).filter(|_| !one_ink(pin, palette)))
 }
 
 impl<'a> Seats<'a> {
@@ -397,6 +407,10 @@ impl<'a> Seats<'a> {
         // Two pins on one swatch: the same slot, or the same literal outside the palette.
         let mut owner: HashMap<Result<usize, String>, &str> = HashMap::new();
         for (value, color) in &self.pinned {
+            // Pins on a one-ink palette's ink take their own slots, which its patterns or dashes tell apart.
+            if board_model::palette::category_stop(color).is_none() && one_ink(color, palette) {
+                continue;
+            }
             let seat = pinned_slot(value).ok_or_else(|| color.to_lowercase());
             if let Some(first) = owner.insert(seat, value) {
                 return Err(Diagnostic::new(
@@ -440,6 +454,7 @@ impl<'a> Seats<'a> {
             overrides,
             unseen_pins: self.unseen,
             by_stop: self.by_stop,
+            gray: Vec::new(),
         })
     }
 }
@@ -464,7 +479,7 @@ pub fn linked_options(board: &Board, styles: &ChartStyles, run: &RunResult) -> R
         let (Some(field), Some(ChartLink::On(LinkSpec::Url(link)))) = (crate::color_field(chart), chart.base().and_then(|base| base.link.as_ref())) else {
             continue;
         };
-        let Some((name, _)) = crate::links::setter(link.as_str()).filter(|(_, channel)| *channel == "color") else {
+        let Some((name, _)) = board_model::primitives::link_setter(link.as_str()).filter(|(_, channel)| *channel == "color") else {
             continue;
         };
         let Some(variable) = crate::links::choice_variable(&board.body, name) else {

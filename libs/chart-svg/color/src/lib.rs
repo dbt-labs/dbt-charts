@@ -1,4 +1,4 @@
-//! The slice of `core/colors.py` and the retired Python palette resolver
+//! The slice of `core/colors.py` and the palette resolver's laws
 //! the compile-stage cascade needs to derive label ink live — `mark_ink`
 //! (one `dark_companion_palette` entry) and `ink_canvas` (the opaque canvas
 //! a scope's own background composites to).
@@ -111,6 +111,11 @@ fn color_token_re() -> &'static Regex {
         ))
         .unwrap()
     })
+}
+
+/// A token of the theme's `chrome` neutral ramp: `chrome[N]` or `chrome.<alias>`.
+pub fn is_chrome_token(value: &str) -> bool {
+    value.starts_with("chrome[") || value.starts_with("chrome.")
 }
 
 /// `core/colors.py::is_color_token`: the shape gate for a palette token —
@@ -828,7 +833,8 @@ pub fn label_ink(color: &str, canvas: &str, ink: Option<&str>) -> Result<String,
         return Ok(color.to_string());
     }
     let cfg = color_variants();
-    let (l, c, h) = hex_to_oklch(color)?;
+    let (r, g, b, _) = parse_css_color(color)?;
+    let (l, c, h) = hex_to_oklch(&rgb01_to_hex(r, g, b))?;
     let stepped = if is_light_canvas(canvas)? {
         oklch_to_hex(l.min(l + (cfg.dark_pole - l) * cfg.dark_k), c, h)?
     } else {
@@ -937,6 +943,10 @@ mod tests {
         }
     }
     #[test]
+    fn label_ink_reads_any_css_color_as_its_hex() {
+        assert_eq!(super::label_ink("rgb(40, 73, 128)", "#ffffff", None).unwrap(), super::label_ink("#284980", "#ffffff", None).unwrap());
+    }
+    #[test]
     fn readable_ink_on_fill_keeps_ink_that_already_reads() {
         assert_eq!(super::readable_ink_on_fill("#ffffff", "#1a1a1a", 4.5).unwrap(), "#ffffff");
     }
@@ -977,7 +987,7 @@ mod tests {
     use super::*;
 
     // Every expected value below is the Python engine's own output for the
-    // same input (the retired Python palette resolver, `core/colors.py`), captured
+    // same input (the Python palette resolver's, frozen here), captured
     // when this rung was ported.
 
     #[test]

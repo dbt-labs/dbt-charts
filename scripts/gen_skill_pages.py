@@ -25,7 +25,14 @@ import typer.core
 import yaml
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
+from dbt_charts import _engine
 from dbt_charts.core.board_grammar import board_grammar, board_json_schema
+from dbt_charts.core.text.predefined_formats import (
+    GRAIN_NAMES,
+    PREDEFINED_NATIVE,
+    PREDEFINED_SPECS,
+    PREDEFINED_TIME_SPECS,
+)
 
 _DBT_CHARTS_DIR = Path(__file__).resolve().parents[1]
 SOURCE_DIR = Path(__file__).resolve().parent / "skill_pages"
@@ -738,27 +745,23 @@ class Generator:
 
     def formats(self) -> str:
         """Each format name beside what the engine prints for a sample value."""
-        from dbt_charts.core.format_value import format_value
-
+        specs = PREDEFINED_SPECS
         out = []
         for group in self.cfg["formats"]:
             out.extend(
-                f"`{name}` {format_value(group['sample'], name)}"
+                f"`{name}` "
+                + _engine.format_number(
+                    _engine.number_locale("en-US"), specs[name]["d3"], group["sample"]
+                )
+                + specs[name]["suffix"]
                 for name in group["names"]
             )
-        from dbt_charts.core.text.predefined_formats import PredefinedNumberFormat
-
         shown = {n for g in self.cfg["formats"] for n in g["names"]}
-        rest = [m.value for m in PredefinedNumberFormat if m.value not in shown]
+        rest = [*PREDEFINED_NATIVE, *(n for n in specs if n not in shown)]
         return self._wrap(", ".join(out) + ". Also exist: " + _names(rest))
 
-    def format_names(self, which: str) -> str:
-        from dbt_charts.core.text import predefined_formats as pf
-
-        names = {"number": pf.PredefinedNumberFormat, "time": pf.PredefinedTimeFormat}[
-            which
-        ]
-        return self._wrap(", ".join(f"`{m.value}`" for m in names))
+    def time_format_names(self) -> str:
+        return self._wrap(_names([*PREDEFINED_TIME_SPECS, *GRAIN_NAMES]))
 
     def themes(self) -> str:
         """One row per built-in theme: canvas, heading type, palette, and its note."""
@@ -788,14 +791,17 @@ class Generator:
             PALETTE_WARN_RECOMMENDATIONS,
             build_palette_index,
         )
-        from dbt_charts.core.models.schema_names import _DEFAULTS_DIR
+        from dbt_charts.core.models.schema_names import _DEFAULTS_DIR, _role_stops
 
         index = build_palette_index(_DEFAULTS_DIR / "palettes")
-        # Warned palettes draw but are never recommended, so agents aren't offered them.
+        # Warned palettes draw but are never recommended, and a role-stop palette is no `palette:` name,
+        # so agents aren't offered either.
         names = [
             n
             for n, e in index.items()
-            if e["family"] == family and n not in PALETTE_WARN_RECOMMENDATIONS
+            if e["family"] == family
+            and n not in PALETTE_WARN_RECOMMENDATIONS
+            and n not in _role_stops
         ]
         dark = [n for n in names if n.endswith("-dark")]
         bases = [n for n in names if n not in dark]

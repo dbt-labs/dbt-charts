@@ -20,14 +20,6 @@ queries:
       AVG(revenue) AS avg_order_value,
       COUNT(DISTINCT customer_id) AS customer_count
     FROM {{ ref('fct_orders') }}
-  trends: |
-    SELECT
-      DATE_TRUNC('month', order_date)::VARCHAR AS month,
-      SUM(revenue) AS total_revenue
-    FROM {{ ref('fct_orders') }}
-    GROUP BY 1
-    ORDER BY 1 DESC
-
 charts:
   revenue_kpi:
     label: "Total Revenue"
@@ -42,7 +34,7 @@ charts:
     value: order_count
 
   aov_kpi:
-    label: "Avg Order Value"
+    label: "Avg order value"
     query: totals
     type: kpi
     value: avg_order_value

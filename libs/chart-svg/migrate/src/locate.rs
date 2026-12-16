@@ -350,6 +350,9 @@ fn family_type<'a>(board: &'a Node, parts: &[String], path: &[String]) -> Option
 /// Document positions `m` rewrites, gated on the source grammar. `probe` answers the schema
 /// questions: a pass over one unchanged document shares one probe across its moves.
 pub fn move_source_locations<'d>(probe: &Probe<'d>, doc: &'d Node, m: &Move) -> Vec<Loc> {
+    if !probe.may_hold(&m.old_path) {
+        return Vec::new();
+    }
     let (Some(schema), Some(live)) = (grammar(m.source), current_grammar()) else {
         return Vec::new();
     };
@@ -402,6 +405,9 @@ pub fn expansion_locations<'d>(
     doc: &'d Node,
     m: &Move,
 ) -> Vec<(Vec<String>, Loc)> {
+    if !probe.may_hold(&m.old_path) {
+        return Vec::new();
+    }
     let (Some(schema), Some(live), Some(expansion)) =
         (grammar(m.source), current_grammar(), &m.expansion)
     else {

@@ -13,7 +13,7 @@ import sqlglot
 import sqlglot.errors
 
 from dbt_charts.core.diagnostics.ansi import strip_ansi
-from dbt_charts.core.diagnostics.codes_query import (
+from dbt_charts.core.diagnostics.codes import (
     WARN_DATE_AS_TEXT,
     WARN_MISSING_JOIN_PREDICATE,
     WARN_REAGGREGATION,

@@ -38,7 +38,7 @@ class TestSourceAwareRouting:
         DuckDBBackend's `:memory:` default just because a dbt project happens
         to be present.
         """
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_FOUND
         from dbt_charts.core.execute.env import build_exec_env
         from dbt_charts.core.query.normalized import SqlQuery
 

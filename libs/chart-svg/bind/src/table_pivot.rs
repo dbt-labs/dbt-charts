@@ -49,6 +49,8 @@ pub struct PivotResult {
     pub leaves: Vec<LeafKind>,
     /// The column-dimension values of each column tuple as headers print them, in tuple order.
     pub col_labels: Vec<Vec<String>>,
+    /// Per row of `rows`, the index in the query rows of the one that filled each leaf column.
+    pub leaf_sources: Vec<std::collections::HashMap<String, usize>>,
 }
 
 /// How a column dimension's value prints as a header: `Some(text)`, or `None` to keep the value verbatim.
@@ -471,6 +473,8 @@ pub fn pivot_table_data(
         std::collections::HashMap::new();
     let mut filled: std::collections::HashMap<Vec<PyKey>, std::collections::HashSet<String>> =
         std::collections::HashMap::new();
+    let mut sources: std::collections::HashMap<Vec<PyKey>, std::collections::HashMap<String, usize>> =
+        std::collections::HashMap::new();
     for (i, row) in data.iter().enumerate() {
         let row_key = row_dims
             .iter()
@@ -519,6 +523,7 @@ pub fn pivot_table_data(
             .map(|c| dim_str(row.get(c).unwrap_or(&Value::Null), tag_at(tags, i, c)))
             .collect();
         let entry = row_map.get_mut(&row_key).expect("row_key just inserted");
+        let row_sources = sources.entry(row_key.clone()).or_default();
         let row_filled = filled.entry(row_key).or_default();
         // A single measure fills one leaf per row; `zip` pairs it with `values[0]`.
         for (leaf, m) in pivot_leaf_keys(&col_tuple, values).into_iter().zip(values) {
@@ -542,9 +547,11 @@ pub fn pivot_table_data(
                     ],
                 ));
             }
+            row_sources.insert(leaf.clone(), i);
             entry.insert(leaf, row.get(m).cloned().unwrap_or(Value::Null));
         }
     }
+    let leaf_sources = row_order.iter().map(|key| sources.remove(key).expect("row key was inserted above")).collect();
     let wide_rows: Vec<_> = row_order
         .into_iter()
         .map(|k| row_map.remove(&k).expect("row key was inserted above"))
@@ -592,6 +599,7 @@ pub fn pivot_table_data(
         values: values.to_vec(),
         leaves,
         col_labels: col_tuples,
+        leaf_sources,
     })
 }
 

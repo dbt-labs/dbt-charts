@@ -233,6 +233,10 @@ _PARSE_FIXTURES = {
     # other family has. Both ends of it: the table that declares neither half of
     # the pair, and the one already pivoting on a single half.
     "table-plain": "rows:\n  - title: T\n    type: table\n    query: q\n",
+    # An indented table takes no pivot channel: the sweep proves they are withheld.
+    "table-level": (
+        "rows:\n  - title: T\n    type: table\n    query: q\n    row_level: level\n"
+    ),
     "table-pivot": (
         "rows:\n"
         "  - title: T\n"
@@ -846,18 +850,6 @@ def test_a_chart_offers_no_model_control() -> None:
     assert "model" not in _flat(targets["rows.0"])
 
 
-# One full parse per control per interaction, across eight fixtures — ~34s on an
-# idle machine, past the repo-wide 30s the moment CI loads a worker. Widening the
-# ceiling rather than sampling the controls: the property is "*every* control",
-# and a guard that skips controls is the guard that missed `color` and `card_gap`.
-#
-# Not `slow`, deliberately, at either this cost or the render gate's: every suite
-# that runs this file runs `-m "not slow"`, so the marker does not defer the gate,
-# it deletes it. Half a minute inside a `-n auto` shard is the price of the one
-# test that has caught each round's regression. The budget is sized for a
-# whole-repo `just ci` run, where six saturated workers stretch that half
-# minute several-fold — 120 was killing this test under load while it passed
-# every solo and package-suite run.
 def _refusal(text: str) -> str | None:
     """Why the engine's board schema refuses `text` once migrated, or None.
 
@@ -869,10 +861,12 @@ def _refusal(text: str) -> str | None:
     )
 
 
-# ~180s here, writing every value of every control on every fixture; the ceiling is
-# a runaway guard clear of that measurement, so a loaded xdist worker does not trip it.
-@pytest.mark.timeout(600)
-def test_no_control_can_commit_a_board_that_stops_parsing() -> None:
+# One test per fixture so xdist spreads the sweep; each is one parse per value of
+# every control, which outgrows the repo-wide 60s on a loaded worker. Not `slow`:
+# every suite that runs this file runs `-m "not slow"`, which would delete the gate.
+@pytest.mark.timeout(300)
+@pytest.mark.parametrize("label", _PARSE_FIXTURES)
+def test_no_control_can_commit_a_board_that_stops_parsing(label: str) -> None:
     """The invariant four rounds of review kept catching, one field at a time.
 
     `type`, `card_gap`, `model` and `color` each shipped as an editable control
@@ -887,25 +881,25 @@ def test_no_control_can_commit_a_board_that_stops_parsing() -> None:
     still parse. It needs no list of forbidden fields, and a new conflict rule
     in the compiler fails here the day it lands.
     """
-    for label, board in _PARSE_FIXTURES.items():
-        # The sweep blames an edit only for what it changed.
-        assert _refusal(board) is None
-        targets = _targets(board)
-        for target in targets.values():
-            for key, prop in _flat(target).items():
-                absolute = f"{target.writes_at}.{key}" if target.writes_at else key
-                for value in _panel_interactions(prop):
-                    updated = set_board_values(board, {absolute: value})
-                    refusal = _refusal(updated)
-                    if refusal is not None:
-                        action = (
-                            "clearing" if value is None else f"setting to {value!r}"
-                        )
-                        raise AssertionError(
-                            f"[{label}] the panel offers {absolute!r} on "
-                            f"{target.model}, but {action} it leaves a board "
-                            f"that no longer parses: {refusal}"
-                        )
+    board = _PARSE_FIXTURES[label]
+    # The sweep blames an edit only for what it changed.
+    assert _refusal(board) is None
+    for target in _targets(board).values():
+        for key, prop in _flat(target).items():
+            absolute = f"{target.writes_at}.{key}" if target.writes_at else key
+            for value in _panel_interactions(prop):
+                updated = set_board_values(board, {absolute: value})
+                # Clearing an unset key writes nothing: the board checked above.
+                if updated == board:
+                    continue
+                refusal = _refusal(updated)
+                if refusal is not None:
+                    action = "clearing" if value is None else f"setting to {value!r}"
+                    raise AssertionError(
+                        f"[{label}] the panel offers {absolute!r} on "
+                        f"{target.model}, but {action} it leaves a board "
+                        f"that no longer parses: {refusal}"
+                    )
 
 
 # The same boards, carrying the query they name so they can actually run. Every
@@ -3486,6 +3480,8 @@ def test_every_rule_table_names_a_field_that_still_exists() -> None:
         check("_design._NEVER_A_LIST", key, *fields)
     for key, (pair, gated) in _design._PIVOT_ARITY.items():
         check("_design._PIVOT_ARITY", key, *pair, *gated)
+    for key, (level, pivot) in _design._LEVEL_OR_PIVOT.items():
+        check("_design._LEVEL_OR_PIVOT", key, level, *pivot)
     for key, groups in _design._CONDITIONAL_GROUPS.items():
         for group, (sibling, _) in groups.items():
             check("_design._CONDITIONAL_GROUPS", key, group, sibling)

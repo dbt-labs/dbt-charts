@@ -581,6 +581,11 @@ pub fn is_auto_keyword(word: &str) -> bool {
     word == "auto"
 }
 
+/// The word a bar label's `font.color` takes besides a color.
+pub fn is_series_keyword(word: &str) -> bool {
+    word == "series"
+}
+
 /// The words `style.pattern.ground` takes besides a color: `background`, `tint`, and the name of
 /// a categorical palette (`PATTERN_GROUND_KEYWORDS`).
 pub fn is_pattern_ground_keyword(word: &str) -> bool {
@@ -705,6 +710,15 @@ fn split_variant(name: &str) -> (&str, Option<&'static str>) {
     (name, None)
 }
 
+/// The theme role a palette's stops name instead of colors (`ink-12`), and the refusal to read such a palette without a theme.
+fn role_stop(sp: &Spine) -> Option<&str> {
+    sp.colors.as_ref()?.iter().map(String::as_str).find(|stop| !stop.starts_with('#'))
+}
+
+fn role_stops_message(name: &str, role: &str) -> String {
+    format!("palette '{name}' stops are the `{role}` role, which only a theme can resolve: bind it to a role and write `<role>[N]`.")
+}
+
 fn color_without_variant(token: &str) -> Result<String, PaletteError> {
     let Some((palette, slot)) = token.split_once('.') else {
         return err(format!(
@@ -712,6 +726,9 @@ fn color_without_variant(token: &str) -> Result<String, PaletteError> {
         ));
     };
     let sp = find(palette).ok_or_else(|| PaletteError(unknown_palette_message(palette, token)))?;
+    if let Some(role) = role_stop(sp) {
+        return err(role_stops_message(palette, role));
+    }
     if matches!(sp.family, "tone" | "scaffold") {
         if sp.aliases.contains_key(slot) {
             return alias_chain(slot, &sp.aliases, sp.colors.as_deref());
@@ -866,7 +883,14 @@ fn dispatch(
                 if sp.colors.is_none() {
                     return err(format!("palette '{name}' (role '{role}') has no 'colors:' array; bracket form requires a colors array"));
                 }
-                return Ok((with_bound(positional(&name, n, sp)?, v)?, sp.family));
+                let stop = positional(&name, n, sp)?;
+                // A role stop is the theme's own color: a board that sets the role gets its value.
+                let stop = if t.roles.contains_key(&stop) {
+                    resolve(&stop, t, visited)?.0
+                } else {
+                    stop
+                };
+                return Ok((with_bound(stop, v)?, sp.family));
             }
         }
     }
@@ -1171,6 +1195,21 @@ fn not_stops(name: &str, family: &str) -> Option<Raised> {
     }
 }
 
+/// How many stops `authored` has when they are theme roles rather than colors (`ink-12`): such a palette is read only as
+/// `<role>[N]`, where the theme resolves each stop, and is refused as a list.
+pub fn role_stop_count(authored: &str) -> Result<Option<usize>, PaletteError> {
+    let sp = reference(authored)?.spine;
+    Ok(role_stop(sp).and(sp.colors.as_ref()).map(Vec::len))
+}
+
+/// The stops of the palette `name` bound to `role`, a role-stop palette's resolved against the theme.
+pub fn role_palette_list(role: &str, name: &str, theme: &ThemeColors) -> Result<Vec<String>, PaletteError> {
+    match role_stop_count(name)? {
+        Some(count) => (1..=count).map(|n| color_from_theme(&format!("{role}[{n}]"), theme)).collect(),
+        None => palette_list(name),
+    }
+}
+
 /// [`palette_list`] with the exception `palette()` raises, its class and text.
 pub fn palette_stops(authored: &str) -> Result<Vec<String>, Raised> {
     let Reference {
@@ -1194,6 +1233,9 @@ pub fn palette_stops(authored: &str) -> Result<Vec<String>, Raised> {
     let mut stops = match sp.family {
         "categorical" | "scaffold" => {
             let mut stops = colors()?;
+            if let Some(role) = role_stop(sp) {
+                return Err(raised("UnknownPaletteError", role_stops_message(&name, role)));
+            }
             if let Some(n) = steps {
                 if n > stops.len() {
                     return Err(raised("CategoricalOverrequestError", format!("palette '{name}' has {} stops; cannot return {n}. Pick a different palette or reduce steps.", stops.len())));
@@ -1459,8 +1501,8 @@ pub fn resolve_palette_ref(
     Ok(substituted)
 }
 
-/// Carry the categorical palette a board authors into the theme-derived `context` its tokens
-/// resolve against, so a bare `category[N]` indexes the board's palette.
+/// Carry the categorical palette and `gray_series` a board authors into the theme-derived `context` its tokens
+/// resolve against, so a bare `category[N]` indexes the board's palette and a pinned chrome token follows the board's gray mode.
 pub fn adopt_board_palette(
     context: &mut crate::style::style::StylePatch,
     own: &crate::style::style::StylePatch,
@@ -1468,11 +1510,13 @@ pub fn adopt_board_palette(
     let model_core::Tri::Value(authored) = &own.charts.color.categorical else {
         return;
     };
-    let Some(palette) = &authored.palette else {
-        return;
-    };
     if let model_core::Tri::Value(theirs) = &mut context.charts.color.categorical {
-        theirs.palette = Some(palette.clone());
+        if let Some(palette) = &authored.palette {
+            theirs.palette = Some(palette.clone());
+        }
+        if authored.gray_series.is_some() {
+            theirs.gray_series = authored.gray_series;
+        }
     }
 }
 
@@ -1522,6 +1566,8 @@ pub mod hook {
         /// The board's categorical palette, what `category[N]` indexes; the error when the list
         /// the board authors does not resolve, which every token then reports.
         category: Result<Option<Vec<String>>, String>,
+        /// Whether a series colored by a chrome token paints in the ink (`gray_series: light_ink`).
+        gray_ink: bool,
         /// The card canvas, when it is known: the pass then replaces the canvas token with it and
         /// nothing else.
         canvas: Option<String>,
@@ -1647,6 +1693,7 @@ pub mod hook {
             single_series_leaf,
             roles_read_single_series,
             category,
+            gray_ink: matches!(&style.charts.color.categorical, model_core::Tri::Value(c) if c.gray_series == Some(crate::primitives::GraySeries::LightInk)),
             canvas: canvas.map(str::to_string),
         }
     }
@@ -1683,7 +1730,7 @@ pub mod hook {
                 PaletteLeaf::colors(leaf)
                     .iter()
                     .map(|c| {
-                        if c != "theme.background" && color::is_color_token(c) {
+                        if c != "theme.background" && (color::is_color_token(c) || roles.contains_key(c)) {
                             resolve_token(c, &theme).map_err(|e| e.0)
                         } else {
                             Ok(c.clone())
@@ -1750,10 +1797,27 @@ pub mod hook {
     }
 
     /// [`resolve_stated`] for a category pin, which keeps a bare `category[N]` once it checks, for the plan to seat by its stop:
-    /// a palette may list one color at several stops.
+    /// a palette may list one color at several stops. A chrome pin the theme draws in light ink keeps its token too, once its ink
+    /// checks: the plan paints it in the ink and draws it light.
     pub fn resolve_binding(ctx: &Ctx, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        if grayed(ctx, ctx.gray_ink, s)?.is_some() {
+            return Ok(None);
+        }
         let resolved = resolve_stated(ctx, s)?;
         Ok(resolved.filter(|_| super::category_stop(s).is_none()))
+    }
+
+    /// The ink for a chrome token `s` when the theme paints chrome series in the ink, else `None`. A series color is the only place
+    /// a chrome token turns ink: text and chrome keep their gray.
+    fn grayed(ctx: &Ctx, gray_ink: bool, s: &str) -> Result<Option<String>, model_core::ColorRefusal> {
+        if !gray_ink || ctx.canvas.is_some() || !color::is_chrome_token(s) {
+            return Ok(None);
+        }
+        let ink = resolve_known(ctx, "ink")?;
+        if ink.len() != 7 {
+            return Err(token(s, format!("the ink {ink:?} is no #rrggbb color a gray series can take")));
+        }
+        Ok(Some(ink))
     }
 
     /// As [`resolve_stated`] for a color field, where a bare word that is neither a token, a theme
@@ -1820,8 +1884,15 @@ pub mod hook {
     }
 
     /// A palette field of a categorical color style: a name (or a theme role) becomes its stops;
-    /// a list keeps its colors, each resolved as a token (a bare word is never a role there).
-    pub fn palette_leaf<L: PaletteLeaf>(ctx: &Ctx, slot: &mut Option<L>) -> Result<(), String> {
+    /// a list keeps its colors, each resolved as a token or a theme role.
+    pub fn palette_leaf<L: PaletteLeaf>(
+        ctx: &Ctx,
+        own: &Option<crate::primitives::GraySeries>,
+        context: Option<crate::primitives::GraySeries>,
+        slot: &mut Option<L>,
+    ) -> Result<(), String> {
+        // The leaf's own scope says whether its chrome tokens turn ink, then the style it resolves over, then the board's.
+        let gray_ink = own.or(context).map_or(ctx.gray_ink, |gray| gray == crate::primitives::GraySeries::LightInk);
         let Some(leaf) = slot.as_ref() else {
             return Ok(());
         };
@@ -1836,11 +1907,11 @@ pub mod hook {
             }
             return Ok(());
         }
-        let stops = match leaf.name() {
+        let (stops, gray) = match leaf.name() {
             Some(name) => {
                 let r = resolve_palette_ref(&name, &ctx.palettes)
                     .map_err(|e| named_unknown(&name, e))?;
-                palette_list(&r).map_err(|e| named_unknown(&name, e))?
+                (palette_list(&r).map_err(|e| named_unknown(&name, e))?, Vec::new())
             }
             None => {
                 // These colors define a palette, so `category[N]` among them names the role's
@@ -1852,15 +1923,19 @@ pub mod hook {
                     category: None,
                 };
                 let mut colors = leaf.colors();
-                for c in &mut colors {
-                    if c != "theme.background" && color::is_color_token(c) {
+                let mut gray = Vec::new();
+                for (slot, c) in colors.iter_mut().enumerate() {
+                    if let Some(ink) = grayed(ctx, gray_ink, c).map_err(|e| e.reason)? {
+                        *c = ink;
+                        gray.push(slot);
+                    } else if c != "theme.background" && (color::is_color_token(c) || ctx.roles.contains_key(c.as_str())) {
                         *c = resolve_token(c, &theme).map_err(|e| e.0)?;
                     }
                 }
-                colors
+                (colors, gray)
             }
         };
-        *slot = Some(L::from_colors(stops)?);
+        *slot = Some(L::from_gray_colors(stops, gray)?);
         Ok(())
     }
 
@@ -1918,6 +1993,7 @@ pub mod hook {
             single_series_leaf: None,
             roles_read_single_series: false,
             category: Ok(None),
+            gray_ink: false,
             canvas: None,
         };
         name_only_ref(&ctx, name).map(drop)
@@ -1974,18 +2050,20 @@ pub mod hook {
         /// The colors, when it is a list.
         fn colors(&self) -> Vec<String>;
         fn from_colors(colors: Vec<String>) -> Result<Self, String>;
+        /// [`Self::from_colors`], recording the slots whose chrome token became the ink.
+        fn from_gray_colors(colors: Vec<String>, gray: Vec<usize>) -> Result<Self, String>;
     }
 
     impl PaletteLeaf for crate::primitives::PaletteChoice {
         fn name(&self) -> Option<String> {
             match self {
                 Self::Name(n) => Some(n.as_str().to_string()),
-                Self::Colors(_) => None,
+                Self::Colors(_) | Self::Grayed(..) => None,
             }
         }
         fn colors(&self) -> Vec<String> {
             match self {
-                Self::Colors(c) => c.iter().map(|c| c.as_str().to_string()).collect(),
+                Self::Colors(c) | Self::Grayed(c, _) => c.iter().map(|c| c.as_str().to_string()).collect(),
                 Self::Name(_) => Vec::new(),
             }
         }
@@ -1995,6 +2073,12 @@ pub mod hook {
                 .map(crate::facet::Color::try_from)
                 .collect::<Result<_, _>>()
                 .map(Self::Colors)
+        }
+        fn from_gray_colors(colors: Vec<String>, gray: Vec<usize>) -> Result<Self, String> {
+            match Self::from_colors(colors)? {
+                Self::Colors(colors) if !gray.is_empty() => Ok(Self::Grayed(colors, gray)),
+                same => Ok(same),
+            }
         }
     }
 

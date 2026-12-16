@@ -80,7 +80,6 @@ from dbt_charts.core.render.errors import (
     MissingVariable,
     RenderError,
 )
-from dbt_charts.core.render.font_selection import collect_painted_italic_families
 from dbt_charts.core.render.link_facts import with_link_schema
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render.rows_cap import NO_ROW_CAP
@@ -122,7 +121,6 @@ def _draw_captures(format: str, controls: bool) -> Generator[dict[str, list[str]
     """The sinks one draw records into: the lines each table adds to the plain-text rendering."""
     with (
         collect_table_text_lines() as table_text_lines,
-        collect_painted_italic_families(),
         interactive_controls(controls),
         page_runtime(format == "html"),
     ):
@@ -210,7 +208,7 @@ def render(
 ) -> RenderResult:
     facts = BoardFacts.of(ctx.compiled)
     with (
-        facts.regional(),
+        facts.language(),
         dropped_variables(dropped),
         board_clock(plan_clock(ctx.plan)),
     ):
@@ -453,9 +451,9 @@ def _render(
         render_sinks.close()
 
     # Interactivity is opt-in and only meaningful on a host that can re-run the queries
-    # behind a control (`dct serve`, Cloud, Playground). The controls are drawn either
-    # way, which keeps an export and a live board the same picture; this switches on the
-    # payload a runtime needs and an artifact cannot use.
+    # behind a control (`dct serve`, Cloud, Playground). This switches on the payload a
+    # runtime needs and an artifact cannot use, and draws the filter strip as the grid
+    # the runtime overlays; an export draws it as one line of read-out.
     controls = options.get(
         "controls", False
     )  # type-state: silent_fallback — opt-in host flag, absent means off
@@ -613,7 +611,10 @@ def _render(
                     from dbt_charts.core.render.terminal import board_terminal
 
                     output = board_terminal(
-                        document, options.get("width"), options.get("height")
+                        document,
+                        facts.host["regional"]["format_locale"],
+                        options.get("width"),
+                        options.get("height"),
                     )
                 elif format in ("text", "text-data"):
                     from dbt_charts.core.render.engine_router import (

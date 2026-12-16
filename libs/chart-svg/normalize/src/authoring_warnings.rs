@@ -1,14 +1,19 @@
 //! The authoring warnings that read the board file as written (Python's `authoring_warnings`):
 //! a Title Case label, a heading ending in a period, and a flat `cols:` row of too many unsized
-//! cells; and the one that reads the merged root (Python's `board_warnings`): a name board text reads
-//! that no variable declares.
+//! cells; and the ones that read the merged root: a name board text reads that no variable declares
+//! (Python's `board_warnings`), and a chart whose link sets a variable its own query reads.
 //!
 //! The first three walk the file's own node, so a `meta.yml` or `extends:` layer is never judged
 //! and a finding lands on the author's key. A `queries:` or `query:` subtree is data: a values
 //! row's `label` column is a value, not a label.
 
 use crate::board_warnings::{authored, placed, text_of};
-use crate::deps::text_variables;
+use crate::deps::{query_variables, text_variables};
+use crate::sql::QueryFacts;
+use model_core::Tri;
+use board_model::chart::ChartLink;
+use board_model::ids::QueryId;
+use board_model::primitives::{link_setter, LinkSpec};
 use crate::merge_warnings::{MARGIN_BOTTOM, MARGIN_TOP};
 use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
 use board_model::board::BoardBodyPatch;
@@ -134,8 +139,13 @@ impl Walk<'_> {
 
     fn label(&mut self, text: Option<&str>, path: &[String]) {
         if let Some(text) = text.filter(|t| title_case(t, &self.small)) {
-            self.out
-                .push(diag::warn_label_title_case(text).at_path(ModelPath(path.to_vec())));
+            let found = diag::warn_label_title_case(text).at_path(ModelPath(path.to_vec()));
+            // A chart named under the root's `charts:` is public by that name; an inline cell's id is
+            // hoisted later, so its label stays on the board.
+            self.out.push(match path {
+                [charts, name, ..] if charts == "charts" => found.with_sink_param("chart_id", name.as_str().into()),
+                _ => found,
+            });
         }
     }
 
@@ -458,4 +468,30 @@ pub(crate) fn undeclared_text_names(
         }
     }
     Ok(out)
+}
+
+/// A chart whose link is `?name={{ channel }}` while its own query (or one it embeds, or a layer's)
+/// reads `name`: a click re-runs it filtered to the clicked value, which then reads as the whole.
+pub fn self_filtering_links(
+    patch: &Patch,
+    queries: &BTreeMap<QueryId, QueryFacts>,
+    public: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Diagnostic> {
+    patch
+        .body
+        .charts
+        .iter()
+        .filter_map(|(key, chart)| {
+            let chart = chart.as_ref()?;
+            let template = match &chart.base()?.link {
+                Tri::Value(ChartLink::On(LinkSpec::Url(url))) => url.as_str(),
+                Tri::Value(ChartLink::On(LinkSpec::Block(block))) => block.url.as_deref()?,
+                _ => return None,
+            };
+            let (name, _) = link_setter(template)?;
+            let reads = chart.hoisted_queries().iter().any(|id| query_variables(id, queries).contains(name));
+            reads.then_some(())?;
+            Some(diag::warn_link_filters_own_query(public(key)?, name))
+        })
+        .collect()
 }

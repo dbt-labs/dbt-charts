@@ -1,6 +1,6 @@
 //! Font-based text measurement for precise width calculations.
 //!
-//! Transliterated from `libs/markdown-svg/src/mdsvg/fonts.py`. Measures
+//! Measures
 //! `hmtx` advances directly (never the crate's own `glyph_hor_advance`,
 //! which rounds to a whole font unit per glyph before returning — see
 //! `hvar_deltas_exact`'s doc for why that also rules out the crate's typed
@@ -11,21 +11,16 @@
 //! that reproduces fontTools' numbers to the last bit; `ttf-parser`'s own
 //! variation-coordinate type truncates to F2Dot14 (1/16384) before any of
 //! that math runs, which is off by ~1.2e-4 relative on every non-default
-//! weight. Verified against Python mdsvg's own `FontMeasurer` on real
+//! weight. Pinned on real
 //! bundled fonts in `fonts_tests.rs`'s `TestHvarExact`.
 //!
-//! `css_weight_axis` is the one law here that is not in `mdsvg/fonts.py`: it
-//! ports `dbt_charts.core.font_measure.css_weight_to_axis`, hosted in this
+//! `css_weight_axis` maps a CSS weight to a font's weight axis; it lives in this
 //! crate because `resolve` depends on it, and measures at a painted weight through it.
 //!
-//! `_cached_measurer` is ported as `cached_measurer`, a process-global
-//! cache (see its own doc). Not ported: `get_system_font`,
-//! `get_system_mono_font`, `download_google_font`, `list_cached_fonts`,
-//! `get_font_cache_dir`, `create_precise_wrapper`, `get_default_measurer` —
-//! OS-font-detection, network download, and process-cache helpers no
-//! call path reaches. The
-//! no-HVAR variable-font fallback (`instantiateVariableFont`, a full
-//! glyf/gvar instancer) is also not ported — `FontMeasurer::new` panics
+//! `cached_measurer` is a process-global cache (see its own doc). There is no
+//! OS font detection, network download or process-cache helper: no call path
+//! reaches one. The no-HVAR variable-font fallback (a full glyf/gvar
+//! instancer) is not implemented — `FontMeasurer::new` panics
 //! loudly on that shape instead of silently measuring at the default
 //! weight; every bundled font ships HVAR, so this is unreached today.
 
@@ -192,13 +187,12 @@ pub fn emoji_cluster_length(text: &[u32], i: usize) -> usize {
 /// East Asian Wide/Fullwidth codepoints that render at zero advance,
 /// stacked onto the preceding base character: the combining
 /// voiced/semi-voiced kana marks (U+3099, U+309A), four of the six
-/// ideographic/hangul tone marks (U+302A-U+302D), and U+16FE4. Mirrors
-/// `fonts.py`'s `_is_zero_advance_wide_mark`, which computes this from
-/// `unicodedata.east_asian_width` + `unicodedata.category` — there is no
+/// ideographic/hangul tone marks (U+302A-U+302D), and U+16FE4. The set is what
+/// `unicodedata.east_asian_width` + `unicodedata.category` give — there is no
 /// general-category crate wired into this leaf crate, and this is the
 /// full, verified answer for Unicode 15.1 (Python's `unicodedata` version;
 /// checked against the actual oracle for every codepoint 0x0-0x10FFFF, not
-/// guessed), so it is transliterated as a literal set rather than an
+/// guessed), so it is carried as a literal set rather than an
 /// approximation of one.
 const ZERO_ADVANCE_WIDE_MARKS: &[u32] = &[0x302A, 0x302B, 0x302C, 0x302D, 0x3099, 0x309A, 0x16FE4];
 
@@ -208,11 +202,9 @@ pub fn is_zero_advance_wide_mark(codepoint: u32) -> bool {
 
 /// Whether `ch` occupies a full em-square advance in a real CJK-capable
 /// font: East Asian Width Wide or Fullwidth, and not one of the
-/// [`is_zero_advance_wide_mark`] combining marks. Mirrors `fonts.py`'s
-/// `_is_wide_east_asian` exactly — [`east_asian_width::WIDE_RANGES`] is
+/// [`is_zero_advance_wide_mark`] combining marks. [`east_asian_width::WIDE_RANGES`] is
 /// generated (`chart_svg_dev/gen_east_asian_width.py`) directly from THIS
-/// repo's Python `unicodedata` (the same module `_is_wide_east_asian`
-/// calls), already minus the [`is_zero_advance_wide_mark`] set, so there is
+/// repo's Python `unicodedata`, already minus the [`is_zero_advance_wide_mark`] set, so there is
 /// no separately-versioned Unicode data snapshot to disagree with the
 /// oracle.
 pub fn is_wide_east_asian(ch: char) -> bool {
@@ -220,7 +212,7 @@ pub fn is_wide_east_asian(ch: char) -> bool {
 }
 
 /// Advance, in em, of a non-emoji codepoint the face has no glyph for:
-/// `fonts.py`'s `measure` fallbacks, which never raise.
+/// `measure` fallbacks, which never raise.
 pub fn unmapped_advance_em(codepoint: u32) -> f64 {
     if char::from_u32(codepoint).is_some_and(is_wide_east_asian) {
         1.0
@@ -557,8 +549,7 @@ fn hvar_deltas_exact(
 }
 
 /// Each of `glyphs`' HVAR advance delta, in font units, with `font`'s
-/// `wght` axis at `weight` — `mdsvg.fonts.FontMeasurer._load_advance_deltas`:
-/// normalized, remapped through `avar`, then evaluated without rounding.
+/// `wght` axis at `weight` — normalized, remapped through `avar`, then evaluated without rounding.
 ///
 /// A face with no `wght` axis or no `HVAR` table is an `Err`: measuring it
 /// at its default instance would put a heavier run's neighbor on top of it.
@@ -704,6 +695,16 @@ impl FontMeasurer {
         font_number: u32,
         weight: Option<f32>,
     ) -> Self {
+        Self::try_from_bytes(font_path, data, font_number, weight).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`Self::from_bytes`], with a `weight` the font cannot be instanced at an `Err` instead of a panic.
+    pub fn try_from_bytes(
+        font_path: impl Into<String>,
+        data: impl Into<std::sync::Arc<[u8]>>,
+        font_number: u32,
+        weight: Option<f32>,
+    ) -> Result<Self, String> {
         let font_path = font_path.into();
         let data = data.into();
         let unavailable = |font_path: String| FontMeasurer {
@@ -720,24 +721,26 @@ impl FontMeasurer {
             advance_deltas: None,
         };
         if data.is_empty() {
-            return unavailable(font_path);
+            return Ok(unavailable(font_path));
         }
         let Ok(font) = TtfFont::parse(&data, font_number) else {
-            return unavailable(font_path);
+            return Ok(unavailable(font_path));
         };
         let supports_weight =
             font.variation_axes().into_iter().any(|a| a.tag == Tag::from_bytes(b"wght"));
         if weight.is_some() && !supports_weight {
-            panic!(
+            return Err(format!(
                 "FontMeasurer(weight={:?}) requires a variable font with a 'wght' axis; {:?} has none.",
                 weight, font_path
-            );
+            ));
         }
 
-        let advance_deltas = weight.map(|w| {
-            weighted_advance_deltas(&font, w, 0..font.number_of_glyphs())
-                .unwrap_or_else(|e| panic!("FontMeasurer on {font_path:?}: {e}"))
-        });
+        let advance_deltas = weight
+            .map(|w| {
+                weighted_advance_deltas(&font, w, 0..font.number_of_glyphs())
+                    .map_err(|e| format!("FontMeasurer on {font_path:?}: {e}"))
+            })
+            .transpose()?;
 
         let units_per_em = font.units_per_em();
         // Raw hhea ascent/descent — deliberately not the crate's own
@@ -748,7 +751,7 @@ impl FontMeasurer {
         let ascent_raw = font.tables().hhea.ascender;
         let descent_raw = font.tables().hhea.descender;
         let cap_raw = font.capital_height();
-        FontMeasurer {
+        Ok(FontMeasurer {
             font_path,
             font_number,
             weight,
@@ -760,7 +763,7 @@ impl FontMeasurer {
             cap_raw,
             supports_weight,
             advance_deltas,
-        }
+        })
     }
 
     pub fn is_available(&self) -> bool {
@@ -877,8 +880,7 @@ impl FontMeasurer {
 }
 
 /// A measured word/token plus the separator that may precede it. `meta` is
-/// the Rust instantiation of Python's `meta: Any = None` — the caller-owned
-/// payload a piece carries through wrapping (the renderer's `TextRun`
+/// the caller-owned payload a piece carries through wrapping (the renderer's `TextRun`
 /// origin, so a wrapped line can be re-associated with its source style).
 #[derive(Debug, Clone)]
 pub struct WrapPiece<M = ()> {
@@ -888,8 +890,7 @@ pub struct WrapPiece<M = ()> {
     pub separator_width: f64,
     pub meta: Option<M>,
     /// First chunk of a token directly abutting the previous piece (`(` +
-    /// `*title*`, or `*title*` + `,`), so a line may not break ahead of it
-    /// (`fonts.py` 609-612).
+    /// `*title*`, or `*title*` + `,`), so a line may not break ahead of it.
     pub glued: bool,
 }
 
@@ -999,7 +1000,7 @@ fn line_width<M>(line: &[WrapPiece<M>]) -> f64 {
 ///
 /// With `avoid_runts`, a final line left holding one piece pulls a piece
 /// down from the line above, so a paragraph does not end on a lone short
-/// word. Off by default. Mirrors `fonts.py::wrap_measured_pieces` (797-850).
+/// word. Off by default.
 pub fn wrap_measured_pieces<M: Clone>(
     pieces: &[WrapPiece<M>],
     max_width: f64,
@@ -1017,7 +1018,7 @@ pub fn wrap_measured_pieces<M: Clone>(
             candidate_width += piece.separator_width;
         }
         if !lines.last().unwrap().is_empty() && current_width + candidate_width > max_width {
-            // Carry the glued chain to the new line (`fonts.py` 822-834). The
+            // Carry the glued chain to the new line. The
             // glue is given up when the chain fills the whole line or the
             // carried chain plus this piece would overflow: a line never
             // exceeds max_width.
@@ -1052,7 +1053,7 @@ pub fn wrap_measured_pieces<M: Clone>(
     if avoid_runts && lines.len() >= 2 && lines.last().unwrap().len() == 1 {
         let last_idx = lines.len() - 1;
         let penultimate_idx = last_idx - 1;
-        // A glued penultimate piece stays with its predecessor (`fonts.py` 842).
+        // A glued penultimate piece stays with its predecessor.
         if lines[penultimate_idx].len() >= 2 && !lines[penultimate_idx].last().unwrap().glued {
             let moved = lines[penultimate_idx].last().unwrap().clone();
             let mut candidate = vec![moved];
@@ -1077,76 +1078,6 @@ pub fn pieces_to_text<M>(pieces: &[WrapPiece<M>]) -> String {
         rendered.push_str(&piece.text);
     }
     rendered
-}
-
-/// Clip or ellipsize text to fit within `max_width` using precise
-/// measurement.
-pub fn truncate_text_precise(
-    text: &str,
-    max_width: f64,
-    font_size: f64,
-    measurer: &FontMeasurer,
-    ellipsis: bool,
-    normalize_whitespace: bool,
-) -> String {
-    let owned;
-    let text = if normalize_whitespace {
-        owned = d3rs::py_str::normalize_whitespace(text.trim_matches(is_py_space));
-        owned.as_str()
-    } else {
-        text
-    };
-    match truncate_by(text, max_width, ellipsis, |v| {
-        Ok::<_, std::convert::Infallible>(measure_text_precise(v, font_size, measurer))
-    }) {
-        Ok(cut) => cut,
-        Err(never) => match never {},
-    }
-}
-
-/// `truncate_text_precise`'s law over any measurer: the whole text when it fits, else the longest
-/// prefix whose right-trimmed text plus the ellipsis fits, else the first character.
-pub fn truncate_by<E>(
-    text: &str,
-    max_width: f64,
-    ellipsis: bool,
-    measure: impl Fn(&str) -> Result<f64, E>,
-) -> Result<String, E> {
-    if text.is_empty() {
-        return Ok(String::new());
-    }
-    if measure(text)? <= max_width {
-        return Ok(text.to_string());
-    }
-    let suffix = if ellipsis { "…" } else { "" };
-    let chars: Vec<char> = text.chars().collect();
-    let mut lo = 0usize;
-    let mut hi = chars.len();
-    let mut best = String::new();
-    while lo <= hi {
-        let mid = (lo + hi) / 2;
-        let candidate = format!(
-            "{}{}",
-            chars[..mid]
-                .iter()
-                .collect::<String>()
-                .trim_end_matches(is_py_space),
-            suffix
-        );
-        if measure(&candidate)? <= max_width {
-            best = candidate;
-            lo = mid + 1;
-        } else {
-            if mid == 0 {
-                break;
-            }
-            hi = mid - 1;
-        }
-    }
-    if !best.is_empty() {
-        return Ok(best);
-    }
-    Ok(chars.first().map(|c| c.to_string()).unwrap_or_default())
 }
 
 #[cfg(test)]

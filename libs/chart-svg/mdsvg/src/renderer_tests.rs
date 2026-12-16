@@ -1,7 +1,6 @@
-// Node and golden tests, from libs/markdown-svg/tests/test_renderer.py and
-// tests/test_fonts.py::TestUsedFaces (renamed used_faces -> used_fonts). The
+// Node and golden tests. The
 // byte assertions are goldens of what `print` makes of the renderer's nodes:
-// they pin this crate's output, not Python's. The node-shape tests at the end
+// they pin this crate's output. The node-shape tests at the end
 // pin what the renderer hands the scene before anything prints it.
 // Included into renderer.rs's `#[cfg(test)] mod tests`.
 //
@@ -27,11 +26,9 @@ use std::path::PathBuf;
 
 type StyleMutation<'a> = Box<dyn Fn(&mut Style) + 'a>;
 
-// Class names carry a hash-derived scope (see Python's
-// TestClassPrefixScoping) so two boards' SVGs sharing one HTML page can't
+// Class names carry a hash-derived scope so two boards' SVGs sharing one HTML page can't
 // collide on `.md-heading`. Tests that only care "did the heading rule
-// render" match on the bare name. Mirrors `_has_md_class`/`_md_rule_body`
-// in `libs/markdown-svg/tests/test_renderer.py`.
+// render" match on the bare name.
 const MD_CLASS: &str = r"md-[0-9a-f]{8}";
 
 fn has_md_class(haystack: &str, name: &str) -> bool {
@@ -909,8 +906,7 @@ fn test_blockquote_font_family_falls_back_to_body_family() {
 }
 
 // --- CSS escaping of authored font-family stacks and refusal of CSS-breaking
-// style values (`css.py`, `style.py:281-290`, `renderer.py:1348-1377`,
-// `:1468`). Expected bytes are Python mdsvg's own output for the same style.
+// style values.
 
 #[test]
 fn plain_font_stack_renders_byte_identical() {
@@ -1868,7 +1864,7 @@ fn hide_overflow_clip_id_matches_python() {
     assert_ne!(one, clip_id(&render("```x\npy\n```")));
 }
 
-// --- test_block_windows.py: the column-packer contract ---
+// --- the column-packer contract ---
 
 const LONG: &str = "North America's primary issue is insufficient MQL supply, not a regional \
 Stage 0 target miss or a broad loss of selling capacity. Event sources \
@@ -2044,11 +2040,10 @@ fn test_a_paragraph_has_no_column_lift() {
     assert!(metrics.iter().all(|m| m.column_lift == 0.0));
 }
 
-// --- Class prefix and style-rule bodies (pinned against Python mdsvg) ---
+// --- Class prefix and style-rule bodies ---
 
 #[test]
-fn test_class_prefix_matches_python_for_default_style() {
-    // Python: SVGRenderer(style=Style())._class_prefix
+fn test_class_prefix_for_default_style() {
     assert!(render_default("hello").contains(".md-da98a35b-text "));
 }
 
@@ -2079,7 +2074,7 @@ fn test_empty_heading_font_family_inherits_body_family() {
 
 // --- escaped style values (d2499ef6) ---
 
-/// Port of `libs/markdown-svg/tests/test_svg_attribute_escaping.py`: every
+/// Every
 /// authored `String` style field that reaches a CSS declaration or an
 /// attribute value carries its escaped form, at every site it lands.
 ///
@@ -2089,9 +2084,9 @@ fn test_empty_heading_font_family_inherits_body_family() {
 /// bold, link, inline code, both lists, table, blockquote, fenced code, rule,
 /// image). The escaped value must appear — the field reaches the output — and
 /// no raw hostile character may follow a marker anywhere in it. A font-family
-/// stack takes the full hostile payload (`style.py:287` escapes it instead of
-/// refusing, `css_font_family_stack`); every other field takes the one
-/// character `CSS_BREAKING_CHARS_RE` (`css.py:9`) lets through that XML still
+/// stack takes the full hostile payload (`css_font_family_stack` escapes it instead of
+/// refusing); every other field takes the one
+/// character the CSS-breaking set lets through that XML still
 /// escapes, `&`. Fields with no path to the output are listed with the reason.
 const EVERY_BLOCK_KIND: &str = "# Heading\n\nPlain **bold** [link](https://example.com) `code`\n\n\
     - item\n\n1. item\n\n\
@@ -2210,7 +2205,7 @@ fn test_every_authored_font_family_is_css_escaped_at_every_site() {
     }
 }
 
-// --- Markdown images (`renderer.py::_render_image_block`) ---
+// --- Markdown images ---
 //
 // Board prose renders with `fetch_image_sizes=False`, so every
 // pinned string below is Python's output for that constructor, at
@@ -2440,7 +2435,7 @@ fn image_block_height_comes_from_a_data_uri_s_decoded_size() {
         // An authored width alone scales by the decoded aspect ratio...
         ("{width=206}", Style::default(), "206", "64"),
         // ...ahead of `style.image_height`, which only beats the decoded
-        // size when no width was authored (`renderer.py:2262-2273`).
+        // size when no width was authored.
         ("{width=206}", Style { image_height: Some(30.0), ..Style::default() }, "206", "64"),
         ("", Style { image_height: Some(30.0), ..Style::default() }, "360", "30"),
         ("", Style::default(), "360", "111.84"),
@@ -2531,7 +2526,7 @@ fn image_block_with_a_non_positive_fallback_ratio_is_refused_by_name() {
     assert_eq!(err, "mdsvg-rs: image non-positive fallback aspect ratio not supported");
 }
 
-// --- Fenced code highlighting (`renderer.py::_logical_code_lines`) ---
+// --- Fenced code highlighting ---
 
 #[test]
 fn fenced_code_with_an_unported_language_refuses_by_name_while_highlighting_is_on() {
@@ -2561,10 +2556,10 @@ fn fenced_code_paints_plain_without_a_language_or_without_highlighting() {
 
 #[test]
 fn a_yaml_fence_paints_one_tspan_per_pygments_token() {
-    // `highlight.py` colors `key` Name.Tag and the space Whitespace; `:` and
+    // Colors `key` Name.Tag and the space Whitespace; `:` and
     // the plain scalar `value` take the theme's color for their token type,
     // or the block's default fill where it has none
-    // (`renderer.py::_render_code_line_element`).
+    //.
     let dflt = "#be185d";
     for (theme, key, colon, space, value) in [
         ("default", "#008000", dflt, "#bbbbbb", dflt),
@@ -2584,7 +2579,7 @@ fn a_yaml_fence_paints_one_tspan_per_pygments_token() {
     }
 }
 
-// --- Raw HTML (`renderer.py::_render_raw_html_block`, `allow_raw_html=False`) ---
+// --- Raw HTML ---
 //
 // The constructor default, and the only value board prose reaches for the
 // `none` and `safe_subset` tiers (`boards.py` passes `allow_raw_html=
@@ -2653,10 +2648,9 @@ fn raw_html_block_in_a_list_item_paints_as_escaped_text() {
     assert!(!svg.contains("<div"), "{svg}");
 }
 
-// --- max_content_width (`renderer.py::SVGRenderer.max_content_width`) ---
+// --- max_content_width ---
 //
-// The expected widths are Python's own, from `SVGRenderer.max_content_width`
-// over the same fonts and the default `Style`.
+// The expected widths are recorded over the same fonts and the default `Style`.
 
 const SENTENCE: &str = "Pipeline coverage held steady across every region this quarter";
 const MAX_CONTENT_TABLE: &str =
@@ -2735,7 +2729,7 @@ fn a_blockquote_asks_for_the_size_and_case_it_is_painted_at() {
 }
 
 // --- Divider style: horizontal rules and table gridlines honor visibility,
-// width and dashes (TestDividerStyle in libs/markdown-svg/tests/test_renderer.py).
+// width and dashes.
 
 const HR_MARKDOWN: &str = "above\n\n---\n\nbelow";
 const GRID_MARKDOWN: &str = "| a | b |\n|---|---|\n| 1 | 2 |";
@@ -2826,7 +2820,7 @@ fn hidden_table_gridlines_paint_no_stroke_and_keep_the_height() {
     assert_eq!(height(hidden), height(Style::default()));
 }
 
-// --- test_wrap_glue.py: no line break between an inline span and the
+// --- no line break between an inline span and the
 // punctuation it touches ---
 
 const GLUE_QUOTE: &str = "\u{201c}It may not have been a very clever fellow who invented curves, \
@@ -2888,7 +2882,7 @@ fn test_no_break_between_inline_image_and_adjacent_punctuation() {
     assert_no_orphaned_punctuation(&image, 120..420, &[")"]);
 }
 
-// --- Inline images (`renderer.py::_inline_image`, `_layout_lines`, `_emit_line`) ---
+// --- Inline images ---
 //
 // Pinned strings are this crate's render at `book()`, padding 20, with
 // `fetch_image_sizes=False`; `SQ40`/`SQ12` are square SVG data URIs and
@@ -3100,7 +3094,7 @@ fn stacked_line_heights_sum_like_cpython() {
 
 #[test]
 fn first_baseline_is_the_first_line_s_own_ascent() {
-    // `renderer.py::first_baseline`: a plain heading's baseline is its text
+    // A plain heading's baseline is its text
     // ascent; an inline image taller than the text grows the line, so the
     // baseline the title band aligns to is the image's height.
     let renderer = SVGRenderer::new(Style::default(), book())
@@ -3147,7 +3141,7 @@ fn a_list_measures_one_advance_per_item_and_windows_by_item() {
 
 /// A table cell lays its inline image out on the prose line model (`_layout_lines`, `_emit_lines`): the
 /// image's bottom on the cell's baseline, its line grown by what it stands above the text. Each line is
-/// Python's (`SVGRenderer(fonts=...).render_content(..., 400, 20)` over the same fonts).
+/// recorded at width 400 and padding 20 over the same fonts.
 #[test]
 fn an_inline_image_in_a_table_cell_sits_on_the_cells_baseline() {
     assert_inline(
@@ -3241,7 +3235,7 @@ fn pieces_of(run: TextRun) -> Vec<WrapPiece<usize>> {
         .unwrap()
 }
 
-// `renderer.py::_run_pieces`: `token.isspace()` takes `\x1c`-`\x1f` for
+// `token.isspace()` takes `\x1c`-`\x1f` for
 // whitespace, which `char::is_whitespace` does not.
 #[test]
 fn a_python_space_between_words_is_a_separator_not_a_word() {
@@ -3251,7 +3245,7 @@ fn a_python_space_between_words_is_a_separator_not_a_word() {
     assert_eq!(pieces[1].separator, " ");
 }
 
-// `renderer.py::_run_pieces`: a code run is a chip only if `run.text.strip()`.
+// A code run is a chip only if `run.text.strip()`.
 #[test]
 fn an_inline_code_run_of_python_spaces_is_not_a_chip() {
     let run = TextRun {
@@ -3261,7 +3255,7 @@ fn an_inline_code_run_of_python_spaces_is_not_a_chip() {
     assert!(pieces_of(run).is_empty());
 }
 
-// `renderer.py::_numeric_weight`: the keyword lookup is `strip().lower()`, so
+// The keyword lookup is `strip().lower()`, so
 // `\x1c`-`\x1f` are stripped there; `float(value)` strips only the Unicode
 // `White_Space` set, so a number wrapped in them is not a number.
 #[test]
@@ -3636,11 +3630,10 @@ fn test_a_trailing_chip_keeps_its_right_padding_under_an_end_anchor() {
     assert!(svg.contains(&format!(r#"<text x="{}""#, 300.0 - pad)), "{svg}");
 }
 
-// --- Raw HTML under `allow_raw_html=True` (`renderer.py::_render_raw_html_block`, `_sanitize_html`) ---
+// --- Raw HTML under `allow_raw_html=True` ---
 //
-// Each row is a raw block, the `<foreignObject>` Python draws for it at width 400 and padding 20,
-// and the height it reserves: the strings are `SVGRenderer(allow_raw_html=True).render_content`'s
-// for the same markdown (nh3 0.3.3).
+// Each row is a raw block, the `<foreignObject>` drawn for it at width 400 and padding 20,
+// and the height it reserves.
 
 #[test]
 fn a_raw_html_block_is_the_sanitized_foreign_object_python_draws() {

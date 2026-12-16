@@ -188,11 +188,6 @@ def build_exec_env(
             if resolved_dbt_path is not None
             else None
         ),
-        # When the execute path opts into external file access under read-only,
-        # cold schema introspection must open DuckDB with the same config.
-        schema_introspection_duckdb_config=(
-            duckdb_config if read_only and allow_external_access_in_readonly else None
-        ),
     )
 
 
@@ -248,10 +243,6 @@ class ExecEnv:
             names one (see ``detect_database_type_from_env``).
         dbt_context: The linked dbt project (its path and target), None when the
             project has none. Sources resolve against it; it routes nothing.
-        schema_introspection_duckdb_config: DuckDB config that cold schema
-            introspection must mirror so its connection matches the execute
-            connection. DuckDB rejects a second connection to the same file
-            opened with a different config.
 
     Example:
         >>> from dbt_charts.core.execute.env import build_exec_env
@@ -270,7 +261,6 @@ class ExecEnv:
     observers: list[WarehouseObserver]
     profile_type: str | None
     dbt_context: DbtContext | None
-    schema_introspection_duckdb_config: DuckDBConfig | None
 
 
 def make_exec_env(
@@ -283,7 +273,6 @@ def make_exec_env(
     backends: BackendRegistry | None = None,
     profile_type: str | None = None,
     dbt_context: DbtContext | None = None,
-    schema_introspection_duckdb_config: DuckDBConfig | None = None,
 ) -> ExecEnv:
     """An ``ExecEnv`` with the defaults filled in.
 
@@ -302,7 +291,6 @@ def make_exec_env(
         observers=list(observers) if observers else [],
         profile_type=profile_type,
         dbt_context=dbt_context,
-        schema_introspection_duckdb_config=schema_introspection_duckdb_config,
     )
 
 

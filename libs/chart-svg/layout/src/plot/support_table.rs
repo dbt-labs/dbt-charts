@@ -25,6 +25,7 @@
 //! same formulas with the plot edge pinned at local origin 0 (i.e.
 //! `spec_height` fixed to 0.0).
 
+use bind::context::Context;
 use crate::chrome::divider::{Divider, GappedDivider};
 use crate::chrome::font::Font;
 use crate::geom::px;
@@ -339,7 +340,7 @@ impl Column {
 /// factored out of `build_rows_composed` so the per_series branch can build
 /// N rows off the same logic a normal entry uses for one. Every cell ends at
 /// its `x`; a column block's `x` is the column's right edge.
-pub(crate) fn build_cells(
+pub(crate) fn build_cells(context: &Context,
     values: &[Option<CellValue>],
     x_positions: &[f64],
     numerals: &Option<StripNumerals>,
@@ -352,8 +353,8 @@ pub(crate) fn build_cells(
     let mut cells = Vec::with_capacity(values.len());
     for (v, &x) in values.iter().zip(x_positions.iter()) {
         let text = match (v, numerals) {
-            (Some(CellValue::Num(num)), Some(n)) if num.is_finite() => n.cell_text(*num)?,
-            _ => format_cell(v.as_ref(), spec)?,
+            (Some(CellValue::Num(num)), Some(n)) if num.is_finite() => n.cell_text(context, *num)?,
+            _ => format_cell(context, v.as_ref(), spec)?,
         };
         if matches!(v, Some(CellValue::Num(_))) {
             width = width.max(fonts.measure(&text, face, font_size)?);
@@ -379,7 +380,7 @@ pub(crate) fn build_cells(
 /// SAME lookup the endpoint rail's own label ink uses). This module never
 /// resolves a color scale itself; a `per_series:` entry with no
 /// `color_field` or an empty `series_order` refuses by name.
-pub fn strip_rows(
+pub fn strip_rows(context: &Context,
     strip: &StripBody,
     columns: &[Column],
     fonts: &impl StripFonts,
@@ -415,7 +416,7 @@ pub fn strip_rows(
             let mut cells_by_series: Vec<Vec<ComposedCell>> = Vec::with_capacity(lines.len());
             for values in lines {
                 let (mut cells, row_width) =
-                    build_cells(values, &x_positions, numerals, spec, fonts, face, font_size)?;
+                    build_cells(context, values, &x_positions, numerals, spec, fonts, face, font_size)?;
                 link_cells(&mut cells, entry, domain, links);
                 width = width.max(row_width);
                 cells_by_series.push(cells);
@@ -440,7 +441,7 @@ pub fn strip_rows(
         }
 
         let (mut cells, entry_width) =
-            build_cells(&lines[0], &x_positions, numerals, spec, fonts, face, font_size)?;
+            build_cells(context, &lines[0], &x_positions, numerals, spec, fonts, face, font_size)?;
         width = width.max(entry_width);
         link_cells(&mut cells, entry, domain, links);
         let label = row_label;
@@ -468,7 +469,7 @@ pub fn strip_rows(
 }
 
 /// [`strip_rows`] over a payload's support table: its entries resolved against `rows` first.
-pub fn build_rows_composed(
+pub fn build_rows_composed(context: &Context,
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
     x_field: &str,
@@ -482,14 +483,14 @@ pub fn build_rows_composed(
     links: Option<&HashMap<(String, String), String>>,
     ordered_x: bool,
 ) -> Result<Vec<ComposedRow>, Diagnostic> {
-    let strip = bind::support_table::strip(config, rows, x_field, domain, color_field, series_order, (ordered_x, false))?;
-    strip_rows(&strip, columns, fonts, style, series_ink, links)
+    let strip = bind::support_table::strip(context, config, rows, x_field, domain, color_field, series_order, (ordered_x, false))?;
+    strip_rows(context, &strip, columns, fonts, style, series_ink, links)
 }
 
 /// The row label as the strip paints it: the name cut to `LABEL_STUB_LIMIT_PX`, then the unit
 /// it is missing, which is never cut (`Accessories…, $K`).
 pub(crate) fn stub(numerals: &Option<StripNumerals>, fonts: &impl StripFonts, face: Typeface, size: f64, name: &str) -> Result<String, String> {
-    let kept = truncate_label(fonts, face, size, name, true)?;
+    let kept = measure::fit::truncate(name, LABEL_STUB_LIMIT_PX, |t| fonts.measure_shaped(t, face, size))?;
     let suffix = numerals.as_ref().map_or_else(String::new, |n| n.unit_suffix(&kept));
     Ok(format!("{kept}{suffix}"))
 }
@@ -506,7 +507,7 @@ fn entry_label(entry: &SupportTableEntry) -> Result<String, String> {
 /// The widest row label the strip would paint, unit included, as `build_rows_composed`
 /// truncates and measures it: a chart that parks the labels in another
 /// column sizes that column before any row is built.
-pub fn widest_stub(
+pub fn widest_stub(context: &Context,
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
     x_field: &str,
@@ -520,7 +521,7 @@ pub fn widest_stub(
     let rows = config.source_rows(rows);
     let mut widest = 0.0_f64;
     for entry in &config.entries {
-        let lines = entry_lines(entry, rows, x_field, domain, color_field, series_order, false)?;
+        let lines = entry_lines(context, entry, rows, x_field, domain, color_field, series_order, false)?;
         let labels = if entry.per_series.is_some() {
             series_order.iter().map(|name| stub(&lines.numerals, fonts, face, size, name)).collect::<Result<Vec<_>, _>>()?
         } else {
@@ -953,35 +954,6 @@ pub(crate) fn label_font_resolved(style: &SupportTableStyle) -> (Typeface<'_>, f
     (face, size)
 }
 
-/// Truncate `text` with a trailing ellipsis so it fits `LABEL_STUB_LIMIT_PX`
-/// — Vega-Lite's `labelLimit` truncation on the row-label stub
-/// (`LABEL_STUB_LIMIT_PX`). `shaped`
-/// selects the measurer: the composed arm truncates with the same
-/// GPOS-shaped widths vl-convert's own labelLimit uses; the legacy splice
-/// keeps raw advance sums (its pre-existing approximation).
-fn truncate_label(
-    fonts: &impl StripFonts,
-    face: Typeface,
-    size: f64,
-    text: &str,
-    shaped: bool,
-) -> Result<String, String> {
-    let measure = |t: &str| -> Result<f64, String> {
-        if shaped { fonts.measure_shaped(t, face, size) } else { fonts.measure(t, face, size) }
-    };
-    if measure(text)? <= LABEL_STUB_LIMIT_PX {
-        return Ok(text.to_string());
-    }
-    let chars: Vec<char> = text.chars().collect();
-    for n in (0..chars.len()).rev() {
-        let candidate: String = chars[..n].iter().collect::<String>() + "…";
-        if measure(&candidate)? <= LABEL_STUB_LIMIT_PX {
-            return Ok(candidate);
-        }
-    }
-    Ok("…".to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1045,7 +1017,7 @@ mod tests {
     }
 
     /// The composed builder with every cell spelling its own full spec.
-    fn build_rows(
+    fn build_rows(context: &Context,
         config: &SupportTableConfig,
         rows: &[serde_json::Map<String, Value>],
         x_field: &str,
@@ -1057,7 +1029,7 @@ mod tests {
         series_order: &[String],
         series_ink: &[String],
     ) -> Result<Vec<TestRow>, Diagnostic> {
-        build_rows_composed( config, rows, x_field, domain, &centered(x_positions), fonts, style, color_field,
+        build_rows_composed(context,  config, rows, x_field, domain, &centered(x_positions), fonts, style, color_field,
             series_order, series_ink, None, false)
         .map(|rows| {
             rows.into_iter()
@@ -1090,10 +1062,11 @@ mod tests {
     /// whole name was missing: a `$` past the cut is named again after it.
     #[test]
     fn a_cut_row_label_never_loses_a_unit_named_past_the_cut() {
+    let context = &Context::default();
         let lines = EntryLines {
             spec: Some("$.3~s".to_string()),
             lines: Vec::new(),
-            numerals: Some(StripNumerals::for_values(&[412_000.0, 388_000.0], "$.3~s").unwrap()),
+            numerals: Some(StripNumerals::for_values(context, &[412_000.0, 388_000.0], "$.3~s").unwrap()),
             nums: Vec::new(),
             ribbons: Vec::new(),
         };
@@ -1246,6 +1219,7 @@ mod tests {
                     per_series: Some("revenue".into()),
                     by_measure: false,
                     percent: false,
+                    change_of_previous: false,
                     ink: None,
                 },
                 SupportTableEntry {
@@ -1256,6 +1230,7 @@ mod tests {
                     per_series: None,
                     by_measure: false,
                     percent: false,
+                    change_of_previous: false,
                     ink: None,
                 },
             ]);
@@ -1272,6 +1247,7 @@ mod tests {
                 per_series: Some("revenue".into()),
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let err = visual_row_count(&config, 0).unwrap_err();
@@ -1282,6 +1258,7 @@ mod tests {
     /// legend hidden the label is what names the series.
     #[test]
     fn a_source_row_label_takes_its_baked_ink() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: None,
@@ -1290,18 +1267,20 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: Some("#123456".into()),
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "revenue": 100.0}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
         let out =
-            build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
+            build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
         assert_eq!(out[0].label_color.as_deref(), Some("#123456"));
     }
 
     #[test]
     fn build_rows_refuses_a_per_series_entry_with_no_color_field() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: None,
                 aggregate: None,
@@ -1310,12 +1289,13 @@ mod tests {
                 per_series: Some("revenue".into()),
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "revenue": 10.0}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
-        let err = build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[])
+        let err = build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[])
             .unwrap_err();
         assert!(err.contains("per_series"), "names the unsupported shape: {err}");
         assert!(err.contains("color"), "names the missing input: {err}");
@@ -1326,6 +1306,7 @@ mod tests {
     /// path, see the module doc).
     #[test]
     fn build_rows_expands_a_per_series_entry_one_row_per_series() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: None,
                 aggregate: None,
@@ -1334,6 +1315,7 @@ mod tests {
                 per_series: Some("revenue".into()),
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
@@ -1349,7 +1331,7 @@ mod tests {
         let domain = vec!["2024-01-01".to_string()];
         let series_order = vec!["A".to_string(), "B".to_string()];
         let series_ink = vec!["#111111".to_string(), "#222222".to_string()];
-        let out = build_rows(
+        let out = build_rows(context,
             &config,
             &rows,
             "week",
@@ -1373,6 +1355,7 @@ mod tests {
 
     #[test]
     fn build_rows_aggregates_multiple_rows_per_x() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: Some("sum".into()),
@@ -1381,6 +1364,7 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
@@ -1390,13 +1374,14 @@ mod tests {
         ];
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
         let strip_rows =
-            build_rows(&config, &rows, "week", &domain, &[10.0, 20.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
+            build_rows(context, &config, &rows, "week", &domain, &[10.0, 20.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
         assert_eq!(strip_rows.len(), 1);
         assert_eq!(strip_rows[0].painted(), vec![(10.0, "150".to_string()), (20.0, "20".to_string())]);
     }
 
     #[test]
     fn build_rows_defaults_label_to_sentence_cased_source() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("avg_order_revenue".into()),
                 aggregate: None,
@@ -1405,16 +1390,17 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "avg_order_revenue": 42.0}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
         let strip_rows =
-            build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
+            build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
         // Sentence-cased ("Avg order revenue") overruns `LABEL_STUB_LIMIT_PX`
         // (80px) at real Inter Variable 11px metrics, so this also exercises
-        // `truncate_label` on a realistic corpus label — exact expected
+        // `measure::fit::truncate` on a realistic corpus label — exact expected
         // string, not just "ends with … and fits" (see the truncation test
         // above for why an exact pin matters).
         assert_eq!(strip_rows[0].label, "Avg order rev…");
@@ -1422,6 +1408,7 @@ mod tests {
 
     #[test]
     fn build_rows_renders_unformatted_when_format_absent() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("units".into()),
                 aggregate: None,
@@ -1430,13 +1417,14 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "units": 150.0}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
         let strip_rows =
-            build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
+            build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
         assert_eq!(strip_rows[0].painted(), vec![(10.0, "150".to_string())]);
     }
 
@@ -1448,6 +1436,7 @@ mod tests {
     /// an empty numeric vec and paint every cell "-".
     #[test]
     fn count_and_count_distinct_work_on_non_numeric_columns() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![
                 SupportTableEntry {
                     source: Some("product".into()),
@@ -1457,6 +1446,7 @@ mod tests {
                     per_series: None,
                     by_measure: false,
                     percent: false,
+                    change_of_previous: false,
                     ink: None,
                 },
                 SupportTableEntry {
@@ -1467,6 +1457,7 @@ mod tests {
                     per_series: None,
                     by_measure: false,
                     percent: false,
+                    change_of_previous: false,
                     ink: None,
                 },
             ]);
@@ -1477,7 +1468,7 @@ mod tests {
         ];
         let domain = vec!["2024-01-01".to_string()];
         let strip_rows =
-            build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
+            build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
         assert_eq!(strip_rows[0].painted(), vec![(10.0, "3".to_string())]);
         assert_eq!(strip_rows[1].painted(), vec![(10.0, "2".to_string())]);
     }
@@ -1487,15 +1478,17 @@ mod tests {
     /// past `1e21` and below `1e-6`.
     #[test]
     fn an_unformatted_number_cell_paints_as_javascript_spells_it() {
-        assert_eq!(format_cell(Some(&CellValue::Num(2.5e-7)), None).unwrap(), "2.5e-7");
-        assert_eq!(format_cell(Some(&CellValue::Num(1.5e20)), None).unwrap(), "150000000000000000000");
+    let context = &Context::default();
+        assert_eq!(format_cell(context, Some(&CellValue::Num(2.5e-7)), None).unwrap(), "2.5e-7");
+        assert_eq!(format_cell(context, Some(&CellValue::Num(1.5e20)), None).unwrap(), "150000000000000000000");
     }
 
     /// Deletion counterfactual: without the fix, `format_cell` swallows a
     /// d3rs format error into `"-"`, indistinguishable from missing data.
     #[test]
     fn format_cell_propagates_format_errors_instead_of_swallowing() {
-        let err = format_cell(Some(&CellValue::Num(5.0)), Some("not-a-real-spec")).unwrap_err();
+    let context = &Context::default();
+        let err = format_cell(context, Some(&CellValue::Num(5.0)), Some("not-a-real-spec")).unwrap_err();
         assert!(err.contains("not-a-real-spec"));
     }
 
@@ -1506,6 +1499,7 @@ mod tests {
     /// numeric-only filter) drops every string value and fails this.
     #[test]
     fn source_entry_without_format_renders_text_column_verbatim() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("product".into()),
                 aggregate: None,
@@ -1514,6 +1508,7 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
@@ -1522,7 +1517,7 @@ mod tests {
         ];
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
         let strip_rows =
-            build_rows(&config, &rows, "week", &domain, &[10.0, 20.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
+            build_rows(context, &config, &rows, "week", &domain, &[10.0, 20.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap();
         assert_eq!(
             strip_rows[0].painted(),
             vec![(10.0, "Alpha".to_string()), (20.0, "Beta".to_string())],
@@ -1539,6 +1534,7 @@ mod tests {
     /// turns `"007"` into `"7"`/"7"-ish output and fails every assertion.
     #[test]
     fn source_entry_without_format_never_coerces_numeric_looking_strings() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("code".into()),
                 aggregate: None,
@@ -1547,6 +1543,7 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
@@ -1555,7 +1552,7 @@ mod tests {
             serde_json::json!({"week": "2024-01-15", "code": "1e3"}).as_object().unwrap().clone(),
         ];
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string(), "2024-01-15".to_string()];
-        let strip_rows = build_rows(&config, &rows, "week", &domain, &[10.0, 20.0, 30.0], &test_fonts(), &label_style(), None, &[], &[])
+        let strip_rows = build_rows(context, &config, &rows, "week", &domain, &[10.0, 20.0, 30.0], &test_fonts(), &label_style(), None, &[], &[])
             .unwrap();
         assert_eq!(
             strip_rows[0].painted(),
@@ -1570,6 +1567,7 @@ mod tests {
     /// a boolean is no number either.
     #[test]
     fn source_entry_with_format_over_non_numeric_value_errors() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: None,
@@ -1578,12 +1576,13 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "revenue": "not-a-number"}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
-        let err = build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
+        let err = build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
         assert_eq!(err.code, "ERR-SUPPORT-TABLE-FORMAT-NOT-NUMERIC");
         assert_eq!(err.params["source"], serde_json::json!("revenue"));
         assert_eq!(err.params["format_spec"], serde_json::json!(",d"));
@@ -1591,7 +1590,7 @@ mod tests {
 
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "revenue": true}).as_object().unwrap().clone()];
-        let err = build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
+        let err = build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
         assert_eq!(err.params["value"], serde_json::json!(true));
     }
 
@@ -1603,6 +1602,7 @@ mod tests {
     /// and returns `Ok` with a sum of only the numeric rows.
     #[test]
     fn aggregate_over_non_numeric_value_errors_instead_of_dropping_it() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: Some("sum".into()),
@@ -1611,6 +1611,7 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
@@ -1618,7 +1619,7 @@ mod tests {
             serde_json::json!({"week": "2024-01-01", "revenue": "Alpha"}).as_object().unwrap().clone(),
         ];
         let domain = vec!["2024-01-01".to_string()];
-        let err = build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
+        let err = build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
         assert!(err.contains("revenue") && err.contains("sum"), "names the source and op: {err}");
     }
 
@@ -1630,6 +1631,7 @@ mod tests {
     /// itself rather than silently showing whichever row came last.
     #[test]
     fn bare_source_entry_over_multi_row_per_x_errors() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: None,
@@ -1638,6 +1640,7 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
@@ -1651,7 +1654,7 @@ mod tests {
                 .clone(),
         ];
         let domain = vec!["2024-01-01".to_string()];
-        let err = build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
+        let err = build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
         assert!(err.contains("revenue") && err.contains("aggregate"), "names the fix: {err}");
     }
 
@@ -1660,6 +1663,7 @@ mod tests {
     /// source-column-presence check).
     #[test]
     fn entry_source_column_absent_from_rows_errors() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("nonexistent_column".into()),
                 aggregate: None,
@@ -1668,12 +1672,13 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "revenue": 100.0}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
-        let err = build_rows(&config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
+        let err = build_rows(context, &config, &rows, "week", &domain, &[10.0], &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
         assert!(err.contains("nonexistent_column"), "names the missing column: {err}");
     }
 
@@ -1682,6 +1687,7 @@ mod tests {
     /// than silently paint an unbounded number of cells.
     #[test]
     fn x_domain_past_the_tick_cap_errors() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: None,
@@ -1690,6 +1696,7 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let n = SUPPORT_TABLE_MAX_X_TICKS + 1;
@@ -1699,7 +1706,7 @@ mod tests {
         let domain: Vec<String> = (0..n).map(|i| format!("2024-{i:03}")).collect();
         let x_positions: Vec<f64> = (0..n).map(|i| i as f64).collect();
         let err =
-            build_rows(&config, &rows, "week", &domain, &x_positions, &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
+            build_rows(context, &config, &rows, "week", &domain, &x_positions, &test_fonts(), &label_style(), None, &[], &[]).unwrap_err();
         assert!(err.contains(&SUPPORT_TABLE_MAX_X_TICKS.to_string()), "names the cap: {err}");
     }
 
@@ -1708,6 +1715,7 @@ mod tests {
     /// not overrun the gutter.
     #[test]
     fn build_rows_truncates_a_label_past_the_stub_limit() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![SupportTableEntry {
                 source: Some("revenue".into()),
                 aggregate: None,
@@ -1716,19 +1724,20 @@ mod tests {
                 per_series: None,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }]);
         let rows: Vec<serde_json::Map<String, Value>> =
             vec![serde_json::json!({"week": "2024-01-01", "revenue": 1.0}).as_object().unwrap().clone()];
         let domain = vec!["2024-01-01".to_string()];
         let fonts = test_fonts();
-        let strip_rows = build_rows(&config, &rows, "week", &domain, &[10.0], &fonts, &label_style(), None, &[], &[]).unwrap();
+        let strip_rows = build_rows(context, &config, &rows, "week", &domain, &[10.0], &fonts, &label_style(), None, &[], &[]).unwrap();
         // Exact truncation point (not just "ends with … and fits") — pins
-        // where `truncate_label`'s binary-search-from-the-end actually
+        // where the truncation search actually
         // lands against real Inter Variable metrics at 11px, so a change to
         // the truncation algorithm that still "fits" but truncates at a
         // different length is caught.
-        assert_eq!(strip_rows[0].label, "A Very Long …");
+        assert_eq!(strip_rows[0].label, "A Very Long…");
         assert!(
             fonts.measure(&strip_rows[0].label, TEST_FONT, 11.0).unwrap() <= LABEL_STUB_LIMIT_PX,
             "fits the stub limit: {:?}",
@@ -1813,6 +1822,7 @@ mod tests {
     /// cell carries a pad space.
     #[test]
     fn every_cells_digits_end_at_one_right_edge_with_no_pad_spaces_and_the_unit_hangs() {
+    let context = &Context::default();
         let domain: Vec<String> = ["2024-01-01", "2024-01-08", "2024-01-15"].map(String::from).to_vec();
         let rows: Vec<serde_json::Map<String, Value>> = domain
             .iter()
@@ -1825,7 +1835,7 @@ mod tests {
                 entry("units", house("compact")),
                 entry("share", ResolvedFormat::from(".1%")),
             ]);
-        let out = build_rows_composed( &config, &rows, "week", &domain, &centered(&[40.0, 120.0, 200.0]), &test_fonts(), &label_style(), None, &[], &[], None, true)
+        let out = build_rows_composed(context,  &config, &rows, "week", &domain, &centered(&[40.0, 120.0, 200.0]), &test_fonts(), &label_style(), None, &[], &[], None, true)
         .unwrap();
         for row in &out {
             for cell in &row.cells {
@@ -1865,6 +1875,7 @@ mod tests {
                 per_series: Some("revenue".into()),
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: None,
             }])
     }
@@ -1893,12 +1904,13 @@ mod tests {
     /// here as "Ignored") is never read on this path.
     #[test]
     fn build_rows_composed_expands_a_per_series_entry_one_row_per_series() {
+    let context = &Context::default();
         let config = per_series_config(Some("Ignored"));
         let rows = per_series_rows();
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
         let series_order = vec!["A".to_string(), "B".to_string()];
         let series_ink = vec!["#111111".to_string(), "#222222".to_string()];
-        let out = build_rows_composed(
+        let out = build_rows_composed(context,
             &config,
             &rows,
             "week",
@@ -1932,13 +1944,14 @@ mod tests {
     /// only that row's own cells.
     #[test]
     fn build_rows_composed_per_series_dx_is_pooled_across_every_row_in_the_block() {
+    let context = &Context::default();
         let config = per_series_config(None);
         let rows = per_series_rows();
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
         let series_order = vec!["A".to_string(), "B".to_string()];
         let series_ink = vec!["#111111".to_string(), "#222222".to_string()];
         let fonts = test_fonts();
-        let out = build_rows_composed(
+        let out = build_rows_composed(context,
             &config,
             &rows,
             "week",
@@ -1967,6 +1980,7 @@ mod tests {
             per_series: None,
             by_measure: false,
             percent: false,
+            change_of_previous: false,
             ink: None,
         }
     }
@@ -1975,6 +1989,7 @@ mod tests {
     /// widest cell of any row, so their right edges share one x.
     #[test]
     fn rows_of_different_widths_share_one_lane_per_band() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![source_entry("big"), source_entry("small")]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
             serde_json::json!({"week": "2024-01-01", "big": 1234567.0, "small": 5.0}).as_object().unwrap().clone(),
@@ -1982,7 +1997,7 @@ mod tests {
         ];
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
         let fonts = test_fonts();
-        let out = build_rows_composed( &config, &rows, "week", &domain, &centered(&[10.0, 20.0]), &fonts, &label_style(), None, &[], &[], None, false)
+        let out = build_rows_composed(context,  &config, &rows, "week", &domain, &centered(&[10.0, 20.0]), &fonts, &label_style(), None, &[], &[], None, false)
         .unwrap();
         assert_eq!(out[0].dx, out[1].dx, "one lane for the column, not one per row");
         let widest = fonts.measure("1,234,567", TEST_FONT, 11.0).unwrap();
@@ -1995,6 +2010,7 @@ mod tests {
     /// right edge less the slot, with or without a band under it.
     #[test]
     fn one_cell_width_centers_every_row_on_its_column() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![
                 SupportTableEntry { format: Some(house("currency_compact")), ..source_entry("rev") },
                 SupportTableEntry { format: Some(",d".into()), ..source_entry("units") },
@@ -2004,7 +2020,7 @@ mod tests {
             .map(|(d, rev, units)| serde_json::json!({"week": d, "rev": rev, "units": units}).as_object().unwrap().clone())
             .collect();
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
-        let out = build_rows_composed( &config, &rows, "week", &domain, &centered(&[10.0, 20.0]), &test_fonts(), &label_style(), None, &[], &[], None, true)
+        let out = build_rows_composed(context,  &config, &rows, "week", &domain, &centered(&[10.0, 20.0]), &test_fonts(), &label_style(), None, &[], &[], None, true)
         .unwrap();
         let anchor = &out[0].cells[0];
         assert_eq!(anchor.text, "280");
@@ -2018,6 +2034,7 @@ mod tests {
     /// ends there, and every other cell centers on its label.
     #[test]
     fn a_cell_aligns_on_its_column_as_the_columns_axis_label_does() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![source_entry("units")]);
         let rows: Vec<serde_json::Map<String, Value>> = [("2024-01-01", 206.0), ("2024-02-01", 9.0), ("2024-03-01", 1_234.0)]
             .iter()
@@ -2030,7 +2047,7 @@ mod tests {
             Column { x: 200.0, align: Align::Right },
         ];
         let fonts = test_fonts();
-        let out = build_rows_composed( &config, &rows, "month", &domain, &columns, &fonts, &label_style(), None, &[], &[], None, true)
+        let out = build_rows_composed(context,  &config, &rows, "month", &domain, &columns, &fonts, &label_style(), None, &[], &[], None, true)
             .unwrap();
         let cell_w = fonts.measure("1,234", TEST_FONT, 11.0).unwrap();
         let ends: Vec<f64> = out[0].cells.iter().map(|cell| cell.x + out[0].dx).collect();
@@ -2042,14 +2059,14 @@ mod tests {
             "a column flushed to the plot's end counts as centered: it never comes near the plot's start"
         );
         let starts = [Column { x: 0.0, align: Align::Left }, Column { x: 100.0, align: Align::Left }, Column { x: 200.0, align: Align::Left }];
-        let out = build_rows_composed( &config, &rows, "month", &domain, &starts, &fonts, &label_style(), None, &[], &[], None, true)
+        let out = build_rows_composed(context,  &config, &rows, "month", &domain, &starts, &fonts, &label_style(), None, &[], &[], None, true)
             .unwrap();
         assert!(composed_left_bound(&out, 0.0) <= 1e-9, "cells that start at their labels reach nothing left of the plot");
     }
 
     /// Twelve 8-digit values at `pitch`, in the compact `number` resolve leaves them in
     /// (`14m`, 13 more): the rows the fit keeps.
-    fn crowded_strip(pitch: f64, ordered_x: bool) -> Option<Vec<ComposedRow>> {
+    fn crowded_strip(context: &Context, pitch: f64, ordered_x: bool) -> Option<Vec<ComposedRow>> {
         let domain: Vec<String> = (0..12).map(|i| format!("region {i}")).collect();
         let rows: Vec<serde_json::Map<String, Value>> = domain
             .iter()
@@ -2059,22 +2076,24 @@ mod tests {
         let positions: Vec<f64> = (0..12).map(|i| pitch * (i as f64 + 0.5)).collect();
         let config = SupportTableConfig::new(vec![SupportTableEntry { format: Some(house("number")), ..source_entry("rev") }]);
         let (fonts, style) = (test_fonts(), label_style());
-        let composed = build_rows_composed( &config, &rows, "region", &domain, &centered(&positions), &fonts, &style, None, &[], &[], None, ordered_x)
+        let composed = build_rows_composed(context,  &config, &rows, "region", &domain, &centered(&positions), &fonts, &style, None, &[], &[], None, ordered_x)
             .unwrap();
         fit_strip("c", composed, style.row.padding.horizontal, ordered_x)
     }
 
     #[test]
     fn a_crowded_categorical_strip_hides_whole_with_a_warning() {
-        assert!(crowded_strip(90.0, false).is_some_and(|rows| rows[0].cells.len() == 12), "room to spare: every cell paints");
-        let (rows, warnings) = diagnostic::collect(|| crowded_strip(12.0, false));
+    let context = &Context::default();
+        assert!(crowded_strip(context, 90.0, false).is_some_and(|rows| rows[0].cells.len() == 12), "room to spare: every cell paints");
+        let (rows, warnings) = diagnostic::collect(|| crowded_strip(context, 12.0, false));
         assert!(rows.is_none(), "a category never loses some of its numbers");
         assert!(warnings.iter().any(|d| d.code == "WARN-SUPPORT-TABLE-CELL-OVERFLOW"), "{warnings:?}");
     }
 
     #[test]
     fn a_crowded_date_strip_comes_back_whole_for_skipping() {
-        let (rows, warnings) = diagnostic::collect(|| crowded_strip(12.0, true));
+    let context = &Context::default();
+        let (rows, warnings) = diagnostic::collect(|| crowded_strip(context, 12.0, true));
         let mut out = rows.expect("an ordered strip is never hidden");
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(out[0].cells.len(), 12);
@@ -2113,6 +2132,7 @@ mod tests {
     /// bucket, so its center can sit past the plot while the bucket does not: the strip holds.
     #[test]
     fn a_left_aligned_last_column_on_the_plot_holds() {
+    let context = &Context::default();
         let fonts = test_fonts();
         let config = SupportTableConfig::new(vec![source_entry("units")]);
         let rows: Vec<serde_json::Map<String, Value>> = [("2024-01-01", 206.0), ("2024-02-01", 1_234.0)]
@@ -2122,7 +2142,7 @@ mod tests {
         let domain: Vec<String> = rows.iter().map(|row| row["month"].as_str().unwrap().to_string()).collect();
         let plot_w = 100.0;
         let columns = [Column { x: 0.0, align: Align::Left }, Column { x: plot_w - 1.0, align: Align::Left }];
-        let out = build_rows_composed( &config, &rows, "month", &domain, &columns, &fonts, &label_style(), None, &[], &[], None, true)
+        let out = build_rows_composed(context,  &config, &rows, "month", &domain, &columns, &fonts, &label_style(), None, &[], &[], None, true)
             .unwrap();
         assert!(out[0].cells[1].x > plot_w, "the last cell centers past the plot: {}", out[0].cells[1].x);
         let (holds, warnings) = diagnostic::collect(|| gutter_holds("c", &out, f64::INFINITY, plot_w));
@@ -2141,12 +2161,13 @@ mod tests {
     /// spaces, so `232`, `7,852` and `29.50` all end at the lane's right edge.
     #[test]
     fn rows_of_different_precision_end_at_one_edge_with_no_pad() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![with_format("a", ",d"), with_format("b", ",d"), with_format("c", ",.2f")]);
         let rows: Vec<serde_json::Map<String, Value>> = vec![
             serde_json::json!({"week": "2024-01-01", "a": 232.0, "b": 7852.0, "c": 29.5}).as_object().unwrap().clone(),
         ];
         let domain = vec!["2024-01-01".to_string()];
-        let out = build_rows_composed( &config, &rows, "week", &domain, &centered(&[10.0]), &test_fonts(), &label_style(), None, &[], &[], None, false)
+        let out = build_rows_composed(context,  &config, &rows, "week", &domain, &centered(&[10.0]), &test_fonts(), &label_style(), None, &[], &[], None, false)
         .unwrap();
         let texts: Vec<&str> = out.iter().map(|row| row.cells[0].text.as_str()).collect();
         assert_eq!(texts, ["232", "7,852", "29.50"]);
@@ -2270,6 +2291,7 @@ mod tests {
     /// are ordinary rows in the same list.
     #[test]
     fn per_series_block_gets_a_rule_between_every_adjacent_row_plus_trailing() {
+    let context = &Context::default();
         let config = SupportTableConfig::new(vec![
                 SupportTableEntry {
                     source: None,
@@ -2279,6 +2301,7 @@ mod tests {
                     per_series: Some("revenue".into()),
                     by_measure: false,
                     percent: false,
+                    change_of_previous: false,
                     ink: None,
                 },
                 SupportTableEntry {
@@ -2289,6 +2312,7 @@ mod tests {
                     per_series: None,
                     by_measure: false,
                     percent: false,
+                    change_of_previous: false,
                     ink: None,
                 },
             ]);
@@ -2303,7 +2327,7 @@ mod tests {
         let series_order = vec!["A".to_string(), "B".to_string(), "C".to_string()];
         let series_ink = vec!["#111".to_string(), "#222".to_string(), "#333".to_string()];
         let s = style(8.0, 4.0, 2.0, 0.0, 1.0);
-        let out = build_rows_composed(
+        let out = build_rows_composed(context,
             &config,
             &rows,
             "week",
@@ -2326,10 +2350,11 @@ mod tests {
 
     #[test]
     fn build_rows_composed_refuses_a_per_series_entry_with_no_color_field() {
+    let context = &Context::default();
         let config = per_series_config(None);
         let rows = per_series_rows();
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
-        let err = build_rows_composed(
+        let err = build_rows_composed(context,
             &config,
             &rows,
             "week",
@@ -2346,10 +2371,11 @@ mod tests {
 
     #[test]
     fn build_rows_composed_refuses_a_per_series_entry_with_empty_series_order() {
+    let context = &Context::default();
         let config = per_series_config(None);
         let rows = per_series_rows();
         let domain = vec!["2024-01-01".to_string(), "2024-01-08".to_string()];
-        let err = build_rows_composed(
+        let err = build_rows_composed(context,
             &config,
             &rows,
             "week",
@@ -2373,6 +2399,7 @@ mod tests {
             per_series: None,
             by_measure: false,
             percent: false,
+            change_of_previous: false,
             ink: None,
         }
     }
@@ -2387,10 +2414,10 @@ mod tests {
         (rows, domain)
     }
 
-    fn build_share_row(entry: SupportTableEntry, values: &[f64]) -> Vec<ComposedRow> {
+    fn build_share_row(context: &Context, entry: SupportTableEntry, values: &[f64]) -> Vec<ComposedRow> {
         let (rows, domain) = share_rows(values);
         let xs: Vec<f64> = (0..values.len()).map(|i| 100.0 * i as f64).collect();
-        build_rows_composed(
+        build_rows_composed(context,
             &SupportTableConfig::new(vec![entry]),
             &rows,
             "q",
@@ -2408,6 +2435,7 @@ mod tests {
     /// label (only a `per_series:` row's anchor ever moves).
     #[test]
     fn a_source_rows_cells_carry_no_unit_and_hang_nothing() {
+    let context = &Context::default();
         let cases: [(&str, &[f64], &[&str], &str); 4] = [
             ("percent_whole", &[0.03, 0.05, 0.07], &["3", "5", "7"], "%"),
             ("currency_whole", &[3.0, 5.0, 7.0], &["3", "5", "7"], "$"),
@@ -2416,7 +2444,7 @@ mod tests {
         ];
         for (name, values, texts, unit) in cases {
             let spec = predefined_number_spec(name).unwrap();
-            let out = build_share_row(house_entry(name, spec), values);
+            let out = build_share_row(context, house_entry(name, spec), values);
             let cells = &out[0].cells;
             assert_eq!(cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), texts, "{name}");
             assert!(cells.iter().enumerate().all(|(i, c)| c.x == 100.0 * i as f64), "{name}: {cells:?}");

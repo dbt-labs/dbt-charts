@@ -18,7 +18,6 @@ from dbt_charts.agent_api.skills import (
     SkillNotFound,
     get_skill,
     list_skills,
-    skill_description,
 )
 from dbt_charts.ai.tools import TOOL_HANDLERS
 from dbt_charts.cli.filesystem_project import FilesystemProject
@@ -129,14 +128,7 @@ class TestSkillDirectoryTyping:
 
 
 class TestSkillDescription:
-    """skill_description matches get_skill(...).description without the
-    per-call surface-macro render pass over the body."""
-
-    def test_matches_get_skill_description(self) -> None:
-        assert skill_description("chart") == get_skill("chart").description
-
-    def test_unknown_name_returns_empty_string_not_raise(self) -> None:
-        assert skill_description("no-such-skill-xyz") == ""
+    """get_skill(...).description renders per surface."""
 
     def test_description_renders_sibling_macro_per_surface(self) -> None:
         """custom-chart-build's body references chart: bare on both tool and
@@ -146,12 +138,6 @@ class TestSkillDescription:
         cli_body = get_skill("custom-chart-build", surface="cli").description
         assert "dct-custom-chart-build" not in tool_body
         assert "dct-custom-chart-build" not in cli_body
-
-    def test_skill_description_helper_also_renders(self) -> None:
-        assert (
-            skill_description("chart", surface="cli")
-            == get_skill("chart", surface="cli").description
-        )
 
 
 def _write_project_skill(

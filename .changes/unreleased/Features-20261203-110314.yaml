@@ -1,0 +1,5 @@
+kind: Features
+body: 'Filter bar positions are now `inline`, `block` and `float` (`title-inline` is `inline`, `top` and `bottom` are `block`) and `label_position` is `label_placement: above | beside`; `dct migrate` rewrites old boards.'
+time: 2026-12-03T11:03:14.217387-08:00
+custom:
+    Feature: variable_controls

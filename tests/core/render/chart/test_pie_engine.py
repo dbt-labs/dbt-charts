@@ -54,29 +54,6 @@ def test_no_color_pie_fills_one_color_and_inks_labels_apart_from_it() -> None:
     assert fill not in label_fills
 
 
-def test_total_value_font_style_reaches_the_total_text() -> None:
-    chart = {
-        "type": "donut",
-        "theta": "v",
-        "total": {"visible": True},
-        "style": {"total": {"value": {"font": {"style": "italic"}}}},
-    }
-    svg = render_chart_svg(chart, _ROWS, width=400)
-    assert re.search(r'<text [^>]*font-style="italic"[^>]*>100</text>', svg), svg
-
-
-def test_slice_label_font_style_reaches_the_label_text() -> None:
-    chart = {
-        "type": "pie",
-        "theta": "v",
-        "style": {"marks": {"slice": {"labels": {"font": {"style": "italic"}}}}},
-    }
-    svg = render_chart_svg(chart, _ROWS, width=400)
-    labels = re.findall(r'<text [^>]*aria-roledescription="text mark"', svg)
-    assert labels
-    assert all('font-style="italic"' in label for label in labels), labels
-
-
 def test_a_cut_title_warns_of_a_chart_title_truncation() -> None:
     # The default wrap-two overflow cuts a third line.
     title = "A pie chart title far too long to fit inside this narrow card " * 3

@@ -12,10 +12,7 @@ from dbt_charts.core.models.cache import CachePolicy
 from dbt_charts.core.render import render
 
 from ..._run import Run
-from .test_area_unstacked_reads_as_stacked_warning_e2e import (
-    ScriptedBackend,
-    scripted_env,
-)
+from ..._scripted_env import ScriptedBackend, scripted_env
 
 _WIDE_ROWS = [
     {f"column_number_{i}": f"a value that is long {r}" for i in range(12)}

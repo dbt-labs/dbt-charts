@@ -274,6 +274,7 @@ impl Tear {
 /// The paper of a scatter's x axis over a plot of `size`, `None` where it does not tear: the domain holds zero, or the axis is
 /// a log or a category axis.
 pub fn scatter_x(plot: &Plane, size: Size) -> Result<Option<Tear>, Diagnostic> {
+    let context = plot.context();
     if !matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. })) {
         return Ok(None);
     }
@@ -281,7 +282,7 @@ pub fn scatter_x(plot: &Plane, size: Size) -> Result<Option<Tear>, Diagnostic> {
     let (fitted, padded) = match &plot.x().kind {
         ScaleKind::Linear(value) if value.domain.authored.is_some() => (value.domain.clone(), None),
         ScaleKind::Padded(padded) => {
-            let fitted = padded.fitted_at(size.width)?;
+            let fitted = padded.fitted_at(context, size.width)?;
             let bounds = fitted.bounds.extent;
             let far = torn_edge_value(bounds.lo(), bounds.hi()).is_some_and(|edge| fraction(&fitted, edge) >= 0.5);
             (fitted, Some(far))

@@ -5,6 +5,8 @@
 pub use bind::dash::parse;
 use d3rs::js_math::js_round;
 
+use crate::plot::constants::{LIGHT_INK_DASH_PX, LIGHT_INK_GAP_PX, LIGHT_INK_LINE_WIDTH_PX};
+
 /// A dash length as JavaScript prints it: `String(number)`, with `NaN` and
 /// `Infinity` spelled out and negative zero as `0`.
 fn js_length(v: f64) -> String {
@@ -34,6 +36,32 @@ const SWATCH_CYCLES: f64 = 2.0;
 const SWATCH_MIN_LEN: f64 = 20.0;
 /// The stroke of a legend symbol (`VEGA_SYMBOL_STROKE_WIDTH`).
 const SWATCH_STROKE: f64 = 1.5;
+
+/// The dash lengths of a light-ink line: the short dashes and gaps of its dither.
+const LIGHT_INK: [f64; 2] = [LIGHT_INK_DASH_PX, LIGHT_INK_GAP_PX];
+
+/// The stroke of a light-ink line, a gray series' (`bound::Series::gray`): one fixed thin dither in `ink`, butt-capped so each dash
+/// keeps its length, whatever the series' own width or slot.
+pub fn light_ink(ink: &str, join: &str) -> scene::Attrs {
+    scene::Attrs::new()
+        .set("fill", "none")
+        .set("stroke", ink)
+        .num("stroke-width", LIGHT_INK_LINE_WIDTH_PX)
+        .set("stroke-linecap", "butt")
+        .set("stroke-linejoin", join)
+        .set("stroke-dasharray", svg_value(&LIGHT_INK, false))
+}
+
+/// A light-ink line's legend swatch centered on `at`: a segment of the dither [`light_ink`] draws, as long as a dash swatch.
+pub fn light_ink_swatch(ink: &str, at: (f64, f64), scale: f64) -> scene::Node {
+    let d = crate::scene_path::scene_path(&d3rs::vega_symbol::VegaSymbol::Stroke.draw((swatch_len(&LIGHT_INK) * scale).powi(2)));
+    scene::Node::path(scene::Role::Legend, d, light_ink(ink, "round")).translate(at.0, at.1)
+}
+
+/// The reach of a [`light_ink_swatch`] at `scale`: its length.
+pub fn light_ink_swatch_len(scale: f64) -> f64 {
+    swatch_len(&LIGHT_INK) * scale
+}
 
 /// The length of a dash swatch: two cycles of `lengths` (a list of odd length repeats to even, as SVG reads it), at least the
 /// solid line glyph's.

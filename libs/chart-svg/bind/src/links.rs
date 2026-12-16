@@ -1,6 +1,7 @@
 //! Where the host serves boards, so an authored board path becomes the URL its host answers
 //! (`board_links.resolve_href`).
 
+use crate::context::Context;
 use board_model::board::{items, Board, BoardBody, LayoutItem};
 use board_model::ids::ItemId;
 use board_model::variable::InputType;
@@ -269,9 +270,6 @@ mod tests {
     }
 }
 
-/// The channels a mark's link placeholder reads before the row's own columns, and the one shape
-/// (`?name={{ channel }}`) that sets a board variable.
-pub const MARK_CHANNELS: &[&str] = &["x", "y", "color", "theta"];
 
 /// A link template's law: each `{{ name }}` placeholder becomes `value(name)` percent-encoded;
 /// a `{{` that opens no placeholder stays literal and is retried one
@@ -375,15 +373,6 @@ pub fn date_text(cell: Option<&serde_json::Value>) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// The variable a link of exactly `?name={{ channel }}` writes from the mark a reader
-/// clicks, with its channel. Any other shape sets no one variable.
-pub fn setter(template: &str) -> Option<(&str, &'static str)> {
-    let (name, rest) = template.strip_prefix('?')?.split_once('=')?;
-    let channel = rest.strip_prefix("{{")?.strip_suffix("}}")?.trim();
-    let channel = MARK_CHANNELS.iter().copied().find(|c| *c == channel)?;
-    (!name.is_empty() && !name.contains(['=', '&', '#', '{', '}'])).then_some((name, channel))
-}
-
 /// The select, radio or multiselect variable `name` that `body` or a board nested in it, in any tab, declares: the
 /// variables whose options a linked legend lists whole.
 pub fn choice_variable<'a>(body: &'a BoardBody, name: &str) -> Option<&'a board_model::variable::Variable> {
@@ -400,10 +389,10 @@ pub fn choice_variable<'a>(body: &'a BoardBody, name: &str) -> Option<&'a board_
 
 /// How a link's `{{ x }}` prints the x column: a date column links its `%Y-%m-%d`, whatever scale draws it
 /// (`temporal` for a time scale, a labeled bucket, or a standard date text).
-pub fn x_link_text(temporal: bool, dataset: &column_types::Dataset, x_field: &str) -> Result<LinkText, Diagnostic> {
+pub fn x_link_text(context: &Context, temporal: bool, dataset: &column_types::Dataset, x_field: &str) -> Result<LinkText, Diagnostic> {
     let texts: Vec<String> = dataset.rows.iter().map(|row| crate::rows::row_str(row, x_field)).collect();
     let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-    let dated = temporal || crate::temporal::has_labeled_bucket(&dataset.rows, x_field) || crate::temporal::x_is_standard_date(&dataset.schema, x_field, &texts).map_err(diag::err_internal)?;
+    let dated = temporal || crate::temporal::has_labeled_bucket(context, &dataset.rows, x_field) || crate::temporal::x_is_standard_date(&dataset.schema, x_field, &texts).map_err(diag::err_internal)?;
     Ok(if dated { LinkText::Date } else { LinkText::Raw })
 }
 
@@ -558,15 +547,5 @@ mod channel_tests {
         assert!(require_encoded("/{{ x }}?v={{ y }}", fields.encoded(), "c").is_ok());
         let error = require_encoded("/{{ x }}/{{ color }}/{{ theta }}", fields.encoded(), "c").unwrap_err();
         assert_eq!((error.code, &error.params["channel"]), (diagnostic::codes::ERR_LINK_CHANNEL_NOT_ENCODED.id, &serde_json::json!("color")));
-    }
-
-    #[test]
-    fn only_a_lone_query_placeholder_sets_a_variable() {
-        assert_eq!(setter("?fruit={{ color }}"), Some(("fruit", "color")));
-        assert_eq!(setter("?n={{theta}}"), Some(("n", "theta")));
-        assert_eq!(setter("?fruit={{ color }}&b=1"), None);
-        assert_eq!(setter("?fruit={{ label }}"), None);
-        assert_eq!(setter("/f?fruit={{ color }}"), None);
-        assert_eq!(setter("?={{ color }}"), None);
     }
 }

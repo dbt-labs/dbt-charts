@@ -1,0 +1,181 @@
+# yaml-language-server: $schema=https://docs.dbtcharts.com/schema/board.json
+title: Annotations Recipe
+notes: |
+  Every annotation type on real data: a rule on either axis, a band over a date
+  range and over a category, a note at a point, at a computed extreme and on the
+  frame, a computed rule for named series, and a fitted trend. Each chart's subtitle
+  says what it should draw. The data is `nps_visits.parquet`, shipped beside
+  this recipe: monthly recreation visits to ten national parks, 2015-2024.
+
+queries:
+  monthly_visits:
+    source: nps_visits.parquet
+    sql: |
+      SELECT month, sum(visits) AS visits
+      FROM nps_visits
+      GROUP BY month
+      ORDER BY month
+  yellowstone:
+    source: nps_visits.parquet
+    sql: |
+      SELECT month, visits
+      FROM nps_visits
+      WHERE park = 'Yellowstone NP'
+        AND month BETWEEN DATE '2021-01-01' AND DATE '2023-12-01'
+      ORDER BY month
+  yearly_visits:
+    source: nps_visits.parquet
+    sql: |
+      SELECT date_trunc('year', month)::DATE AS year, sum(visits) AS visits
+      FROM nps_visits
+      GROUP BY year
+      ORDER BY year
+  yearly_by_region:
+    source: nps_visits.parquet
+    sql: |
+      SELECT date_trunc('year', month)::DATE AS year, region, sum(visits) AS visits
+      FROM nps_visits
+      GROUP BY year, region
+      ORDER BY year, region
+  region_2024:
+    source: nps_visits.parquet
+    sql: |
+      SELECT region, sum(visits) AS visits
+      FROM nps_visits
+      WHERE month >= DATE '2024-01-01'
+      GROUP BY region
+      ORDER BY visits DESC
+
+charts:
+  rule_x:
+    query: monthly_visits
+    type: line
+    title: Rule on x
+    subtitle: A vertical rule at August 2016, labeled NPS centennial.
+    x: month
+    y: visits
+    annotations:
+      - type: rule
+        x: 2016-08-01
+        text: NPS centennial
+  rule_y:
+    query: monthly_visits
+    type: line
+    title: Rule on y at a computed value
+    subtitle: A horizontal rule at the average month, about 3.9M visits.
+    x: month
+    y: visits
+    annotations:
+      - type: rule
+        y: avg()
+        text: "Average month: {{ value | format }}"
+  band_dates:
+    query: monthly_visits
+    type: line
+    title: Band over a date range
+    subtitle: March through May 2020 shaded around the line's lowest month, April's 235,777 visits.
+    x: month
+    y: visits
+    annotations:
+      - type: band
+        x:
+          from: 2020-03-01
+          to: 2020-06-01
+        text: Closures
+  note_point:
+    query: yellowstone
+    type: line
+    title: Note at a point
+    subtitle: An arrow from the label to June 2022, when Yellowstone drew 525,363.
+    x: month
+    y: visits
+    annotations:
+      - type: note
+        x: 2022-06-01
+        y: 525363
+        text: Flood closure
+        connector: arrow
+        style:
+          marks:
+            text:
+              dx: 50
+              dy: -30
+  note_extreme:
+    query: yellowstone
+    type: line
+    title: Note at a computed extreme
+    subtitle: A circle on July 2021, Yellowstone's peak at 1,080,767 visits.
+    x: month
+    y: visits
+    annotations:
+      - type: note
+        y: max()
+        text: Busiest month
+        enclose: circle
+  note_frame:
+    query: yearly_visits
+    type: line
+    title: Note on the frame
+    subtitle: Wrapped text pinned to the plot, with no anchor and no connector.
+    x: year
+    y: visits
+    annotations:
+      - type: note
+        text: Recreation visits to ten parks; 2020 is the only year below 40M.
+        style:
+          marks:
+            text:
+              max_width: 180
+  band_category:
+    query: region_2024
+    type: bar
+    title: Band over a category
+    subtitle: The East bar's slot shaded, the most visited region in 2024.
+    x: region
+    y: visits
+    annotations:
+      - type: band
+        x: East
+        text: Most visited
+  rule_per_series:
+    query: yearly_by_region
+    type: line
+    title: Computed rule for named series
+    subtitle: Average rules for the named series only, Southwest and Pacific, each in its line's color.
+    x: year
+    y: visits
+    color: region
+    annotations:
+      - type: rule
+        y: avg()
+        series: [Southwest, Pacific]
+        text: "{{ series }} average"
+  trend:
+    query: yearly_visits
+    type: line
+    title: Trend
+    subtitle: A straight fit across 2015-2024 with a 95% confidence band.
+    x: year
+    y: visits
+    annotations:
+      - type: trend
+        fit: linear()
+        interval: confidence(95)
+        text: Linear fit
+
+rows:
+  - text: |
+      Rules, bands, notes and trends, each authored on the chart in data
+      coordinates. A chart's subtitle names its variant's expected output.
+  - cols:
+      - rule_x
+      - rule_y
+      - band_dates
+  - cols:
+      - note_point
+      - note_extreme
+      - note_frame
+  - cols:
+      - band_category
+      - rule_per_series
+      - trend

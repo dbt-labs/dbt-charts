@@ -28,7 +28,7 @@ fn warning(chart_id: &str, path: Option<String>, authored: &str) -> Option<Diagn
 fn name_of(choice: &PaletteChoice) -> Option<&str> {
     match choice {
         PaletteChoice::Name(name) => Some(name.as_str()),
-        PaletteChoice::Colors(_) => None,
+        PaletteChoice::Colors(_) | PaletteChoice::Grayed(..) => None,
     }
 }
 

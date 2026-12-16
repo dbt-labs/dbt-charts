@@ -17,8 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
+    ERR_SOURCE_NOT_FOUND,
     ERR_SOURCE_NOT_FOUND_EMPTY,
     ERR_SOURCE_NOT_NAMED,
 )

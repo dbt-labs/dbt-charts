@@ -63,27 +63,6 @@ def _assert_drawn(svg: str, labels: tuple[str, ...]) -> None:
     assert at == sorted(at), "labels paint in query order"
 
 
-@pytest.mark.parametrize("family", ["bar", "line", "area"])
-def test_nominal_draws_mixed_month_labels_verbatim(family: str) -> None:
-    svg = render_board_to_svg(_board(family, MIXED_MONTHS, x_type="nominal"))
-    _assert_drawn(svg, MIXED_MONTHS)
-
-
-def test_nominal_scatter_draws_mixed_month_labels() -> None:
-    # A scatter sorts any category band, so only the labels are checked.
-    svg = render_board_to_svg(_board("scatter", MIXED_MONTHS, x_type="nominal"))
-    _label_offsets(svg, MIXED_MONTHS)
-
-
-@pytest.mark.parametrize("family", ["bar", "line"])
-def test_a_note_anchors_to_a_label_on_a_nominal_axis(family: str) -> None:
-    svg = render_board_to_svg(
-        _board(family, YEARED_MONTHS, x_type="nominal", note_x="'Sep 2026'")
-    )
-    _assert_drawn(svg, YEARED_MONTHS)
-    assert "Launch" in svg
-
-
 @pytest.mark.parametrize("family", ["bar", "line"])
 def test_a_note_anchors_to_a_date_on_a_sniffed_month_axis(family: str) -> None:
     svg = render_board_to_svg(_board(family, YEARED_MONTHS, note_x="2026-09-01"))

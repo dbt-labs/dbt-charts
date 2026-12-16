@@ -224,7 +224,7 @@ charts:
     query: bullet_bands
     type: bar
     title: Bullet
-    subtitle: "stacked qualitative bands, a narrow value bar layer, and a step-band goal marker. Vertical only: the canonical horizontal bullet cannot draw the goal marker, because the step band is measured along the horizontal axis."
+    subtitle: "stacked qualitative bands, a narrow value bar layer, and a step-band goal marker. The same recipe draws horizontal bars with style.orientation: horizontal."
     x: category
     y: size
     color: band

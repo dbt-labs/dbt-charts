@@ -13,6 +13,7 @@ use pyrepr::{py_repr, py_str_repr};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
+use crate::bound::CategoryExcess;
 use crate::column_kind::{field_channel, y_is_numeric, ChannelType, Role};
 use column_types::{ColumnTypes, Dataset, QueryCut};
 
@@ -392,8 +393,15 @@ pub fn too_many_color_categories(
             }
         }
     };
-    let max_categories = palette_len.max(READABLE_CATEGORIES);
-    (distinct > max_categories).then(|| excess_warning(id, key, field, distinct, max_categories))
+    CategoryExcess::over(field, distinct, palette_len).map(|excess| excess_warning(id, key, field, excess.count, excess.max_categories))
+}
+
+impl CategoryExcess {
+    /// `distinct` color categories past `max(palette_len, 8)`, the count a reader can tell apart; none within it.
+    pub fn over(field: &str, distinct: usize, palette_len: usize) -> Option<Self> {
+        let max_categories = palette_len.max(READABLE_CATEGORIES);
+        (distinct > max_categories).then(|| Self { field: field.to_string(), count: distinct, max_categories })
+    }
 }
 
 /// `query_returned_zero_rows`: the chart's query came back empty without a limit having cut it to nothing.

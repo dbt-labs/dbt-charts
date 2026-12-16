@@ -6,6 +6,7 @@
 //!
 //! The timestamp prints through `d3rs::py_strftime`.
 
+use bind::context::Context;
 use board_model::style::page::{TimestampAlign, TimestampPosition};
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
@@ -46,18 +47,18 @@ static SAMPLE_INSTANTS: LazyLock<Vec<jiff::Timestamp>> = LazyLock::new(|| {
 /// `body`'s own footer: at the root the footer row's minimum width. A title and text band is
 /// `prose.rs`'s, and a variables band is not modeled.
 /// A footer or timestamp left on `auto` takes the words of the active board language.
-pub fn own(root: bool, style: &Style, book: &FontBook) -> Result<Own, Diagnostic> {
+pub fn own(context: &Context, root: bool, style: &Style, book: &FontBook) -> Result<Own, Diagnostic> {
     let width = if root {
-        IntrinsicWidth { min: Some(row_width(style, book)?), preferred: None }
+        IntrinsicWidth { min: Some(row_width(context, style, book)?), preferred: None }
     } else {
         IntrinsicWidth::NONE
     };
     Ok(Own { width })
 }
 
-/// The attribution, plus the timestamp and its gap when it shares the row. The
-/// width is measured in the board's font, not the footer's own.
-fn row_width(style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
+/// The attribution, plus the timestamp and its gap when it shares the row, and the card padding
+/// either side that keeps it to the content edge. The width is measured in the board's font, not the footer's own.
+fn row_width(context: &Context, style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
     let footer = &style.footer;
     if !footer.visible {
         return Ok(0.0);
@@ -67,9 +68,9 @@ fn row_width(style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
     let stamp = &style.timestamp;
     if stamp.visible && stamp.position == TimestampPosition::Footer {
         width += stamp.gap.get();
-        width += widest_stamp(style, book, family, stamp.font.size)?;
+        width += widest_stamp(context, style, book, family, stamp.font.size)?;
     }
-    Ok(width)
+    Ok(width + 2.0 * style.frame.card_padding)
 }
 
 fn advance(book: &FontBook, text: &str, family: &str, size: f64, weight: f64, features: &[String]) -> Result<f64, Diagnostic> {
@@ -89,7 +90,7 @@ fn stamp_features(style: &Style) -> Vec<String> {
 
 /// The widest the timestamp prints over [`SAMPLE_INSTANTS`] in the active board zone, each digit
 /// swapped for the face's widest one: digits are proportional, so no one instant is the widest.
-fn widest_stamp(style: &Style, book: &FontBook, family: &str, size: f64) -> Result<f64, Diagnostic> {
+fn widest_stamp(context: &Context, style: &Style, book: &FontBook, family: &str, size: f64) -> Result<f64, Diagnostic> {
     let features = stamp_features(style);
     let mut digit = '0';
     let mut digit_width = f64::NEG_INFINITY;
@@ -101,7 +102,7 @@ fn widest_stamp(style: &Style, book: &FontBook, family: &str, size: f64) -> Resu
     }
     let mut widest = f64::NEG_INFINITY;
     for &at in SAMPLE_INSTANTS.iter() {
-        let swapped = DIGIT.replace_all(&stamp_text(style, at)?, digit.to_string()).into_owned();
+        let swapped = DIGIT.replace_all(&stamp_text(context, style, at)?, digit.to_string()).into_owned();
         widest = widest.max(advance(book, &swapped, family, size, 400.0, &features)?);
     }
     Ok(widest)
@@ -109,15 +110,15 @@ fn widest_stamp(style: &Style, book: &FontBook, family: &str, size: f64) -> Resu
 
 /// The timestamp row's text for the render at `rendered_at`, printed in the active board zone
 /// (`portable_strftime(data_as_of.astimezone(zone), format)`).
-pub fn stamp_text(style: &Style, rendered_at: jiff::Timestamp) -> Result<String, Diagnostic> {
-    strftime(style, &bind::time_zone::py_instant(rendered_at).map_err(diag::err_internal)?)
+pub fn stamp_text(context: &Context, style: &Style, rendered_at: jiff::Timestamp) -> Result<String, Diagnostic> {
+    strftime(context, style, &bind::time_zone::py_instant(&context.zone, rendered_at).map_err(diag::err_internal)?)
 }
 
 /// The timestamp format printed at `instant` in the active time locale.
-fn strftime(style: &Style, instant: &d3rs::py_strftime::Instant) -> Result<String, Diagnostic> {
+fn strftime(context: &Context, style: &Style, instant: &d3rs::py_strftime::Instant) -> Result<String, Diagnostic> {
     let format = bind::theme_words::stamp_format(style)?;
-    let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
-    d3rs::py_strftime::portable_strftime(&format, instant, &locale).map_err(diag::err_internal)
+    let locale = &context.time_locale;
+    d3rs::py_strftime::portable_strftime(&format, instant, locale).map_err(diag::err_internal)
 }
 
 /// The footer's text split around the brand phrase, each run measured (`footer_text_width`,
@@ -224,7 +225,13 @@ fn wrap_step(style: &Style, book: &FontBook, page_width: f64, stamp: &str) -> Re
     }
     let credit = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, footer.font.size, footer.font.family.as_str(), &feature_tags(&footer.font.features), book)?;
     let row = advance(book, stamp, stamp_style.font.family.as_str(), stamp_style.font.size, 400.0, &stamp_features(style))? + stamp_style.gap.get() + credit.width();
-    Ok(if row > page_width - 2.0 * style.frame.margin { stamp_style.font.size * stamp_style.font.line_height } else { 0.0 })
+    Ok(if row > page_width - 2.0 * edge(style) { stamp_style.font.size * stamp_style.font.line_height } else { 0.0 })
+}
+
+/// How far in from the page's side the row keeps: the content edge the board title and variables
+/// use, the card padding inside the margin.
+fn edge(style: &Style) -> f64 {
+    style.frame.margin + style.frame.card_padding
 }
 
 fn element(tag: &str, attrs: Attrs, children: Vec<Child>) -> Element {
@@ -239,7 +246,7 @@ fn text(content: &str) -> Vec<Child> {
 /// formats from the render's clock (`render_timestamp_text`).
 pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<Row, Diagnostic> {
     let footer = &style.footer;
-    let padding = style.frame.margin;
+    let padding = edge(style);
     let footer_x = page.width - padding;
     let footer_y = page.height - footer.y_offset;
     let family = footer.font.family.as_str();
@@ -297,7 +304,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
         } else if stamp_style.position == TimestampPosition::Footer && footer.visible {
             (footer_x - footer_width - stamp_style.gap.get(), "end")
         } else {
-            (page.width - padding, "end")
+            (footer_x, "end")
         };
         let attrs = Attrs::new()
             .set("data-role", "render-timestamp")

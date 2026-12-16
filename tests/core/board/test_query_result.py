@@ -83,27 +83,6 @@ def test_there_is_no_first_accessor() -> None:
         _ = _result({"x": 1}, {"x": 2}).first
 
 
-def test_underscore_column_needs_subscript() -> None:
-    from dbt_charts.core.template.jinja import resolve_jinja_template
-
-    results = {"q": _result({"_fivetran_synced": 5})}
-
-    def text(template: str) -> str:
-        return resolve_jinja_template(
-            template,
-            strict=False,
-            query_results=results,
-            format_cell=lambda value, spec: str(value),
-        )
-
-    assert text("{{ queries.q.one['_fivetran_synced'] }}") == "5"
-    with pytest.raises(ChartDataError) as exc:
-        text("{{ queries.q.one._fivetran_synced }}")
-    assert exc.value.code is not None
-    assert exc.value.code.code == "ERR-TEXT-QUERY-ACCESS"
-    assert "row['_fivetran_synced']" in str(exc.value)
-
-
 def test_printing_a_row_raises() -> None:
     with pytest.raises(ChartDataError) as exc:
         str(_result({"x": 1}).one)
@@ -114,37 +93,6 @@ def test_printing_a_row_raises() -> None:
 def test_repr_of_a_row_raises() -> None:
     with pytest.raises(ChartDataError):
         repr(_result({"x": 1}).one)
-
-
-def test_query_results_raises_on_an_unreferenced_name() -> None:
-    from dbt_charts.core.template.query_result import QueryResults
-
-    results = QueryResults({"summary": QueryResult("summary", [{"x": 1}])})
-    with pytest.raises(ChartDataError) as err:
-        results["other"]
-    assert err.value.code is not None
-    assert err.value.code.code == "ERR-TEXT-QUERY-ACCESS"
-
-
-@pytest.mark.parametrize(
-    ("template", "hint"),
-    [
-        ("{{ queries.q._rows }}", ".one['_rows']"),
-        ("{{ queries.q._foo }}", ".one['_foo']"),
-        ("{{ queries._x }}", "queries['_x']"),
-    ],
-)
-def test_underscore_hints_name_a_form_that_works(template: str, hint: str) -> None:
-    from dbt_charts.core.template.jinja import resolve_jinja_template
-
-    with pytest.raises(ChartDataError) as exc:
-        resolve_jinja_template(
-            template,
-            strict=False,
-            query_results={"q": _result({"x": 1}), "_x": _result({"x": 1})},
-            format_cell=lambda value, spec: str(value),
-        )
-    assert hint in str(exc.value)
 
 
 @pytest.mark.parametrize(
@@ -180,7 +128,7 @@ def test_a_cell_is_read_ignoring_the_columns_letter_case() -> None:
 
 
 def test_two_columns_differing_only_in_case_refuse_a_case_free_read() -> None:
-    from dbt_charts.core.diagnostics.codes_compile import ERR_COLUMN_REF_AMBIGUOUS
+    from dbt_charts.core.diagnostics.codes import ERR_COLUMN_REF_AMBIGUOUS
     from dbt_charts.core.errors import CompilationError
 
     row = _result({"Revenue": 3, "REVENUE": 4}).one

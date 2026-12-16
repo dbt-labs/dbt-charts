@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Patch = <board_model::board::Board as Leaf>::Patch;
 
 /// `PYTHON_ONLY_NATIVE_NAMES`: native names a chart slot cannot paint.
-const PYTHON_ONLY_NATIVE: [&str; 3] = [
+pub const PYTHON_ONLY_NATIVE: [&str; 3] = [
     "percent_number",
     "percent_number_delta",
     "percentage_points_delta",

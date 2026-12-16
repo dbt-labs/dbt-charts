@@ -52,6 +52,8 @@ pub struct TitleBlock {
     pub line_box: (f64, f64),
     /// `title_baseline_offset`: how far below the block's top its first baseline sits.
     pub baseline: f64,
+    /// How far below the block's top the middle of its first line sits.
+    pub first_line_middle: f64,
     /// `title_max_content_width`: the width the title needs to draw on one line.
     pub one_line_width: f64,
     /// What resolving its images reported, to the render's report (`rewrite_board_markdown_images`' `error_collector`).
@@ -319,9 +321,12 @@ pub fn title(
         .render_content(&blocks, width, 0.0)
         .map_err(mdsvg_error)?;
     // `title_line_box`: a title that opens with no heading traces its whole block.
-    let line_box = match &heading {
-        Some(heading) => renderer.heading_text_box(heading, width).map_err(mdsvg_error)?,
-        None => (0.0, rendered.height),
+    let (line_box, first_line_middle) = match &heading {
+        Some(heading) => (
+            renderer.heading_text_box(heading, width).map_err(mdsvg_error)?,
+            renderer.heading_first_line_middle(heading, width).map_err(mdsvg_error)?,
+        ),
+        None => ((0.0, rendered.height), rendered.height / 2.0),
     };
     let baseline = renderer
         .first_baseline(&blocks, width)
@@ -335,6 +340,7 @@ pub fn title(
         height: rendered.height,
         line_box,
         baseline,
+        first_line_middle,
         one_line_width,
         diagnostics,
     })

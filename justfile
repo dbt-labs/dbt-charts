@@ -65,7 +65,7 @@ install:
 
 # Run the test suite (excludes slow and e2e tests)
 test *ARGS: test-windows
-    uv run pytest -q --tb=short tests -n auto -m "not slow and not e2e" {{monorepo_only}} {{ARGS}}
+    uv run pytest -q --tb=short tests -n auto -m "not slow and not e2e and not warehouse" {{monorepo_only}} {{ARGS}}
 
 # Run one test file or node id
 test-file FILE *ARGS:

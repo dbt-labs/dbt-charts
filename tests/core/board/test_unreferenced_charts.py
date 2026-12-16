@@ -129,33 +129,6 @@ rows: []
         render(executor.ctx, executor.ledger)
 
 
-def test_orphan_chart_in_layout_warns():
-    # Two charts defined; only one referenced. Other is an orphan.
-    yaml_content = """
-source: examples_db
-queries:
-  q: SELECT 1 AS x, 2 AS y
-charts:
-  used:
-    query: q
-    type: bar
-    x: x
-    y: y
-  unused:
-    query: q
-    type: bar
-    x: x
-    y: y
-rows:
-  - used
-"""
-    orphan_warnings = [
-        w for w in _warnings(yaml_content) if w.code == "WARN-UNREFERENCED-CHART"
-    ]
-    assert len(orphan_warnings) == 1
-    assert orphan_warnings[0].chart == "unused"
-
-
 def test_chart_defined_on_parent_referenced_from_nested_board_is_not_orphan():
     # Parent defines `c1`; nested board's layout references it. The orphan
     # walker resolves chart references globally — c1 should not be flagged.

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import ERR_BINDER_UNKNOWN_RELATION
+from dbt_charts.core.diagnostics.codes import ERR_BINDER_UNKNOWN_RELATION
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env
 from dbt_charts.core.execute.query_result import UNKNOWN_RELATION_MANIFEST_NOTE
 from dbt_charts.core.execute.run import run_query

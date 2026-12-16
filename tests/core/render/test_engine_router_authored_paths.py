@@ -20,7 +20,7 @@ def stamps(tmp_path: Path, yaml: str, base_dir: Path | None = None) -> list[str]
         build_exec_env(FilesystemProject(tmp_path)),
         base_dir=FilesystemProject(base_dir).directory() if base_dir else None,
     )
-    output = render(run.ctx, run.ledger, format="svg").output
+    output = render(run.ctx, run.ledger, format="svg", controls=True).output
     assert isinstance(output, str)
     return sorted(set(re.findall(r'data-authored-path="([^"]+)"', output)))
 

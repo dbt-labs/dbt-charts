@@ -34,34 +34,7 @@ variables:
   end_date:
     input: date
     default: 2023-12-31
-  min_revenue:
-    label: Min Revenue ($)
-    input: number
-    min: 0
-    max: 500
-    step: 10
-    default: 0
 queries:
-  orders_filtered: |
-    SELECT
-      o.order_id,
-      o.order_date,
-      o.quantity,
-      o.revenue,
-      o.region,
-      p.product_name,
-      p.category,
-      p.price
-    FROM main.orders o
-    JOIN main.products p ON o.product_id = p.product_id
-    WHERE o.order_date >= '{{ start_date }}'
-      AND o.order_date <= '{{ end_date }}'
-      AND {{ filter('o.region', region) }}
-      AND {{ filter('p.category', category) }}
-      AND {{ filter('p.product_name', product) }}
-      AND {{ filter('o.revenue', min_revenue, '>=') }}
-    ORDER BY o.order_date
-
   daily_revenue: |
     SELECT
       o.order_date,
@@ -152,17 +125,6 @@ queries:
     ORDER BY total_spent DESC
     LIMIT 10
 
-  order_distribution: |
-    SELECT
-      o.revenue,
-      o.quantity,
-      p.category
-    FROM main.orders o
-    JOIN main.products p ON o.product_id = p.product_id
-    WHERE o.order_date >= '{{ start_date }}'
-      AND o.order_date <= '{{ end_date }}'
-      AND {{ filter('o.region', region) }}
-
   region_category_matrix: |
     SELECT
       o.region,
@@ -203,7 +165,7 @@ charts:
     type: kpi
     value: total_orders
   avg_order_kpi:
-    label: Avg Order Value
+    label: Avg order value
     query: kpi_metrics
     type: kpi
     value: avg_order_value

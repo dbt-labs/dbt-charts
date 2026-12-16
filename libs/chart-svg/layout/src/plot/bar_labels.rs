@@ -2,6 +2,7 @@
 //! text node it prints as. [`value_labels`] paints one of the text layers bind
 //! binds over a bar (`bind::bound::BarLabels`): its labels in bind's order, each on its own bar.
 
+use bind::context::Context;
 use bind::bound::{BarLabels, Href, LabelKind, LabelSite, SpanLabel};
 use board_model::primitives::LinkOpen;
 use board_model::facet::FontWeightValue;
@@ -18,8 +19,9 @@ use crate::geom::{Insets, Size};
 use crate::labels_expr::colors::Color;
 use crate::pattern::{LabelOn, STACK_EDGE_W};
 use crate::plot::annotation::{intersection, rule_gray, DataMark};
-use crate::plot::layer_labels::LayerCaptions;
-use crate::plot::placement::{Obstacle, EPS};
+use crate::plot::seat::{Own, Seats, CLEAR_PX};
+use bind::value_labels::LeftOut;
+use crate::plot::placement::{path_distance, Obstacle, EPS};
 use crate::plot::torn_outlier::Torn;
 use crate::selected::Recede;
 use crate::text_ink;
@@ -28,18 +30,18 @@ use crate::vega_bounds::Bounds as Ink;
 /// `style` with each run of its value labels, caps and cut-bar texts repainted once `axis`, the value axis beside them,
 /// draws its ladder along `length` px (`value_axis::run_format`); `None` where no run changes. A ranged bar's change still
 /// leads with its sign and any other label prints a bound rather than a bare zero, as bind printed them.
-pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::bound::BarStyle>, Diagnostic> {
+pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::bound::BarStyle>, Diagnostic> {
     let torn = style.torn.as_ref().is_some_and(|torn| torn.run.is_some());
     let off = style.off_chart.as_ref().is_some_and(|off| off.run.is_some());
     if !torn && !off && style.labels.iter().all(|layer| layer.run.is_none()) {
         return Ok(None);
     }
-    let locale = bind::formats::locale::active_number_locale();
+    let locale = &context.number_locale;
     let mut style = style.clone();
     for layer in &mut style.labels {
         let Some(run) = &layer.run else { continue };
         let format = crate::plot::value_axis::run_format(run, axis, length)?;
-        let paint = |value: f64| format.paint_house(&locale, value);
+        let paint = |value: f64| format.paint_label(locale, value);
         for site in layer.sites.iter_mut().filter(|site| site.text.is_some()) {
             site.text = Some(match site.span.and_then(|span| span.label().lead()) {
                 Some(sign) => format!("{sign}{}", paint(site.value)?),
@@ -52,7 +54,7 @@ pub fn with_runs(style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, l
         let Some(run) = run else { continue };
         let format = crate::plot::value_axis::run_format(run, axis, length)?;
         for (value, text) in texts {
-            *text = bind::value_labels::bounded(*value, |end| format.paint_house(&locale, end))?;
+            *text = bind::value_labels::bounded(*value, |end| format.paint_label(locale, end))?;
         }
     }
     Ok(Some(style))
@@ -176,7 +178,8 @@ pub fn anchor_value(position: &str, value: f64, mean: f64) -> f64 {
 /// sits inside its own segment, not past the whole stack.
 pub fn resolved_position(position: &str, stacked: bool) -> &str {
     match position {
-        "above" if stacked => "top",
+        // A stack's end belongs to its total: a segment's value centers in its segment.
+        "above" | "top" if stacked => "middle",
         position => position,
     }
 }
@@ -242,6 +245,7 @@ pub fn plain_label_place(
 
 /// Where a value label's text mark sits, plot-local: the mark's `(x, y)`
 /// before Vega's baseline shift, its baseline, and the SVG `text-anchor`.
+#[derive(Clone, Copy)]
 pub struct LabelSpot {
     pub x: f64,
     pub y: f64,
@@ -349,11 +353,15 @@ pub fn ground_at(canvas: &str, under: &[DataMark], at: (f64, f64)) -> Result<Str
     Ok(format!("#{r:02x}{g:02x}{b:02x}"))
 }
 
-/// Of the canvas color and `ink`, the one that contrasts more with the color painted at `at`; the canvas on a tie. Main's
-/// c399d3f5b5: a label over a mark reads against it.
+/// Of the canvas color and `ink`, the one that contrasts more with the color painted at `at` ([`ink_over`]).
 pub fn knockout_ink(canvas: &str, ink: &str, under: &[DataMark], at: (f64, f64)) -> Result<String, Diagnostic> {
-    let ground = ground_at(canvas, under, at)?;
-    let on_ground = |color: &str| dbt_charts_color::wcag_contrast(color, &ground).map_err(diag::err_internal);
+    ink_over(canvas, ink, &ground_at(canvas, under, at)?)
+}
+
+/// Of the canvas color and `ink`, the one that contrasts more with `ground`; the canvas on a tie. A label over a mark
+/// reads against it.
+pub fn ink_over(canvas: &str, ink: &str, ground: &str) -> Result<String, Diagnostic> {
+    let on_ground = |color: &str| dbt_charts_color::wcag_contrast(color, ground).map_err(diag::err_internal);
     Ok(if on_ground(ink)? > on_ground(canvas)? { ink } else { canvas }.to_string())
 }
 
@@ -445,38 +453,6 @@ pub fn label_node(spot: &LabelSpot, origin: (f64, f64), face: &LabelFace, fill: 
     }
 }
 
-/// `WARN-VALUE-LABELS-CROWD-WIDTH`'s detection over one painted label set: each ink with the painted width of the
-/// bar it is drawn over (`None` for a label not over a vertical bar). The worst `(label_width, room)`: a label wider
-/// than its bar, or two labels whose inks overlap, against half the distance between their centers.
-pub fn crowded_worst(labels: impl IntoIterator<Item = (Bounds, Option<f64>)>) -> Option<(f64, f64)> {
-    let mut labels: Vec<_> = labels.into_iter().filter(|(ink, _)| ink.x2 > ink.x1).collect();
-    let mut worst: Option<(f64, f64)> = None;
-    let mut offend = |width: f64, room: f64| {
-        if width > room && worst.is_none_or(|(w, r)| width - room > w - r) {
-            worst = Some((width, room));
-        }
-    };
-    for (ink, bar_width) in &labels {
-        if let Some(bar_width) = bar_width {
-            offend(ink.x2 - ink.x1, *bar_width);
-        }
-    }
-    labels.sort_by(|a, b| a.0.x1.total_cmp(&b.0.x1));
-    let (mut widest, mut tightest) = (0.0_f64, f64::INFINITY);
-    for (i, (a, _)) in labels.iter().enumerate() {
-        for (b, _) in labels[i + 1..].iter().take_while(|(b, _)| b.x1 < a.x2) {
-            if a.y1.max(b.y1) < a.y2.min(b.y2) {
-                widest = widest.max(a.x2 - a.x1).max(b.x2 - b.x1);
-                tightest = tightest.min(((a.x1 + a.x2) - (b.x1 + b.x2)).abs() / 2.0);
-            }
-        }
-    }
-    if tightest.is_finite() {
-        offend(widest, tightest);
-    }
-    worst
-}
-
 /// Where series `slot`'s sub-band starts in the band beginning at `band_x`: `slot` steps in when the band is split
 /// among series, the band's own start otherwise.
 pub fn sub_band_start(band_x: f64, step: f64, slot: usize, split: bool) -> f64 {
@@ -528,6 +504,8 @@ pub struct Site<'a> {
     pub on: &'a LabelOn,
     /// The bar's drawn rectangle, plot-local: the mark a pattern label's ground stays inside.
     pub rect: Option<Bounds>,
+    /// The bar's series as a left-out warning names it (`line_labels::series_names`).
+    pub series: Option<&'a str>,
 }
 
 /// One value label placed on its plot: its site, where its mark sits and which side of its anchor it runs, its
@@ -541,10 +519,10 @@ pub struct Placed<'a> {
     pub blank: bool,
     /// The measure-axis pixel the label's spot was placed at.
     pub extent: f64,
-    /// The bar's drawn `(base, tip)` along the measure axis, in pixels clamped to the plot: where a layer's label the bar's
-    /// label meets can stack past its tip. `None` where the label has no bar end to move to.
+    /// The bar's drawn `(base, tip)` along the measure axis, in pixels clamped to the plot: the bar a label slides inside and steps
+    /// past. `None` where the label has no bar end to move from.
     pub ends: Option<(f64, f64)>,
-    /// A stack's segment below its outermost one: it has no outside, so its label keeps its place.
+    /// A stack's drawn segment: past the stack's end is its total's seat, so its label keeps its place.
     pub inner_segment: bool,
 }
 
@@ -618,7 +596,10 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
         // An end above the tear prints on its cap, so its plain label prints nothing and rests at the break.
         let muted = torn.filter(|torn| torn.mutes(anchored));
         let anchor = at(muted.map_or(anchored, |torn| torn.break_value));
-        let inner_segment = layer.stacked && layer.kind != LabelKind::Total && !label.outermost;
+        // Past a stack's end is its total's seat: a segment's value never goes there, an empty one's included wherever its column
+        // draws another segment.
+        let drawn = |site: &Site| site.label.segment.is_some_and(|(base, tip)| base != tip);
+        let inner_segment = layer.stacked && layer.kind != LabelKind::Total && label.segment.is_some() && sites.iter().any(|other| other.center == site.center && drawn(other));
         let (extent, side, blank, ends) = match (label.text.is_none() || muted.is_some(), layer.kind, label.segment) {
             (true, _, _) => (anchor, None, true, None),
             (_, LabelKind::Total, _) => (anchor, None, false, None),
@@ -641,8 +622,8 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
                 let fits = funnel_label_fits((a - b).abs(), site.bar_width, width, layer.size);
                 if fits { (anchor, None, false, None) } else { (a.max(b), Some(LabelSide::Out(1.0)), false, None) }
             }
-            // An inner segment has no outside to flip to: it blanks where it is drawn shorter than the room its label needs,
-            // keeps its place otherwise and takes only its side. The outermost segment flips past its tip as a plain bar does.
+            // A drawn segment has no outside to flip to: it blanks where it is drawn shorter than the room its label needs, and keeps its
+            // place otherwise, taking only its side.
             (_, _, Some((base, tip))) => {
                 if inner_segment && !inside {
                     (anchor, None, false, None)
@@ -658,7 +639,9 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
             (_, LabelKind::Zero, _) if zero_label_blank(at, range, label.value) => (anchor, None, true, None),
             _ => {
                 let (extent, side) = plain_label_place(position, label.value, anchor, at, range, need, label.value, horizontal);
-                (extent, side, false, Some((at(0.0).clamp(lo, hi), at(label.value).clamp(lo, hi))))
+                // A centered bar is not drawn from zero, so its label has no end to move from.
+                let ends = label.anchor.is_none().then(|| (at(0.0).clamp(lo, hi), at(label.value).clamp(lo, hi)));
+                (extent, side, false, ends)
             }
         };
         let spot = label_spot((layer.dx, layer.dy), position, offset, site.center, extent, label.span.map(|read| read.label()), side);
@@ -678,13 +661,33 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
     Ok(placed)
 }
 
+/// Whether a painted label set crowds: each ink with the painted width of the bar it is drawn over (`None` for a label not over a
+/// vertical bar) crowds when it is wider than its bar, or when two inks overlap wider than half the distance between their centers.
+fn crowded(labels: impl IntoIterator<Item = (Bounds, Option<f64>)>) -> bool {
+    let mut labels: Vec<_> = labels.into_iter().filter(|(ink, _)| ink.x2 > ink.x1).collect();
+    if labels.iter().any(|(ink, bar_width)| bar_width.is_some_and(|bar_width| ink.x2 - ink.x1 > bar_width)) {
+        return true;
+    }
+    labels.sort_by(|a, b| a.0.x1.total_cmp(&b.0.x1));
+    let (mut widest, mut tightest) = (0.0_f64, f64::INFINITY);
+    for (i, (a, _)) in labels.iter().enumerate() {
+        for (b, _) in labels[i + 1..].iter().take_while(|(b, _)| b.x1 < a.x2) {
+            if a.y1.max(b.y1) < a.y2.min(b.y2) {
+                widest = widest.max(a.x2 - a.x1).max(b.x2 - b.x1);
+                tightest = tightest.min(((a.x1 + a.x2) - (b.x1 + b.x2)).abs() / 2.0);
+            }
+        }
+    }
+    tightest.is_finite() && widest > tightest
+}
+
 /// `layer` and its `sites` as they paint: where its labels do not fit their columns (one wider than its vertical bar, or two
 /// overlapping) and it names the ones to keep (`kept`), only those, past their bars' ends; then, from the last rank up, a
 /// label that overlaps another kept one drops, the later of two first. The first rank always stays.
 pub fn thinned<'l, 'a>(layer: &'l BarLabels, horizontal: bool, sites: Vec<Site<'a>>, at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, book: &FontBook) -> Result<(std::borrow::Cow<'l, BarLabels>, Vec<Site<'a>>), Diagnostic> {
     let Some(ranked) = &layer.kept else { return Ok((std::borrow::Cow::Borrowed(layer), sites)) };
     let placed = place(layer, horizontal, &sites, at, size, torn, book)?;
-    if crowded_worst(placed.iter().filter_map(|label| label.ink.map(|ink| (ink, (!horizontal).then_some(label.site.bar_width))))).is_none() {
+    if !crowded(placed.iter().filter_map(|label| label.ink.map(|ink| (ink, (!horizontal).then_some(label.site.bar_width))))) {
         return Ok((std::borrow::Cow::Borrowed(layer), sites));
     }
     let above = BarLabels { position: BarLabelPosition::Above, ..layer.clone() };
@@ -728,13 +731,11 @@ fn offset_table(horizontal: bool, position: &str, authored: (Option<f64>, Option
     }
 }
 
-/// Where a label that sits on a layer line or a gridline at text contrast (`lines`) can go instead, with its ink, whether it
-/// is then over the bar, and whether it crossed the bar end it anchors at. First the far side of that bar end: inside the bar when the
-/// label is outside and fits wholly in a bar of `bars`, outside when it is inside and clear of
-/// every bar. Then outside just past the bar's other end (`ends`, `extent`'s end first), clear of
-/// every bar. A label that `follow`s a crossing in its layer takes only the far side of its bar end,
+/// Where a label that sits on a layer line or a gridline at text contrast (`lines`) can go instead, with its ink and whether it
+/// is then over the bar: the far side of the bar end it anchors at, inside the bar when the label is outside and fits wholly in a
+/// bar of `bars`, outside when it is inside and clear of every bar. A label that `follow`s a crossing in its layer takes that side
 /// whether or not a line meets it. `None` keeps the label where it is.
-pub fn other_side_of_the_bar_end(face: &Outside, spot: &LabelSpot, over_bar: bool, center: f64, (extent, ends): (f64, Option<(f64, f64)>), ink: Ink, (lines, follow): (&[Obstacle], bool), bars: &[Ink]) -> Option<(LabelSpot, Ink, bool, bool)> {
+pub fn other_side_of_the_bar_end(face: &Outside, spot: &LabelSpot, over_bar: bool, center: f64, extent: f64, ink: Ink, (lines, follow): (&[Obstacle], bool), bars: &[Ink]) -> Option<(LabelSpot, Ink, bool)> {
     let blocked = |b: &Ink| lines.iter().any(|o| o.slack(b) < -EPS);
     if !follow && !blocked(&ink) {
         return None;
@@ -745,31 +746,84 @@ pub fn other_side_of_the_bar_end(face: &Outside, spot: &LabelSpot, over_bar: boo
         (true, "end", _) | (false, _, "bottom") => -1.0,
         _ => return None,
     };
-    let far_end = ends.and_then(|(base, tip)| {
-        let (near, far) = if (base - extent).abs() <= (tip - extent).abs() { (base, tip) } else { (tip, base) };
-        (far != near).then(|| (far, LabelSide::Out((far - near).signum())))
+    let side = if over_bar { LabelSide::Out(-run) } else { LabelSide::In(run) };
+    let swapped = label_spot(face.offset, face.position, face.horizontal_offset, center, extent, None, Some(side));
+    let at = text_ink::text_ink(swapped.x, swapped.y, ink.x2 - ink.x1, face.font_size, swapped.align(), swapped.baseline);
+    let settles = if over_bar {
+        !bars.iter().any(|b| intersection(&at, b) > 0.0)
+    } else {
+        bars.iter().any(|b| b.x1 <= at.x1 && b.y1 <= at.y1 && at.x2 <= b.x2 && at.y2 <= b.y2)
+    };
+    (settles && !blocked(&at)).then_some((swapped, at, !over_bar))
+}
+
+/// The seats a placed bar label tries in order, each as `(spot, ink, over its bar, side)`: its home (`home`), then inside its own bar
+/// (`own`, `(base, tip)` along the measure axis), sliding from just inside the end toward the base, then just past the end.
+/// `None` where the label has no bar end to move from (a total, a ranged span or an inner segment keeps its home alone).
+fn seat_in_order<'a>(face: &'a Outside<'a>, center: f64, (base, tip): (f64, f64), own: Ink, width: f64, horizontal: bool) -> impl Iterator<Item = (LabelSpot, Ink, bool, LabelSide)> + 'a {
+    let dir = (tip - base).signum();
+    let ink_of = move |spot: &LabelSpot| text_ink::text_ink(spot.x, spot.y, width, face.font_size, spot.align(), spot.baseline);
+    let inside = label_spot(face.offset, face.position, face.horizontal_offset, center, tip, None, Some(LabelSide::In(dir)));
+    let reach = (tip - base).abs().floor() as usize;
+    let slid = (0..=reach).map(move |step| {
+        let d = -dir * step as f64;
+        let spot = if horizontal { LabelSpot { x: inside.x + d, ..inside } } else { LabelSpot { y: inside.y + d, ..inside } };
+        let ink = ink_of(&spot);
+        (spot, ink, true, LabelSide::In(dir))
     });
-    let across = (extent, if over_bar { LabelSide::Out(-run) } else { LabelSide::In(run) }, !over_bar, true);
-    let candidates = std::iter::once(across).chain(far_end.filter(|_| !follow).map(|(far, side)| (far, side, false, false)));
-    for (anchor, side, over, crossed) in candidates {
-        let swapped = label_spot(face.offset, face.position, face.horizontal_offset, center, anchor, None, Some(side));
-        let at = text_ink::text_ink(swapped.x, swapped.y, ink.x2 - ink.x1, face.font_size, swapped.align(), swapped.baseline);
-        let settles = if over {
-            bars.iter().any(|b| b.x1 <= at.x1 && b.y1 <= at.y1 && at.x2 <= b.x2 && at.y2 <= b.y2)
-        } else {
-            !bars.iter().any(|b| intersection(&at, b) > 0.0)
-        };
-        if settles && !blocked(&at) {
-            return Some((swapped, at, over, crossed));
-        }
-    }
-    None
+    let slid = slid.take_while(move |(_, ink, ..)| own.x1 <= ink.x1 && own.y1 <= ink.y1 && ink.x2 <= own.x2 && ink.y2 <= own.y2);
+    let past = label_spot(face.offset, face.position, face.horizontal_offset, center, tip, None, Some(LabelSide::Out(dir)));
+    let past_ink = ink_of(&past);
+    slid.chain(std::iter::once((past, past_ink, false, LabelSide::Out(dir))))
+}
+
+/// The first clear seat near a label whose seat past its bar's end (`start`) has none, as an offset from it: a label over the
+/// outermost bar of the plot first shifts outward, keeping its bar's center under it, as far as the canvas free past the plot's
+/// edge ([`Seats::free`]); then a bar in a group rises along the measure axis (`dir`, the bar's growth) until it clears the
+/// group's farthest end, never past another category's bars. Neither move sweeps it across a placed label.
+fn nearby(start: Ink, anchor: (f64, f64), own: Ink, horizontal: bool, dir: f64, size: Size, seats: &Seats) -> Option<(f64, f64)> {
+    let moved = |(dx, dy): (f64, f64)| Ink::new(start.x1 + dx, start.y1 + dy, start.x2 + dx, start.y2 + dy);
+    let swept = |b: &Ink| Ink::new(b.x1.min(start.x1), b.y1.min(start.y1), b.x2.max(start.x2), b.y2.max(start.y2));
+    let (before, after) = seats.free;
+    let across = |b: &Ink| if horizontal { (b.y1, b.y2, anchor.1, size.height) } else { (b.x1, b.x2, anchor.0, size.width) };
+    let (start_lo, start_hi, ..) = across(&start);
+    let shifted_fits = |b: &Ink| {
+        let (lo, hi, center, length) = across(b);
+        lo >= start_lo.min(-before) && hi <= start_hi.max(length + after) && lo <= center && center <= hi
+    };
+    let step = |(along, across): (f64, f64)| if horizontal { (along, across) } else { (across, along) };
+    let shifts = seats.outward(&own, horizontal).into_iter().flat_map(|side| (1..).map(move |px| step((0.0, side * px as f64))));
+    let shifts = shifts.take_while(move |&d| shifted_fits(&moved(d)));
+    // The label's edge toward its bar, read along the measure axis, rises no farther than just past the group's end.
+    let near = |b: &Ink| match (horizontal, dir > 0.0) {
+        (true, true) => b.x1,
+        (true, false) => b.x2,
+        (false, true) => b.y1,
+        (false, false) => b.y2,
+    };
+    let group = seats.group_end(&own, horizontal, dir);
+    let rises = group.into_iter().flat_map(|end| (1..).map(move |px| (end, step((dir * px as f64, 0.0)))));
+    let rises = rises.take_while(move |&(end, d)| (near(&moved(d)) - end) * dir <= CLEAR_PX).map(|(_, d)| d);
+    // Each move stops where it would sweep across a placed label; that stops neither the other move nor the seats after it.
+    let unswept = |&d: &(f64, f64)| !seats.meets_label(&swept(&moved(d)));
+    shifts
+        .take_while(unswept)
+        .chain(rises.take_while(unswept))
+        .find(|&d| seats.clear(&moved(d), anchor, Some(&Own::Bar { bar: own, horizontal })))
+}
+
+/// The bar a label names, plot-local: `thickness` across at `center`, `(base, tip)` along the measure axis.
+fn bar_box(center: f64, thickness: f64, (base, tip): (f64, f64), horizontal: bool) -> Ink {
+    let (across, along) = ((center - thickness / 2.0, center + thickness / 2.0), (base.min(tip), base.max(tip)));
+    if horizontal { Ink::new(along.0, across.0, along.1, across.1) } else { Ink::new(across.0, along.0, across.1, along.1) }
 }
 
 /// One text layer's labels [`place`] places, as mark layer `layer`'s group: the value labels' stamped
-/// `value_label_group` (bare text marks where none is described), a stack total's plain text group. Only the authored labels raise the
-/// crowd warning.
-pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), captions: &mut LayerCaptions, book: &FontBook, (chart_id, link_open): (&str, LinkOpen)) -> Result<(Vec<Node>, Option<Diagnostic>, bool), Diagnostic> {
+/// `value_label_group` (bare text marks where none is described), a stack total's plain text group. Each label takes the first
+/// clear seat (`Seats::clear`) of its home, a slide inside its own bar and the spot just past its bar's end, and holds it
+/// against every later label; a label with none is left out. Returns the nodes, each series' left-out count among the values,
+/// and whether any label printed.
+pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), seats: &mut Seats, book: &FontBook, link_open: LinkOpen) -> Result<(Vec<Node>, Vec<LeftOut>, bool), Diagnostic> {
     let placed = place(labels, horizontal, sites, at, size, torn, book)?;
     let printed = placed.iter().any(|label| !label.blank);
     let position = resolved_position(position_name(labels.position), labels.stacked);
@@ -777,35 +831,110 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
     let family = &labels.family;
     let neutral_outside = labels.neutral.as_str();
     let mut nodes = Vec::with_capacity(placed.len());
-    let mut inks = Vec::with_capacity(placed.len());
-    let lines: Vec<Obstacle> = under.iter().filter(|m| matches!(m, DataMark::Line { .. })).flat_map(Obstacle::of_mark).chain(strikes.iter().cloned()).collect();
+    let mut left_out: Vec<LeftOut> = Vec::new();
+    let layer_lines: Vec<Obstacle> = under.iter().filter(|m| matches!(m, DataMark::Line { .. })).flat_map(Obstacle::of_mark).collect();
+    let lines: Vec<Obstacle> = layer_lines.iter().cloned().chain(strikes.iter().cloned()).collect();
     let bars: Vec<Ink> = under.iter().filter(|m| matches!(m, DataMark::Tinted(inner, ..) if matches!(**inner, DataMark::Box(_)))).flat_map(DataMark::boxes).collect();
     let outside = Outside { offset: (labels.dx, labels.dy), position, horizontal_offset: offset_table(horizontal, position, (labels.dx, labels.dy))?, font_size: labels.size };
     // A label on a layer's line or a heavy gridline takes the other side of its bar's end; an inner segment has no other side.
     // Once one label crosses its bar end, the layer's others follow where they fit: one side reads as one layer.
     let optical = measure::optical_middle_drop(book.cap_height_em(family)?, labels.size);
+    // A stack's total stays past the stack's end: the other side is a segment's.
     let swaps = |label: &Placed, follow: bool| match (label.ink, label.site.label.span, label.blank, label.inner_segment) {
-        (Some(at), None, false, false) => {
+        (Some(at), None, false, false) if labels.kind != LabelKind::Total => {
             let over_bar = inside_bar(position) && !matches!(label.side, Some(LabelSide::Out(_)));
-            other_side_of_the_bar_end(&outside, &label.spot, over_bar, label.site.center, (label.extent, label.ends), at.into(), (&lines, follow), &bars)
+            other_side_of_the_bar_end(&outside, &label.spot, over_bar, label.site.center, label.extent, at.into(), (&lines, follow), &bars)
         }
         _ => None,
     };
     let own: Vec<_> = placed.iter().map(|label| swaps(label, false)).collect();
-    let follow = own.iter().any(|swap| swap.as_ref().is_some_and(|&(.., across)| across));
+    let follow = own.iter().any(Option::is_some);
     let follows: Vec<_> = placed.iter().zip(&own).map(|(label, own)| own.is_none().then(|| swaps(label, true).filter(|_| follow)).flatten()).collect();
-    for (Placed { site, spot, side, ink, blank, extent: _, ends, inner_segment }, swap) in placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))) {
+    // Labels take their seats anchors first (`anchors_first`); their nodes keep the drawing order, as does the warning's series list.
+    let order = crate::plot::seat::anchors_first(&placed.iter().map(|label| (label.site.series, label.site.label.value)).collect::<Vec<_>>());
+    if matches!(labels.kind, LabelKind::Values) {
+        for label in &placed {
+            if !left_out.iter().any(|(name, ..)| name.as_deref() == label.site.series) {
+                left_out.push((label.site.series.map(str::to_string), 0, 0));
+            }
+        }
+    }
+    let mut drawn: Vec<Vec<Node>> = vec![Vec::new(); placed.len()];
+    let mut items: Vec<Option<_>> = placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))).map(Some).collect();
+    for index in order {
+        let Some((Placed { site, spot, mut side, ink, mut blank, extent, ends, inner_segment }, swap)) = items[index].take() else { continue };
+        let nodes = &mut drawn[index];
         let authored = site.patch.and_then(|patch| patch.label_color.as_deref()).or(labels.color.as_deref());
         let painted = LabelFace { family, features: &labels.features, size: labels.size, weight: site.patch.and_then(|patch| patch.label_weight.as_deref()).unwrap_or(&weight), slant: labels.slant.map(|slant| slant.as_str()) };
         let mut over_bar = inside_bar(position) && !matches!(side, Some(LabelSide::Out(_)));
         let (mut spot, mut ink) = (spot, ink);
-        if let Some((swapped, swapped_ink, now_over_bar, _)) = swap {
+        if let Some((swapped, swapped_ink, now_over_bar)) = swap {
             (spot, ink, over_bar) = (swapped, Some(swapped_ink.into()), now_over_bar);
         }
-        // A label that meets a layer's label stacks with it outside its bar's tip, in the outside ink.
-        if let (Some(at), Some(ends), None, false) = (ink, ends, site.label.span, blank) {
-            if let Some((stacked_spot, stacked_ink)) = captions.stack(&outside, site.center, ends, inner_segment, at.into()) {
-                (spot, ink, over_bar) = (stacked_spot, Some(stacked_ink.into()), false);
+        if let (Some(home), false) = (ink, blank) {
+            let home: Ink = home.into();
+            let tip = ends.map_or(extent, |(_, tip)| tip);
+            // A stacked segment's value centers in its segment and names the segment's middle, not its end.
+            let along = match ends {
+                Some((base, tip)) if labels.stacked => (base + tip) / 2.0,
+                _ => tip,
+            };
+            let anchor = if horizontal { (along, site.center) } else { (site.center, along) };
+            // A stack total's own mark is its whole stack.
+            let own_ends = ends.or_else(|| (labels.kind == LabelKind::Total).then(|| (at(0.0), extent)));
+            let own_bar = own_ends.map(|ends| bar_box(site.center, site.bar_width, ends, horizontal));
+            // A stacked segment's value never leaves its segment: the stack's end is its total's.
+            let movable = ends.filter(|_| site.label.span.is_none() && !inner_segment && !labels.stacked && labels.kind != LabelKind::Total);
+            // A total whose end a labeled line crosses only repeats the line's value: it is left out, and not told.
+            let restates = labels.kind == LabelKind::Total && labels.restated && layer_lines.iter().any(|o| o.stroke.is_some_and(|([a, z], half)| path_distance(&[a, z], anchor) <= labels.size + half));
+            if restates {
+                blank = true;
+            } else {
+                let own_mark = own_bar.map(|bar| Own::Bar { bar, horizontal });
+                let mut seated = seats.clear(&home, anchor, own_mark.as_ref()).then_some((spot, home, over_bar, side));
+                if let (None, Some(ends), Some(own_bar)) = (&seated, movable, own_bar) {
+                    // A slide never steps past another label to reach its seat.
+                    let swept = |b: &Ink| Ink::new(b.x1.min(home.x1), b.y1.min(home.y1), b.x2.max(home.x2), b.y2.max(home.y2));
+                    let (slides, past): (Vec<_>, Vec<_>) = seat_in_order(&outside, site.center, ends, own_bar, home.x2 - home.x1, horizontal).partition(|(_, _, over, _)| *over);
+                    seated = slides
+                        .into_iter()
+                        .take_while(|(_, b, ..)| !seats.meets_label(&swept(b)))
+                        .chain(past)
+                        .find(|(_, b, ..)| seats.clear(b, anchor, own_mark.as_ref()))
+                        .map(|(spot, b, over, side)| (spot, b, over, Some(side)));
+                }
+                // Past its bar's end a label with no seat tries the nearby ones before it is left out.
+                if let (None, Some(own_bar), None, false) = (&seated, own_bar, site.label.span, inner_segment) {
+                    let dir = own_ends.map_or(0.0, |(base, tip)| (tip - base).signum());
+                    let past = movable.map(|_| {
+                        let past = label_spot(outside.offset, outside.position, outside.horizontal_offset, site.center, tip, None, Some(LabelSide::Out(dir)));
+                        let ink = text_ink::text_ink(past.x, past.y, home.x2 - home.x1, outside.font_size, past.align(), past.baseline);
+                        (past, ink, Some(LabelSide::Out(dir)))
+                    });
+                    let start = past.or((!over_bar).then_some((spot, home, side)));
+                    if let Some((start_spot, start_ink, start_side)) = start.filter(|_| dir != 0.0) {
+                        seated = nearby(start_ink, anchor, own_bar, horizontal, dir, size, seats).map(|(dx, dy)| {
+                            (LabelSpot { x: start_spot.x + dx, y: start_spot.y + dy, ..start_spot }, Ink::new(start_ink.x1 + dx, start_ink.y1 + dy, start_ink.x2 + dx, start_ink.y2 + dy), false, start_side)
+                        });
+                    }
+                }
+                match seated {
+                    Some((seat_spot, seat_ink, seat_over, seat_side)) => {
+                        (spot, ink, over_bar, side) = (seat_spot, Some(seat_ink.into()), seat_over, seat_side);
+                        seats.hold(seat_ink);
+                    }
+                    None => blank = true,
+                }
+                if matches!(labels.kind, LabelKind::Values | LabelKind::Total) {
+                    // A stack's total is no one series' value.
+                    let series = site.series.filter(|_| labels.kind == LabelKind::Values);
+                    let at = left_out.iter().position(|(name, ..)| name.as_deref() == series).unwrap_or_else(|| {
+                        left_out.push((series.map(str::to_string), 0, 0));
+                        left_out.len() - 1
+                    });
+                    left_out[at].1 += usize::from(blank);
+                    left_out[at].2 += 1;
+                }
             }
         }
         let inside = over_bar && !blank && !matches!(side, Some(LabelSide::Bare));
@@ -832,34 +961,29 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
             _ => {
                 // A label outside its bar takes its series' dark companion, readable on the canvas.
                 series_ink = site.series_fill.map(|fill| dbt_charts_color::label_ink(fill, canvas, labels.board_ink.as_deref()).map_err(diag::err_internal)).transpose()?;
-                label_fill(authored, over_bar, side, canvas, series_ink.as_deref(), neutral_outside)
+                label_fill(authored, over_bar, side, canvas, series_ink.as_deref(), &labels.rest)
             }
         };
         if let Some((ink, rect)) = held {
             let ground = pattern_ground(on, neutral_outside, canvas)?.1;
             nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground_node(&ground, &ink, &rect, labels.size)));
         }
-        // A horizontal bar passes no width: its text runs along the bar and flips out when it does not fit.
-        if let Some(ink) = ink {
-            inks.push((ink, over_bar.then_some(site.bar_width).filter(|_| !horizontal)));
-        }
         if labels.dy.is_none() && spot.baseline == "middle" {
             spot.y += optical;
         }
         let text = site.label.text.as_deref().filter(|_| !blank);
-        let node = label_node(&spot, (0.0, 0.0), &painted, fill, site.aria, labels.kind != LabelKind::Total, text, ink).map_err(diag::err_internal)?;
+        let node = label_node(&spot, (0.0, 0.0), &painted, fill, site.aria, labels.kind != LabelKind::Total, text, ink.filter(|_| !blank)).map_err(diag::err_internal)?;
         nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], node));
     }
-    let crowded = (labels.kind == LabelKind::Values).then(|| crowded_worst(inks)).flatten().map(|(label_width, slot_width)| {
-        diag::warn_value_labels_crowd_width(chart_id, label_width, slot_width).with_sink_param("layer", serde_json::Value::Null)
-    });
+    nodes.extend(drawn.into_iter().flatten());
+    left_out.retain(|(_, out, _)| *out > 0);
     let name = format!("layer_{layer}_marks");
     let group = match labels.kind {
         LabelKind::Total => mark_group("text", &name, nodes),
-        LabelKind::Values | LabelKind::Zero if sites.iter().all(|site| site.aria.is_none()) => return Ok((nodes, crowded, printed)),
+        LabelKind::Values | LabelKind::Zero if sites.iter().all(|site| site.aria.is_none()) => return Ok((nodes, left_out, printed)),
         LabelKind::Values | LabelKind::Zero => value_label_group(&name, nodes),
     };
-    Ok((vec![group.map_err(diag::err_internal)?], crowded, printed))
+    Ok((vec![group.map_err(diag::err_internal)?], left_out, printed))
 }
 /// The authored weight as the JSON value `weight_css` reads: a number or a name.
 pub fn weight_value(weight: &FontWeightValue) -> Result<Value, Diagnostic> {

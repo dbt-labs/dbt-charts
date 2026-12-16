@@ -77,7 +77,7 @@ ALLOWED: dict[tuple[str, int], str] = {
         "isinstance(project, FilesystemProject)-guarded linked_dbt_path computation "
         "(project.dbt_project.exists, same narrow as the line above)"
     ),
-    ("core/execute/plan.py", 493): (
+    ("core/execute/plan.py", 416): (
         "isinstance(project, FilesystemProject)-guarded database_file_stat_version: "
         "roots a relative DuckDB/SQLite path where the adapters root it"
     ),
@@ -101,26 +101,6 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("core/serve/server.py", 1405): (
         "profile_table: inspect_project explicitly typed FilesystemProject"
     ),
-    (
-        "agent_api/pack.py",
-        168,
-    ): "propose_pack(project: FilesystemProject) — already FS-typed",
-    (
-        "agent_api/pack.py",
-        342,
-    ): "_charts_target(project: FilesystemProject) — already FS-typed",
-    (
-        "agent_api/pack.py",
-        345,
-    ): "_charts_target(project: FilesystemProject) — already FS-typed",
-    (
-        "agent_api/pack.py",
-        465,
-    ): "apply_proposal(project: FilesystemProject) — already FS-typed",
-    (
-        "agent_api/pack.py",
-        466,
-    ): "apply_proposal(project: FilesystemProject) — already FS-typed",
     ("agent_api/_paths.py", 430): (
         "_relpath_for_fs_location: isinstance(project, FilesystemProject)-guarded"
     ),
@@ -133,7 +113,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("agent_api/_paths.py", 663): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
-    ("agent_api/project_session.py", 314): (
+    ("agent_api/project_session.py", 301): (
         'ProjectSession.charts_dir: cast("FilesystemProject", self.project)-narrowed'
     ),
     ("agent_api/serve.py", 90): (

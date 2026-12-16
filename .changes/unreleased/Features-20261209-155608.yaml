@@ -1,0 +1,5 @@
+kind: Features
+body: 'Horizontal stacked bars can name their series below the last row (`style.key.direct.edge: bottom`).'
+time: 2026-12-09T15:56:08.225004-08:00
+custom:
+    Feature: series_rail_edge

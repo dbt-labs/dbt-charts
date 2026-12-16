@@ -36,6 +36,16 @@ pub const LINE_STYLE_SHARE_FROM: usize = 5;
 // Source: marks.py
 pub const LINE_STYLE_MAX_USES: usize = 2;
 // Source: marks.py
+pub const LIGHT_INK_LINE_WIDTH_PX: f64 = 1.0;
+// Source: marks.py
+pub const LIGHT_INK_DASH_PX: f64 = 1.5;
+// Source: marks.py
+pub const LIGHT_INK_GAP_PX: f64 = 1.5;
+// Source: marks.py
+pub const LIGHT_INK_RING_RADIUS_PX: f64 = 2.5;
+// Source: marks.py
+pub const LIGHT_INK_RING_STROKE_PX: f64 = 1.0;
+// Source: marks.py
 pub const LINE_STYLE_SHARE_MIN_GAP_PX: f64 = 40.0;
 // Source: estimates.py
 pub const ROW_LEGEND_TOTAL_PX: f64 = 31.0;
@@ -47,3 +57,5 @@ pub const PLOT_HEIGHT_FLOOR_RATIO: f64 = 0.3;
 pub const VEGA_AXIS_TITLE_PADDING: f64 = 4.0;
 // Source: axis.py
 pub const LOG_LABEL_MIN_GAP_PX: f64 = 32.0;
+// Source: axis.py
+pub const LOG_GRID_MIN_GAP_PX: f64 = 4.0;

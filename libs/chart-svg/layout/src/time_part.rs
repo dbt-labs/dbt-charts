@@ -1,6 +1,7 @@
 //! A time-part axis's own laws (`axis_x.time_unit: monthofyear` .. `hourofday`): Vega's ticks over the part's cycle and the
 //! band texts its crowding test measures. One copy, read by the layout's time axis.
 
+use bind::context::Context;
 use bind::table_dates::{strftime, Moment};
 use bind::temporal::{clock_hour, NamedLabelUnit, TimePart, TimeUnit};
 use bind::time_axis::Dates;
@@ -12,11 +13,11 @@ use crate::time_ladder::{min_step_ticks, zone_instants};
 
 /// What Vega-Lite's own axis format paints at a tick of the part's scale
 /// (`timeUnitSpecifier`): `%b`, `%a`, `%d`, `%j`, `%H:00`.
-pub fn part_tick_text(part: TimePart, instant: f64) -> Result<String, String> {
+pub fn part_tick_text(context: &Context, part: TimePart, instant: f64) -> Result<String, String> {
     let (y, m, d) = civil_from_days(instant.floor() as i64);
     Ok(match part {
-        TimePart::MonthOfYear => month_abbr(m)?,
-        TimePart::DayOfWeek => weekday_abbr(weekday(y, m, d) as usize)?,
+        TimePart::MonthOfYear => month_abbr(context, m)?,
+        TimePart::DayOfWeek => weekday_abbr(context, weekday(y, m, d) as usize)?,
         TimePart::DayOfMonth => format!("{d:02}"),
         TimePart::DayOfYear => format!("{:03}", days_from_civil(y, m, d) - days_from_civil(y, 1, 1) + 1),
         TimePart::HourOfDay => format!("{:02}:00", clock_hour(instant)),
@@ -51,7 +52,7 @@ pub fn part_min_step_days(part: TimePart) -> Option<f64> {
 /// text of the label vocabulary (the axis's part, an authored part, or an
 /// authored calendar grain's single row); an authored format repaints each
 /// band's first date.
-pub fn part_band_texts(
+pub fn part_band_texts(context: &Context, 
     values: &Dates,
     axis_part: TimePart,
     labels_unit: Option<NamedLabelUnit>,
@@ -59,9 +60,9 @@ pub fn part_band_texts(
 ) -> Result<Vec<String>, String> {
     let vocabulary = |(y, m, d): (i32, u8, u8), hour: u32| -> Result<String, String> {
         match labels_unit {
-            None | Some(NamedLabelUnit::Auto | NamedLabelUnit::Raw(None)) => Ok(part_text(axis_part, y, m, d, hour)),
-            Some(NamedLabelUnit::Raw(Some(part))) => Ok(part_text(part, y, m, d, hour)),
-            Some(NamedLabelUnit::Calendar(tu)) => pinned_label_text((y, m, d), tu, None),
+            None | Some(NamedLabelUnit::Auto | NamedLabelUnit::Raw(None)) => Ok(part_text(context, axis_part, y, m, d, hour)),
+            Some(NamedLabelUnit::Raw(Some(part))) => Ok(part_text(context, part, y, m, d, hour)),
+            Some(NamedLabelUnit::Calendar(tu)) => pinned_label_text(context, (y, m, d), tu, None),
         }
     };
     let mut bands: Vec<(String, (i32, u8, u8))> = Vec::new();
@@ -76,7 +77,7 @@ pub fn part_band_texts(
     bands
         .into_iter()
         .map(|(label, (y, m, d))| match authored {
-            Some(format) => Ok(format.text(y, m, d)),
+            Some(format) => Ok(format.text(context, y, m, d)),
             None => Ok(label),
         })
         .collect()
@@ -111,7 +112,7 @@ pub struct PartTick {
 /// `domain` (days, fractional for a clock), `authored` replacing Vega-Lite's
 /// default `tickCount` and both capped by the unit's `tickMinStep`
 /// (vega-scale `tickCount`); `format` replaces the part's own text.
-pub fn time_part_ticks(
+pub fn time_part_ticks(context: &Context, 
     domain: (f64, f64),
     plot_w: f64,
     part: TimePart,
@@ -122,8 +123,8 @@ pub fn time_part_ticks(
     let text = |at: f64| -> Result<String, String> {
         let (y, m, d) = civil_from_days(at.floor() as i64);
         match format {
-            Some(f) => Ok(f.text(y, m, d)),
-            None => part_tick_text(part, at),
+            Some(f) => Ok(f.text(context, y, m, d)),
+            None => part_tick_text(context, part, at),
         }
     };
     if lo == hi {
@@ -132,7 +133,7 @@ pub fn time_part_ticks(
     // Vega asks d3 for ten ticks when no `tickCount` reaches the axis.
     let count = authored.or_else(|| part_default_tick_count(part, plot_w)).unwrap_or(10);
     let count = part_min_step_days(part).map_or(count, |step| count.min(min_step_ticks(hi - lo, step)));
-    zone_instants(lo, hi, count, None)?
+    zone_instants(context, lo, hi, count, None)?
         .into_iter()
         .map(|at| Ok(PartTick { at, frac: (at - lo) / (hi - lo), text: text(at)? }))
         .collect()
@@ -141,13 +142,13 @@ pub fn time_part_ticks(
 /// The text one band paints in the single-row
 /// vocabulary (`cadence_label_text` and the `yearmonthdate` form), what
 /// is measured for a tilt the author pinned.
-pub fn pinned_label_text(
+pub fn pinned_label_text(context: &Context, 
     (y, m, d): (i32, u8, u8),
     format_tu: TimeUnit,
     authored: Option<AuthoredTimeFormat>,
 ) -> Result<String, String> {
     if let Some(format) = authored {
-        return Ok(format.text(y, m, d));
+        return Ok(format.text(context, y, m, d));
     }
     let spec = match format_tu {
         TimeUnit::Year => return Ok(format!("{y:04}")),
@@ -156,12 +157,12 @@ pub fn pinned_label_text(
         TimeUnit::YearWeek => "W%V",
         TimeUnit::YearMonthDate => "%-d %b",
     };
-    strftime(Moment::midnight(y as u32, m.into(), d.into()), spec)
+    strftime(context, Moment::midnight(y as u32, m.into(), d.into()), spec)
 }
 
 /// The board time locale's short weekday (`%a`) for a Monday-first index.
-fn weekday_abbr(monday_first: usize) -> Result<String, String> {
-    Ok(::bind::time_locale::active_time_locale()?.short_days[(monday_first + 1) % 7].clone())
+fn weekday_abbr(context: &Context, monday_first: usize) -> Result<String, String> {
+    Ok(context.time_locale.short_days[(monday_first + 1) % 7].clone())
 }
 
 #[cfg(test)]
@@ -172,11 +173,12 @@ mod tests {
     /// every 15th is one band, and an authored format repaints its first date.
     #[test]
     fn a_part_axis_measures_one_text_per_band() {
+    let context = &Context::default();
         let dates: Vec<String> = ["2023-01-15", "2024-02-15", "2024-03-02"].map(String::from).to_vec();
-        let texts = part_band_texts(&Dates::read(&dates), TimePart::DayOfMonth, None, None).unwrap();
+        let texts = part_band_texts(context, &Dates::read(context, &dates), TimePart::DayOfMonth, None, None).unwrap();
         assert_eq!(texts, ["15", "2"]);
-        let authored = AuthoredTimeFormat::parse("scatter", Some("%d.%m.%Y")).unwrap();
-        assert_eq!(part_band_texts(&Dates::read(&dates), TimePart::DayOfMonth, None, authored).unwrap(), ["15.01.2023", "02.03.2024"]);
+        let authored = AuthoredTimeFormat::parse(context, "scatter", Some("%d.%m.%Y")).unwrap();
+        assert_eq!(part_band_texts(context, &Dates::read(context, &dates), TimePart::DayOfMonth, None, authored).unwrap(), ["15.01.2023", "02.03.2024"]);
     }
 
     fn part_texts(ticks: &[PartTick]) -> Vec<&str> {
@@ -187,10 +189,10 @@ mod tests {
     /// caps that at `floor(span / 31) + 1`: five over Feb..Jul, so the month rung.
     #[test]
     fn a_month_part_axis_ticks_month_starts_under_its_min_step() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &Context::default();
         let lo = days_from_civil(2012, 2, 1) as f64;
         let hi = days_from_civil(2012, 7, 1) as f64;
-        let ticks = time_part_ticks((lo, hi), 455.0, TimePart::MonthOfYear, None, None).unwrap();
+        let ticks = time_part_ticks(context, (lo, hi), 455.0, TimePart::MonthOfYear, None, None).unwrap();
         assert_eq!(part_texts(&ticks), ["Feb", "Mar", "Apr", "May", "Jun", "Jul"]);
         assert_eq!(ticks[0].frac, 0.0);
         assert_eq!(ticks[5].frac, 1.0);
@@ -200,8 +202,9 @@ mod tests {
     /// ticks at two, which d3 answers with the 30-minute rung.
     #[test]
     fn an_hour_part_axis_over_one_hour_ticks_the_half_hour() {
+    let context = &Context::default();
         let lo = days_from_civil(2012, 1, 1) as f64 + 9.0 / 24.0;
-        let ticks = time_part_ticks((lo, lo + 1.0 / 24.0), 445.0, TimePart::HourOfDay, None, None).unwrap();
+        let ticks = time_part_ticks(context, (lo, lo + 1.0 / 24.0), 445.0, TimePart::HourOfDay, None, None).unwrap();
         assert_eq!(part_texts(&ticks), ["09:00", "09:00", "10:00"]);
     }
 
@@ -209,9 +212,9 @@ mod tests {
     /// four-day span ticks every 12 hours.
     #[test]
     fn a_weekday_part_axis_ticks_every_half_day() {
-        let _locale = ::bind::time_locale::en_us_scope();
+        let context = &Context::default();
         let lo = days_from_civil(2012, 1, 1) as f64;
-        let ticks = time_part_ticks((lo, lo + 4.0), 455.0, TimePart::DayOfWeek, None, None).unwrap();
+        let ticks = time_part_ticks(context, (lo, lo + 4.0), 455.0, TimePart::DayOfWeek, None, None).unwrap();
         assert_eq!(part_texts(&ticks), ["Sun", "Sun", "Mon", "Mon", "Tue", "Tue", "Wed", "Wed", "Thu"]);
     }
 }

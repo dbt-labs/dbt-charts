@@ -19,47 +19,9 @@ import pytest
 
 from dbt_charts.core.migrations import (
     SchemaMigrationWarning,
-    migrate_board_yaml_text,
     prepare_board_mapping,
 )
 from dbt_charts.core.schema_catalog import JsonObject
-
-
-def test_the_file_writer_will_not_strip_a_chart_named_after_a_deletion_tail() -> None:
-    """The disk half of the collision, which the in-memory tests cannot reach.
-
-    ``dct migrate`` rewrites files. Before the positional gate it stripped a
-    ``tooltip:`` block from a chart the author had named ``bar`` and wrote the
-    result back — the collision, made permanent. The in-memory guard cannot
-    catch that on its own: with both appliers ungated they agree, so the
-    text-vs-memory divergence check passes and the file is written.
-
-    Pinned on the real writer rather than through ``compile()``, because the two
-    appliers are separate code paths and only one of them is gated.
-    """
-    from dbt_charts.core.migrations import (
-        IncompleteMigrationError,
-    )
-
-    text = (
-        "title: T\n"
-        "queries:\n"
-        "  q1:\n"
-        '    sql: "select 1 as a, 2 as b"\n'
-        "    source: test\n"
-        "charts:\n"
-        "  bar:\n"  # the author's chart id collides with the `bar` family tail
-        "    type: bar\n    query: q1\n    x: a\n    y: b\n"
-        "    tooltip: {enabled: true}\n"
-        "  other:\n"  # a genuinely retired tail, so the boundary is recognized
-        "    type: line\n    query: q1\n    x: a\n    y: b\n"
-        "    style:\n"
-        '      tooltip: {format: ".2f"}\n'
-        "rows: [bar, other]\n"
-    )
-
-    with pytest.raises(IncompleteMigrationError):
-        migrate_board_yaml_text(text)
 
 
 def _at(document: JsonObject, *keys: str) -> JsonObject:
@@ -122,18 +84,6 @@ def test_theme_key_migrates_identically_to_extends() -> None:
     assert {key: value for key, value in via_theme.items() if key != "theme"} == {
         key: value for key, value in via_extends.items() if key != "extends"
     }
-
-
-def test_retired_root_key_migrates_alongside_a_newer_root_key() -> None:
-    """`allow_html:` (retired) and `theme:` (newer) both sit at the root.
-
-    The live instance of the case that rules out deciding recognition by where
-    the two grammars disagree: an unexpected root key is reported *at the root*,
-    so the retired key and the newer key are indistinguishable by location.
-    """
-    prepared = _prepared(_retired_board(allow_html=True, theme="vivid"))
-    assert "allow_html" not in prepared
-    assert "html_policy" in prepared
 
 
 def test_unfinished_migration_is_announced() -> None:

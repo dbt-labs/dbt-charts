@@ -41,9 +41,39 @@ fn read_markdown_board<'py>(
     Ok((to_py(py, &parsed.board)?, metadata, fences))
 }
 
+/// The image destinations markdown `text` writes, standalone or inline, in document order; text in a code
+/// span or fence is not an image.
+#[pyfunction]
+fn markdown_image_urls(text: &str) -> Vec<String> {
+    mdparse::types::image_urls(&mdparse::parse(text)).into_iter().map(str::to_string).collect()
+}
+
+/// The intrinsic `(width, height)` in pixels of the image a `data:` URI carries, or `None` for an intact
+/// payload with no measurable size (an unknown format, an SVG with no pixel size). A malformed payload or
+/// a URL that is not a `data:` URI raises `ValueError`.
+#[pyfunction]
+fn image_size(url: &str) -> PyResult<Option<(f64, f64)>> {
+    if !mdsvg::images::is_data_uri(url) {
+        return Err(PyValueError::new_err(format!("image_size reads a data: URI, got {url:?}")));
+    }
+    let size = mdsvg::images::data_uri_image_size(url).map_err(PyValueError::new_err)?;
+    Ok(size.map(|size| (size.width, size.height)))
+}
+
+/// Markdown `text` drawn as a standalone `<svg>` `width` wide in the default markdown style, with
+/// `padding` around it, in the faces of `fonts`.
+#[pyfunction]
+fn render_markdown(text: &str, width: f64, padding: f64, fonts: &crate::render::ShapedFonts) -> PyResult<String> {
+    let drawn = mdsvg::render(text, width, padding, mdsvg::Style::default(), &fonts.0).map_err(PyValueError::new_err)?;
+    Ok(print::print(&[drawn.svg()]))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(has_chart_fence, m)?)?;
     m.add_function(wrap_pyfunction!(is_markdown_board_content, m)?)?;
     m.add_function(wrap_pyfunction!(read_markdown_board, m)?)?;
+    m.add_function(wrap_pyfunction!(markdown_image_urls, m)?)?;
+    m.add_function(wrap_pyfunction!(image_size, m)?)?;
+    m.add_function(wrap_pyfunction!(render_markdown, m)?)?;
     Ok(())
 }

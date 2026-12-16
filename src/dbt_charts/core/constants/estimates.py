@@ -4,11 +4,6 @@ from __future__ import annotations
 
 from typing import Final
 
-# Height of a spark_bar title block, before the subtitle line.
-SPARK_BAR_TITLE_HEIGHT_PX: Final[float] = 24.0
-# Baseline of a spark_bar title, measured from the top of its block.
-SPARK_BAR_TITLE_BASELINE_Y_PX: Final[float] = 16.0
-
 # Gutter for a small-multiples row-header label plus the measure axis.
 FACET_CHROME_PX: Final[float] = 120.0
 # Extra right-edge gutter when the measure axis is mirrored to the far edge.
@@ -20,8 +15,6 @@ LEGEND_MIN_RESERVE_PX: Final[float] = 20.0
 LEGEND_DIMENSION_AXIS_RESERVE_CHROME_PX: Final[float] = 43.0
 # One wrapped legend row inside its total footprint at collapse; fitted by binary search over row counts 6 to 10.
 LEGEND_ROW_HEIGHT_PX: Final[float] = 16.0
-# Vega's legend symbol stroke width, which the renderer's entry cell counts in (`VEGA_SYMBOL_STROKE_WIDTH` in `libs/chart-svg/layout/src/dash.rs`).
-LEGEND_SYMBOL_STROKE_PX: Final[float] = 1.5
 # The padding a legend left at `auto` gets while it floats over the plot (`decide_legend_padding`); 0 beside the plot.
 LEGEND_OVERLAID_PADDING_PX: Final[float] = 5.0
 # The legend glyph's side the renderer's geometry is written for (Vega's `symbolSize` 100), which `legend.symbol.size` scales from.

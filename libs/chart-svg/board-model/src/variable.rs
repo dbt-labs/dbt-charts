@@ -19,8 +19,8 @@
 //! `variable_dependencies` (derived: `BoardIndex`) and `INTERNAL_VARIABLE_FIELDS`
 //! (`reject_internal_variable_keys` dissolves: an authored internal key is an unknown key).
 //!
-//! The field table is checked against `tests/fixtures/variable.json`, the
-//! last recorded answer of the retired Python model.
+//! The field table is checked against `tests/fixtures/variable.json`, a
+//! frozen recording of the Python model's answers.
 
 use crate::board::value::SingleRowBoolProbe;
 use crate::facet::DisplayText;

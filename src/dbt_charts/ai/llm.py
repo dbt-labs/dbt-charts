@@ -232,6 +232,7 @@ _FAILURE_BY_ERROR_CODE = {
     "rate_limit_exceeded": AITurnFailure.RATE_LIMIT,
     "insufficient_quota": AITurnFailure.USAGE_LIMIT_EXCEEDED,
     "billing_hard_limit_reached": AITurnFailure.USAGE_LIMIT_EXCEEDED,
+    "invalid_file": AITurnFailure.INVALID_FILE,
 }
 
 

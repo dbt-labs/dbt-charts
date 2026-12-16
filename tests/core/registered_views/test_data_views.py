@@ -127,60 +127,6 @@ class TestDataRouteMatching:
 
 
 # ---------------------------------------------------------------------------
-# Deliverable 1: data_url functions emit /data/...
-# ---------------------------------------------------------------------------
-
-
-class TestDataUrlFunctions:
-    """data_source_url / data_schema_url / data_table_url emit /data/ paths."""
-
-    def test_data_source_url(self) -> None:
-        from dbt_charts.core.registered_views.data_urls import data_source_url
-
-        assert data_source_url("wh") == "/data/wh/"
-
-    def test_data_schema_url(self) -> None:
-        from dbt_charts.core.registered_views.data_urls import data_schema_url
-
-        assert data_schema_url("wh", "analytics") == "/data/wh/analytics/"
-
-    def test_data_table_url(self) -> None:
-        from dbt_charts.core.registered_views.data_urls import data_table_url
-
-        assert (
-            data_table_url("wh", "analytics", "orders") == "/data/wh/analytics/orders/"
-        )
-
-
-# ---------------------------------------------------------------------------
-# Deliverable 1: pack canonical_data_url emits /data/...
-# ---------------------------------------------------------------------------
-
-
-class TestPackDataUrl:
-    """canonical_data_url on ProposedDashboard emits /data/... paths."""
-
-    def test_plan_pack_canonical_data_url_format(self) -> None:
-        from dbt_charts.core.pack.planner import SourceEntry, plan_pack
-
-        proposal = plan_pack(
-            sources={
-                "fivetran_zendesk": SourceEntry(
-                    schema="zendesk",
-                    tables=["tickets", "users"],
-                    source_name="fivetran_zendesk",
-                )
-            }
-        )
-        all_dashboards = [d for f in proposal.folders for d in f.dashboards]
-        for dash in all_dashboards:
-            if dash.canonical_data_url is not None:
-                assert dash.canonical_data_url.startswith("/data/"), (
-                    f"canonical_data_url must start with /data/: {dash.canonical_data_url}"
-                )
-
-
-# ---------------------------------------------------------------------------
 # Deliverable 2: SchemaQuery.source is optional
 # ---------------------------------------------------------------------------
 

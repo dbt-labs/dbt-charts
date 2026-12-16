@@ -14,10 +14,10 @@
 //!
 //! The gutter is the labels' ink; the outermost ticks' stroke is the caller's.
 //!
-//! The x range keeps `TimeLabels::inset` pixels off each plot edge (an unauthored
-//! line or area x axis is padded by a mark's radius and two pixels, and an authored `scale.padding`
-//! by its
-//! own pixels): an instant at fraction `f` of the extent stands at `inset + (width - 2 inset) f`,
+//! The x range keeps `TimeLabels::inset` (an `EdgePad`, one per end) pixels off each plot edge: a
+//! line or area end a drawn line stands on keeps none, any other the bare dot's radius and two pixels
+//! (`PlotPlan::ends_on_lines`), and an authored `scale.padding` its own pixels. An instant at
+//! fraction `f` of the extent stands at `left + (width - left - right) f`,
 //! and the plot's edges are the labels' to overhang. A grained axis flushes a label within a pixel
 //! of an end of that inset range; a continuous one flushes by the fraction of the whole plot
 //! (`bare_label_anchor`). The end-point clearance and the interval labels' clip test read the
@@ -53,6 +53,7 @@ mod strip;
 
 pub use clock::{Clock, ClockPlan, DayLabels};
 
+use bind::context::Context;
 use bind::bound::{GrainDrop, TimeDomain};
 use bind::plot::time::TimeUnitSetting;
 use bind::temporal::{enumerate_continuous_span, floor_to_bucket_start, next_bucket, TimePart, TimeUnit};
@@ -64,7 +65,7 @@ use measure::shaped::{Font, FontBook};
 use scene::Bounds;
 use crate::plot::label::tilted_anchor;
 
-use crate::geom::{Insets, Size};
+use crate::geom::{Insets, EdgePad, Size};
 use crate::plot::label::{flush_align, parity_visible, vega_baseline, vega_line, vega_space};
 use crate::plot::value_axis::{default_tick_count, place_across_title, AxisTitle, PlacedTitle};
 use crate::plot::label::{Align, Baseline};
@@ -113,13 +114,13 @@ pub struct TimeLabels<'a> {
     pub label_unit: LabelGrain,
     pub crowding: Crowding<'a>,
     pub edge_width: f64,
-    /// Pixels the x range keeps off each plot edge: ticks and labels stand over `[inset, width - inset]`
-    /// (`x_scale_pad`). The caller states it; layout does not derive it. Any finite
+    /// Pixels the x range keeps off each plot edge: ticks and labels stand over `[inset.left, width - inset.right]`
+    /// (`x_scale_pad`). A scatter's or a bar's pads its domain instead and keeps both ends equal. The caller states it; layout does not derive it. Any finite
     /// value is a valid one: `x_edge_pad(edge_size)` (at least 2) when `scale.padding` is
     /// unauthored
     /// or authored 0, else the authored padding as written, a negative one included (the range
     /// then overruns the plot) and one past half the plot (the range collapses).
-    pub inset: f64,
+    pub inset: EdgePad,
     /// `labels.font.case`: the cased text is measured and painted (`AxisLabels::cased`).
     pub case: LetterCase,
     /// An authored `ticks.count`: a capped count ticks (`AuthoredTickCadence::Count`) on a
@@ -193,7 +194,8 @@ pub struct Placement {
 }
 
 /// The first and last day an axis over `domain` spans: the data's own, widened to the days annotations anchor at,
-/// or, when the marks span their buckets, to the end of the last bucket.
+/// or, when the marks span their buckets, to the end of the last bucket. An authored pin replaces each end it holds; an end it
+/// leaves open (`domain.ends`) follows the data as above.
 pub fn day_extent(domain: &TimeDomain, spans_buckets: bool) -> (f64, f64) {
     let days = domain.buckets.iter().filter(|b| !b.nan).map(|b| b.pos);
     let (first, last) = bind::time_axis::widen_extent(
@@ -203,30 +205,38 @@ pub fn day_extent(domain: &TimeDomain, spans_buckets: bool) -> (f64, f64) {
         ),
         domain.anchored.iter().copied(),
     );
-    if let Some(pinned) = domain.pinned {
-        return pinned;
-    }
-    // A domain no instant feeds is d3's empty one: the epoch.
-    if first > last {
-        return (0.0, 0.0);
-    }
-    let fiscal_start = domain.fiscal_start.map_or(1, bind::bound::Month::get);
-    match domain.grain().filter(|_| spans_buckets) {
-        Some(unit) => {
-            let (y, m, d) = civil_from_days(last as i64);
-            let (y, m, d) = next_bucket(floor_to_bucket_start((y, m, d), unit, fiscal_start), unit);
-            (domain.reach.iter().copied().fold(first, f64::min), domain.reach.iter().copied().fold(days_from_civil(y, m, d) as f64, f64::max))
+    let followed = || {
+        // A domain no instant feeds is d3's empty one: the epoch.
+        if first > last {
+            return (0.0, 0.0);
         }
-        None => (first, last),
+        let fiscal_start = domain.fiscal_start.map_or(1, bind::bound::Month::get);
+        match domain.grain().filter(|_| spans_buckets) {
+            Some(unit) => {
+                let (y, m, d) = civil_from_days(last as i64);
+                let (y, m, d) = next_bucket(floor_to_bucket_start((y, m, d), unit, fiscal_start), unit);
+                (domain.reach.iter().copied().fold(first, f64::min), domain.reach.iter().copied().fold(days_from_civil(y, m, d) as f64, f64::max))
+            }
+            None => (first, last),
+        }
+    };
+    match domain.pinned {
+        None => followed(),
+        Some((low, high)) if !domain.ends.open.contains(&true) => (low, high),
+        Some((low, high)) => {
+            let data = followed();
+            (if domain.ends.open[0] { data.0 } else { low }, if domain.ends.open[1] { data.1 } else { high })
+        }
     }
 }
 
 /// The x of `day` on a plot `width` across when the axis spans `extent` and keeps `inset` px off
 /// each edge: the range collapses to its start once the insets meet, and a single instant stands at
 /// the middle of the range, as d3 centers a degenerate domain.
-pub fn x_on_range(extent: (f64, f64), inset: f64, day: f64, width: f64) -> f64 {
+pub fn x_on_range(extent: (f64, f64), inset: impl Into<EdgePad>, day: f64, width: f64) -> f64 {
+    let inset = inset.into();
     let frac = if extent.0 == extent.1 { 0.5 } else { (day - extent.0) / (extent.1 - extent.0) };
-    inset + (width - 2.0 * inset).max(0.0) * frac
+    inset.left + inset.span(width) * frac
 }
 
 /// A scale that pads its domain (`scale.padding`, a scatter's) rather than its range: Vega's `padDomain` widens the
@@ -308,6 +318,8 @@ pub struct TimeAxis<'a> {
     expr: Option<crate::labels_expr::Expr>,
     /// `labels.visible: false`: the ticks stay, no label is drawn and none reserves a row.
     hidden: bool,
+    /// The room a seated end gave up, per side: its label hangs that much further past the plot into free space, unreserved.
+    spill: EdgePad,
 }
 
 impl<'a> TimeAxis<'a> {
@@ -321,26 +333,29 @@ impl<'a> TimeAxis<'a> {
         self.grained.is_some() && self.dropped.is_none()
     }
 
-    pub fn new(
+    pub fn new(context: &Context,
         domain: &TimeDomain,
         labels: TimeLabels<'a>,
         book: &'a FontBook,
     ) -> Result<Self, Diagnostic> {
-        Self::angled(domain, labels, book, None)
+        Self::angled(context, domain, labels, book, None)
     }
 
     /// [`Self::new`] under an authored `labels.angle`, which skips the label ladder.
-    pub fn angled(
+    pub fn angled(context: &Context,
         domain: &TimeDomain,
         labels: TimeLabels<'a>,
         book: &'a FontBook,
         authored_angle: Option<f64>,
     ) -> Result<Self, Diagnostic> {
-        if !labels.inset.is_finite() {
+        if !labels.inset.left.is_finite() || !labels.inset.right.is_finite() {
             return Err(diag::err_internal(format!(
-                "a time axis inset of {} px is not a pixel count",
+                "a time axis inset of {:?} px is not a pixel count",
                 labels.inset
             )));
+        }
+        if !labels.clock.points && labels.inset.left != labels.inset.right {
+            return Err(diag::err_internal(format!("a point axis pads its domain evenly, not {:?}", labels.inset)));
         }
         // A moved fiscal year or quarter is drawn ordinally (`resolve_cartesian_x_type`), so a
         // caller routing on the x type never builds a continuous axis for it.
@@ -376,7 +391,7 @@ impl<'a> TimeAxis<'a> {
                     "a calendar grain keys a time of day to its bucket, so a grained domain holds none",
                 ))
             }
-            Some(extent) => ClockPlan::of(&extent, &labels.clock, cadence, aware)?,
+            Some(extent) => ClockPlan::of(context, &extent, &labels.clock, cadence, aware)?,
         };
         // A dropped-grain axis draws its ticks itself: the curated ladder for a scaffold-budget
         // drop it keeps (`keeps_dropped_grain_ladder`), d3's for an authored `time_unit: none` or any axis
@@ -401,11 +416,11 @@ impl<'a> TimeAxis<'a> {
         let extent = day_extent(domain, labels.spans_buckets);
         let expr = labels.expr.map(|src| crate::labels_expr::parse_on(src, "x").map_err(Diagnostic::refused)).transpose()?;
         let run = book.run("0", &labels.font).map_err(diag::err_internal)?;
-        let parted = domain.axis.grain().part.filter(|_| !bare).map(|part| Self::parted(domain, part, &labels, book)).transpose()?;
+        let parted = domain.axis.grain().part.filter(|_| !bare).map(|part| Self::parted(context, domain, part, &labels, book)).transpose()?;
         let grained = domain
             .unit
             .filter(|_| !bare)
-            .map(|data| Self::grained(domain, data, &labels, extent, authored_angle, book))
+            .map(|data| Self::grained(context, domain, data, &labels, extent, authored_angle, book))
             .transpose()?;
         Ok(Self {
             labels,
@@ -427,18 +442,19 @@ impl<'a> TimeAxis<'a> {
             above: false,
             expr,
             hidden: false,
+            spill: EdgePad::default(),
         })
     }
 
     /// The crowding verdict of a part axis's band texts: one text per distinct label of the part's vocabulary (or the authored
     /// `labels.time_unit`'s), each measured with a space, judged as a flat, parity or tilted row.
-    fn parted(domain: &TimeDomain, part: TimePart, labels: &TimeLabels, book: &FontBook) -> Result<Parted, Diagnostic> {
+    fn parted(context: &Context, domain: &TimeDomain, part: TimePart, labels: &TimeLabels, book: &FontBook) -> Result<Parted, Diagnostic> {
         let dates = bind::time_axis::Dates {
             text: domain.buckets.iter().map(|b| b.iso.clone()).collect(),
             day: domain.buckets.iter().map(|b| Some(b.at)).collect(),
             date: domain.buckets.iter().map(|b| Some(b.date)).collect(),
         };
-        let texts = crate::time_part::part_band_texts(&dates, part, named_label_unit_of(labels.label_unit), labels.format).map_err(diag::err_internal)?;
+        let texts = crate::time_part::part_band_texts(context, &dates, part, named_label_unit_of(labels.label_unit), labels.format).map_err(diag::err_internal)?;
         let measure = |text: &str| time_cadence::decision_width(book, text, &labels.font);
         let gap = measure(" ")?;
         let widths = texts.iter().map(|text| Ok(measure(text)? + gap)).collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -466,7 +482,7 @@ impl<'a> TimeAxis<'a> {
     /// The cadence ladder over a grained domain. `labels.time_unit` names the label grain; one
     /// whose period the data's extent does not span is no cadence (`label_unit_with_boundary`):
     /// with no boundary to center between, the finer on-tick labels read better.
-    fn grained(
+    fn grained(context: &Context,
         domain: &TimeDomain,
         data: TimeUnit,
         labels: &TimeLabels,
@@ -486,10 +502,10 @@ impl<'a> TimeAxis<'a> {
                 let (format, _) = Self::label_grain(unit, data, extent, fiscal_start);
                 Cadence { format, visibility: format, year_step: 1, parity: false, angle, collision: None }
             }
-            (None, LabelGrain::Raw(part)) => Self::raw_cadence(domain, &span, data, fiscal_start, part, labels, book)?,
+            (None, LabelGrain::Raw(part)) => Self::raw_cadence(context, domain, &span, data, fiscal_start, part, labels, book)?,
             (None, unit) => {
                 let (format, label_auto) = Self::label_grain(unit, data, extent, fiscal_start);
-                time_cadence::resolve(
+                time_cadence::resolve(context,
                     &span,
                     data,
                     format,
@@ -513,7 +529,7 @@ impl<'a> TimeAxis<'a> {
     /// The crowding verdict of Vega's own labels, one per bucket the data's grain spans
     /// (`resolve_none_layout`): it measures the author's format, a part's vocabulary or the
     /// band's own text, plus a space, and judges them as a flat, parity or tilted row.
-    fn raw_cadence(
+    fn raw_cadence(context: &Context,
         domain: &TimeDomain,
         span: &[(i32, u8, u8)],
         data: TimeUnit,
@@ -534,7 +550,7 @@ impl<'a> TimeAxis<'a> {
                     .find(|b| b.date == span[at])
                     .map_or_else(|| format!("{y:04}-{m:02}-{d:02}"), |b| b.iso.clone());
                 let text = LabelUnit::Raw(part)
-                    .raw_measure_text(&band, Some(span[at]), Some(days_from_civil(y, m, d) as f64), labels.format)
+                    .raw_measure_text(context, &band, Some(span[at]), Some(days_from_civil(y, m, d) as f64), labels.format)
                     .map_err(diag::err_internal)?;
                 Ok(measure(&text)? + gap)
             })
@@ -565,11 +581,11 @@ impl<'a> TimeAxis<'a> {
 
     /// The instants ticked on an axis `length` px long: the authored interval, else d3's rung for
     /// `ceil(length / 40)` ticks. A domain of one instant ticks it, the finest interval d3 tries.
-    fn instants(&self, length: f64) -> Result<Vec<f64>, Diagnostic> {
+    fn instants(&self, context: &Context, length: f64) -> Result<Vec<f64>, Diagnostic> {
         // A scatter's or a bar's scale pads its domain (`Scale::domain_at`), so a tick in the pad is drawn; a line's
         // scale ticks the data's own extent.
         let (lo, hi) = match self.labels.clock.points {
-            false if self.extent.0 != self.extent.1 => padded_extent(self.extent, self.labels.inset, length),
+            false if self.extent.0 != self.extent.1 => padded_extent(self.extent, self.labels.inset.left, length),
             _ => self.extent,
         };
         // d3's `tickInterval(s, s, 0)` is `0 / 0`, whose `every(NaN)` is null: a count of 0 ticks nothing,
@@ -578,7 +594,7 @@ impl<'a> TimeAxis<'a> {
             return Ok(Vec::new());
         }
         if let Some(parted) = self.parted {
-            return self.part_instants(parted.part, length);
+            return self.part_instants(context, parted.part, length);
         }
         if lo == hi {
             return Ok(vec![lo]);
@@ -586,15 +602,15 @@ impl<'a> TimeAxis<'a> {
         if let Some(ticks) = self.clock.as_ref().and_then(|c| c.ticks(lo, hi)) {
             return ticks.map_err(Diagnostic::refused);
         }
-        let zone = ladder_zone(self.aware);
+        let zone = ladder_zone(context, self.aware);
         let ticks = match self.cadence {
             Some(AuthoredTickCadence::Interval(interval)) => {
-                interval_instants(interval, lo, hi, zone.as_ref())
+                interval_instants(context, interval, lo, hi, zone.as_ref())
             }
             Some(AuthoredTickCadence::Count(count) | AuthoredTickCadence::UncappedCount(count)) => {
-                zone_instants(lo, hi, count, zone.as_ref())
+                zone_instants(context, lo, hi, count, zone.as_ref())
             }
-            None => zone_instants(
+            None => zone_instants(context,
                 lo,
                 hi,
                 default_tick_count(length).max(1),
@@ -606,7 +622,7 @@ impl<'a> TimeAxis<'a> {
 
     /// Vega's ticks of a part's own scale (`time_part_ticks`): d3's local-time ladder over the cycle's extent, at the authored
     /// `ticks.count` or Vega-Lite's default for the part, capped by the unit's `tickMinStep`.
-    fn part_instants(&self, part: TimePart, length: f64) -> Result<Vec<f64>, Diagnostic> {
+    fn part_instants(&self, context: &Context, part: TimePart, length: f64) -> Result<Vec<f64>, Diagnostic> {
         let (lo, hi) = self.extent;
         if lo == hi {
             return Ok(vec![lo]);
@@ -617,7 +633,7 @@ impl<'a> TimeAxis<'a> {
         };
         let count = authored.or_else(|| part_default_tick_count(part, length)).unwrap_or(10);
         let count = part_min_step_days(part).map_or(count, |step| count.min(crate::time_ladder::min_step_ticks(hi - lo, step)));
-        zone_instants(lo, hi, count, None).map_err(diag::err_internal)
+        zone_instants(context, lo, hi, count, None).map_err(diag::err_internal)
     }
 
     /// Whether the axis authors what pins its labels to their ticks and keeps end points off (`labels_unpinned`):
@@ -651,7 +667,7 @@ impl<'a> TimeAxis<'a> {
         if let Some(align) = self.authored_align {
             return align;
         }
-        let span = width - 2.0 * self.labels.inset;
+        let span = width - (self.labels.inset.left + self.labels.inset.right);
         flush_align(frac * span, span, self.labels.crowding.flush)
     }
 
@@ -704,6 +720,11 @@ impl<'a> TimeAxis<'a> {
         Ok(vega_space(across, (label.x, label.y), baseline, self.labels.font.size, rows.len(), label.angle))
     }
 
+    /// The axis whose end labels hang `spill` px past the plot unreserved on each side ([`Self::spill`]).
+    pub fn spilling(self, spill: EdgePad) -> Self {
+        Self { spill, ..self }
+    }
+
     /// The axis whose labels are hidden: they stand nowhere and the gutter keeps no row for them.
     pub fn labels_hidden(self, hidden: bool) -> Self {
         Self { hidden, ..self }
@@ -721,8 +742,8 @@ impl<'a> TimeAxis<'a> {
     }
 
     /// The ticks and labels on a plot `plot` across, and the title past them (below, or above on the top edge) when the axis has one, with the room they take.
-    pub fn place(&self, plot: Size) -> Result<Placement, Diagnostic> {
-        let mut placed = self.place_labels(plot)?;
+    pub fn place(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
+        let mut placed = self.place_labels(context, plot)?;
         if self.hidden {
             placed.labels.iter_mut().for_each(|label| label.visible = false);
             placed.gutter = Insets::ZERO;
@@ -763,40 +784,40 @@ impl<'a> TimeAxis<'a> {
         Ok(placed)
     }
 
-    fn place_labels(&self, plot: Size) -> Result<Placement, Diagnostic> {
+    fn place_labels(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
         if self.bare {
             return Ok(Placement { ticks: Vec::new(), labels: Vec::new(), gutter: Insets::ZERO, interval: false, title: None });
         }
         if self.expr.is_some() {
             return match (&self.grained, self.dropped) {
-                (Some(grained), None) => self.place_on_ticks(grained, plot),
-                _ => self.place_continuous(plot),
+                (Some(grained), None) => self.place_on_ticks(context, grained, plot),
+                _ => self.place_continuous(context, plot),
             };
         }
         match (&self.grained, self.dropped) {
-            (None, _) => self.place_continuous(plot),
+            (None, _) => self.place_continuous(context, plot),
             // A scatter reads the interval axis on a dropped grain as on a grained one; a line's continuous axis
             // never does (`line/layout.rs`: `!continuous_axis`).
             (Some(grained), Some(dropped)) => {
                 let interval = if self.is_line() || self.pinned() {
                     None
                 } else {
-                    self.place_intervals(grained, plot)?
+                    self.place_intervals(context, grained, plot)?
                 };
                 match interval {
                     Some(placed) => Ok(placed),
-                    None => self.place_dropped(grained, dropped.ladder, plot),
+                    None => self.place_dropped(context, grained, dropped.ladder, plot),
                 }
             }
             // An authored cadence pins the labels to its ticks (`interval_labels_allowed`).
-            (Some(grained), None) if self.pinned() => self.place_on_ticks(grained, plot),
+            (Some(grained), None) if self.pinned() => self.place_on_ticks(context, grained, plot),
             // An authored format turns the interval labels off (`interval_labels_allowed`).
             (Some(grained), None) if self.labels.format.is_some() || self.authored_align.is_some() => {
-                self.place_on_ticks(grained, plot)
+                self.place_on_ticks(context, grained, plot)
             }
-            (Some(grained), None) => match self.place_intervals(grained, plot)? {
+            (Some(grained), None) => match self.place_intervals(context, grained, plot)? {
                 Some(placed) => Ok(placed),
-                None => self.place_on_ticks(grained, plot),
+                None => self.place_on_ticks(context, grained, plot),
             },
         }
     }
@@ -806,17 +827,17 @@ impl<'a> TimeAxis<'a> {
     /// where they are inked a box is the face's ascent plus descent tall per row (quirk class Q2d). An
     /// edge label within a pixel of the plot edge flushes to it. The gutter is the shown labels' overhang,
     /// and a stacked clock axis reserves its second row whatever shows.
-    fn place_continuous(&self, plot: Size) -> Result<Placement, Diagnostic> {
+    fn place_continuous(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
         let TimeLabels {
             font,
             limit,
             offset,
             ..
         } = self.labels;
-        let instants = self.instants(plot.width)?;
+        let instants = self.instants(context, plot.width)?;
         let bare = match &self.clock {
-            Some(clock) => self.clock_ticks(clock, &instants, plot.width)?,
-            None => self.plain_ticks(&instants)?,
+            Some(clock) => self.clock_ticks(context, clock, &instants, plot.width)?,
+            None => self.plain_ticks(context, &instants)?,
         };
         let height = self.ascent + self.descent;
         let boxed = |x: f64, width: f64, align: Align, height: f64| {
@@ -856,9 +877,7 @@ impl<'a> TimeAxis<'a> {
             let (mut ink, mut parity) = (0.0_f64, 0.0_f64);
             for row in &rows {
                 text.push(
-                    self.book
-                        .truncate(row, &font, limit)
-                        .map_err(diag::err_internal)?,
+                    measure::fit::truncate(row, limit, |t| self.book.advance(t, &font)).map_err(diag::err_internal)?,
                 );
                 ink = ink.max(
                     self.book
@@ -900,7 +919,23 @@ impl<'a> TimeAxis<'a> {
         // there, and
         // an authored angle skips the overlap ladder (`bare_label_layout`).
         let keeps_all = self.expr.is_some() && self.dropped.is_some_and(|dropped| !dropped.thins) || self.authored_angle.is_some() || self.parted.is_some_and(|parted| !parted.parity);
-        let shown = if keeps_all { vec![true; vega.len()] } else { parity_visible(&vega, self.labels.min_gap) };
+        // The ticks' labels thin among themselves; an end point shows only where it clears the nearest one shown, so naming
+        // it never costs a tick its label.
+        let ends: Vec<bool> = aligns.iter().map(|(tick, ..)| tick.mark == Mark::EndPoint).collect();
+        let shown = if keeps_all {
+            vec![true; vega.len()]
+        } else {
+            let inner: Vec<usize> = (0..vega.len()).filter(|&i| !ends[i]).collect();
+            let kept = parity_visible(&inner.iter().map(|&i| vega[i]).collect::<Vec<_>>(), self.labels.min_gap);
+            let mut shown = vec![false; vega.len()];
+            for (&i, keep) in inner.iter().zip(kept) {
+                shown[i] = keep;
+            }
+            for i in (0..vega.len()).filter(|&i| ends[i]) {
+                shown[i] = !inner.iter().any(|&j| shown[j] && super::label::close(&vega[i], &vega[j], self.labels.min_gap));
+            }
+            shown
+        };
         let labels: Vec<PlacedLabel> = aligns
             .into_iter()
             .zip(cut)
@@ -922,7 +957,7 @@ impl<'a> TimeAxis<'a> {
                 },
             )
             .collect();
-        let mut gutter = gutter_of(&labels, plot.width);
+        let mut gutter = gutter_of(&labels, plot.width, self.spill);
         // A bare axis reserves its room for every label the parity rule keeps, listed or not.
         let labels: Vec<PlacedLabel> = labels
             .into_iter()
@@ -935,7 +970,7 @@ impl<'a> TimeAxis<'a> {
         Ok(Placement {
             ticks: bare
                 .iter()
-                .filter(|t| t.mark != Mark::LabelOnly)
+                .filter(|t| !matches!(t.mark, Mark::LabelOnly | Mark::EndPoint))
                 .map(|t| t.day)
                 .collect(),
             labels,
@@ -946,16 +981,16 @@ impl<'a> TimeAxis<'a> {
     }
 
     /// d3's multi-scale text at each tick (Vega's own labels).
-    fn plain_ticks(&self, instants: &[f64]) -> Result<Vec<Bare>, Diagnostic> {
+    fn plain_ticks(&self, context: &Context, instants: &[f64]) -> Result<Vec<Bare>, Diagnostic> {
         let (lo, hi) = self.extent;
-        let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
+        let locale = &context.time_locale;
         instants
             .iter()
             .enumerate()
             .map(|(index, &day)| {
                 // A part's instants are its cycle's, never an aware timestamp's.
                 let wall = if self.aware && self.parted.is_none() {
-                    bind::time_zone::wall_day(day).map_err(diag::err_internal)?
+                    bind::time_zone::wall_day(&context.zone, day).map_err(diag::err_internal)?
                 } else {
                     day
                 };
@@ -963,17 +998,17 @@ impl<'a> TimeAxis<'a> {
                 // unaware `datum.value` is that midnight (`scatter_axis.rs`: `labels_on_scale`).
                 let whole_day = self.expr.is_some() && !self.is_line();
                 let own = match &self.labels.format {
-                    Some(format) => format.text_at(wall),
-                    None if self.parted.is_some() => part_tick_text(self.parted.expect("checked").part, wall).map_err(diag::err_internal)?,
+                    Some(format) => format.text_at(context, wall),
+                    None if self.parted.is_some() => part_tick_text(context, self.parted.expect("checked").part, wall).map_err(diag::err_internal)?,
                     None => {
                         let named = if whole_day { wall.floor() } else { wall };
-                        d3rs::time_format::multi_format((named * MS_PER_DAY).round(), 0.0, &locale).map_err(diag::err_internal)?
+                        d3rs::time_format::multi_format((named * MS_PER_DAY).round(), 0.0, locale).map_err(diag::err_internal)?
                     }
                 };
                 let text = match &self.expr {
                     Some(expr) => {
                         let valued = if whole_day && !self.aware { day.floor() } else { day };
-                        crate::labels_expr::speak_instant(expr, valued * MS_PER_DAY, &own, index, instants.len())?
+                        crate::labels_expr::speak_instant(context, expr, valued * MS_PER_DAY, &own, index, instants.len())?
                     }
                     None => own,
                 };
@@ -995,7 +1030,7 @@ impl<'a> TimeAxis<'a> {
     /// their grain from the fiscal start, as the bucket ends do. `None`: the labels stay on
     /// their ticks (`interval_axis` returns no interval).
     fn place_intervals(
-        &self,
+        &self, context: &Context,
         grained: &Grained,
         plot: Size,
     ) -> Result<Option<Placement>, Diagnostic> {
@@ -1023,17 +1058,14 @@ impl<'a> TimeAxis<'a> {
             return Ok(None);
         }
         let Some(intervals::Intervals { ticks, spans }) =
-            self.intervals(period, fiscal_start, edge_width, false)?
+            self.intervals(context, period, fiscal_start, edge_width, false)?
         else {
             return Ok(None);
         };
         // A label's drawn text is cut at the limit; its clip test reads the uncut decision width and
         // its ink the uncut shaped advance capped at the limit.
         let measure = |text: &str| -> Result<(String, f64, f64), Diagnostic> {
-            let cut = self
-                .book
-                .truncate(text, &font, limit)
-                .map_err(diag::err_internal)?;
+            let cut = measure::fit::truncate(text, limit, |t| self.book.advance(t, &font)).map_err(diag::err_internal)?;
             let uncut = self
                 .book
                 .run(text, &font)
@@ -1098,7 +1130,7 @@ impl<'a> TimeAxis<'a> {
                 ),
             });
         }
-        let gutter = gutter_of(&labels, plot.width);
+        let gutter = gutter_of(&labels, plot.width, self.spill);
         Ok(Some(Placement {
             ticks,
             labels,
@@ -1109,16 +1141,16 @@ impl<'a> TimeAxis<'a> {
     }
 }
 
-/// How far the shown labels' ink reaches past the plot: below it and beyond each side.
-fn gutter_of(labels: &[PlacedLabel], width: f64) -> Insets {
+/// How far the shown labels' ink reaches past the plot: below it and beyond each side, less what spills unreserved.
+fn gutter_of(labels: &[PlacedLabel], width: f64, spill: EdgePad) -> Insets {
     labels
         .iter()
         .filter(|l| l.visible)
         .fold(Insets::ZERO, |g, l| Insets {
             top: 0.0,
-            right: g.right.max(l.space.x2 - width),
+            right: g.right.max(l.space.x2 - width - spill.right),
             bottom: g.bottom.max(l.space.y2),
-            left: g.left.max(-l.space.x1),
+            left: g.left.max(-l.space.x1 - spill.left),
         })
 }
 

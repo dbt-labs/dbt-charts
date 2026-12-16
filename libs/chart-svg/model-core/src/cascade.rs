@@ -147,6 +147,12 @@ impl std::error::Error for CascadeError {}
 /// The categorical palette: part of a color pass's context, beside the palettes and roles.
 const CATEGORICAL: &str = "charts.color.categorical";
 
+/// Whether the leaf at `path` is one a color pass's context reads from the categorical palette: the board's categorical
+/// leaves, and a chart family's `gray_series`, which its own palette's tokens resolve under.
+fn reads_context(path: &str) -> bool {
+    path.starts_with(CATEGORICAL) || path.ends_with(".color.categorical.gray_series")
+}
+
 /// Whether the leaf at `path` rebinds a palette or a role, which a color pass's context reads.
 fn rebinds(path: &str) -> bool {
     path == "palettes"
@@ -544,7 +550,7 @@ where
         // A layer that sets nothing a color pass's context reads resolves in the context `raw` holds: `pending` sets none.
         let mut recontexts = false;
         upper.set_leaves("", &mut |path| {
-            recontexts |= rebinds(path) || path.starts_with(CATEGORICAL)
+            recontexts |= rebinds(path) || reads_context(path)
         });
         if !recontexts {
             return self.resolve_tokens(&self.raw, upper);
@@ -589,7 +595,7 @@ where
         let mut recontexts = false;
         let mut opaque = false;
         upper.set_leaves("", &mut |path| {
-            recontexts |= path.starts_with(CATEGORICAL);
+            recontexts |= reads_context(path);
             renames |= rebinds(path)
                 || path == "fonts"
                 || path.starts_with("fonts.")

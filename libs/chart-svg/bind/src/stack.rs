@@ -1,6 +1,7 @@
 //! The stack grammar: a board's `stack` mode on d3-shape's stack, and the series order a stacked
 //! chart piles in.
 
+use crate::context::Context;
 use board_model::style::bar::StackMode;
 use d3rs::stack::{stack, Offset, Order};
 use serde_json::Value;
@@ -108,12 +109,12 @@ pub fn centered_by_layer(values: &[Vec<f64>], center: &CenterStack) -> Vec<Vec<[
 }
 
 /// A normalized segment's hover entry, its share of the column (`%: 50%`); `None` for a segment with no share (NaN).
-pub fn share_entry(span: [f64; 2]) -> Result<Option<TooltipEntry>, Diagnostic> {
+pub fn share_entry(context: &Context, span: [f64; 2]) -> Result<Option<TooltipEntry>, Diagnostic> {
     let share = span[1] - span[0];
     if share.is_nan() {
         return Ok(None);
     }
-    Ok(Some(TooltipEntry { title: "%".into(), value: crate::formats::hover_share(share)? }))
+    Ok(Some(TooltipEntry { title: "%".into(), value: crate::formats::hover_share(&context.number_locale, share)? }))
 }
 
 /// A bound stack: the series of one stacked chart piled over its columns (a bar's categories, an area's

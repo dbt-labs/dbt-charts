@@ -1,0 +1,59 @@
+# yaml-language-server: $schema=https://docs.dbtcharts.com/schema/board.json
+title: Quota Attainment
+notes: |
+  Hover an attainment cell to see the credit and quota behind it. The tooltip
+  columns are ordinary query columns, so the table stays as narrow as the
+  percentage it prints.
+# Inline `columns`/`values` keep this specimen runnable anywhere. In your own
+# board, replace them with `source:` + `sql:` — see https://docs.dbtcharts.com/queries/
+queries:
+  attainment:
+    columns: [rep, month, credit, quota, attainment]
+    values:
+      - [Ana, Jan, 7000, 5000, 1.40]
+      - [Ana, Feb, 2500, 5000, 0.50]
+      - [Ana, Mar, 5500, 5000, 1.10]
+      - [Bo, Jan, 4000, 5000, 0.80]
+      - [Bo, Feb, 5000, 5000, 1.00]
+      - [Bo, Mar, 3000, 6000, 0.50]
+      - [Cy, Jan, 9000, 6000, 1.50]
+      - [Cy, Feb, 4800, 6000, 0.80]
+      - [Cy, Mar, 6600, 6000, 1.10]
+charts:
+  by_rep_month:
+    type: table
+    query: attainment
+    title: Attainment by rep, flat
+    style:
+      columns:
+        attainment:
+          format: ".0%"
+          tooltip:
+            - column: credit
+              format: "$,.0f"
+            - column: quota
+              label: Quota
+              format: "$,.0f"
+        credit:
+          visible: false
+        quota:
+          visible: false
+  by_rep_pivot:
+    type: table
+    query: attainment
+    title: Attainment by rep and month, pivoted
+    rows: [rep]
+    columns: [month]
+    values: [attainment]
+    style:
+      columns:
+        attainment:
+          format: ".0%"
+          tooltip:
+            - column: credit
+              format: "$,.0f"
+            - column: quota
+              format: "$,.0f"
+rows:
+  - by_rep_month
+  - by_rep_pivot

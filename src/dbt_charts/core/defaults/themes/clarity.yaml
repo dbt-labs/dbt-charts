@@ -124,20 +124,7 @@ style:
             font:
               extends: body
               size: 16
-    bar:
-      # Inward-align the category (row) labels on horizontal bars into the
-      # measured margin. axis_x is the category axis on both orientations;
-      # resolve maps inward against the axis's own edge, which is only ever
-      # left/right for a horizontal bar — vertical bars' bottom labels have
-      # no edge to resolve against and stay untouched.
-      axis_x:
-        labels:
-          align: inward
     heatmap:
-      # Inward-align the row labels (heatmap's y is always the nominal row axis).
-      axis_y:
-        labels:
-          align: inward
       color:
         gradient:
           palette: sequence

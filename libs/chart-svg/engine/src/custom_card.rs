@@ -3,6 +3,7 @@
 //! format specs `format` falls back to, the `variables` a template reads, and the failure of a
 //! template that does not draw.
 
+use bind::context::Context;
 use std::collections::BTreeMap;
 
 use board_model::style::style::Style;
@@ -20,13 +21,14 @@ pub(crate) fn style_of(placed: &Style, width: f64, pad: (f64, f64, f64, f64)) ->
 }
 
 /// `board_sub_unit_specs` over the placement's formats.
-pub(crate) fn sub_unit_specs(placed: &Style) -> Result<BTreeMap<String, String>, Diagnostic> {
+pub(crate) fn sub_unit_specs(context: &Context, placed: &Style) -> Result<BTreeMap<String, String>, Diagnostic> {
     let aliases = bind::formats::aliases(&placed.formats);
-    bind::formats::board_sub_unit_specs(bind::formats::Formats::new(Some(&aliases)))
+    bind::formats::board_sub_unit_specs(bind::formats::Formats::new(&context.number_locale, Some(&aliases)))
 }
 
 /// Everything a custom chart's [`CustomRun`] and [`CustomStyle`] own for one placement at one card width.
 pub(crate) struct Inputs {
+    context: Context,
     pub style: CustomStyle,
     specs: BTreeMap<String, String>,
     family: String,
@@ -38,12 +40,13 @@ pub(crate) struct Inputs {
 
 impl Inputs {
     /// The inputs of chart `id`'s placement number `placement` (drawing order) in a card `width` wide.
-    pub fn of(placed: &Style, board_ink: Option<&str>, id: &str, placement: usize, width: f64, card_padding: f64) -> Result<Self, Diagnostic> {
+    pub fn of(context: &Context, placed: &Style, board_ink: Option<&str>, id: &str, placement: usize, width: f64, card_padding: f64) -> Result<Self, Diagnostic> {
         let own = &placed.charts.padding;
         let pad = crate::slot::additive_padding(card_padding, own);
         Ok(Inputs {
+            context: context.clone(),
             style: style_of(placed, width, pad)?,
-            specs: sub_unit_specs(placed)?,
+            specs: sub_unit_specs(context, placed)?,
             family: placed.charts.font.family.as_str().to_string(),
             numeral_features: placed.fonts.get("numeral").and_then(|font| font.features.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.features is unset after the theme cascade"))?.iter().map(|tag| tag.as_ref().to_string()).collect(),
             scope: layout::knockout::placed_scope(id, placement),
@@ -54,7 +57,7 @@ impl Inputs {
 
     /// The run of one draw, with `budget` bytes of template output left.
     pub fn run<'a>(&'a self, variables: &'a Map<String, Json>, link_context: Option<&'a bind::links::LinkContext>, budget: u64) -> CustomRun<'a> {
-        CustomRun { variables, link_context, family: &self.family, numeral_features: &self.numeral_features, sub_unit_specs: &self.specs, board_ink: self.board_ink.as_deref(), budget, scope: &self.scope, placement_suffix: &self.suffix }
+        CustomRun { context: &self.context, variables, link_context, family: &self.family, numeral_features: &self.numeral_features, sub_unit_specs: &self.specs, board_ink: self.board_ink.as_deref(), budget, scope: &self.scope, placement_suffix: &self.suffix }
     }
 }
 
@@ -72,6 +75,6 @@ pub(crate) fn context_variables(run: &RunResult) -> Result<Map<String, Json>, Di
 
 /// A template failure that draws as the chart's error card, a template past the
 /// board's output budget included (`ERR-CUSTOM-RENDER`), becomes that chart's failure at `at`, whose card the slot's box holds.
-pub(crate) fn failed(at: &ItemId, error: Box<custom::family::DrawError>) -> Diagnostic {
+pub(crate) fn failed(at: &ItemId, error: custom::family::DrawError) -> Diagnostic {
     crate::slot::scoped(at, error.diagnostic)
 }

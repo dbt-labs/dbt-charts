@@ -9,6 +9,8 @@
 //! The color legend (a symbol legend or a color bar), then the size legend, stack on the right strip a margin apart
 //! (`stack_legends`).
 
+use bind::context::Context;
+use crate::board::cut_marker::CutMarker;
 use bind::bound::{MapKey, PointMap, SizeKey};
 use board_model::style::style::Style;
 use d3rs::geojson::{Feature, FeatureCollection, GeoJson, Geometry};
@@ -36,6 +38,7 @@ const GROUP_MARGIN: f64 = 8.0;
 
 /// The chart's point map and the placement it draws in.
 pub struct PointMapCard<'a> {
+    pub context: &'a Context,
     pub map: &'a PointMap,
     /// The placement's total style, which the chart title slot is read from.
     pub placed: &'a Style,
@@ -48,6 +51,8 @@ pub struct PointMapCard<'a> {
     pub natural_height: f64,
     /// The card width whose tier picks the title's face: the chart's first placement's under an equal style.
     pub title_width: f64,
+    /// A cut chart's marker, the last row of its title block.
+    pub cut: Option<&'a CutMarker>,
 }
 
 /// The legends laid out for one plot, color first, and where each sits down the strip.
@@ -57,9 +62,9 @@ struct Legends {
 }
 
 impl Legends {
-    fn of(card: &PointMapCard, book: &FontBook, card_width: f64, plot: Size) -> Result<Self, Diagnostic> {
+    fn of(context: &Context, card: &PointMapCard, book: &FontBook, card_width: f64, plot: Size) -> Result<Self, Diagnostic> {
         let gradient_id = format!("geo_grad-{}", placed_scope(card.chart_id, card.placement));
-        let color = card.map.color_key.as_ref().map(|key: &MapKey| legend_of(key, &gradient_id, book, card_width, plot)).transpose()?;
+        let color = card.map.color_key.as_ref().map(|key: &MapKey| legend_of(context, key, &gradient_id, book, card_width, plot)).transpose()?;
         let size = card.map.size_key.as_ref().filter(|_| card.map.baseline_key.is_none()).map(|key| SizeLegend::keyed(key, card.map.opacity, book)).transpose()?;
         Ok(Self { color, size })
     }
@@ -111,7 +116,7 @@ impl Plan {
 
 /// The map's plan in a card of `(w, h)` with `pad` = (left, right, top, bottom) around its body, under `title` (its
 /// block at the card's width).
-fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Plan, Diagnostic> {
+fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Plan, Diagnostic> {
     let map = card.map;
     let padding = Insets { top: pad.2, right: pad.1, bottom: pad.3, left: pad.0 };
     let area = body(Rect { x: 0.0, y: 0.0, width: w, height: h }, padding, title.as_ref().map(|t| &t.band), Insets::ZERO);
@@ -159,7 +164,7 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
                 }
             }
         }
-        let legends = Legends::of(card, book, w, Size { width: plot.width, height: plot.height })?;
+        let legends = Legends::of(context, card, book, w, Size { width: plot.width, height: plot.height })?;
         let (_, (strip, _)) = legends.stack();
         if strip > 0.0 || !legends.blocks().is_empty() {
             let x = right_origin(Size { width: plot.width, height: plot.height }, Insets::ZERO);
@@ -178,7 +183,7 @@ fn plan(card: &PointMapCard, book: &FontBook, title: Option<ChartTitle>, (w, h):
         }
         None => Vec::new(),
     };
-    let legends = Legends::of(card, book, w, Size { width: plot.width, height: plot.height })?;
+    let legends = Legends::of(context, card, book, w, Size { width: plot.width, height: plot.height })?;
     let (offsets, _) = legends.stack();
     let x = right_origin(Size { width: plot.width, height: plot.height }, Insets::ZERO);
     let mut offsets = offsets.into_iter();
@@ -266,11 +271,9 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         layers.push(group("layer_0_marks", "shape", (!plan.fit).then_some(clip_ids[0].as_str()), "graphics-symbol", shapes)?);
     }
     let mut circles = Vec::new();
-    // Ringed circles draw largest first, so a small one sits on top with its whole ring showing.
+    // Circles draw largest first, so a small one sits on top with its whole ring showing.
     let mut order: Vec<usize> = (0..map.points.len()).collect();
-    if map.halo.is_some() {
-        order.sort_by(|&a, &b| map.points[b].area.total_cmp(&map.points[a].area));
-    }
+    order.sort_by(|&a, &b| map.points[b].area.total_cmp(&map.points[a].area));
     for i in order {
         let (point, xy) = (&map.points[i], &plan.places[i]);
         // A pole projects to an infinite position, which Vega writes as `translate(x,Infinity)` and draws nowhere; a
@@ -297,7 +300,7 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         if glyph.bounds().is_some_and(|b| b.x2 + xy[0] + reach < 0.0 || b.y2 + xy[1] + reach < 0.0 || b.x1 + xy[0] - reach > plot_w || b.y1 + xy[1] - reach > plot_h) {
             continue;
         }
-        if let Some(halo) = map.halo {
+        if let Some(halo) = map.halo.filter(|&halo| halo > 0.0) {
             let ring = Attrs::new().set("fill", map.canvas.as_str()).set("stroke", map.canvas.as_str()).num("stroke-width", 2.0 * halo).set("pointer-events", "none");
             circles.push(Node::path(Role::Chrome, glyph.clone(), ring).translate(xy[0], xy[1]));
         }
@@ -330,14 +333,15 @@ impl Family for PointMapCard<'_> {
     type Decisions = ();
 
     fn layout(&self, c: &Constraints<()>, book: &FontBook) -> Result<Layout<()>, Diagnostic> {
+        let context = self.context;
         let map = self.map;
         if let Some(rows) = map.no_marks {
             return Err(crate::labels_expr::painted_no_marks(c.width, self.chart_id.into(), rows));
         }
         let pad = self.pad;
-        let title = chart_title(self.chart_id, map.title.as_deref().unwrap_or_default(), map.subtitle.as_deref(), self.placed, &self.placed.charts.title, self.title_width, c.width - pad.0 - pad.1, book)?;
+        let title = chart_title(self.chart_id, map.title.as_deref().unwrap_or_default(), map.subtitle.as_deref(), self.cut, self.placed, &self.placed.charts.title, self.title_width, c.width - pad.0 - pad.1, book)?;
         super::lay_out_map(c, "a point map", self.chart_id, (pad, self.natural_height), title.as_ref(), |height, pad, lift| {
-            let mut plan = plan(self, book, title.clone(), (c.width, height), pad)?;
+            let mut plan = plan(context, self, book, title.clone(), (c.width, height), pad)?;
             plan.title_at.1 -= lift;
             let node = draw(self, &plan, (c.width, height))?;
             Ok((plan.plot, node, plan.diagnostics().to_vec()))

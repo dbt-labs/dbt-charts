@@ -23,10 +23,8 @@ from __future__ import annotations
 import pytest
 
 from dbt_charts.core.config import reset_config
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_AREA_STACKED_STROKE_INCOMPLETE,
-)
-from dbt_charts.core.diagnostics.codes_render import (
     ERR_BAND_STEP_MULTI_METRIC,
     ERR_STEP_BAND_MULTI_SERIES,
 )

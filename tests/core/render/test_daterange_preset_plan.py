@@ -41,7 +41,9 @@ def _run(variables: dict[str, object]) -> tuple[Run, str]:
         clock=pinned_clock,
         variables=variables,
     )
-    svg = render(run.ctx, run.ledger, format="svg", variables=variables).output
+    svg = render(
+        run.ctx, run.ledger, format="svg", variables=variables, controls=True
+    ).output
     assert isinstance(svg, str)
     return run, svg
 

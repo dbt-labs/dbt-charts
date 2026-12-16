@@ -16,12 +16,10 @@ import pytest
 
 from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
+    ERR_SOURCE_CROSS_FILE_FORBIDDEN,
     ERR_SOURCE_INLINE_FORBIDDEN,
     ERR_SOURCE_NOT_FOUND,
-)
-from dbt_charts.core.diagnostics.codes_execute import (
-    ERR_SOURCE_CROSS_FILE_FORBIDDEN,
     ERR_SOURCE_NOT_NAMED,
 )
 from dbt_charts.core.sources.models import DuckDBSourceConfig

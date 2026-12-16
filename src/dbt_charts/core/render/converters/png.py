@@ -7,7 +7,7 @@ Purpose: Convert SVG output to PNG with the engine's rasterizer.
 from __future__ import annotations
 
 from dbt_charts import _engine
-from dbt_charts.core.diagnostics.codes_render import ERR_FORMAT_CONVERSION_FAILED
+from dbt_charts.core.diagnostics.codes import ERR_FORMAT_CONVERSION_FAILED
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.render.errors import FormatError
 

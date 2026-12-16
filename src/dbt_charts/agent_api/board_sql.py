@@ -17,7 +17,7 @@ from dbt_charts.agent_api.query import (
     load_board,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BOARD_QUERY_NOT_FOUND,
     ERR_CACHE_NOT_ATTACHED,
     ERR_CACHE_SQL_FAILED,

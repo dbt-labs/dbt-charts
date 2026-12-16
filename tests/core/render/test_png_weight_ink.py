@@ -45,7 +45,7 @@ def test_ink_strictly_increases_with_font_weight_attribute(family: str) -> None:
 
 @pytest.mark.parametrize("family", FONT_STACKS)
 def test_ink_strictly_increases_with_inline_style_weight(family: str) -> None:
-    """mdsvg paints bold as ``<tspan style="font-weight: W">`` inside a text whose
+    """The markdown renderer paints bold as ``<tspan style="font-weight: W">`` inside a text whose
     family comes from a ``<style>`` class rule."""
     inks = [
         _ink(_text_svg(family, f'<tspan style="font-weight: {w}">40</tspan>'))

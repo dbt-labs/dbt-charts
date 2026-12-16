@@ -1,6 +1,7 @@
 //! What execute hands render: the datasets, variables, chart errors and ambient inputs of one
 //! run. Its wire form (serde, version) comes with the host that sends it.
 
+use crate::context::Context;
 use board_model::ids::{BoardId, ChartId, QueryId};
 use column_types::Dataset;
 use diagnostic::{diag, Diagnostic};
@@ -146,9 +147,9 @@ pub struct RunResult {
     /// reference (`ERR-IMAGE-REF-UNRESOLVED`'s `reason`): the engine draws such an image as an error marker where it stood and
     /// reports the error. A reference in neither map is the host's bug.
     pub image_failures: BTreeMap<String, String>,
-    /// Why each query that failed did (`str(error)`), by query: a variable whose options come from one is `ERR-VARIABLE-OPTIONS-FAILED`
-    /// (`query_option_rows`). A query that failed and feeds a chart is that chart's error in `chart_errors`.
-    pub query_errors: IndexMap<QueryId, String>,
+    /// Each query that failed, by query, with its execute error: a variable whose options come from one is `ERR-VARIABLE-OPTIONS-FAILED`
+    /// (`query_option_rows`), and a text that reads one is that error. A query that failed and feeds a chart is that chart's error in `chart_errors`.
+    pub query_errors: IndexMap<QueryId, Diagnostic>,
     /// What each board's text listing calls return, by the board's id: the host resolves a call against the directory of
     /// the file the text was written in (`text_listings`), so one text in two directories is two lists. A board whose
     /// text calls none has no entry; a call with no row here is the host's bug.
@@ -194,10 +195,10 @@ impl RunResult {
 
     /// `rows_of`, or under `env.is_placeholder` the rows `placeholder` generates for a chart that has
     /// none (`render_chart`: `is_placeholder and not data.rows`).
-    pub fn rows_or_placeholder(&self, query: Option<&QueryId>, id: &ChartId, placeholder: &crate::placeholder::Spec) -> Result<std::borrow::Cow<'_, Dataset>, Diagnostic> {
+    pub fn rows_or_placeholder(&self, context: &Context, query: Option<&QueryId>, id: &ChartId, placeholder: &crate::placeholder::Spec) -> Result<std::borrow::Cow<'_, Dataset>, Diagnostic> {
         let dataset = self.rows_of(query, id)?;
         if self.env.is_placeholder && dataset.rows.is_empty() {
-            let made = crate::placeholder::generate_placeholder_data(placeholder).map_err(diag::err_internal)?;
+            let made = crate::placeholder::generate_placeholder_data(context, placeholder).map_err(diag::err_internal)?;
             return Ok(std::borrow::Cow::Owned(made));
         }
         Ok(std::borrow::Cow::Borrowed(dataset))

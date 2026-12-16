@@ -17,10 +17,6 @@ from dbt_charts.core.diagnostics.registry import (
     WarningCode,
 )
 
-# Importing dbt_charts.core.diagnostics.registry first runs dbt_charts/core/diagnostics/__init__.py
-# (Python always executes a parent package's __init__ before a submodule), which
-# imports every codes_*.py and registers every ERR-*/WARN-* code as a side effect.
-
 _TITLE: dict[str, str] = {
     "error": "dbt Charts Error Reference",
     "warning": "dbt Charts Warning Reference",

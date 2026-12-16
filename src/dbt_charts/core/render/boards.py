@@ -38,7 +38,7 @@ def engine_board_svg(
     """The board as the engine draws it from the compiled model. A
     chart's data error is that chart's card in the SVG, and its diagnostic goes to
     `error_collector`."""
-    with facts.regional(), board_clock(plan_clock(current_board().plan)):
+    with facts.language(), board_clock(plan_clock(current_board().plan)):
         return draw_board_svg(
             facts,
             results,

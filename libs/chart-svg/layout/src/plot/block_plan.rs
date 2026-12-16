@@ -3,6 +3,7 @@
 //! plot on the labels' side, where it widens the labels' padding by its footprint, or past the plot on the far side. The plot is
 //! padded around it ([`crate::plot::pad`]): its view width is the card's less what stands beside it.
 
+use bind::context::Context;
 use crate::chrome::frame::{fit_from, AUTOSIZE_PADDING_PASSES};
 use crate::geom::{Insets, Rect, Size};
 use crate::plot::bars::band_of;
@@ -38,7 +39,7 @@ pub(crate) struct BlockPlan<'a> {
 impl<'a> BlockPlan<'a> {
     /// The plan of `plane`'s strip over a plot `height` tall, `label_padding` the measure axis's label padding, which the block's
     /// standoff from the plot adds to.
-    pub(crate) fn of(plane: &'a Plane, strip: &'a SupportStrip, height: f64, label_padding: f64, book: &FontBook) -> Result<BlockPlan<'a>, Diagnostic> {
+    pub(crate) fn of(context: &Context, plane: &'a Plane, strip: &'a SupportStrip, height: f64, label_padding: f64, book: &FontBook) -> Result<BlockPlan<'a>, Diagnostic> {
         match &plane.x().kind {
             ScaleKind::Band(domain) if domain.grain().is_none() => {}
             ScaleKind::Band(_) => return Err(diag::err_internal("a horizontal strip's category axis is a dated band, which bind refuses (`date_bands`: a horizontal bar on a date x)")),
@@ -57,7 +58,7 @@ impl<'a> BlockPlan<'a> {
         // A grouped bar's per_series entry puts each series' cell on its own sub-band of the category band (the `yOffset` scale).
         let grouped = plane.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some());
         let sub_offsets = (grouped && strip.body.entries.iter().any(|entry| entry.entry.per_series.is_some())).then(|| sub_band_center_offsets(band.bandwidth, strip.body.series.len(), false));
-        let mut block = block_of(&strip.body.entries, strip.body.cell_copies, &strip.body.domain, &centers, book, &style, measure::Typeface { family: numeral, features: &strip.numeral_features }, side, label_padding, &strip.body.series, Some(&strip.series_ink), sub_offsets.as_deref(), links.as_ref())?;
+        let mut block = block_of(context, &strip.body.entries, strip.body.cell_copies, &strip.body.domain, &centers, book, &style, measure::Typeface { family: numeral, features: &strip.numeral_features }, side, label_padding, &strip.body.series, Some(&strip.series_ink), sub_offsets.as_deref(), links.as_ref())?;
         block.describe(&CellAria { x: strip.body.domain.iter().map(|category| format!("{}: {category}", strip.x_title)).collect(), color_title: strip.color_title.clone() });
         Ok(BlockPlan { strip, height, paint: numeral_paint_family(numeral), style, block, links })
     }

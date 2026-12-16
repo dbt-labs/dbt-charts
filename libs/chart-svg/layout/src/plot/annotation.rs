@@ -19,6 +19,7 @@ pub use axis_map::{AxisMap, Site};
 pub use baked::{background, foreground, name_obstacles as baked_name_obstacles, over_bars, over_points, overhang, overlay_x_at, text_reach, Maps, XMap, YMap};
 pub use model::{Annotation, Plane, YAxis};
 
+use bind::context::Context;
 use diagnostic::{diag, Diagnostic};
 use crate::plot::placement::Obstacle;
 use crate::labels_expr::colors::{contrast, Color};
@@ -158,6 +159,17 @@ impl DataMark {
         out
     }
 
+    /// The boxes among `plot`'s marks drawn with an outline, in the frame [`DataMark::plot_marks`] reads them in, each with half
+    /// its stroke width: how far its paint reaches past its box.
+    pub fn outlines(plot: &[scene::Node]) -> Vec<(Bounds, f64)> {
+        scene::marks(plot)
+            .into_iter()
+            .filter(|mark| !matches!((mark.shape, mark.datum), (scene::Shape::Path(_), None)))
+            .filter(|mark| mark.paint("stroke").is_some_and(|stroke| stroke != "none"))
+            .map(|mark| (mark.bounds.into(), mark.paint_num("stroke-width").unwrap_or(1.0) * mark.map.a.hypot(mark.map.b) / 2.0))
+            .collect()
+    }
+
     /// Every text among `nodes` (value labels, ticks, titles, legend entries), a slice whose origin is the plot's top-left
     /// `(left, top)`, in the plot's frame.
     pub fn labels_in(nodes: &[scene::Node], (left, top): (f64, f64)) -> Vec<Self> {
@@ -266,10 +278,10 @@ fn y_at(points: &[(f64, f64)], x: f64) -> f64 {
 }
 
 /// Every annotation placed at this plot size, in list order.
-pub(crate) fn resolve<'a>(ctx: &'a AnnotationCtx) -> Result<Vec<Placed<'a>>, Diagnostic> {
+pub(crate) fn resolve<'a>(context: &Context, ctx: &'a AnnotationCtx) -> Result<Vec<Placed<'a>>, Diagnostic> {
     let mut items = Vec::new();
     for ann in ctx.annotations {
-        if let Some(p) = place::place(ann, ctx)? {
+        if let Some(p) = place::place(context, ann, ctx)? {
             items.push(p);
         }
     }
@@ -303,8 +315,8 @@ fn mark_bounds(m: &Mark) -> Bounds {
 /// to the plot, so only text reaches past it. `None` when nothing is placed
 /// or the annotations are refused: the refusal surfaces from `paint`, which
 /// resolves the same annotations.
-pub fn bounds(ctx: &AnnotationCtx) -> Option<Bounds> {
-    let items = resolve(ctx).ok()?;
+pub fn bounds(context: &Context, ctx: &AnnotationCtx) -> Option<Bounds> {
+    let items = resolve(context, ctx).ok()?;
     let mut union: Option<Bounds> = None;
     let mut add = |b: Bounds| match &mut union {
         Some(u) => u.union(&b),
@@ -335,15 +347,15 @@ pub fn bounds(ctx: &AnnotationCtx) -> Option<Bounds> {
 
 /// The right edge of annotation text past the plot, else `0.0`: a side legend
 /// anchors beyond it.
-pub fn text_x2(ctx: &AnnotationCtx) -> f64 {
-    bounds(ctx).map_or(0.0, |b| b.x2)
+pub fn text_x2(context: &Context, ctx: &AnnotationCtx) -> f64 {
+    bounds(context, ctx).map_or(0.0, |b| b.x2)
 }
 
 /// What a series name keeps off, in the plot's frame: the ink boxes of the rules the annotations
 /// draw, and the bands they shade. Fixed by the plot size alone, so they are known before any data
 /// mark or name is placed.
-pub fn name_obstacles(ctx: &AnnotationCtx) -> Result<Vec<Obstacle>, Diagnostic> {
-    Ok(resolve(ctx)?
+pub fn name_obstacles(context: &Context, ctx: &AnnotationCtx) -> Result<Vec<Obstacle>, Diagnostic> {
+    Ok(resolve(context, ctx)?
         .iter()
         .filter_map(|p| {
             let b = mark_bounds(p.mark.as_ref()?);
@@ -363,8 +375,8 @@ pub fn name_obstacles(ctx: &AnnotationCtx) -> Result<Vec<Obstacle>, Diagnostic> 
 /// Where a top legend's bounds begin, as a coordinate at or above `0.0`: past annotation text that
 /// reaches above the plot, as Vega puts a legend past every mark in `yBounds`. A line of text fits in
 /// the gap the legend already keeps from the plot, so only what reaches beyond that moves the legend.
-pub fn text_y1(ctx: &AnnotationCtx) -> f64 {
-    bounds(ctx).map_or(0.0, |b| (b.y1 + crate::plot::legend::OFFSET).min(0.0))
+pub fn text_y1(context: &Context, ctx: &AnnotationCtx) -> f64 {
+    bounds(context, ctx).map_or(0.0, |b| (b.y1 + crate::plot::legend::OFFSET).min(0.0))
 }
 
 /// One plane as nodes. Call with `Background` after the grid and before any
@@ -372,8 +384,8 @@ pub fn text_y1(ctx: &AnnotationCtx) -> f64 {
 /// `Background` must come before `Foreground` (it emits the clipPath).
 /// Set `ctx.occupied` before the `Foreground` call: halo `auto` tests it and
 /// text moves off it.
-pub fn nodes(ctx: &AnnotationCtx, plane: Plane) -> Result<Vec<scene::Node>, Diagnostic> {
-    emit::nodes(ctx, &resolve(ctx)?, plane)
+pub fn nodes(context: &Context, ctx: &AnnotationCtx, plane: Plane) -> Result<Vec<scene::Node>, Diagnostic> {
+    emit::nodes(ctx, &resolve(context, ctx)?, plane)
 }
 
 /// The whole days that bound every date the annotations pin x at over data spanning `data` (days).
@@ -408,9 +420,9 @@ pub struct Reserved {
 
 /// The first annotation whose text a fixed-margin arm would draw outside the plot, past an
 /// edge it did not reserve.
-pub fn margin_overrun(ctx: &AnnotationCtx, reserved: Reserved) -> Result<Option<usize>, Diagnostic> {
+pub fn margin_overrun(context: &Context, ctx: &AnnotationCtx, reserved: Reserved) -> Result<Option<usize>, Diagnostic> {
     const EPS: f64 = 1e-9;
-    for p in resolve(ctx)? {
+    for p in resolve(context, ctx)? {
         let Some(t) = &p.text else { continue };
         if t.x < -EPS
             || (!reserved.top && t.y < -EPS)
@@ -424,8 +436,8 @@ pub fn margin_overrun(ctx: &AnnotationCtx, reserved: Reserved) -> Result<Option<
 }
 
 /// Refuses when a fixed-margin arm would draw ink outside the plot, past an edge it did not reserve.
-pub fn refuse_margin_ink(ctx: &AnnotationCtx, reserved: Reserved) -> Result<(), Diagnostic> {
-    match margin_overrun(ctx, reserved)? {
+pub fn refuse_margin_ink(context: &Context, ctx: &AnnotationCtx, reserved: Reserved) -> Result<(), Diagnostic> {
+    match margin_overrun(context, ctx, reserved)? {
         Some(index) => Err(diag::err_annotation_margin_unsupported(ctx.chart_id, index)),
         None => Ok(()),
     }
@@ -462,7 +474,7 @@ mod tests {
             panel: None,
             plot: PlotRect { x: 30.0, y: 20.0, w: 200.0, h: 100.0 },
             reach: Reach::default(),
-            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, 200.0), grain: None },
+            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, 200.0), grain: None, held: [None; 2] },
             y: AxisMap::Linear { domain: (0.0, 40_000_000.0), range: (100.0, 0.0) },
             layer_y: vec![AxisMap::Linear { domain: (0.0, 20.0), range: (100.0, 0.0) }],
             orientation: Orientation::Vertical,
@@ -495,14 +507,14 @@ mod tests {
         contract().into_iter().filter(|a| [0, 1, 3, 4, 7, 11].contains(&a.index)).collect()
     }
 
-    fn painted(anns: &[Annotation], plane: Plane) -> String {
-        painted_over(anns, plane, &[])
+    fn painted(context: &Context, anns: &[Annotation], plane: Plane) -> String {
+        painted_over(context, anns, plane, &[])
     }
 
-    fn painted_over(anns: &[Annotation], plane: Plane, under: &[DataMark]) -> String {
+    fn painted_over(context: &Context, anns: &[Annotation], plane: Plane, under: &[DataMark]) -> String {
         let fonts = fonts();
         let c = AnnotationCtx { occupied: under.to_vec(), ..ctx(anns, &fonts) };
-        print::print(&nodes(&c, plane).unwrap())
+        print::print(&nodes(context, &c, plane).unwrap())
     }
 
     fn rule_x(value: Scalar) -> Annotation {
@@ -541,11 +553,11 @@ mod tests {
     }
 
     /// The monthly bucket scaffold the bar and line families build from the data and the annotations.
-    fn monthly_scaffold(domain: &[&str], anns: &[Annotation]) -> Vec<String> {
+    fn monthly_scaffold(context: &Context, domain: &[&str], anns: &[Annotation]) -> Vec<String> {
         use ::bind::temporal::{complete_buckets};
         use ::bind::temporal::{TimeUnit};
         let domain: Vec<String> = domain.iter().map(|d| d.to_string()).collect();
-        let mut widened = ::bind::time_axis::testing::dates(&domain);
+        let mut widened = ::bind::time_axis::testing::dates(context, &domain);
         let data = days(&domain);
         let extent = (data[0], data[data.len() - 1]);
         widened.extend(dates_outside(&data, anns.iter().flat_map(|a| a.x_pin_days(extent))));
@@ -554,20 +566,22 @@ mod tests {
 
     #[test]
     fn a_range_end_is_exclusive_and_a_range_meeting_the_data_adds_no_bucket() {
+    let context = &Context::default();
         let data = ["2026-09-01", "2026-10-01"];
-        let last = |anns: &[Annotation]| monthly_scaffold(&data, anns).pop().unwrap();
+        let last = |anns: &[Annotation]| monthly_scaffold(context, &data, anns).pop().unwrap();
         assert_eq!(last(&[band_x("2026-10-01", "2026-11-01")]), "2026-10-01");
         assert_eq!(last(&[band_x("2026-10-01", "2027-02-01")]), "2026-10-01");
         assert_eq!(last(&[band_x("2026-11-15", "2027-02-01")]), "2026-11-01");
-        assert_eq!(monthly_scaffold(&data, &[band_x("2026-08-15", "2026-10-01")])[0], "2026-09-01");
-        assert_eq!(monthly_scaffold(&data, &[band_x("2026-06-15", "2026-08-01")])[0], "2026-07-01");
+        assert_eq!(monthly_scaffold(context, &data, &[band_x("2026-08-15", "2026-10-01")])[0], "2026-09-01");
+        assert_eq!(monthly_scaffold(context, &data, &[band_x("2026-06-15", "2026-08-01")])[0], "2026-07-01");
     }
 
     #[test]
     fn a_band_is_an_obstacle_for_series_names() {
+    let context = &Context::default();
         let fonts = fonts();
         let anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 3).collect();
-        let boxes = name_obstacles(&ctx(&anns, &fonts)).unwrap();
+        let boxes = name_obstacles(context, &ctx(&anns, &fonts)).unwrap();
         assert_eq!(boxes.len(), 1);
         let b = boxes[0].b;
         assert!(b.x2 - b.x1 > 10.0 && b.y2 - b.y1 > 50.0, "{b:?}");
@@ -599,15 +613,17 @@ mod tests {
 
     #[test]
     fn a_point_date_past_the_data_still_adds_its_bucket() {
-        assert_eq!(monthly_scaffold(&["2026-09-01", "2026-10-01"], &[rule_x(Scalar::Date("2026-11-01".into()))]).pop().unwrap(), "2026-11-01");
+    let context = &Context::default();
+        assert_eq!(monthly_scaffold(context, &["2026-09-01", "2026-10-01"], &[rule_x(Scalar::Date("2026-11-01".into()))]).pop().unwrap(), "2026-11-01");
     }
 
     #[test]
     fn background_paints_the_clip_and_its_own_plane_only() {
-        let svg = painted(&dated(), Plane::Background);
+    let context = &Context::default();
+        let svg = painted(context, &dated(), Plane::Background);
         assert!(svg.starts_with("<clipPath id=\"rev-ann0\"><rect x=\"-0.75\" y=\"-0.75\" width=\"201.5\" height=\"101.5\"/></clipPath>"));
         let fonts = fonts();
-        let group = nodes(&ctx(&dated(), &fonts), Plane::Background).unwrap().pop().unwrap();
+        let group = nodes(context, &ctx(&dated(), &fonts), Plane::Background).unwrap().pop().unwrap();
         assert_eq!(group.attrs.get("class"), Some("annotations annotations-background"));
         assert_eq!(group.affine().apply((0.0, 0.0)), (30.0, 20.0));
         assert!(!svg.contains("annotations-foreground"));
@@ -616,20 +632,22 @@ mod tests {
 
     #[test]
     fn every_text_paints_in_the_foreground_whatever_its_plane() {
+    let context = &Context::default();
         let anns = dated();
         let fonts = fonts();
         let c = ctx(&anns, &fonts);
-        let placed = resolve(&c).unwrap();
+        let placed = resolve(context, &c).unwrap();
         let texts = placed.iter().filter(|p| p.text.is_some()).count();
         assert!(placed.iter().any(|p| p.plane == Plane::Background && p.text.is_some()), "a band with text");
-        assert!(!painted(&anns, Plane::Background).contains("<text"));
-        assert_eq!(painted(&anns, Plane::Foreground).matches("<g class=\"annotations-text\">").count(), 1);
-        assert_eq!(painted(&anns, Plane::Foreground).matches("role=\"graphics-symbol\"").count(), texts);
+        assert!(!painted(context, &anns, Plane::Background).contains("<text"));
+        assert_eq!(painted(context, &anns, Plane::Foreground).matches("<g class=\"annotations-text\">").count(), 1);
+        assert_eq!(painted(context, &anns, Plane::Foreground).matches("role=\"graphics-symbol\"").count(), texts);
     }
 
     #[test]
     fn foreground_paints_marks_then_text_and_no_second_clip() {
-        let svg = painted(&dated(), Plane::Foreground);
+    let context = &Context::default();
+        let svg = painted(context, &dated(), Plane::Foreground);
         assert!(!svg.contains("<clipPath"));
         let marks = svg.find("<g class=\"annotations-marks\" clip-path=\"url(#rev-ann0)\">").unwrap();
         let text = svg.find("<g class=\"annotations-text\">").unwrap();
@@ -640,7 +658,8 @@ mod tests {
 
     #[test]
     fn connectors_and_enclosures_paint_outside_the_plot_clip() {
-        let svg = painted(&dated(), Plane::Foreground);
+    let context = &Context::default();
+        let svg = painted(context, &dated(), Plane::Foreground);
         let marks = svg.find("<g class=\"annotations-marks\" clip-path=").unwrap();
         let links = svg.find("<g class=\"annotations-links\">").expect("an unclipped links group");
         let text = svg.find("<g class=\"annotations-text\">").unwrap();
@@ -652,21 +671,23 @@ mod tests {
 
     #[test]
     fn the_clip_leaves_room_for_the_full_stroke_of_a_rule_on_the_plot_edge() {
+    let context = &Context::default();
         let anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 0).collect();
         let fonts = fonts();
         let c = ctx(&anns, &fonts);
-        let placed = resolve(&c).unwrap();
+        let placed = resolve(context, &c).unwrap();
         let half = placed.iter().filter(|p| matches!(p.mark, Some(Mark::Segment { .. }))).map(|p| p.style.rule().stroke.width / 2.0).fold(0.0, f64::max);
         assert!(half > 0.0);
-        let svg = painted(&anns, Plane::Background);
+        let svg = painted(context, &anns, Plane::Background);
         let rect = format!("<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\"/>", -half, -half, 200.0 + 2.0 * half, 100.0 + 2.0 * half);
         assert!(svg.contains(&rect), "{svg}");
     }
 
     #[test]
     fn a_foreground_only_chart_still_gets_its_clip_and_rule_hit_areas_from_background() {
+    let context = &Context::default();
         let anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 0).collect();
-        let svg = painted(&anns, Plane::Background);
+        let svg = painted(context, &anns, Plane::Background);
         assert!(svg.starts_with("<clipPath id=\"rev-ann0\"><rect x=\"-0.75\" y=\"-0.75\" width=\"201.5\" height=\"101.5\"/></clipPath>"), "{svg}");
         assert!(svg.contains("class=\"annotations-hits\""), "{svg}");
     }
@@ -688,8 +709,9 @@ mod tests {
 
     #[test]
     fn every_rule_has_an_invisible_wide_hit_area_that_answers_with_its_label_and_anchor() {
+    let context = &Context::default();
         let anns = dated();
-        let hits = painted(&anns, Plane::Background);
+        let hits = painted(context, &anns, Plane::Background);
         let hits = &hits[hits.find("class=\"annotations-hits\"").expect("a hits group")..];
         let rules = anns.iter().filter(|a| a.kind == model::Kind::Rule).count();
         assert_eq!(hits.matches("opacity=\"0\"").count(), rules, "{hits}");
@@ -701,8 +723,9 @@ mod tests {
 
     #[test]
     fn hit_areas_are_painted_before_every_annotation_layer_and_run_along_the_extension_too() {
+    let context = &Context::default();
         let anns = crowded_rules();
-        let bg = painted(&anns, Plane::Background);
+        let bg = painted(context, &anns, Plane::Background);
         assert!(bg.find("annotations-hits").unwrap() < bg.find("annotations annotations-background").unwrap_or(usize::MAX));
         // A numbered rule's stem is a second hit line, so each rule has at least two.
         assert!(bg.matches("data-dbt-annotation-rule-tip").count() >= 2 * anns.len(), "{bg}");
@@ -710,8 +733,9 @@ mod tests {
 
     #[test]
     fn labels_circles_and_key_entries_carry_the_link_to_their_rule() {
+    let context = &Context::default();
         let anns = crowded_rules();
-        let fore = painted(&anns, Plane::Foreground);
+        let fore = painted(context, &anns, Plane::Foreground);
         assert!(fore.contains("class=\"mark-text\"") || fore.contains("annotations-text"));
         for i in 0..anns.len() {
             let id = format!("data-dbt-annotation-rule=\"rev-ann0-{i}\"");
@@ -725,12 +749,13 @@ mod tests {
 
     #[test]
     fn rules_sharing_a_circle_each_keep_their_own_line_and_hover() {
+    let context = &Context::default();
         let anns: Vec<Annotation> = crowded_rules().into_iter().enumerate().map(|(i, mut a)| {
             a.x = Some(Anchor::Value { value: Scalar::Date("2024-06-01".into()) });
             a.text = Some(format!("Launch {i}"));
             a
         }).collect();
-        let fore = painted(&anns, Plane::Foreground);
+        let fore = painted(context, &anns, Plane::Foreground);
         // One circle and one key entry (two circles drawn); every rule still has its stem and a hit line.
         assert_eq!(fore.matches("<circle").count(), 2, "{fore}");
         for i in 0..anns.len() {
@@ -741,8 +766,9 @@ mod tests {
 
     #[test]
     fn one_accessible_node_per_annotation_and_decoration_hidden() {
+    let context = &Context::default();
         let anns = dated();
-        let svg = painted(&anns, Plane::Background) + &painted(&anns, Plane::Foreground);
+        let svg = painted(context, &anns, Plane::Background) + &painted(context, &anns, Plane::Foreground);
         assert_eq!(svg.matches("role=\"graphics-symbol\"").count(), anns.len());
         assert_eq!(svg.matches("data-dct-role=\"annotation\"").count(), anns.len());
         assert!(svg.contains("aria-label=\"FY24 goal\""));
@@ -753,7 +779,8 @@ mod tests {
 
     #[test]
     fn halo_is_one_outlined_copy_faded_as_a_group_under_the_text() {
-        let svg = painted(&dated(), Plane::Foreground);
+    let context = &Context::default();
+        let svg = painted(context, &dated(), Plane::Foreground);
         let halo = "<g opacity=\"0.75\" aria-hidden=\"true\">";
         let outlined = "fill=\"#fafafa\" stroke=\"#fafafa\" stroke-width=\"6\" stroke-linejoin=\"round\">FY24 goal</text></g>";
         assert!(svg.contains(halo) && svg.contains(outlined), "{svg}");
@@ -765,14 +792,14 @@ mod tests {
                 a.style.text.halo = halo;
                 a.style.text.halo_opacity = opacity;
             }
-            assert!(!painted(&anns, Plane::Foreground).contains("stroke-linejoin"));
+            assert!(!painted(context, &anns, Plane::Foreground).contains("stroke-linejoin"));
         }
     }
 
     const HALOED: &str = "stroke-width=\"6\" stroke-linejoin=\"round\">FY24 goal</text>";
 
     /// The dated annotations with halo `auto`, and the box of the one whose text reads `label`.
-    fn over_marks(label: &str) -> (Vec<Annotation>, Bounds) {
+    fn over_marks(context: &Context, label: &str) -> (Vec<Annotation>, Bounds) {
         // Without the band: its wrapped label would sit in the test bar too.
         let mut anns = dated();
         anns.retain(|a| a.index != 3);
@@ -781,7 +808,7 @@ mod tests {
         }
         let fonts = fonts();
         let c = ctx(&anns, &fonts);
-        let placed = resolve(&c).unwrap();
+        let placed = resolve(context, &c).unwrap();
         let b = placed.iter().find(|p| p.label == label).and_then(|p| p.text.as_ref()).unwrap();
         let bounds = Bounds::new(b.x, b.y, b.x + b.w, b.y + b.h);
         (anns, bounds)
@@ -789,15 +816,16 @@ mod tests {
 
     #[test]
     fn halo_auto_draws_only_on_text_over_a_data_mark() {
-        let (anns, b) = over_marks("FY24 goal");
-        assert!(!painted_over(&anns, Plane::Foreground, &[]).contains("stroke-linejoin"), "open ground");
+    let context = &Context::default();
+        let (anns, b) = over_marks(context, "FY24 goal");
+        assert!(!painted_over(context, &anns, Plane::Foreground, &[]).contains("stroke-linejoin"), "open ground");
         // As wide as the plot, so the text cannot slide off it.
         let bar = DataMark::Box(Bounds::new(0.0, b.y1 + 2.0, 200.0, b.y2 + 40.0));
-        let svg = painted_over(&anns, Plane::Foreground, &[bar]);
+        let svg = painted_over(context, &anns, Plane::Foreground, &[bar]);
         assert_eq!(svg.matches("stroke-linejoin").count(), 1, "{svg}");
         assert!(svg.contains(HALOED), "{svg}");
         let beside = DataMark::Box(Bounds::new(b.x2 + 1.0, b.y1, b.x2 + 9.0, b.y2));
-        assert!(!painted_over(&anns, Plane::Foreground, &[beside]).contains(HALOED));
+        assert!(!painted_over(context, &anns, Plane::Foreground, &[beside]).contains(HALOED));
     }
 
     /// The halo tests the marks of every layer of the tree the layout built: in the plot group's
@@ -924,18 +952,20 @@ mod tests {
 
     #[test]
     fn paint_warns_once_when_crowded_rule_labels_are_numbered() {
+    let context = &Context::default();
         let fonts = fonts();
         let crowded = dated_rules(&["2024-07-01", "2024-07-04", "2024-07-07", "2024-07-10", "2024-07-13"]);
-        let (_, warnings) = collect(|| nodes(&ctx(&crowded, &fonts), Plane::Foreground).unwrap());
+        let (_, warnings) = collect(|| nodes(context, &ctx(&crowded, &fonts), Plane::Foreground).unwrap());
         assert_eq!(warnings.iter().map(|w| w.code).collect::<Vec<_>>(), ["WARN-ANNOTATION-RULE-LABELS-NUMBERED"]);
         assert_eq!(warnings[0].params["chart_id"], "rev");
         let apart = dated_rules(&["2024-02-01", "2024-07-01"]);
-        let (_, warnings) = collect(|| nodes(&ctx(&apart, &fonts), Plane::Foreground).unwrap());
+        let (_, warnings) = collect(|| nodes(context, &ctx(&apart, &fonts), Plane::Foreground).unwrap());
         assert!(warnings.is_empty(), "{warnings:?}");
     }
 
     #[test]
     fn paint_warns_for_a_note_that_left_its_side_without_a_connector() {
+    let context = &Context::default();
         let mut anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 7).collect();
         anns[0].connector = model::Connector::None;
         anns[0].style.text.position.auto_edge = true;
@@ -943,42 +973,45 @@ mod tests {
         let fonts = fonts();
         // Everything above the anchor (18.4M at y 54) is taken.
         let c = AnnotationCtx { occupied: vec![DataMark::rect(0.0, 0.0, 200.0, 50.0)], ..ctx(&anns, &fonts) };
-        let (_, warnings) = collect(|| nodes(&c, Plane::Foreground).unwrap());
+        let (_, warnings) = collect(|| nodes(context, &c, Plane::Foreground).unwrap());
         assert_eq!(warnings.iter().map(|w| w.code).collect::<Vec<_>>(), ["WARN-ANNOTATION-NOTE-MOVED"]);
     }
 
     #[test]
     fn halo_auto_tests_an_area_fill_by_its_outline_not_its_box() {
-        let (anns, b) = over_marks("FY24 goal");
+    let context = &Context::default();
+        let (anns, b) = over_marks(context, "FY24 goal");
         let base = b.y2 + 60.0;
         let area = |hi: Vec<(f64, f64)>| DataMark::Polygon(hi.iter().copied().chain(hi.iter().rev().map(|p| (p.0, base))).collect());
         let under = area(vec![(0.0, b.y1 - 10.0), (200.0, b.y1 - 10.0)]);
-        assert!(painted_over(&anns, Plane::Foreground, &[under]).contains(HALOED));
+        assert!(painted_over(context, &anns, Plane::Foreground, &[under]).contains(HALOED));
         // Its box covers the text, but the fill only climbs past it far to the right.
         let ramp = area(vec![(b.x1 - 10.0, b.y2 + 10.0), (b.x2 + 600.0, b.y1 - 40.0)]);
-        assert!(!painted_over(&anns, Plane::Foreground, &[ramp]).contains(HALOED));
+        assert!(!painted_over(context, &anns, Plane::Foreground, &[ramp]).contains(HALOED));
     }
 
     #[test]
     fn a_baked_dash_is_fitted_to_the_rule_and_none_is_solid() {
+    let context = &Context::default();
         let mut anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 0).collect();
         anns[0].style.rule.as_mut().unwrap().stroke.dasharray = Some("7 2".to_string());
-        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", painted(&anns, Plane::Foreground));
+        let svg = format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}</svg>", painted(context, &anns, Plane::Foreground));
         let dashed = crate::dash_probe::dashed_strokes(&svg);
         assert_eq!(dashed.len(), 1, "{svg}");
         assert!(dashed[0].length > 20.0, "{svg}");
         dashed[0].assert_fits();
         anns[0].style.rule.as_mut().unwrap().stroke.dasharray = None;
-        assert!(!painted(&anns, Plane::Foreground).contains("stroke-dasharray"));
+        assert!(!painted(context, &anns, Plane::Foreground).contains("stroke-dasharray"));
     }
 
     #[test]
     fn halo_inside_an_enclosing_rect_uses_the_rect_fill() {
+    let context = &Context::default();
         let mut anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 9).collect();
         anns[0].x = Some(Anchor::Value { value: Scalar::Date("2024-06-01".into()) });
         anns[0].connector = model::Connector::None;
         let fill = anns[0].style.rect().fill.clone();
-        let svg = painted(&anns, Plane::Foreground);
+        let svg = painted(context, &anns, Plane::Foreground);
         assert_ne!(fill, "#fafafa");
         assert!(svg.contains(&format!("fill=\"{fill}\" stroke=\"{fill}\" stroke-width=\"6\"")), "{svg}");
         assert!(!svg.contains("stroke=\"#fafafa\""));
@@ -986,9 +1019,10 @@ mod tests {
 
     #[test]
     fn items_follow_list_order_within_a_plane() {
+    let context = &Context::default();
         let mut anns = dated();
         anns.reverse();
-        let svg = painted(&anns, Plane::Foreground);
+        let svg = painted(context, &anns, Plane::Foreground);
         let goal = svg.find("FY24 goal").unwrap();
         let pricing = svg.find("Pricing change").unwrap();
         assert!(goal < pricing);
@@ -996,6 +1030,7 @@ mod tests {
 
     #[test]
     fn a_span_that_names_nothing_paints_no_element() {
+    let context = &Context::default();
         let mut anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 5).collect();
         anns[0].x = Some(Anchor::Category { value: "West".into() });
         let fonts = fonts();
@@ -1006,7 +1041,7 @@ mod tests {
             days: None,
             range: (0.0, 200.0),
         };
-        let (res, warnings) = collect(|| nodes(&c, Plane::Background));
+        let (res, warnings) = collect(|| nodes(context, &c, Plane::Background));
         assert!(res.unwrap().is_empty());
         assert_eq!(warnings[0].code, "WARN-ANNOTATION-NOTHING-DRAWN");
         assert_eq!(warnings[0].params["chart_id"], "rev");
@@ -1014,8 +1049,9 @@ mod tests {
 
     #[test]
     fn a_trend_area_is_its_hi_edge_then_the_reversed_lo_edge() {
+    let context = &Context::default();
         let anns: Vec<Annotation> = contract().into_iter().filter(|a| a.index == 11).collect();
-        let svg = painted(&anns, Plane::Foreground);
+        let svg = painted(context, &anns, Plane::Foreground);
         let area = svg.split("<path d=\"").nth(1).unwrap().split('"').next().unwrap();
         assert!(area.starts_with('M') && area.ends_with('Z'));
         assert_eq!(area.matches('M').count(), 1);
@@ -1028,12 +1064,13 @@ mod tests {
 
     #[test]
     fn margin_text_widens_the_bounds_by_exactly_its_box() {
+    let context = &Context::default();
         let mut anns = margin_text();
         anns[0].y = Some(Anchor::Value { value: Scalar::Number(40_000_000.0) });
         let fonts = fonts();
         let c = ctx(&anns, &fonts);
-        let b = bounds(&c).unwrap();
-        let p = &resolve(&c).unwrap()[0];
+        let b = bounds(context, &c).unwrap();
+        let p = &resolve(context, &c).unwrap()[0];
         let t = p.text.as_ref().unwrap();
         // The rule sits on the plot top; its text above it is the only ink outside.
         assert_eq!(b, Bounds::new(0.0, t.y, 200.0, 0.0));
@@ -1042,35 +1079,38 @@ mod tests {
 
     #[test]
     fn inside_text_does_not_widen_the_bounds() {
+    let context = &Context::default();
         let mut anns = margin_text();
         anns[0].style.text.position.overlay = true;
         let fonts = fonts();
         let c = ctx(&anns, &fonts);
-        let b = bounds(&c).unwrap();
+        let b = bounds(context, &c).unwrap();
         assert!(b.x1 >= 0.0 && b.y1 >= 0.0 && b.x2 <= 200.0 && b.y2 <= 100.0);
-        assert!(bounds(&ctx(&[], &fonts)).is_none());
+        assert!(bounds(context, &ctx(&[], &fonts)).is_none());
     }
 
     #[test]
     fn refuse_margin_ink_names_the_annotation_whose_text_leaves_the_plot() {
+    let context = &Context::default();
         let mut anns = margin_text();
         anns[0].y = Some(Anchor::Value { value: Scalar::Number(40_000_000.0) });
         let fonts = fonts();
-        let d = refuse_margin_ink(&ctx(&anns, &fonts), Reserved::default()).unwrap_err();
+        let d = refuse_margin_ink(context, &ctx(&anns, &fonts), Reserved::default()).unwrap_err();
         assert_eq!(d.code, "ERR-ANNOTATION-MARGIN-UNSUPPORTED");
         assert_eq!((d.params["chart_id"].as_str(), d.params["index"].as_u64()), (Some("rev"), Some(0)));
         let mut inside = margin_text();
         inside[0].style.text.position.overlay = true;
-        refuse_margin_ink(&ctx(&inside, &fonts), Reserved::default()).unwrap();
+        refuse_margin_ink(context, &ctx(&inside, &fonts), Reserved::default()).unwrap();
     }
 
     #[test]
     fn paint_surfaces_a_refusal() {
+    let context = &Context::default();
         let mut anns = margin_text();
         anns[0].y = Some(Anchor::Category { value: "East".into() });
         let fonts = fonts();
         let c = ctx(&anns, &fonts);
-        assert!(bounds(&c).is_none());
-        assert_eq!(nodes(&c, Plane::Background).unwrap_err().code, "ERR-ANNOTATION-PAYLOAD");
+        assert!(bounds(context, &c).is_none());
+        assert_eq!(nodes(context, &c, Plane::Background).unwrap_err().code, "ERR-ANNOTATION-PAYLOAD");
     }
 }

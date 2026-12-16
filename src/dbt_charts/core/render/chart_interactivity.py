@@ -7,7 +7,7 @@ from functools import cache
 from importlib.resources import files
 
 from dbt_charts.core.render.comment_stripping import strip_js_comments
-from dbt_charts.core.text.format_d3 import NULL_DISPLAY
+from dbt_charts.core.text.board_text import NULL_DISPLAY
 
 
 @cache

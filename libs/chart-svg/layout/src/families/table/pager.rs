@@ -277,10 +277,12 @@ pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBoo
         let active = item.role == "page" && item.target == page.to_string();
         let disabled_chevron = matches!(item.role, "prev" | "next") && item.target == "0";
         let disabled_page = item.role == "page" && item.target == "0";
+        // A chevron that cannot page keeps its slot, so the pager never shifts, but draws nothing.
+        let chevron_disabled = "transparent";
         let (color, weight, clickable) = if active {
             (theme.color_active.as_str(), theme.weight_active, false)
         } else if disabled_chevron {
-            (theme.color_disabled.as_str(), theme.weight_chevron, false)
+            (chevron_disabled, theme.weight_chevron, false)
         } else if disabled_page {
             (theme.color_disabled.as_str(), theme.weight_inactive, false)
         } else if matches!(item.role, "prev" | "next") {
@@ -304,7 +306,7 @@ pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBoo
             .quick("style", "font-variant-numeric: tabular-nums;")
             .quick("data-paginator-role", item.role)
             .set_if(compact, "data-dbt-fill-enabled", theme.color_active.as_str())
-            .set_if(compact, "data-dbt-fill-disabled", theme.color_disabled.as_str())
+            .set_if(compact, "data-dbt-fill-disabled", if matches!(item.role, "prev" | "next") { chevron_disabled } else { theme.color_disabled.as_str() })
             .quick_some("data-pagination-current", active.then_some(page_var));
         glyphs.push(Node::text(Role::Label, (center, text_y), attrs, item.glyph.as_str(), crate::text::line_ink((center, text_y), advance(&item.glyph)?, size, "middle")));
     }

@@ -243,11 +243,11 @@ class TestBuildSkillsIndex:
             assert f"**{name}**" in index
 
     def test_includes_descriptions_not_bodies(self) -> None:
-        from dbt_charts.agent_api.skills import skill_description
+        from dbt_charts.agent_api.skills import get_skill
 
         index = build_skills_index()
 
-        assert skill_description("chart") in index
+        assert get_skill("chart").description in index
         assert "# dbt Charts" not in index
 
     def test_points_at_get_skill_to_load_full_guide(self) -> None:

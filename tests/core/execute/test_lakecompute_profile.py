@@ -3,7 +3,7 @@
 dbt v2's profile layer owns the schema, and there is no dbt-core 1.x adapter for
 it, so the target maps field by field onto the lakecompute source. Every key dbt
 v2 declares is either mapped, dropped for a stated reason, or rejected; none is
-ignored by accident (the table lives in `_read_target_dict`).
+ignored by accident (the table lives in `read_target_dict`).
 """
 
 from __future__ import annotations
@@ -18,8 +18,7 @@ import yaml
 from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.backends.dbt_profile import (
-    _read_target_dict,
-    resolve_target_type,
+    read_target_dict,
 )
 from dbt_charts.core.execute.env import ExecEnv, make_exec_env
 from dbt_charts.core.execute.plan_sources import resolve_query_source
@@ -260,10 +259,10 @@ def test_target_path_on_a_lakecompute_dbt_profile_source_raises(
 
 
 class TestReadTargetDictKeepsItsContract:
-    """`_read_target_dict` returns a dict for every type, lakecompute included, so
-    its callers and the `render=` semantics are unchanged."""
+    """`read_target_dict` returns a connection dict for every type, lakecompute
+    included."""
 
-    def test_unrendered_by_default_and_rendered_on_request(
+    def test_target_is_returned_rendered(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setenv("LAKE_TOKEN_FOR_TEST", "from-env")
@@ -275,12 +274,7 @@ class TestReadTargetDictKeepsItsContract:
                 "token": "{{ env_var('LAKE_TOKEN_FOR_TEST') }}",
             },
         )
-        raw = _read_target_dict(tmp_path, "analytics", "lake")
-        rendered = _read_target_dict(tmp_path, "analytics", "lake", render=True)
-        assert raw == {
-            "type": "lakecompute",
-            "token": "{{ env_var('LAKE_TOKEN_FOR_TEST') }}",
-        }
+        rendered = read_target_dict(tmp_path, "analytics", "lake")
         assert rendered == {"type": "lakecompute", "token": "from-env"}
 
 
@@ -301,13 +295,6 @@ class TestSourceLessQueriesOnALakeComputeTarget:
         return make_exec_env(
             project=FilesystemProject(tmp_path), dbt_context=context
         ), context
-
-    def test_the_type_is_readable_without_a_connection(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """`dct doctor` names the type from this."""
-        _, context = self._registry(tmp_path, monkeypatch)
-        assert resolve_target_type(context) == "lakecompute"
 
     def test_the_query_resolves_to_the_lakecompute_source(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -348,7 +335,7 @@ def test_a_rendered_value_that_turns_invalid_is_an_execution_error_without_the_c
     secret = "fake-credential-value-for-redaction"
     with (
         patch(
-            "dbt_charts.core.execute.backends.dbt_profile._read_target_dict",
+            "dbt_charts.core.execute.backends.dbt_profile.read_target_dict",
             return_value={"type": "lakecompute", "token": secret, "warehouse": "w"},
         ),
         pytest.raises(ExecutionError) as excinfo,

@@ -28,7 +28,7 @@ from dbt_charts.core.column_types import (
     map_to_json,
     reject_duplicate_columns,
 )
-from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_NUMERIC_OVERFLOW
+from dbt_charts.core.diagnostics.codes import ERR_RESULT_NUMERIC_OVERFLOW
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.arrow_ingest import relabel
 from dbt_charts.core.execute.query_result import (

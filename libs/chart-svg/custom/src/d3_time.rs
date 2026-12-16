@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
+use ::bind::context::Context;
 use d3rs::calendar::{time_clip, MS_PER_DAY};
+use d3rs::time_format::Locale;
 use d3rs::scale::Continuous;
 use d3rs::time::{utc_tick_interval, utc_ticks};
 use minijinja::value::{Object, ObjectRepr, Rest, Value};
@@ -15,10 +17,11 @@ use minijinja::{Error, State};
 use super::helper::invalid;
 use super::d3::{bind, extent_pair, finite, floats, items, tick_count, text};
 
-pub(super) fn register(m: &mut std::collections::BTreeMap<&'static str, Value>) {
-    m.insert("scale_utc", Value::from_function(|args: Rest<Value>| scale_utc(&args)));
-    m.insert("time_format", Value::from_function(|args: Rest<Value>| time_format(&args)));
-    m.insert("time_parse", Value::from_function(|args: Rest<Value>| time_parse(&args)));
+pub(super) fn register(m: &mut std::collections::BTreeMap<&'static str, Value>, context: &Context) {
+    let locale = &context.time_locale;
+    m.insert("scale_utc", { let locale = locale.clone(); Value::from_function(move |args: Rest<Value>| scale_utc(&locale, &args)) });
+    m.insert("time_format", { let locale = locale.clone(); Value::from_function(move |args: Rest<Value>| time_format(&locale, &args)) });
+    m.insert("time_parse", { let locale = locale.clone(); Value::from_function(move |args: Rest<Value>| time_parse(&locale, &args)) });
 }
 
 /// An instant in whole epoch milliseconds, from a number or from ISO-8601 text. As `new Date(+t)` does, a number
@@ -38,14 +41,10 @@ fn instant(site: &str, name: &str, value: &Value) -> Result<f64, Error> {
     Ok(clipped)
 }
 
-fn locale(site: &str) -> Result<Arc<d3rs::time_format::Locale>, Error> {
-    ::bind::time_locale::active_time_locale().map(|l| Arc::new((*l).clone())).map_err(|e| invalid(format!("{site}: {e}")))
-}
-
 // ── scale_utc ───────────────────────────────────────────────────────────────
 
 /// `d3.scale_utc(domain, range)`: d3's `scaleUtc()` over two instants and two numbers.
-fn scale_utc(args: &[Value]) -> Result<Value, Error> {
+fn scale_utc(locale: &Arc<Locale>, args: &[Value]) -> Result<Value, Error> {
     const SITE: &str = "d3.scale_utc()";
     let [domain, range] = bind(SITE, ["domain", "range"], 2, args)?.map(|v| v.expect("required"));
     let pair = items(SITE, "domain", &domain)?;
@@ -57,11 +56,13 @@ fn scale_utc(args: &[Value]) -> Result<Value, Error> {
         return Err(invalid(format!("{SITE}: domain must not be zero-width, got [{}, {}]", domain[0], domain[1])));
     }
     let range = extent_pair(SITE, "range", &range)?;
-    Ok(Value::from_object(UtcScale { scale: Continuous::linear(domain, range) }))
+    Ok(Value::from_object(UtcScale { locale: locale.clone(), scale: Continuous::linear(domain, range) }))
 }
 
 #[derive(Debug)]
 struct UtcScale {
+    /// The time locale its `tick_format()` prints names in.
+    locale: Arc<Locale>,
     scale: Continuous,
 }
 
@@ -111,11 +112,11 @@ impl Object for UtcScale {
                 let [count] = bind(&site, ["count"], 0, args)?;
                 let [start, stop] = self.domain();
                 let Some(interval) = utc_tick_interval(start, stop, tick_count(&site, count.as_ref())?) else {
-                    return Ok(Value::from_object(UtcScale { scale: self.scale.clone() }));
+                    return Ok(Value::from_object(UtcScale { locale: self.locale.clone(), scale: self.scale.clone() }));
                 };
                 let niced = interval.nice([start, stop]).map_err(|e| invalid(format!("{site}: {e}")))?;
                 let scale = Continuous { domain: niced.iter().map(|&at| at as f64).collect(), ..self.scale.clone() };
-                Ok(Value::from_object(UtcScale { scale }))
+                Ok(Value::from_object(UtcScale { locale: self.locale.clone(), scale }))
             }
             "tick_format" => {
                 let [count, spec] = bind(&site, ["count", "spec"], 0, args)?;
@@ -125,7 +126,7 @@ impl Object for UtcScale {
                     Some(spec) if !spec.is_none() => Some(text(&site, "spec", &spec)?),
                     _ => None,
                 };
-                Ok(Value::from_object(InstantFormatter { site: "d3.scale_utc().tick_format()()".into(), spec, locale: locale(&site)? }))
+                Ok(Value::from_object(InstantFormatter { site: "d3.scale_utc().tick_format()()".into(), spec, locale: self.locale.clone() }))
             }
             _ => Err(invalid(format!(
                 "d3.scale_utc(): no method {method:?}; it has nice, ticks, tick_format and invert"
@@ -162,19 +163,19 @@ impl Object for InstantFormatter {
 }
 
 /// `d3.time_format(spec)`: d3's `utcFormat(spec)`, a function of an instant.
-fn time_format(args: &[Value]) -> Result<Value, Error> {
+fn time_format(locale: &Arc<Locale>, args: &[Value]) -> Result<Value, Error> {
     const SITE: &str = "d3.time_format()";
     let [spec] = bind(SITE, ["spec"], 1, args)?.map(|v| v.expect("required"));
     let spec = text(SITE, "spec", &spec)?;
-    Ok(Value::from_object(InstantFormatter { site: format!("d3.time_format({spec:?})()"), spec: Some(spec), locale: locale(SITE)? }))
+    Ok(Value::from_object(InstantFormatter { site: format!("d3.time_format({spec:?})()"), spec: Some(spec), locale: locale.clone() }))
 }
 
 /// `d3.time_parse(spec)`: d3's `utcParse(spec)`, a function of text returning the instant in milliseconds, or `none`
 /// where the text does not fit the spec or names no date a `Date` holds.
-fn time_parse(args: &[Value]) -> Result<Value, Error> {
+fn time_parse(locale: &Arc<Locale>, args: &[Value]) -> Result<Value, Error> {
     const SITE: &str = "d3.time_parse()";
     let [spec] = bind(SITE, ["spec"], 1, args)?.map(|v| v.expect("required"));
-    Ok(Value::from_object(InstantParser { spec: text(SITE, "spec", &spec)?, locale: locale(SITE)? }))
+    Ok(Value::from_object(InstantParser { spec: text(SITE, "spec", &spec)?, locale: locale.clone() }))
 }
 
 #[derive(Debug)]

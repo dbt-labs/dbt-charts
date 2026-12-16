@@ -1,0 +1,3 @@
+kind: Fixes
+body: Date and clock axes add one more labeled tick at either end where there is room, in the axis's own format, on lines as well as bars and scatters.
+time: 2026-12-07T18:17:47.225555-08:00

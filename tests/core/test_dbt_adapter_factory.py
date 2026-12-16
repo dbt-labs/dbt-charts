@@ -1225,14 +1225,18 @@ class TestSQLServerAdapter:
     def test_dbt_events_stay_off_stdout(
         self, capfd: pytest.CaptureFixture[str]
     ) -> None:
-        """dbt-sqlserver raises behavior-change warnings on every build, and
-        dbt writes them to stdout, which breaks `dct query --json`."""
+        """dbt writes its events to stdout, which breaks `dct query --json`."""
+        from dbt_common.events.functions import fire_event
+        from dbt_common.events.types import Note
+
         from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
 
         build_adapter(self._SOURCE, register_macros=False)
+        capfd.readouterr()
+        fire_event(Note(msg="dbt-event-probe"))
         captured = capfd.readouterr()
         assert captured.out == ""
-        assert "dbt_sqlserver_use_native_string_types" in captured.err
+        assert "dbt-event-probe" in captured.err
 
     def test_stderr_routing_leaves_foreign_handlers_alone(self) -> None:
         """Only dbt's own console handler moves to stderr."""

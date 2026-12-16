@@ -14,6 +14,8 @@ import pytest
 
 from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.connections import bulk_tables_for_config
+from dbt_charts.core.execute.backends.base import BackendRegistry
+from dbt_charts.core.execute.backends.driver import DriverBackend
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.inspect.resolver import LayeredSchemaResolver
 from dbt_charts.core.inspect.sources.driver import DriverSchemaSource
@@ -95,12 +97,13 @@ def test_the_resolver_routes_lakecompute_to_the_driver_source_not_dbt() -> None:
         project_sources=ProjectSourcesConfig(
             sources={"lake": {"type": "lakecompute", "token": "t"}}
         ),
+        backends=BackendRegistry({"lakecompute": DriverBackend(None)}),
     )
     resolver = LayeredSchemaResolver(cache=None, env=registry, project=registry.project)
     with (
         fake_lakecompute_driver(_COLUMNS),
         patch(
-            "dbt_charts.core.inspect.resolver.build_adapter",
+            "dbt_charts.core.execute.backends.dbt_adapter_factory.build_adapter",
             side_effect=AssertionError("lake compute must not build a dbt adapter"),
         ),
     ):

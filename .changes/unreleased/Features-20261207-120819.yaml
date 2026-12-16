@@ -1,0 +1,5 @@
+kind: Features
+body: 'Custom chart templates have pattern_for(value, column, of=n): in a theme that tells series apart by pattern (palettes.fill_category), it returns the series'' pattern fill, and elsewhere it is color_for.'
+time: 2026-12-07T12:08:19.6413-08:00
+custom:
+    Feature: chart_custom

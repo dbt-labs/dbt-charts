@@ -3,6 +3,7 @@
 //! per Python function, with the engine's values, order and column names. The same literals
 //! the engine's `literal_schema` types: text and whole numbers only.
 
+use crate::context::Context;
 use column_types::{ColumnType, ColumnTypes, Dataset};
 use serde_json::{Map, Value};
 
@@ -24,10 +25,10 @@ pub struct Multiples<'a> {
 }
 
 /// `generate_placeholder_data`: the rows for `spec`, typed by their own literals.
-pub fn generate_placeholder_data(spec: &Spec) -> Result<Dataset, String> {
+pub fn generate_placeholder_data(context: &Context, spec: &Spec) -> Result<Dataset, String> {
     let x_field = spec.x.filter(|x| !x.is_empty()).unwrap_or("category");
     let y_field = spec.y.filter(|y| !y.is_empty()).unwrap_or("value");
-    let mut rows = placeholder_rows(spec.chart_type, x_field, y_field)?;
+    let mut rows = placeholder_rows(context, spec.chart_type, x_field, y_field)?;
     if let Some(multiples) = &spec.multiples {
         rows = expand_for_multiples(rows, multiples);
     }
@@ -42,9 +43,9 @@ pub fn generate_placeholder_data(spec: &Spec) -> Result<Dataset, String> {
 }
 
 /// The base rows for a chart type, before small-multiples expansion.
-fn placeholder_rows(chart_type: &str, x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
+fn placeholder_rows(context: &Context, chart_type: &str, x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     match chart_type {
-        "line" | "area" => generate_line_placeholder(x_field, y_field),
+        "line" | "area" => generate_line_placeholder(context, x_field, y_field),
         "scatter" | "circle" => Ok(generate_scatter_placeholder(
             if x_field != "category" { x_field } else { "x" },
             if y_field != "value" { y_field } else { "y" },
@@ -117,9 +118,9 @@ fn generate_bar_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, St
 }
 
 /// The line family's placeholder rows.
-fn generate_line_placeholder(x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
+fn generate_line_placeholder(context: &Context, x_field: &str, y_field: &str) -> Result<Vec<Row>, String> {
     let time_field = if x_field != "category" { x_field } else { "month" };
-    let locale = crate::time_locale::active_time_locale()?;
+    let locale = &context.time_locale;
     [10, 25, 40, 35, 50, 45, 60]
         .into_iter()
         .enumerate()

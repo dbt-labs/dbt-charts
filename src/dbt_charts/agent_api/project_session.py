@@ -40,7 +40,6 @@ from dbt_charts.core.inspect.query_validator import (
 )
 from dbt_charts.core.project import BoardFile, Project
 from dbt_charts.core.project_data_files import sources_listing
-from dbt_charts.core.project_roots import find_project_root
 from dbt_charts.core.render.board_links import LinkContext
 
 if TYPE_CHECKING:
@@ -193,18 +192,6 @@ class ProjectSession:
         session._allow_external_access_in_readonly = allow_external_access_in_readonly
         session._extra_routes_factory = extra_routes_factory
         return session
-
-    @classmethod
-    def from_board(
-        cls,
-        board_file: Path | str,
-        *,
-        cache: QueryResultCache | None = None,
-    ) -> Self:
-        """Open a ProjectSession rooted at the project directory discovered upward from board_file."""
-        resolved = Path(board_file).resolve()
-        project_root = find_project_root(resolved.parent, boundary=None)
-        return cls.open(project_root, cache=cache)
 
     def __enter__(self) -> Self:
         return self

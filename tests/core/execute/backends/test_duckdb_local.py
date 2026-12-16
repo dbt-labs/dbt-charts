@@ -11,7 +11,7 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.constants.fetch import FETCH_CHUNK_ROWS
-from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
+from dbt_charts.core.diagnostics.codes import ERR_QUERY_INTERRUPTED
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
@@ -345,7 +345,7 @@ class TestDuckDBBackendReadOnlyFileReleasesLock:
         The code is the connection one, not a query-defect one: nothing read the
         SQL, so a caller that judges queries (`dct validate --warehouse`) must not
         be able to read this as the query being broken."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_CONNECTION
+        from dbt_charts.core.diagnostics.codes import ERR_WAREHOUSE_CONNECTION
 
         from ...._backend_runner import DuckDBRunner
 
@@ -547,7 +547,7 @@ class TestDuckDBBackendDbtProjectPath:
     def test_dbt_project_without_local_warehouse_raises(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_DBT_PROJECT_NO_LOCAL_WAREHOUSE,
         )
         from dbt_charts.core.execute.env import (

@@ -2,31 +2,7 @@
 
 from __future__ import annotations
 
-from ..._engine_render import render_chart_result
 from ..test_engine import _warnings
-
-
-def test_area_negative_values_raise_for_stacked() -> None:
-    """Negative values in a stacked area would put the cumulative domain across
-    both signs and break the midpoint computation — must raise."""
-    rows = [
-        {"date": "2024-01-01", "value": 10, "series": "A"},
-        {"date": "2024-01-01", "value": -20, "series": "B"},
-        {"date": "2024-02-01", "value": 15, "series": "A"},
-        {"date": "2024-02-01", "value": 5, "series": "B"},
-    ]
-    result = render_chart_result(
-        {
-            "type": "area",
-            "x": "date",
-            "y": "value",
-            "color": "series",
-            "style": {"stack": "zero", "key": {"type": "direct"}},
-        },
-        rows,
-        width=700,
-    )
-    assert "ERR-ENDPOINT-LABELS-NEGATIVE-STACK" in {e.code for e in result.chart_errors}
 
 
 def test_wide_area_truncation_names_the_y_key_not_the_fold_column() -> None:

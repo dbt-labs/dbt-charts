@@ -7,13 +7,11 @@ Purpose: Resolve a dbt profile and target to its connection dict and warehouse
 
 from __future__ import annotations
 
+import os
 from pathlib import Path  # noqa: TID251 — reads dbt profiles.yml/dbt_project.yml
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import yaml
-
-if TYPE_CHECKING:
-    from dbt_charts.core.execute.source_resolver import DbtContext
 
 from dbt_charts.core.execute.backends.dbt_adapter_factory import (
     SUPPORTED_ADAPTER_TYPES,
@@ -82,14 +80,11 @@ def _read_lakecompute_target(
     target: dict[str, Any],  # type-state: explicit_any — dbt owns profiles.yml values
     profile_name: str,
     target_name: str,
-    render: bool,
-) -> dict[str, Any]:  # type-state: explicit_any — mirrors _read_target_dict's dict
+) -> dict[str, Any]:  # type-state: explicit_any — mirrors read_target_dict's dict
     """The connection fields of a `type: lakecompute` target, validated without dbt Core.
 
     dbt Core 1.x has no lake compute adapter to ask, so the lakecompute source
-    model is the validator. It renders the target's Jinja itself and the result
-    is discarded: this only raises early, and the caller receives the same kind
-    of dict every other type returns.
+    model is the validator.
     """
     from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
     from dbt_charts.core.sources.models import (
@@ -109,33 +104,25 @@ def _read_lakecompute_target(
         for key, value in target.items()
         if key not in _LAKECOMPUTE_PROFILE_ONLY_KEYS and key != "type"
     }
-    # The variant is chosen from `method` before the model renders anything, so
-    # a templated `method:` has to be rendered first.
-    candidate = {"type": "lakecompute", **connection}
-    if "method" in candidate:
-        candidate["method"] = render_dbt_jinja_in_dict({"method": candidate["method"]})[
-            "method"
-        ]
     try:
-        LAKECOMPUTE_ADAPTER.validate_python(candidate)
+        rendered = render_dbt_jinja_in_dict(
+            connection,
+            env=os.environ,  # noqa: TID251 — local profiles.yml env_var() reads the process environment
+        )
+        LAKECOMPUTE_ADAPTER.validate_python({"type": "lakecompute", **rendered})
     except ValueError as exc:
         raise ValueError(
             f"Profile '{profile_name}' target '{target_name}' is not a valid "
             f"lakecompute connection: {exc}"
         ) from exc
-    if render:
-        connection = render_dbt_jinja_in_dict(connection)
-    elif "method" in candidate:
-        connection["method"] = candidate["method"]
-    return {"type": "lakecompute", **connection}
+    return {"type": "lakecompute", **rendered}
 
 
 def _read_trino_target(
     target: dict[str, Any],  # type-state: explicit_any — dbt owns profiles.yml values
     profile_name: str,
     target_name: str,
-    render: bool,
-) -> dict[str, Any]:  # type-state: explicit_any — mirrors _read_target_dict's dict
+) -> dict[str, Any]:  # type-state: explicit_any — mirrors read_target_dict's dict
     """The connection fields of a `type: trino` target, validated without dbt Core.
 
     Trino connects through its own driver, so no dbt adapter is installed to
@@ -151,8 +138,12 @@ def _read_trino_target(
     connection = {k: v for k, v in target.items() if k not in {"threads", "type"}}
     if connection.get("method") == "none":
         del connection["method"]
+    rendered = render_dbt_jinja_in_dict(
+        connection,
+        env=os.environ,  # noqa: TID251 — local profiles.yml env_var() reads the process environment
+    )
     try:
-        TrinoSourceConfig.model_validate({"type": "trino", **connection})
+        TrinoSourceConfig.model_validate({"type": "trino", **rendered})
     except ValidationError as exc:
         # Built from locations and messages only: the error's own text quotes
         # the input, which here is a credential block.
@@ -164,9 +155,7 @@ def _read_trino_target(
             f"Profile '{profile_name}' target '{target_name}' is not a valid "
             f"trino connection: {problems}"
         ) from None
-    if render:
-        connection = render_dbt_jinja_in_dict(connection)
-    return {"type": "trino", **connection}
+    return {"type": "trino", **rendered}
 
 
 def _profile_target_name(
@@ -182,12 +171,11 @@ def _profile_target_name(
     return resolve_dbt_target_name(target_name) or default_target
 
 
-def _read_target_dict(
+def read_target_dict(
     dbt_project_path: Path | None,
     profile_name: str,
     target_name: str | None,
     profiles_dir: Path | None = None,
-    render: bool = False,
 ) -> dict[str, Any]:  # type-state: explicit_any — profiles.yml target, dbt-owned shape
     """Return the connection fields for the given profile+target from profiles.yml.
 
@@ -204,10 +192,8 @@ def _read_target_dict(
     only for manifest loading (WritableManifest) and test execution.
 
     Relative `path:` entries (DuckDB) are resolved against `dbt_project_path`
-    so the adapter opens the file dbt would have opened, regardless of CWD. With
-    `render=True` this anchors the rendered path (see the `render` arg below) —
-    with `render=False` a templated `path:` is anchored unrendered, a
-    pre-existing gap the resolver path's own later render doesn't correct.
+    so the adapter opens the file dbt would have opened, regardless of CWD. The
+    returned target has its Jinja/env_var() rendered.
 
     Args:
         dbt_project_path: The dbt project root; used as the anchor for relative
@@ -220,14 +206,6 @@ def _read_target_dict(
             to "dev" if absent.
         profiles_dir: Explicit absolute path to the profiles.yml directory when the
             file does not live at dbt_project_path. None = standard resolution order.
-        render: False (default) returns the target with its Jinja/env_var() left
-            raw — for a caller that renders it exactly once itself downstream
-            (source_resolver._expand_dbt_profile, via DbtTargetSourceConfig's
-            validator). True renders it here, reusing the same render already
-            computed for validation below — for a caller with no render step of
-            its own (resolve_target_type). Never pass True from a caller
-            that also renders the result, or an env_var() value that itself
-            contains Jinja delimiters would be evaluated a second time.
     """
     profiles_path, profiles = _read_profiles_yml(
         dbt_project_path, profiles_dir=profiles_dir
@@ -273,9 +251,9 @@ def _read_target_dict(
         ).lower()
         in {"lakecompute", "alt", "lake_compute"}
     ):
-        return _read_lakecompute_target(target, profile_name, resolved_target, render)
+        return _read_lakecompute_target(target, profile_name, resolved_target)
     if isinstance(target, dict) and str(target.get("type")).lower() == "trino":
-        return _read_trino_target(target, profile_name, resolved_target, render)
+        return _read_trino_target(target, profile_name, resolved_target)
 
     from dbt.adapters.factory import load_plugin
     from dbt_common.exceptions import DbtRuntimeError
@@ -301,14 +279,14 @@ def _read_target_dict(
     #
     # Validation needs dbt's canonical spelling AND its rendered values — dbt renders
     # Jinja first, so validating the raw YAML would reject an env_var() in any field
-    # dbt types as non-string (port, threads, …). rendered_connection is computed
-    # once here; render=True reuses it as the returned target instead of rendering
-    # a second time (see the `render` docstring above for why a second render is
-    # unsafe).
-    rendered_connection = render_dbt_jinja_in_dict(dict(connection))
+    # dbt types as non-string (port, threads, …).
+    connection = render_dbt_jinja_in_dict(
+        dict(connection),
+        env=os.environ,  # noqa: TID251 — local profiles.yml env_var() reads the process environment
+    )
     try:
         credentials_cls = load_plugin(typename)
-        credentials_cls.validate(credentials_cls.translate_aliases(rendered_connection))
+        credentials_cls.validate(credentials_cls.translate_aliases(connection))
     except JsonSchemaValidationError as exc:
         raise ValueError(
             f"Profile '{profile_name}' target '{resolved_target}' is not a valid "
@@ -325,9 +303,6 @@ def _read_target_dict(
             f"Profile '{profile_name}' target '{resolved_target}': {exc}"
         ) from exc
 
-    if render:
-        connection = rendered_connection
-
     # dbt accepts several spellings per field; a few of them are read downstream by
     # *dbt charts* under its own name (the BigQuery default_dataset build in
     # backends/dbt_core, normalize_duckdb_config), so those are renamed here or the
@@ -343,35 +318,9 @@ def _read_target_dict(
     target = connection
     target["type"] = typename
 
-    # Anchoring must read the rendered path (render=True) — an unrendered
-    # env_var()/Jinja literal is never absolute, so it would join onto
-    # dbt_project_path as text and the adapter would open the wrong file.
     raw_path = target.get("path")
     if isinstance(raw_path, str) and raw_path and raw_path != ":memory:":
         path_obj = Path(raw_path)
         if dbt_project_path is not None and not path_obj.is_absolute():
             target["path"] = str((dbt_project_path / path_obj).resolve())
     return target
-
-
-def resolve_target_type(dbt_context: DbtContext) -> str:
-    """The dbt target's warehouse type, read from profiles.yml without connecting.
-
-    Raises:
-        FileNotFoundError: no profiles.yml found.
-        ValueError: no profile name resolves (see ``resolve_dbt_profile_name``), or
-            the resolved profile/target is missing or invalid.
-        AdapterNotInstalledError: the target's adapter package is missing.
-    """
-    from dbt_charts.core.project_roots import resolve_dbt_profile_name
-
-    project_path = dbt_context.dbt_project_path
-    # No render step of its own downstream, unlike
-    # source_resolver._expand_dbt_profile — see the `render` arg.
-    target_dict = _read_target_dict(
-        project_path,
-        resolve_dbt_profile_name(None, project_path),
-        dbt_context.target,
-        render=True,
-    )
-    return str(target_dict["type"])

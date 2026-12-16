@@ -3,6 +3,7 @@
 //! once the axis exists; the ink of each label at its preferred spot grows the plot's margins ([`reach_inks`]). A layer's
 //! captions (`layer_labels`) sit at the same spots, never moved.
 
+use bind::context::Context;
 use bind::bound::{self, LineLabels};
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
@@ -13,7 +14,7 @@ use board_model::primitives::LinkOpen;
 use crate::chrome::font::{weight_css, ShapedWidth};
 use crate::contract::{linked, value_label_group};
 use crate::geom::Size;
-use crate::plot::bar_labels::{crowded_worst, label_node, weight_value, LabelFace, LabelSpot};
+use crate::plot::bar_labels::{label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{
     grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
 };
@@ -157,12 +158,12 @@ pub struct Late {
 /// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel.
 /// `axis` is the value axis the labels stand beside, which repaints a run of them (`value_axis::run_format`); a
 /// nominal y has none.
-pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
+pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
     let run = match (&labels.run, axis) {
         (Some(run), Some(axis)) => Some(crate::plot::value_axis::run_format(run, axis, size.height)?),
         _ => None,
     };
-    let locale = bind::formats::locale::active_number_locale();
+    let locale = &context.number_locale;
     let spot = CaptionSpot::of(&labels.position, (labels.dx, labels.dy), None).map_err(diag::err_internal)?;
     // The first x: every datum's, including one with no value, whose row still starts a series
     // there.
@@ -177,7 +178,7 @@ pub fn plan(labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl
         let datum = &datums[site.datum];
         let (text, digits) = match &run {
             Some(format) => {
-                let text = format.paint_house(&locale, site.value)?;
+                let text = format.paint_label(locale, site.value)?;
                 let digits = bind::formats::DigitRun::of(&text);
                 (Some(text), digits)
             }
@@ -417,12 +418,10 @@ impl Late {
         let spots: Vec<Option<CaptionSpot>> = placed.iter().map(|p| p.map(slid_spot)).collect();
         let face = LabelFace { family: &self.family, features: &self.features, size: self.font_size, weight: &self.weight, slant: self.slant };
         let mut nodes = Vec::new();
-        let mut inks = Vec::new();
         let drawn: Vec<(f64, f64)> = kept.iter().zip(&spots).filter(|(_, spot)| spot.is_some()).map(|(site, _)| site.anchor).collect();
         for ((site, req), spot) in kept.iter().zip(&reqs).zip(&spots) {
             let Some(spot) = spot else { continue };
             let ink = self.ink(req.anchor, req.width, spot);
-            inks.push((ink, None));
             let at = LabelSpot { x: req.anchor.0 + spot.dx, y: req.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
             // No authored color: the label takes its series' ink beside several, the neutral ink alone.
             let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
@@ -447,18 +446,11 @@ impl Late {
             left_out[at].2 += 1;
         }
         left_out.retain(|(_, out, _)| *out > 0);
-        let warned = self.asked && !left_out.is_empty();
-        if warned {
+        if self.asked && !left_out.is_empty() {
             diagnostic::warn(bind::value_labels::left_out(&self.chart_id, &left_out).with_sink_param("panel", Value::from(self.panel)));
         }
         if line && self.auto && !self.has_points && owners.len() > 1 {
             warn_value_labels_no_markers(&self.chart_id);
-        }
-        // A chart that told what it left out already says its labels are too many; the crowd check would repeat it.
-        if line && !warned {
-            if let Some((label_width, slot_width)) = crowded_worst(inks.into_iter().map(|(ink, room): (Bounds, Option<f64>)| (scene::Bounds::from(ink), room))) {
-                diagnostic::warn(diag::warn_value_labels_crowd_width(self.chart_id.as_str(), label_width, slot_width).with_sink_param("layer", Value::Null));
-            }
         }
         let group = match &self.law {
             Law::Line { .. } => "layer_4_marks",

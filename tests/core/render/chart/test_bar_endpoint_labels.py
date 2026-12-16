@@ -16,7 +16,7 @@ by hand without pinning any theme literals.
 
 from __future__ import annotations
 
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ENDPOINT_LABELS_NEGATIVE_STACK,
 )
 

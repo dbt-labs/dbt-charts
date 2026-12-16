@@ -1,8 +1,7 @@
 """Jinja templating and SQL parameterization for compile-time rendering.
 
-`jinja.py` builds the sandboxed Jinja environment authored SQL and text
-render through; `parameterized.py` turns the rendered output into a
-parameterized query the execute adapters can bind safely; `_helpers.py`
-supplies the Jinja filters/functions both draw on; `labels_env.py` and
-`variables.py` cover label templating and board-variable coercion.
+`jinja.py` finds the variables a template reads and expands query references;
+`parameterized.py` renders authored SQL into a parameterized query the execute
+adapters can bind safely; `_helpers.py` supplies the lenient undefined and query
+namespace it draws on; `variables.py` covers board-variable coercion.
 """

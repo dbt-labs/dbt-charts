@@ -126,7 +126,7 @@ class TestResolveSourceConfig:
         """No default-DuckDB fallback: a real registry built via
         build_exec_env() (which registers a DuckDBBackend) still raises
         for source=None — there is no stored default to fall back to."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_SOURCE_NOT_NAMED
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_NAMED
         from dbt_charts.core.execute.env import (
             build_exec_env,
         )
@@ -141,7 +141,7 @@ class TestResolveSourceConfig:
         self, local_project: Callable[..., FilesystemProject]
     ) -> None:
         # No registry at all — must also raise (not the "no SQL adapter" branch).
-        from dbt_charts.core.diagnostics.codes_execute import ERR_SOURCE_NOT_NAMED
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_NAMED
 
         registry = make_exec_env(project=local_project(Path()))
         with pytest.raises(DbtChartsError) as exc_info:
@@ -159,7 +159,7 @@ class TestResolveSourceConfig:
         for display — never a raw Python list repr. Guards this raise site
         against regressing to a pre-joined string, which would diverge from the
         contract and crash the moment this code gains a hint_generator."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_SOURCE_NOT_NAMED
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_NAMED
 
         registry = _registry_with_sources(
             tmp_path,

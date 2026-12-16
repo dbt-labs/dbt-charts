@@ -4,7 +4,7 @@
 //! spine has one tagged enum, `type: sql | values | schema`. The tag is inferred from
 //! the keys when absent (`rows`, `values` or `columns` make a values query, else SQL);
 //! a schema query is never inferred. The field tables are checked against
-//! `tests/fixtures/{query,variable,constants}.json`, the last recorded answer of the retired Python model.
+//! `tests/fixtures/{query,variable,constants}.json`, a frozen recording of the Python model's answers.
 //!
 //! - [`QueryBase`] is `_BaseQueryFields`, shared by every variant through `#[flatten]`.
 //! - A query's `source` is a reference by name ([`SourceName`]); the warehouse source

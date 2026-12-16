@@ -205,7 +205,7 @@ fn zero_baseline(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
     }
 }
 
-/// A `percent:` support-table entry shows a stage as a share of the first, so it belongs to a funnel.
+/// A `percent:` or `change_of_previous:` support-table entry reads a funnel's stages, so it belongs to a funnel.
 /// Normalize raises at the first chart that has one, before any board-level check runs.
 fn percent_entry_error(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
     let table = match chart {
@@ -216,7 +216,8 @@ fn percent_entry_error(id: &str, chart: &ChartPatch) -> Option<Diagnostic> {
     };
     let Tri::Value(table) = table else { return None };
     table.entries().iter().find_map(|entry| match entry {
-        SupportTableEntry::Percent(entry) => entry.percent.clone().map(|column| diag::err_percent_entry_not_funnel(id, column)),
+        SupportTableEntry::Percent(entry) => entry.percent.clone().map(|column| diag::err_percent_entry_not_funnel(id, "percent", column)),
+        SupportTableEntry::ChangeOfPrevious(entry) => entry.change_of_previous.clone().map(|column| diag::err_percent_entry_not_funnel(id, "change_of_previous", column)),
         _ => None,
     })
 }

@@ -3,6 +3,7 @@
 //! the order `build_cartesian_x_encoding` raises them. Every family's bind
 //! adapter call [`check`] with the [`XFacts`] they read off their chart.
 
+use crate::context::Context;
 use std::borrow::Cow;
 
 use column_types::ColumnTypes;
@@ -285,8 +286,8 @@ fn label_values_not_temporal(rows: &[Row], field: &str) -> Result<(), Diagnostic
 /// so any ISO date or datetime string counts as one: a deliberate superset of
 /// the engine, which refuses a datetime-shaped `str`. A bucket label such as
 /// `Jan 2024` is not a date.
-pub fn time_format(spec: &str, setting: &str, field: &str, rows: &[Row], remedy: Option<&str>) -> Result<(), Diagnostic> {
-    let iso_date = |s: &str| s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') && parse_date(s).is_some();
+pub fn time_format(context: &Context, spec: &str, setting: &str, field: &str, rows: &[Row], remedy: Option<&str>) -> Result<(), Diagnostic> {
+    let iso_date = |s: &str| s.as_bytes().get(4) == Some(&b'-') && s.as_bytes().get(7) == Some(&b'-') && parse_date(context, s).is_some();
     let is_date = |cell: &Value| cell.as_str().is_some_and(|s| utc_safe_date(s) || iso_date(s));
     let Some(offender) = rows.iter().filter_map(|row| row.get(field)).find(|v| !v.is_null() && !is_date(v)) else { return Ok(()) };
     Err(Diagnostic::new(
@@ -302,12 +303,12 @@ pub fn time_format(spec: &str, setting: &str, field: &str, rows: &[Row], remedy:
 }
 
 /// `gate_label_format`: a number spec cannot read a non-numeric category axis.
-fn label_format(facts: &XFacts, field: &str, vl_type: VegaType, rows: &[Row], remedy: Option<&str>) -> Result<(), Diagnostic> {
-    gate_label_format(facts.axis_x.format, "axis_x.labels.format", field, vl_type, rows, remedy)
+fn label_format(context: &Context, facts: &XFacts, field: &str, vl_type: VegaType, rows: &[Row], remedy: Option<&str>) -> Result<(), Diagnostic> {
+    gate_label_format(context, facts.axis_x.format, "axis_x.labels.format", field, vl_type, rows, remedy)
 }
 
 /// `gate_label_format`.
-pub fn gate_label_format(
+pub fn gate_label_format(context: &Context, 
     format: Option<&str>,
     setting: &str,
     field: &str,
@@ -317,7 +318,7 @@ pub fn gate_label_format(
 ) -> Result<(), Diagnostic> {
     let Some(spec) = format else { return Ok(()) };
     if is_time_format(spec) {
-        return if vl_type == VegaType::Temporal { Ok(()) } else { time_format(spec, setting, field, rows, remedy) };
+        return if vl_type == VegaType::Temporal { Ok(()) } else { time_format(context, spec, setting, field, rows, remedy) };
     }
     if vl_type == VegaType::Quantitative {
         return Ok(());
@@ -374,7 +375,7 @@ pub(crate) fn tu_name(tu: TimeUnit) -> &'static str {
 
 /// `complete_ordinal_time_series`: placing is not aggregating, so two rows in
 /// one `(bucket, series)` of a panel cannot share a band.
-fn gap_fill_collision(facts: &XFacts, field: &str, rows: &[Row], grain: Grain) -> Result<(), Diagnostic> {
+fn gap_fill_collision(context: &Context, facts: &XFacts, field: &str, rows: &[Row], grain: Grain) -> Result<(), Diagnostic> {
     let Grain::Calendar(tu) = grain else { return Ok(()) };
     let dims: Vec<&str> = facts.color.filter(|c| !facts.panel_fields.contains(c)).into_iter().chain(facts.group).collect();
     let mut panels: Vec<(Vec<PyKey>, Vec<&Row>)> = Vec::new();
@@ -390,7 +391,7 @@ fn gap_fill_collision(facts: &XFacts, field: &str, rows: &[Row], grain: Grain) -
             .iter()
             .map(|row| {
                 let text = row.get(field)?.as_str()?;
-                parse_date(text).map(|(date, _)| date)
+                parse_date(context, text).map(|(date, _)| date)
             })
             .collect();
         let Some(anchor) = parsed.iter().flatten().min().copied() else { continue };
@@ -453,26 +454,26 @@ pub fn is_x_error(error: &Diagnostic) -> bool {
 
 /// Whether the x axis resolves a band scale (nominal or ordinal) once the chart's own curve has
 /// had its say: the verdict `step_band.is_band_step` reads for the base and for every layer.
-pub fn x_is_band(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<bool, Diagnostic> {
-    Ok(matches!(base_x_type(facts, types, rows)?, VegaType::Nominal | VegaType::Ordinal))
+pub fn x_is_band(context: &Context, facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<bool, Diagnostic> {
+    Ok(matches!(base_x_type(context, facts, types, rows)?, VegaType::Nominal | VegaType::Ordinal))
 }
 
 /// The base's x encoding type.
-pub fn base_x_type(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<VegaType, Diagnostic> {
+pub fn base_x_type(context: &Context, facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<VegaType, Diagnostic> {
     let rows = facts.law.law_rows(types, rows, facts.x)?;
-    let filled = resolve_filled_x(types, &rows, facts.x, &facts.law, facts.chart_type, facts.band_step, facts.panel_fields)?;
+    let filled = resolve_filled_x(context, types, &rows, facts.x, &facts.law, facts.chart_type, facts.band_step, facts.panel_fields)?;
     Ok(filled.resolution.vl_type)
 }
 
 /// Raises the first x-axis ERR the engine raises for a bar, line or area.
-pub fn check(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
+pub fn check(context: &Context, facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     let field = facts.x;
     let axis = &facts.axis_x;
     if facts.chart_type == "heatmap" {
-        return heatmap(facts, types, field, rows);
+        return heatmap(context, facts, types, field, rows);
     }
     if facts.chart_type == "scatter" {
-        scatter_y(facts, types, rows)?;
+        scatter_y(context, facts, types, rows)?;
         if infer_vega_type(types, rows, field)? == VegaType::Quantitative {
             return Ok(());
         }
@@ -485,13 +486,13 @@ pub fn check(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Di
     if facts.chart_type == "bar" && facts.horizontal {
         // A horizontal bar's category never resolves a continuous scale, so the
         // scaffold is built whenever the grain is bucketed.
-        let resolution = resolve_cartesian_x_type(types, &rows, field, x_axis, "bar", false, panel_fields)?;
+        let resolution = resolve_cartesian_x_type(context, types, &rows, field, x_axis, "bar", false, panel_fields)?;
         let resolution = XResolution { vl_type: VegaType::Ordinal, ..resolution };
-        gap_fill(facts, field, &rows, x_axis, &resolution)?;
+        gap_fill(context, facts, field, &rows, x_axis, &resolution)?;
         // The bars are drawn from the filled rows, so the format gate reads them.
         let gate_rows = match resolution.fill_grain {
             Grain::Calendar(tu) if x_axis.fills_gaps(&resolution) => {
-                date_only_x(scaffold_rows(&rows, field, panel_fields, tu, x_axis.fiscal_year_start_month), field)
+                date_only_x(context, scaffold_rows(context, &rows, field, panel_fields, tu, x_axis.fiscal_year_start_month), field)
             }
             _ => Vec::new(),
         };
@@ -513,23 +514,23 @@ pub fn check(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Di
         let remedy = format!(
             "orientation: horizontal rotates the chart, it does not swap the channels {DASH} axis_x still addresses the categories. Author the format on style.axis_y.labels.format, the measure axis."
         );
-        return label_format(facts, field, VegaType::Nominal, &gate_rows, Some(&remedy));
+        return label_format(context, facts, field, VegaType::Nominal, &gate_rows, Some(&remedy));
     }
     let mark = facts.chart_type;
     let mut scaffold = Vec::new();
     let resolution = if mark == "scatter" {
-        resolve_cartesian_x_type(types, &rows, field, x_axis, mark, facts.band_step, panel_fields)?
+        resolve_cartesian_x_type(context, types, &rows, field, x_axis, mark, facts.band_step, panel_fields)?
     } else {
-        let x = resolve_filled_x(types, &rows, field, x_axis, mark, facts.band_step, panel_fields)?;
+        let x = resolve_filled_x(context, types, &rows, field, x_axis, mark, facts.band_step, panel_fields)?;
         if let Some(tu) = x.filled {
-            gap_fill_collision(facts, field, &rows, Grain::Calendar(tu))?;
+            gap_fill_collision(context, facts, field, &rows, Grain::Calendar(tu))?;
         }
         scaffold = x.scaffold;
         x.resolution
     };
     // The fill rewrites every x to its date-only ISO bucket and drops the rows
     // it cannot parse; the gates below read that result.
-    let filled_rows = date_only_x(scaffold, field);
+    let filled_rows = date_only_x(context, scaffold, field);
     let rows: &[Row] = if filled_rows.is_empty() { &rows } else { &filled_rows };
     let vl_type = resolution.vl_type;
     if axis.values.is_some() && vl_type != VegaType::Temporal {
@@ -542,7 +543,7 @@ pub fn check(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Di
         ));
     }
     tick_step(facts, field, vl_type, None)?;
-    label_format(facts, field, vl_type, rows, None)?;
+    label_format(context, facts, field, vl_type, rows, None)?;
     for value in axis.values.iter().copied().flatten() {
         label_value_date(value)?;
     }
@@ -556,10 +557,10 @@ pub fn check(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Di
 }
 
 /// The fill rewrites every x to its date-only ISO bucket.
-fn date_only_x(rows: Vec<Row>, field: &str) -> Vec<Row> {
+fn date_only_x(context: &Context, rows: Vec<Row>, field: &str) -> Vec<Row> {
     rows.into_iter()
         .map(|mut row| {
-            if let Some(((y, m, d), _)) = row.get(field).and_then(Value::as_str).and_then(parse_date) {
+            if let Some(((y, m, d), _)) = row.get(field).and_then(Value::as_str).and_then(|text| parse_date(context, text)) {
                 row.insert(field.to_string(), json!(format!("{y:04}-{m:02}-{d:02}")));
             }
             row
@@ -568,17 +569,17 @@ fn date_only_x(rows: Vec<Row>, field: &str) -> Vec<Row> {
 }
 
 /// `gap_fill_ordinal_time`: the ordinal scaffold places every row in a bucket.
-fn gap_fill(facts: &XFacts, field: &str, rows: &[Row], axis: &XAxis, resolution: &XResolution) -> Result<(), Diagnostic> {
+fn gap_fill(context: &Context, facts: &XFacts, field: &str, rows: &[Row], axis: &XAxis, resolution: &XResolution) -> Result<(), Diagnostic> {
     if !axis.fills_gaps(resolution) {
         return Ok(());
     }
-    gap_fill_collision(facts, field, rows, resolution.fill_grain)
+    gap_fill_collision(context, facts, field, rows, resolution.fill_grain)
 }
 
 pub const HEATMAP_FORMAT_REMEDY: &str = "Remove the format \u{2014} a heatmap has no measure axis. Both axes are grid dimensions and the value lives on the color channel, which carries no label format of its own.";
 
 /// A scatter's y format gate: a categorical y (a dot plot) has no measure ticks to format.
-fn scatter_y(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
+fn scatter_y(context: &Context, facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Diagnostic> {
     let (Some(YField::One(y)), Some(axis_y)) = (&facts.y, facts.axis_y) else {
         return Ok(());
     };
@@ -593,12 +594,12 @@ fn scatter_y(facts: &XFacts, types: &ColumnTypes, rows: &[Row]) -> Result<(), Di
     let y_type = infer_vega_type(types, rows, y)?;
     let remedy = "A categorical y (dot plot) has no measure ticks to format \u{2014} the measure is axis_x here. Author the number format on style.axis_x.labels.format, or remove it.";
     let categorical = matches!(y_type, VegaType::Nominal | VegaType::Ordinal);
-    gate_label_format(axis_y.format, "axis_y.labels.format", y, y_type, rows, categorical.then_some(remedy))
+    gate_label_format(context, axis_y.format, "axis_y.labels.format", y, y_type, rows, categorical.then_some(remedy))
 }
 
 /// A heatmap's x and y are grid dimensions: nominal bands that still run the
 /// authored-axis gates `build_cartesian_x_encoding` and the y gate apply.
-fn heatmap(facts: &XFacts, types: &ColumnTypes, field: &str, raw_rows: &[Row]) -> Result<(), Diagnostic> {
+fn heatmap(context: &Context, facts: &XFacts, types: &ColumnTypes, field: &str, raw_rows: &[Row]) -> Result<(), Diagnostic> {
     let axis = &facts.axis_x;
     let multi_measure = matches!(facts.y, Some(YField::Many(_)));
     // Only the single-measure branch canonicalizes its x rows.
@@ -621,7 +622,7 @@ fn heatmap(facts: &XFacts, types: &ColumnTypes, field: &str, raw_rows: &[Row]) -
         }
     }
     tick_step(facts, field, VegaType::Nominal, None)?;
-    label_format(facts, field, VegaType::Nominal, rows, Some(HEATMAP_FORMAT_REMEDY))?;
+    label_format(context, facts, field, VegaType::Nominal, rows, Some(HEATMAP_FORMAT_REMEDY))?;
     if !multi_measure {
         for value in axis.values.iter().copied().flatten() {
             label_value_date(value)?;
@@ -647,7 +648,7 @@ fn heatmap(facts: &XFacts, types: &ColumnTypes, field: &str, raw_rows: &[Row]) -
         }
     }
     if let (Some(YField::One(y)), Some(axis_y)) = (&facts.y, facts.axis_y) {
-        gate_label_format(axis_y.format, "axis_y.labels.format", y, VegaType::Nominal, raw_rows, Some(HEATMAP_FORMAT_REMEDY))?;
+        gate_label_format(context, axis_y.format, "axis_y.labels.format", y, VegaType::Nominal, raw_rows, Some(HEATMAP_FORMAT_REMEDY))?;
     }
     Ok(())
 }

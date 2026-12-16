@@ -9,6 +9,7 @@
 //! The legends are Vega's own: its font family and title case alone come from the legend the family and chart tiers
 //! patch, and an authored `legend.values` orders and narrows the color legend.
 
+use crate::context::Context;
 use std::collections::HashMap;
 
 use board_model::board::Board;
@@ -116,6 +117,7 @@ pub(crate) fn projection_required(id: &ChartId, chart_type: &str, placed: &Place
 
 /// Binds `chart` at the placement `placed`.
 pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale]) -> Result<Result<Family, Failure>, Diagnostic> {
+    let context = placed.context;
     let style = &placed.style.charts.point_map;
     let geo = &chart.map;
     // A collapsed circle stands for many rows, so no single row's rule can restyle it: the engine's resolve raises.
@@ -156,8 +158,8 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
 
     let canvas = placed.canvas(&style.geo.base.background.clone().map_or(Tri::Unset, Tri::Value), placed.scope())?;
     let background = style.geo.base.background.as_ref().map_or(placed.style.charts.background.as_str(), |c| c.as_str()).to_string();
-    let title = placed.chart_text(id, geo.shared.title.as_ref(), run)?;
-    let subtitle = placed.chart_text(id, geo.shared.subtitle.as_ref(), run)?;
+    let title = placed.chart_text(context, id, geo.shared.title.as_ref(), run)?;
+    let subtitle = placed.chart_text(context, id, geo.shared.subtitle.as_ref(), run)?;
     let tints = match style.tints.as_ref().map(|tints| crate::geoshape::tint_pattern(id, run, placed, query, tints, (chart.size.as_ref().map(|size| size.as_str()), "size"), &canvas)).transpose() {
         Ok(tints) => tints,
         Err(error) if crate::pattern::is_raised(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", placed.public_id.into()), table: None })),
@@ -277,7 +279,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         _ => None,
     };
     let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field: geo.color.as_ref().map(|c| c.as_str()).filter(|f| !f.is_empty()), albers: projection_type == "albersUsa", named: (named, named_format), link, raw };
-    let Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories, legend_warning } = marks.bind(&all_rows)?;
+    let Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories, legend_warning } = marks.bind(context, &all_rows)?;
     diagnostics.extend(legend_warning);
     // `named` names points by their `size:`, and a map with none has nothing to rank; a `size_key` keys that field's scale.
     if named > 0 && points.iter().all(|point| point.name.is_none()) {
@@ -375,7 +377,7 @@ fn single_series_fill(placed: &Placed) -> Result<String, Diagnostic> {
     }
     let categorical = placed.scope().charts.color.categorical.as_ref().ok_or_else(|| diag::err_internal("the total style holds `charts.color.categorical`"))?;
     match &categorical.single_series_palette {
-        board_model::primitives::PaletteChoice::Colors(colors) => colors.first().map(|c| c.as_str().to_string()).ok_or_else(|| diag::err_internal("the board's single-series palette is empty")),
+        board_model::primitives::PaletteChoice::Colors(colors) | board_model::primitives::PaletteChoice::Grayed(colors, _) => colors.first().map(|c| c.as_str().to_string()).ok_or_else(|| diag::err_internal("the board's single-series palette is empty")),
         board_model::primitives::PaletteChoice::Name(name) => Err(diag::err_internal(format!("a palette name {name:?} reaches bind unresolved"))),
     }
 }
@@ -460,12 +462,12 @@ fn coordinate(row: &Map<String, Value>, field: &str) -> Result<f64, Diagnostic> 
 }
 
 /// The text Vega-Lite's description gives a quantitative cell (`format(x, "")`; a missing one is `null`).
-fn quantitative_text(value: Option<&Value>) -> Result<String, Diagnostic> {
+fn quantitative_text(context: &Context, value: Option<&Value>) -> Result<String, Diagnostic> {
     let number = match value {
         None | Some(Value::Null) => return Ok("null".into()),
         Some(cell) => js_number(Some(cell))?,
     };
-    crate::formats::locale::d3_format("", number).map_err(diag::err_internal)
+    crate::formats::locale::d3_format(&context.number_locale, "", number).map_err(diag::err_internal)
 }
 
 /// Whether the projection fit sees the row. A null coordinate is projected as zero and a text that is no number as `NaN`,
@@ -517,17 +519,15 @@ fn count_ladder(max: f64) -> Vec<f64> {
 }
 
 /// The legend of a size scale: the ticks over its domain that draw a circle, with their text.
-fn size_ladder(scale: &SizeScale, collapse: bool) -> Result<(Vec<f64>, Vec<String>), Diagnostic> {
-    let format = |spec: &str, v: f64| crate::formats::locale::d3_format(spec, v).map_err(diag::err_internal);
+fn size_ladder(context: &Context, scale: &SizeScale, collapse: bool) -> Result<(Vec<f64>, Vec<String>), Diagnostic> {
+    let format = |spec: &str, v: f64| crate::formats::locale::d3_format(&context.number_locale, spec, v).map_err(diag::err_internal);
     if collapse {
         let values = count_ladder(scale.domain.1);
         let labels = values.iter().map(|&v| format("d", v)).collect::<Result<_, _>>()?;
         return Ok((values, labels));
     }
     // A tick that would draw a circle of no area is left out, unless a zero domain gives every value the middle of the range.
-    let ticks = d3rs::ticks::d3_ticks(scale.domain.0, scale.domain.1, 5);
-    let step = ticks.get(1).map_or(1.0, |&v| v - ticks[0]);
-    let spec = crate::formats::locale::vega_tick_spec(step);
+    let (ticks, spec) = crate::bound::size_ticks(scale.domain);
     let values: Vec<f64> = ticks.into_iter().filter(|&v| scale.area(v) > 0.0).collect();
     let labels = values.iter().map(|&v| format(&spec, v)).collect::<Result<_, _>>()?;
     Ok((values, labels))
@@ -583,7 +583,7 @@ struct Marks<'a> {
 
 impl Marks<'_> {
     /// The circles of the rows the engine draws and the legends' content.
-    fn bind(&self, all_rows: &[Map<String, Value>]) -> Result<Drawn, Diagnostic> {
+    fn bind(&self, context: &Context, all_rows: &[Map<String, Value>]) -> Result<Drawn, Diagnostic> {
         let (placed, fields, size_field, color_field) = (self.placed, self.fields, self.size_field, self.color_field);
         let themed = themed_legend(placed)?;
         let case = themed.title.element.font.case.as_str();
@@ -640,7 +640,7 @@ impl Marks<'_> {
                     Some(&g) => groups[g].count += 1,
                     None => {
                         index.insert(key, groups.len());
-                        let texts = fields.map(|(lat_field, lon_field)| Ok::<_, Diagnostic>((quantitative_text(row.get(lon_field))?, quantitative_text(row.get(lat_field))?))).transpose()?;
+                        let texts = fields.map(|(lat_field, lon_field)| Ok::<_, Diagnostic>((quantitative_text(context, row.get(lon_field))?, quantitative_text(context, row.get(lat_field))?))).transpose()?;
                         groups.push(Group { at: *at, texts, in_fit: fits_projection(row, fields)?, count: 1 });
                     }
                 }
@@ -667,7 +667,7 @@ impl Marks<'_> {
         let single_fill = single_series_fill(placed)?;
         let size_key = if size_field.is_some() || self.collapse {
             // No drawn row leaves the scale's domain empty: the legend keeps its title alone.
-            let (values, labels) = if size_values.is_empty() { (Vec::new(), Vec::new()) } else { size_ladder(&size_scale, self.collapse)? };
+            let (values, labels) = if size_values.is_empty() { (Vec::new(), Vec::new()) } else { size_ladder(context, &size_scale, self.collapse)? };
             let areas = values.iter().map(|&v| size_scale.area(v)).collect();
             let paint = if color_field.is_some() { SizePaint::Black } else { SizePaint::Fill(single_fill.clone()) };
             Some(SizeKey { title: size_scale.title.clone(), labels, areas, base: vega_faces(placed, SYMBOL_LABEL_OFFSET)?, paint, footnote: size_scale.footnote.clone() })
@@ -685,7 +685,7 @@ impl Marks<'_> {
 
         // The formats a size's tooltip row wears (`style.tooltip.format`, the query's own `formats:` over it).
         let aliases = crate::formats::aliases(&placed.style.formats);
-        let formats = Formats::new(Some(&aliases));
+        let formats = Formats::new(&context.number_locale, Some(&aliases));
         let declared = size_field.map(|field| declared_column_format(self.board, Some(self.query), &[field], formats, false)).transpose()?.flatten();
         let board_tooltip = AuthoredFormat::named(placed.style.charts.tooltip.format.as_str());
         // The numeric `size` cells of the query's own rows, kept at `v >= 0`: the vote sees the rows albersUsa drops.
@@ -714,9 +714,9 @@ impl Marks<'_> {
             )?,
             "style.tooltip.format",
         )?;
-        let locale = crate::formats::locale::active_number_locale();
+        let locale = &context.number_locale;
         let affixed = size_field.is_some() && tooltip.has_affix();
-        let fmt = |v: f64| crate::formats::locale::d3_format("", v).map_err(diag::err_internal);
+        let fmt = |v: f64| crate::formats::locale::d3_format(&context.number_locale, "", v).map_err(diag::err_internal);
         let field_title = |field: &str| match labels.get(field) {
             Some(label) => Ok(label.clone()),
             None => display_text::slug_to_text(field).map_err(diag::err_internal),
@@ -737,7 +737,7 @@ impl Marks<'_> {
         let name_of = |value: Option<f64>| -> Result<Option<String>, Diagnostic> {
             let (1.., Some(value)) = (self.named.0, value) else { return Ok(None) };
             let format = self.named.1.as_ref().ok_or_else(|| Diagnostic::refused("point_map: `named` labels values in `named_format` (resolver required)".to_string()))?;
-            crate::value_labels::format_mark_label(Some(format), value, format.is_house_si()).map(Some).map_err(diag::err_internal)
+            crate::value_labels::format_mark_label(context, Some(format), value, format.is_house_si()).map(Some).map_err(diag::err_internal)
         };
         let lon_title = fields.map(|(_, lon)| coordinate_title(lon, "tooltip.longitude")).transpose()?;
         let lat_title = fields.map(|(lat, _)| coordinate_title(lat, "tooltip.latitude")).transpose()?;
@@ -793,20 +793,20 @@ impl Marks<'_> {
         let missing = |field: &str| diag::err_internal(format!("a row lacks the field {field:?}"));
         let color_text = |row: &Map<String, Value>, field: &str| -> Result<String, Diagnostic> {
             match &coloring {
-                Some(Coloring::Gradient { scale }) if scale.is_dated() => crate::temporal::date_label(kept_day(row, field)?, scale.is_aware(), !affixed).map_err(diag::err_internal),
+                Some(Coloring::Gradient { scale }) if scale.is_dated() => crate::temporal::date_label(context, kept_day(row, field)?, scale.is_aware(), !affixed).map_err(diag::err_internal),
                 Some(Coloring::Gradient { .. }) => fmt(kept(row, field)?),
                 _ => row.get(field).ok_or_else(|| missing(field)).and_then(list_text),
             }
         };
         let other_text = |row: &Map<String, Value>, field: &str, kind: VegaType| -> Result<String, Diagnostic> {
             match kind {
-                VegaType::Quantitative => quantitative_text(row.get(field)),
+                VegaType::Quantitative => quantitative_text(context, row.get(field)),
                 VegaType::Temporal => match row.get(field) {
                     None | Some(Value::Null) => Ok("null".to_string()),
                     // A date that does not exist formats as d3 formats an invalid one: an empty month, then `NaN`.
                     Some(cell) => match crate::temporal::date_cell_day(cell) {
                         None => Ok(" NaN, 0NaN".to_string()),
-                        Some(day) => crate::temporal::date_label(day, aware_others[field], !affixed).map_err(diag::err_internal),
+                        Some(day) => crate::temporal::date_label(context, day, aware_others[field], !affixed).map_err(diag::err_internal),
                     },
                 },
                 _ => row.get(field).ok_or_else(|| missing(field)).and_then(list_text),
@@ -816,8 +816,8 @@ impl Marks<'_> {
         let color_title = color_field.map(&channel_title).transpose()?;
         for (i, row) in rows.iter().enumerate() {
             let at = coords[i];
-            let coordinate_text = |field: &str| quantitative_text(row.get(field));
-            let painted = |value: f64| tooltip.paint_hover(&locale, value);
+            let coordinate_text = |field: &str| quantitative_text(context, row.get(field));
+            let painted = |value: f64| tooltip.paint_hover(locale, value);
             let mut described: Vec<(String, String)> = Vec::new();
             if affixed {
                 // `NativeTooltipAffixFeature`: the card is the tooltip list alone, one `title: value` row per entry in list order, a repeated title kept.
@@ -882,12 +882,10 @@ impl Marks<'_> {
             }
             None => Vec::new(),
         };
-        // `too_many_color_categories`: a reader tells about eight hues apart, more when the palette is longer.
         let excess_categories = match (&coloring, color_field) {
             (Some(Coloring::Categories { .. }), Some(field)) => {
                 let distinct = self.raw.iter().filter_map(|row| row.get(field)).map(Value::to_string).collect::<std::collections::BTreeSet<_>>().len();
-                let max_categories = crate::geoshape::palette(placed.style)?.len().max(8);
-                (distinct > max_categories).then(|| CategoryExcess { field: field.to_string(), count: distinct, max_categories })
+                CategoryExcess::over(field, distinct, crate::geoshape::palette(placed.style)?.len())
             }
             _ => None,
         };
@@ -993,13 +991,14 @@ mod tests {
 
     #[test]
     fn a_size_ladder_skips_the_zero_tick_and_groups_thousands() {
+    let context = &Context::default();
         let linear = |max: f64| SizeScale { title: String::new(), domain: (0.0, max), style: SizeScaleStyle { range: AreaRange { low: 0.0, high: 1000.0 }, r#type: SizeScaleType::Linear }, by_row: Default::default(), footnote: None };
-        let (values, labels) = size_ladder(&linear(35.0), false).unwrap();
+        let (values, labels) = size_ladder(context, &linear(35.0), false).unwrap();
         assert_eq!(values, vec![5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0]);
         assert_eq!(labels.last().unwrap(), "35");
-        let (_, labels) = size_ladder(&linear(4_500_000.0), false).unwrap();
+        let (_, labels) = size_ladder(context, &linear(4_500_000.0), false).unwrap();
         assert_eq!(labels, vec!["1,000,000", "2,000,000", "3,000,000", "4,000,000"]);
-        let (_, counts) = size_ladder(&linear(1200.0), true).unwrap();
+        let (_, counts) = size_ladder(context, &linear(1200.0), true).unwrap();
         assert_eq!(counts, vec!["500", "1000"]);
     }
 
@@ -1028,10 +1027,11 @@ mod tests {
 
     #[test]
     fn a_numeric_column_cell_prints_as_a_number_or_null() {
-        assert_eq!(quantitative_text(Some(&json!(2.5))).unwrap(), "2.5");
-        assert_eq!(quantitative_text(None).unwrap(), "null");
-        assert_eq!(quantitative_text(Some(&json!("34.0"))).unwrap(), "34");
-        assert_eq!(quantitative_text(Some(&json!("x"))).unwrap(), "NaN");
+    let context = &Context::default();
+        assert_eq!(quantitative_text(context, Some(&json!(2.5))).unwrap(), "2.5");
+        assert_eq!(quantitative_text(context, None).unwrap(), "null");
+        assert_eq!(quantitative_text(context, Some(&json!("34.0"))).unwrap(), "34");
+        assert_eq!(quantitative_text(context, Some(&json!("x"))).unwrap(), "NaN");
     }
 
     #[test]

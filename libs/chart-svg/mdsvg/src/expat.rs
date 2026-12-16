@@ -1,6 +1,6 @@
 //! The error expat gives for an XML payload (`xml.etree.ElementTree.ParseError`: `<reason>: line L, column C`, the column
-//! in characters from 0), for the payloads this scan models. `images.py::_parse_svg_dimensions` raises it for an SVG data URI
-//! it cannot parse, and the engine words that error the same way.
+//! in characters from 0), for the payloads this scan models. An SVG data URI the engine cannot parse is refused
+//! with that error's wording.
 //!
 //! The scan follows expat's own order: a token is scanned whole before the parser reads it, so a token cut off by the end of
 //! the text is "unclosed token" at its start, a character no token can continue with is "not well-formed (invalid token)" at

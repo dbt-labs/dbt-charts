@@ -10,6 +10,7 @@
 //! labels, stack totals); [`crate::plot::bar_labels`] places and paints each, after the rules. A bar plot's line layers are
 //! [`crate::plot::lines::layer_lines`]'s, centered on the bands this module lays; its bar layers are [`layer_bars`]'s.
 
+use bind::context::Context;
 use bind::mark_conditional::MarkPatch;
 use bind::bound::{ValueDomain, BarLabels, BarLayerMark, BarStyle, Datum, Href, LabelAria, LabelKind, LabelSite, Mark, MarkLayer, Orient, Panels, Plane, Pos, ScaleKind, SeriesKey, TimeSizing, HOVER_BAND_TRIGGER_FRACTION};
 use crate::plot::annotation::DataMark;
@@ -25,13 +26,13 @@ use scene::{Attrs, Bounds as SceneBounds, Node, PathData, Role};
 use crate::vega_bounds::Bounds;
 
 use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, linked_receded, mark_group, GhostRule, GhostRun, ItemRole};
-use crate::geom::{bar_corner_radius, Insets, Size};
+use crate::geom::{bar_corner_radius, Insets, EdgePad, Size};
 use crate::chrome::font::weight_css;
 use crate::plot::bar_labels::{band_thickness, weight_value, grouped_column, label_center, place, sub_band_start, thinned, value_labels, zero_layer_drawn, Site};
 use std::collections::HashMap;
 use crate::plot::cartesian::Painted;
 use crate::plot::rules::{layer_rule, Rules};
-use crate::plot::layer_labels::LayerCaptions;
+use crate::plot::seat::Seats;
 use crate::selected::{Recede, Selection};
 use crate::plot::lines::layer_lines;
 use crate::plot::points::layer_dots;
@@ -97,9 +98,10 @@ fn name_room() -> f64 {
 /// The widest bar of the plot's base layer when its category axis is `extent` px long: the one thickness law the draw path and the
 /// max thickness share.
 fn category_thickness(plot: &Plane, extent: f64) -> Result<f64, Diagnostic> {
+    let context = plot.context();
     let marks = plot.layers().first().ok_or_else(|| diag::err_internal("a capped plot has a base layer"))?;
     let spots = Spots::of(plot, 0, marks, extent, 0, None)?;
-    marks.panels.first().map_or(&[][..], Vec::as_slice).iter().filter(|datum| datum.defined).try_fold(0.0_f64, |widest, datum| Ok(widest.max(spots.extent(datum)?.1)))
+    marks.panels.first().map_or(&[][..], Vec::as_slice).iter().filter(|datum| datum.defined).try_fold(0.0_f64, |widest, datum| Ok(widest.max(spots.extent(context, datum)?.1)))
 }
 
 /// Whether the width of a bar on `plot`'s category axis grows with the axis: a bar on a band, a share of its calendar bucket, or the law
@@ -108,7 +110,7 @@ fn widens_with_plot(plot: &Plane) -> bool {
     match (&plot.x().kind, plot.mark_style().bars.as_ref()) {
         (ScaleKind::Band(_), Some(style)) => style.point.is_none(),
         (ScaleKind::Time(_), Some(style)) => match style.time.as_ref().map(|time| &time.sizing) {
-            Some(TimeSizing::Bucket) => style.size.is_none(),
+            Some(TimeSizing::Bucket | TimeSizing::Centered) => style.size.is_none(),
             Some(TimeSizing::Instant { width, closest }) => closest.is_some() && !width.has_authored_size(),
             None => false,
         },
@@ -395,7 +397,10 @@ struct Columns {
 impl Columns {
     fn of(style: &BarStyle, bandwidth: f64, plot: &Plane, marks: &MarkLayer, lead: usize) -> Self {
         let Some(steps) = style.column_steps else {
-            let width = band_thickness((bandwidth * style.band_width).min(bandwidth), style.size, style.max_size);
+            let filled = (bandwidth * style.band_width).min(bandwidth);
+            // Patterned bars too close to read a gap between share one ink edge instead.
+            let filled = if plot.pattern().is_some() && bandwidth - filled < style.gap { bandwidth } else { filled };
+            let width = band_thickness(filled, style.size, style.max_size);
             return Self { step: bandwidth, width, pad: (bandwidth - width) / 2.0, anchor: bandwidth / 2.0, lead: 0, among: None, coincident: false };
         };
         // The band splits among the bars' own series, which lead the plot's: a layer's take no column. An unlayered plot's
@@ -459,21 +464,22 @@ impl Columns {
 enum Spots<'a> {
     Band { band: Band, columns: Columns, split: bool },
     /// `columns`: the grouped series' columns of a bucket, from its start (a bucket bar of a `color:` that is not stacked).
-    Time { extent: (f64, f64), pad: f64, width: f64, sizing: &'a TimeSizing, style: &'a BarStyle, columns: Option<Columns> },
+    Time { extent: (f64, f64), pad: EdgePad, width: f64, sizing: &'a TimeSizing, style: &'a BarStyle, columns: Option<Columns> },
     /// A bar layer over a category x that Vega bands: each bar `share` of its band wide, centered on it.
     Point { band: Band, share: f64 },
     /// On a numeric x whose domain `along` px settle: every bar the one width the law gives there, centered on its number.
     Numeric { domain: (f64, f64), along: f64, width: f64, law: &'a bind::plot::bar_width::ContinuousWidth },
     /// A bar layer over a line or scatter base's number x: each bar `width` wide (its own mark's law over the range the base's
     /// `inset` leaves), centered on its number.
-    Inset { plot: &'a Plane, along: f64, inset: f64, width: f64 },
+    Inset { plot: &'a Plane, along: f64, inset: EdgePad, width: f64 },
 }
 
 impl<'a> Spots<'a> {
     /// The spots of `marks` on a plot whose category axis is `along` px long. `line_inset` is the pixels a line base's
     /// time scale keeps off each edge, where `marks` is a bar layer over one: that scale already runs on to the end of the
     /// layer's last bucket, so the bars do not widen it again.
-    fn of(plot: &'a Plane, panel: usize, marks: &'a MarkLayer, along: f64, lead: usize, line_inset: Option<f64>) -> Result<Self, Diagnostic> {
+    fn of(plot: &'a Plane, panel: usize, marks: &'a MarkLayer, along: f64, lead: usize, line_inset: Option<EdgePad>) -> Result<Self, Diagnostic> {
+    let context = plot.context();
         if let ScaleKind::Time(domain) = &plot.x().kind {
             // A bar layer is sized by its own mark (`TimeX::layer_columns`).
             let style = match &marks.mark {
@@ -507,13 +513,13 @@ impl<'a> Spots<'a> {
                 }
                 _ => None,
             };
-            return Ok(Spots::Time { extent, pad: line_inset.unwrap_or(time.pad), width: along, sizing: &time.sizing, style, columns });
+            return Ok(Spots::Time { extent, pad: line_inset.unwrap_or(time.pad.into()), width: along, sizing: &time.sizing, style, columns });
         }
         if let ScaleKind::Padded(padded) = &plot.x_scale(panel).kind {
             let Some(numeric) = plot.mark_style().bars.as_ref().and_then(|style| style.numeric.as_ref()) else {
                 return Err(diag::err_internal("bars on a numeric x carry their sizing"));
             };
-            let bounds = padded.at(along)?.domain.bounds.extent;
+            let bounds = padded.at(context, along)?.domain.bounds.extent;
             let domain = (bounds.lo(), bounds.hi());
             return Ok(Spots::Numeric { domain, along, width: bar_px(&numeric.width, numeric.min_step, along, domain), law: &numeric.width });
         }
@@ -522,7 +528,7 @@ impl<'a> Spots<'a> {
                 return Err(diag::err_internal("a bar layer on a number x carries its sizing over a line's scale"));
             };
             // The law reads the pixels the closest pair stands apart on the range the inset leaves, over the data's own extent.
-            let width = bar_px(&numeric.width, numeric.min_step, along - 2.0 * inset, (axis.domain.extent.lo(), axis.domain.extent.hi()));
+            let width = bar_px(&numeric.width, numeric.min_step, along - (inset.left + inset.right), (axis.domain.extent.lo(), axis.domain.extent.hi()));
             return Ok(Spots::Inset { plot, along, inset, width });
         }
         if let (ScaleKind::Point { domain, padding, as_band: true, .. }, Mark::BarLayer(layer)) = (&plot.x_scale(panel).kind, &marks.mark) {
@@ -546,16 +552,20 @@ impl<'a> Spots<'a> {
     }
 
     /// `(left, width)` of `datum`'s bar along the category axis (`time_x.rs`: `extents_sized`).
-    fn extent(&self, datum: &Datum) -> Result<(f64, f64), Diagnostic> {
+    fn extent(&self, context: &Context, datum: &Datum) -> Result<(f64, f64), Diagnostic> {
         match (self, &datum.x) {
             (Spots::Band { band, columns, split }, Pos::Band(slot)) => Ok((columns.left(band.position(*slot), datum.column(), *split), columns.width)),
             (Spots::Time { extent, pad, width, sizing, style, columns }, Pos::Time(instant)) => {
                 let at = |day: f64| x_on_range(*extent, *pad, day, *width);
                 match sizing {
-                    TimeSizing::Bucket => {
+                    TimeSizing::Bucket | TimeSizing::Centered => {
                         let end = instant.end.ok_or_else(|| diag::err_internal("a bucketed bar's instant has its bucket's end"))?;
+                        let span = (at(end) - at(instant.pos)).abs();
+                        if **sizing == TimeSizing::Centered {
+                            let width = style.size.unwrap_or_else(|| crate::plot::bins::bucket_bar_extent(0.0, span, style.band_width).1);
+                            return Ok((at(instant.pos) - width / 2.0, width));
+                        }
                         let start = at(instant.pos);
-                        let span = (at(end) - start).abs();
                         if let Some(columns) = columns {
                             return Ok((columns.left(start, datum.column(), true), columns.width));
                         }
@@ -578,24 +588,24 @@ impl<'a> Spots<'a> {
                 Ok((band.position(*slot) + (band.bandwidth - width) / 2.0, width))
             }
             (Spots::Numeric { domain: (lo, hi), along, width, .. }, Pos::Num(x)) => Ok((continuous_bars::place_bars([*x], (*lo, *hi), *width, *along)[0].left, *width)),
-            (Spots::Inset { plot, along, inset, width }, x @ Pos::Num(_)) => Ok((x_at(plot.x(), x, *inset, *inset, *along)? - width / 2.0, *width)),
+            (Spots::Inset { plot, along, inset, width }, x @ Pos::Num(_)) => Ok((x_at(context, plot.x(), x, *inset, *inset, *along)? - width / 2.0, *width)),
             (_, x) => Err(diag::err_internal(format!("a bar at x {x:?} on a scale that does not place it"))),
         }
     }
 
     /// Where a label over `datum`'s bar centers, and the width of its bar.
-    fn center(&self, datum: &Datum) -> Result<(f64, f64), Diagnostic> {
+    fn center(&self, context: &Context, datum: &Datum) -> Result<(f64, f64), Diagnostic> {
         match (self, &datum.x) {
             (Spots::Band { band, columns, split }, Pos::Band(slot)) => Ok((label_center(band.position(*slot), columns.step, columns.slot(datum.column()), *split, columns.anchor), columns.width)),
             // A bucket bar's label centers on its bucket's start (`BandColumns::unsplit` carries anchor 0), or on its
             // grouped column's middle, not on the bar: the label sits half a bucket left of its bar.
             (Spots::Time { extent, pad, width: along, sizing: TimeSizing::Bucket, columns, .. }, Pos::Time(instant)) => {
-                let (_, width) = self.extent(datum)?;
+                let (_, width) = self.extent(context, datum)?;
                 let start = x_on_range(*extent, *pad, instant.pos, *along);
                 Ok((columns.as_ref().map_or(start, |columns| label_center(start, columns.step, columns.slot(datum.column()) + columns.lead, true, columns.anchor)), width))
             }
             _ => {
-                let (left, width) = self.extent(datum)?;
+                let (left, width) = self.extent(context, datum)?;
                 Ok((left + width / 2.0, width))
             }
         }
@@ -624,8 +634,9 @@ fn pile_of(datum: &Datum) -> (u64, Option<usize>) {
 /// left edge), in the series color of a `color:` bar and that ink otherwise (`vertical.rs`, `horizontal.rs`: `ghost_points`).
 ///
 /// `over` paints the layers over the bars into the painting it is given; the labels are placed against what it paints, and the
-/// returned [`LayerCaptions`] holds the layer labels they moved, which `over_bars` applies once the layers are painted for real.
-pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums: &[Datum], (size, cell): (Size, Size), (canvas, scope, ghost): (&str, &str, Option<&str>), book: &FontBook, chart_id: &str, patterns: &crate::pattern::PatternPlan, strip_hidden: bool, mut off: Option<&mut OffChart>, over: &dyn Fn(&mut Painted) -> Result<(), Diagnostic>) -> Result<(Painted, LayerCaptions), Diagnostic> {
+/// returned seats hold every mark of the plot and the labels placed, which the layers' own labels keep clear of (`over_bars`).
+pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums: &[Datum], (size, cell, free): (Size, Size, (f64, f64)), (canvas, scope, ghost): (&str, &str, Option<&str>), book: &FontBook, chart_id: &str, patterns: &crate::pattern::PatternPlan, strip_hidden: bool, mut off: Option<&mut OffChart>, over: &dyn Fn(&mut Painted) -> Result<(), Diagnostic>) -> Result<(Painted, Seats), Diagnostic> {
+    let context = plot.context();
     if marks.mark != Mark::Bars {
         return Err(diag::err_internal(format!("bars painting a {:?} layer", marks.mark)));
     }
@@ -636,7 +647,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let Some(style) = &plot.mark_style().bars else {
         return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
     };
-    let repainted = crate::plot::bar_labels::with_runs(style, value_axis, if horizontal { size.width } else { size.height })?;
+    let repainted = crate::plot::bar_labels::with_runs(context, style, value_axis, if horizontal { size.width } else { size.height })?;
     let style = repainted.as_ref().unwrap_or(style);
     // A vertical bar's bands are judged only when no endpoint rail names its series (`show_rail_v`); a horizontal bar's
     // always.
@@ -705,11 +716,18 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let in_facet = plot.panels() != &Panels::Single;
     let single_series = plot.pattern().is_some_and(|pattern| !pattern.rows.is_empty());
     let mut thickness = f64::INFINITY;
+    // Each category's span across the bars: the bars drawn at one x are siblings, whose label may rise past one another's ends.
+    let mut categories: Vec<(&Pos, (f64, f64))> = Vec::new();
     for datum in datums.iter().filter(|datum| datum.defined) {
-        thickness = thickness.min(spots.extent(datum)?.1);
+        let (left, width) = spots.extent(context, datum)?;
+        thickness = thickness.min(width);
+        match categories.iter_mut().find(|(x, _)| **x == datum.x) {
+            Some((_, span)) => *span = (span.0.min(left), span.1.max(left + width)),
+            None => categories.push((&datum.x, (left, left + width))),
+        }
     }
     patterns.fit_tiles(thickness);
-    let paints = crate::plot::patterns::series_paints(patterns, plot)?;
+    let paints = crate::plot::patterns::hollowed(crate::plot::patterns::series_paints(patterns, plot)?, patterns, plot, canvas)?;
     let none = MarkPatch::default();
     let mut decors: HashMap<usize, (LabelOn, SceneBounds)> = HashMap::new();
     let mut ribbons = style.ribbons.as_ref().map(|ribbons| RibbonDraft::new(ribbons.by_category[panel]));
@@ -723,7 +741,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         }
         let label = base_hover_label(plot, panel, datum)?;
         let (end, from) = (at(datum.y1), at(if numeric { floor_anchor(y, datum.y0) } else { datum.y0 }));
-        let (left, bar_width) = spots.extent(datum)?;
+        let (left, bar_width) = spots.extent(context, datum)?;
         let fill = dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2);
         let series = (plot.plotted_series().len() > 1).then(|| plot.series()[datum.series].display.clone());
         let role = Role::Mark { layer, series: series.clone(), datum: Some(index) };
@@ -765,7 +783,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
             ribbons.record(&(match datum.x { Pos::Band(slot) => plot_text(plot, panel, slot)?.to_string(), _ => pile_of(datum).0.to_string() }, series.to_string()), rect, Some(&label), multi.then(|| series.to_string()), fill.clone(), Some(datum.row.0));
         }
         let single = match plot.pattern() {
-            Some(pattern) if !pattern.rows.is_empty() => {
+            Some(pattern) if !pattern.rows.is_empty() && !plot.series()[datum.series].gray => {
                 let at = pattern.rows[datum.row.0].expect("bind paints every row a bar stands on");
                 Some(patterns.single_series(at, &plot.series()[0].paint.css())?)
             }
@@ -776,7 +794,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let patch = style.patches.get(&datum.row.0).unwrap_or(&none);
         let on = if patch.color.is_some() { LabelOn::Color } else { paint.label_on_mark(rect.2.min(rect.3)) };
         decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }));
-        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none(), patch), at(0.0), selection_recede(plot, datum))?;
+        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none() && !matches!(paint, PatternPaint::Hollow { .. }), patch), at(0.0), selection_recede(plot, datum))?;
         let segment = match off.as_deref_mut() {
             Some(off) => {
                 let ink = patch.color.as_deref().unwrap_or_else(|| paint.ink());
@@ -846,17 +864,20 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     nodes.extend(knocked.marks);
     nodes.extend(ribbon_labels);
     // The labels are placed against what the layers over the bars paint, so the layers are painted once ahead (their warnings are
-    // the real painting's, which `over` repeats after the bars): a label on a layer's line, or meeting a layer's label, moves.
-    let (under, mut captions) = if plot.layers().len() > 1 {
-        let mut ahead = Painted { marks: nodes.clone(), y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
+    // the real painting's, which `over` repeats after the bars): the bars' labels place first, and the layers' labels keep off them.
+    let (under, outlines) = if plot.layers().len() > 1 {
+        let mut ahead = Painted { marks: nodes.clone(), y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, early_ends: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
         diagnostic::collect(|| over(&mut ahead)).0?;
-        let end = ahead.marks.len();
-        let captions = if horizontal { LayerCaptions::default() } else { LayerCaptions::read(&mut ahead.marks, std::slice::from_ref(&(0..end)), size.height) };
-        (DataMark::plot_marks(&ahead.marks), captions)
+        (DataMark::plot_marks(&ahead.marks), DataMark::outlines(&ahead.marks))
     } else {
-        (DataMark::plot_marks(&nodes), LayerCaptions::default())
+        (DataMark::plot_marks(&nodes), DataMark::outlines(&nodes))
     };
     let strikes = crate::plot::placement::strikes(&nodes, canvas)?;
+    let mut seats = Seats::of(&under, &strikes);
+    seats.outline(&outlines);
+    seats.free = free;
+    seats.categories = categories.into_iter().map(|(_, span)| span).collect();
+    let mut left_out = Vec::new();
     let mut layer_at = Rules::of(plot, size)?.past_rules();
     let mut labels = Vec::new();
     let mut diagnostics = Vec::new();
@@ -864,10 +885,12 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let mut labeled = false;
     for (layer, sites) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
         let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
-        let (group, crowded, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut captions, book, (chart_id, style.link_open))?;
+        let (group, out, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut seats, book, style.link_open)?;
         labeled |= printed;
         labels.extend(group);
-        diagnostics.extend(crowded);
+        if layer.asked {
+            left_out.extend(out);
+        }
         // A stack total's group takes the next layer's name without claiming it (`vertical.rs`, `painted_layers`).
         if layer.kind != LabelKind::Total {
             layer_at += 1;
@@ -880,7 +903,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let width = |text: &str| book.raw_advance(text, &torn_font(torn_style)).map_err(|error| format!("{error:?}"));
         let cap_labels = CapLabels { family: &torn_style.family, size: torn_style.size, weight: &weight, color: torn_style.color.as_deref(), ink: &torn_style.ink, canvas, text: &text, width: &width };
         // The caps' own refusal (`torn_outlier::caps`) is a cap band too short for them; any other error is internal.
-        nodes.extend(law.caps(caps, linear, &cap_labels, book).map_err(|message| if message.starts_with("bar: outlier caps") { diag::err_torn_outlier_unsupported(chart_id, "when its caps do not fit the cap band; raise style.outliers.cap.band or the chart height") } else { diag::err_internal(message) })?);
+        nodes.extend(law.caps(caps, linear, &cap_labels, book, &mut seats).map_err(|message| if message.starts_with("bar: outlier caps") { diag::err_torn_outlier_unsupported(chart_id, "when its caps do not fit the cap band; raise style.outliers.cap.band or the chart height") } else { diag::err_internal(message) })?);
     }
     if let (Some(off), Some(cut)) = (off, &style.off_chart) {
         nodes.extend(off.labels(&cut.texts, book)?);
@@ -907,7 +930,10 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         }
     }
     let foreground = if ghost.is_some() { vec![ghost_layer(ghosts).map_err(diag::err_internal)?] } else { Vec::new() };
-    Ok((Painted { marks: nodes, y_first: false, rules_at: 0, nested_rules: Vec::new(), labels, late: None, names: None, diagnostics, foreground, defs: patterns.finish(!in_facet)?, line_slots: Vec::new() }, captions))
+    if !left_out.is_empty() {
+        diagnostics.push(bind::value_labels::left_out(chart_id, &left_out).with_sink_param("panel", serde_json::Value::from(panel)));
+    }
+    Ok((Painted { marks: nodes, y_first: false, rules_at: 0, nested_rules: Vec::new(), labels, late: None, names: None, early_ends: None, diagnostics, foreground, defs: patterns.finish(!in_facet)?, line_slots: Vec::new() }, seats))
 }
 
 /// The share a vertical torn bar chart's content height grows by: its cap band sits on top of
@@ -975,6 +1001,7 @@ fn torn_of(plot: &Plane, y: &ValueDomain, size: Size, cell: Size) -> Option<(Tor
 /// holds), grown by the outline's full width (`boundStroke`; `vertical.rs`, the panel's `bar_ink`). `None` for
 /// bars with no outline, or none drawn.
 pub fn ink(plot: &Plane, marks: &MarkLayer, panel: usize, datums: &[Datum], size: Size) -> Result<Option<Bounds>, Diagnostic> {
+    let context = plot.context();
     let horizontal = plot.orient() == Orient::Horizontal;
     let Some(style) = &plot.mark_style().bars else {
         return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
@@ -995,7 +1022,7 @@ pub fn ink(plot: &Plane, marks: &MarkLayer, panel: usize, datums: &[Datum], size
     let seed = if style.ranged { (f64::INFINITY, f64::NEG_INFINITY) } else { (0.0, 0.0) };
     let (mut across, mut value) = ((f64::INFINITY, f64::NEG_INFINITY), seed);
     for datum in drawn {
-        let (left, width) = spots.extent(datum)?;
+        let (left, width) = spots.extent(context, datum)?;
         across = (across.0.min(left), across.1.max(left + width));
         value = (value.0.min(datum.y0).min(datum.y1), value.1.max(datum.y0).max(datum.y1));
     }
@@ -1020,7 +1047,8 @@ pub fn ink(plot: &Plane, marks: &MarkLayer, panel: usize, datums: &[Datum], size
 /// band at the band share the layer's own bar mark gives it (uncapped), spanning its pile from `y0` to `y1` with both
 /// ends kept on the plot (a ranged layer's span, from its start to its end, on the scale), rounded at the end away from zero and outlined in its own mark, knocked out as the `kind`th bar
 /// layer (`paint_bar_layer`). No hover band is drawn for a layer.
-fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, canvas: &str, scope: &str, line_inset: Option<f64>) -> Result<Knocked, Diagnostic> {
+fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, canvas: &str, scope: &str, line_inset: Option<EdgePad>) -> Result<Knocked, Diagnostic> {
+    let context = plot.context();
     let BarLayerMark { bars: style, split, clip } = mark;
     let datums = marks.panels.get(panel).ok_or_else(|| diag::err_internal(format!("no panel {panel} of bar layer {layer}")))?;
     let horizontal = plot.orient() == Orient::Horizontal;
@@ -1055,14 +1083,14 @@ fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks,
         let drawn = &plot.series()[datum.series];
         let (from, to) = (at(datum.y0), at(datum.y1));
         let (left, width) = match (&spots, &band, point_step, &datum.x) {
-            (Some(spots), ..) => spots.extent(datum)?,
+            (Some(spots), ..) => spots.extent(context, datum)?,
             (None, Some(band), _, Pos::Band(slot)) => {
                 let width = (band.bandwidth * style.band_width).min(band.bandwidth);
                 (band.position(*slot) + (band.bandwidth - width) / 2.0, width)
             }
             (None, None, Some(step), Pos::Band(_)) => {
                 let width = (step * style.band_width).min(step);
-                (x_at(plot.x(), &datum.x, 0.0, 0.0, size.width)? - width / 2.0, width)
+                (x_at(context, plot.x(), &datum.x, 0.0, 0.0, size.width)? - width / 2.0, width)
             }
             (None, _, _, other) => return Err(diag::err_internal(format!("a bar layer's segment at x {:?}", other))),
         };
@@ -1076,19 +1104,20 @@ fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks,
             (true, false, _, true) => (Far::Right, (from.min(to), left, (to - from).abs(), width)),
         };
         let role = Role::Mark { layer, series: split.then(|| drawn.display.clone()), datum: Some(datum.row.0) };
-        painted.extend(bar(style, rect, (far, true), &PatternPaint::Color(drawn.paint.css()), &hover_label(plot, panel, datum)?, role, datum.href.as_ref(), (false, true, &MarkPatch::default()), at(0.0), None)?);
+        painted.extend(bar(style, rect, (far, true), &if drawn.gray { PatternPaint::Hollow { canvas: canvas.to_string(), ink: drawn.paint.css() } } else { PatternPaint::Color(drawn.paint.css()) }, &hover_label(plot, panel, datum)?, role, datum.href.as_ref(), (false, !drawn.gray, &MarkPatch::default()), at(0.0), None)?);
     }
     Ok(knock_out(painted, canvas, &format!("ko0-layer{kind}"), scope, (0.0, 0.0, size.width, size.height)))
 }
 
 /// What a label stands on: where it centers, the width of its bar, the label, its bar's description and, for a
 /// `color:` bar's own labels, the series color an outside label takes.
-type SiteParts<'a> = (f64, f64, &'a LabelSite, Option<String>, Option<String>, Option<&'a Href>, Option<&'a MarkPatch>, (LabelOn, Option<SceneBounds>), Option<Recede>);
+type SiteParts<'a> = (f64, f64, &'a LabelSite, Option<String>, Option<String>, Option<&'a Href>, Option<&'a MarkPatch>, (LabelOn, Option<SceneBounds>), Option<Recede>, Option<&'a str>);
 
 /// The text layers a bar plot paints on a plot of `size` in a cell of `cell`, each with its labels' sites. A
 /// genuine-zero layer draws only where some bar is too short to see on a plot of `MIN_PLOT_SHARE` of the cell
 /// ([`zero_layer_drawn`]).
 fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &Spots, style: &'a BarStyle, size: Size, cell: Size, at: &dyn Fn(f64) -> f64, paints: &[PatternPaint], decors: &HashMap<usize, (LabelOn, SceneBounds)>, recede: &dyn Fn(&Datum) -> Option<Recede>) -> Result<Vec<(&'a BarLabels, Vec<SiteParts<'a>>)>, Diagnostic> {
+    let context = plot.context();
     let horizontal = plot.orient() == Orient::Horizontal;
     let by_row: HashMap<usize, &Datum> = datums.iter().map(|datum| (datum.row.0, datum)).collect();
     let mut layers = Vec::new();
@@ -1107,19 +1136,20 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
         for label in own {
             let datum = by_row.get(&label.row.0).ok_or_else(|| diag::err_internal("a value label's row has no bar"))?;
             let series = &plot.series()[datum.series];
-            // A stack's segment labels read the neutral ink: only a grouped or colored bar's text mark inherits its series.
-            let own_series = layer.kind != LabelKind::Total && !layer.stacked && matches!(series.key, SeriesKey::Value(_));
+            // A value reads the neutral ink unless its series' is asked for; a stack's segments and totals always read neutral.
+            let own_series = layer.kind != LabelKind::Total && !layer.stacked && layer.series_ink;
             // A total's label takes the matched rules of the bar it is keyed on (the pile's last segment), as any other does.
             let patch = style.patches.get(&label.row.0);
             // The text mark inherits the patched fill where it inherits the series color.
             let series_fill = own_series.then(|| patch.and_then(|patch| patch.color.clone()).unwrap_or_else(|| paints[datum.series].color().to_string()));
-            let (center, bar_width) = spots.center(datum)?;
+            let (center, bar_width) = spots.center(context, datum)?;
             let aria = match &label.aria {
                 LabelAria::Bar => Some(base_hover_label(plot, panel, datum)?),
                 LabelAria::Own(aria) => Some(aria.clone()),
                 LabelAria::Bare => None,
             };
-            sites.push((center, bar_width, label, aria, series_fill, datum.href.as_ref(), patch, decors.get(&label.row.0).map_or((LabelOn::Color, None), |(on, rect)| (on.clone(), Some(*rect))), recede(datum)));
+            let name = (plot.series().len() > 1).then_some(series.display.as_str());
+            sites.push((center, bar_width, label, aria, series_fill, datum.href.as_ref(), patch, decors.get(&label.row.0).map_or((LabelOn::Color, None), |(on, rect)| (on.clone(), Some(*rect))), recede(datum), name));
         }
         layers.push((layer, sites));
     }
@@ -1127,7 +1157,7 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
 }
 
 fn sites_of<'a>(parts: &'a [SiteParts<'a>]) -> Vec<Site<'a>> {
-    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect), recede)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect }).collect()
+    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, series: *series }).collect()
 }
 
 /// The labels of a bar plot placed on a plot of `size` in a cell of `cell`, each as its category's band and its ink,
@@ -1414,7 +1444,7 @@ fn plot_text(plot: &Plane, panel: usize, slot: usize) -> Result<&str, Diagnostic
 
 /// A plain bar layer's value labels on a plot of `size`, placed as the base's are over the bars and the layers painted before it
 /// (`paint_layer_labels`, whose label group is always named for layer 0): each layer's own text sites at its own scale, `after` the marks already painted and its own `nodes`.
-fn layer_bar_labels(plot: &Plane, panel: usize, (over, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, painted, nodes): (&str, &[Node], &[Node]), (book, chart_id): (&FontBook, &str), line_inset: Option<f64>) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+fn layer_bar_labels(plot: &Plane, (index, panel): (usize, usize), (over, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, painted, nodes, ahead): (&str, &[Node], &[Node], &Seats), (book, chart_id): (&FontBook, &str), line_inset: Option<EdgePad>) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let y = &linear(&plot.y()[plot.y_scale(over, panel)], "y")?.domain;
     let horizontal = plot.orient() == Orient::Horizontal;
     // A layer's label stands at the center of its band whatever columns the base's series split it into, over its own mark's width.
@@ -1428,14 +1458,18 @@ fn layer_bar_labels(plot: &Plane, panel: usize, (over, mark): (&MarkLayer, &BarL
     let datums = over.panels.get(panel).map(Vec::as_slice).unwrap_or_default();
     let under = DataMark::plot_marks(&painted.iter().chain(nodes).cloned().collect::<Vec<_>>());
     let strikes = crate::plot::placement::strikes(&painted.iter().chain(nodes).cloned().collect::<Vec<_>>(), canvas)?;
-    let mut captions = LayerCaptions::default();
-    let (mut group, mut diagnostics) = (Vec::new(), Vec::new());
+    let mut seats = crate::plot::layer_labels::seats_over(painted, nodes, &[], ahead);
+    seats.add_strokes(&strikes);
+    let (mut group, mut left_out) = (Vec::new(), Vec::new());
     for (layer, sites) in label_layers(plot, panel, datums, &spots, &mark.bars, size, size, &at, &paints, &HashMap::new(), &|_| None)? {
-        let (nodes, crowded, _) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, None, 0, (canvas, &under, &strikes), &mut captions, book, (chart_id, mark.bars.link_open))?;
+        let (nodes, out, _) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, None, 0, (canvas, &under, &strikes), &mut seats, book, mark.bars.link_open)?;
         group.extend(nodes);
-        diagnostics.extend(crowded);
+        if layer.asked {
+            left_out.extend(out);
+        }
     }
-    Ok((group, diagnostics))
+    let told = (!left_out.is_empty()).then(|| bind::value_labels::left_out(chart_id, &left_out).with_sink_param("layer", serde_json::Value::from(index - 1)).with_sink_param("panel", serde_json::Value::from(panel)));
+    Ok((group, told.into_iter().collect()))
 }
 
 /// A bar layer's marks and its own value labels after them (`paint_layer_labels`), its undercoat added to `undercoat`: marks
@@ -1443,9 +1477,9 @@ fn layer_bar_labels(plot: &Plane, panel: usize, (over, mark): (&MarkLayer, &BarL
 /// The labels are placed over `painted`, the marks already drawn, and the layer's own; over a line or scatter base
 /// (`line_inset`) a clipped layer clips its labels with it, over bars they stand outside the clip. Its crowding warnings come
 /// with them.
-pub(crate) fn painted_bar_layer(plot: &Plane, at: (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, scope): (&str, &str), line_inset: Option<f64>, clip_defined: &mut bool, (undercoat, painted): (&mut Vec<Node>, &[Node]), fonts: (&FontBook, &str)) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn painted_bar_layer(plot: &Plane, at: (usize, usize, usize), (marks, mark): (&MarkLayer, &BarLayerMark), size: Size, (canvas, scope): (&str, &str), line_inset: Option<EdgePad>, clip_defined: &mut bool, (undercoat, painted, ahead): (&mut Vec<Node>, &[Node], &Seats), fonts: (&FontBook, &str)) -> Result<(Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let knocked = layer_bars(plot, at, (marks, mark), size, canvas, scope, line_inset)?;
-    let (labels, crowded) = if mark.bars.labels.is_empty() { (Vec::new(), Vec::new()) } else { layer_bar_labels(plot, at.2, (marks, mark), size, (canvas, painted, &knocked.marks), fonts, line_inset)? };
+    let (labels, crowded) = if mark.bars.labels.is_empty() { (Vec::new(), Vec::new()) } else { layer_bar_labels(plot, (at.0, at.2), (marks, mark), size, (canvas, painted, &knocked.marks, ahead), fonts, line_inset)? };
     if !mark.clip {
         undercoat.extend(knocked.undercoat);
         return Ok(([knocked.marks, labels].concat(), crowded));
@@ -1464,30 +1498,26 @@ pub(crate) fn painted_bar_layer(plot: &Plane, at: (usize, usize, usize), (marks,
 /// (`render_vertical`'s layer loop; a facet panel's is the same over its own rows): the bar layers' undercoats ahead of the
 /// bars, a clipped bar layer under the plot's clip, and, beside a layer on a scale of its own, each layer's zero rule nested
 /// after its marks and the base's rules after the bars.
-pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, captions: &LayerCaptions, size: Size, (canvas, scope): (&str, &str), (book, chart_id): (&FontBook, &str)) -> Result<(), Diagnostic> {
+pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, ahead: &Seats, size: Size, (canvas, scope): (&str, &str), (book, chart_id): (&FontBook, &str)) -> Result<(), Diagnostic> {
     let mut undercoat = Vec::new();
     let mut bar_layers = 0;
     let mut clip_defined = false;
     let bars_end = painted.marks.len();
     for (index, over) in plot.layers().iter().enumerate().skip(1) {
         painted.marks.extend(match &over.mark {
-            Mark::Dots(_) => layer_dots(plot, (index, panel), size, 0.0, (book, chart_id), (canvas, &painted.marks), Some((scope, &mut clip_defined)))?,
+            Mark::Dots(_) => layer_dots(plot, (index, panel), size, EdgePad::default(), (book, chart_id), (canvas, &painted.marks, ahead), Some((scope, &mut clip_defined)))?,
             Mark::BarLayer(mark) => {
                 bar_layers += 1;
                 // The layer's own value labels follow its marks (`paint_layer_labels`).
-                let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, panel), (over, mark), size, (canvas, scope), None, &mut clip_defined, (&mut undercoat, &painted.marks), (book, chart_id))?;
+                let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, panel), (over, mark), size, (canvas, scope), None, &mut clip_defined, (&mut undercoat, &painted.marks, ahead), (book, chart_id))?;
                 painted.diagnostics.extend(crowded);
                 nodes
             }
-            _ => layer_lines(plot, (index, panel), None, size, Some((scope, &mut clip_defined)), (book, chart_id), (canvas, &painted.marks), &[])?,
+            _ => layer_lines(plot, (index, panel), None, size, Some((scope, &mut clip_defined)), (book, chart_id), (canvas, &painted.marks, ahead), &[])?,
         });
         if plot.y().len() > plot.layer_scales_from() {
             painted.nested_rules.extend(layer_rule(plot, index, size, painted.marks.len(), Rules::of(plot, size)?.past_rules())?);
         }
-    }
-    if !captions.is_empty() {
-        let end = painted.marks.len();
-        captions.apply(&mut painted.marks, std::slice::from_ref(&(bars_end..end))).map_err(diag::err_internal)?;
     }
     let undercoated = undercoat.len();
     painted.marks.splice(0..0, undercoat);

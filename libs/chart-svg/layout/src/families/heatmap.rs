@@ -23,9 +23,10 @@
 //! an axis with a domain line, an upright color bar above the plot, a legend no smaller than its plot under
 //! `align: center`, and a legend the side strip does not model. An axis's `ticks.offset` is the x axis's alone.
 
+use bind::context::Context;
+use crate::board::cut_marker::CutMarker;
 use board_model::style::legend::LegendEdge;
 use bind::bound::{CellLabelFace, LabelText, Frame, GradientKey, HeatCell, HeatColoring, Heatmap, Panels, Side as Edge, Tooltip};
-use bind::formats::locale::active_number_locale;
 use board_model::rule::Auto;
 use board_model::style::marks::RectMarkStyle;
 use board_model::style::style::Style;
@@ -70,6 +71,7 @@ pub struct Decisions {
 
 /// A bound heatmap with what its card draws it in.
 pub struct HeatmapCard<'a> {
+    pub context: &'a Context,
     pub id: &'a str,
     /// Which placement of the chart this is (`knockout::placed_scope`).
     pub placement: usize,
@@ -83,6 +85,8 @@ pub struct HeatmapCard<'a> {
     pub card_padding: f64,
     /// The card width whose tier picks the title's face: the chart's first placement's under an equal style.
     pub title_width: f64,
+    /// A cut chart's marker, the last row of its title block.
+    pub cut: Option<&'a CutMarker>,
 }
 
 /// An axis tick from `from` to `to` (`heatmap.rs::tick_line`).
@@ -247,7 +251,7 @@ fn strip_key(heat: &Heatmap, plan: &PatternPlan, title: Option<&str>, width: f64
 /// The cells on a plot of `plot`: a rect per cell on the band grid, each described by its hover text. A mirrored y
 /// axis adds a ghost layer after them, an invisible rule per cell from its center back to the plot's origin, stroked in
 /// its fill and described as the cell is (`heatmap.rs::cell_nodes`). A linked cell's rect and rule stand in its link.
-pub(crate) fn cell_nodes<'c>(heat: &Heatmap, bands: (&[String], &[String]), cells: impl Iterator<Item = (&'c HeatCell, &'c PatternPaint)>, plot: Size, marks: &CellMarks, mirrored: bool, (canvas, book): (&str, &FontBook)) -> Result<Vec<Node>, Diagnostic> {
+pub(crate) fn cell_nodes<'c>(context: &Context, heat: &Heatmap, bands: (&[String], &[String]), cells: impl Iterator<Item = (&'c HeatCell, &'c PatternPaint)>, plot: Size, marks: &CellMarks, mirrored: bool, (canvas, book): (&str, &FontBook)) -> Result<Vec<Node>, Diagnostic> {
     // A panel that narrows its bands stands each cell on its band's place among the panel's own.
     let place = |own: &[String], shared: &[String], at: usize| -> Result<usize, Diagnostic> {
         own.iter().position(|band| *band == shared[at]).ok_or_else(|| diag::err_internal("a panel's cell stands outside the bands its panel holds"))
@@ -284,7 +288,7 @@ pub(crate) fn cell_nodes<'c>(heat: &Heatmap, bands: (&[String], &[String]), cell
             let (ink, ground) = cell_label_ink(label.ink.as_deref(), &face.neutral, canvas, cell_paint.color(), &mark.label_on, label.names_series)?;
             let text = match &label.text {
                 LabelText::Text(text) => text.clone(),
-                LabelText::Day { day, aware } => legend_date_label(*day, *aware).map_err(diag::err_internal)?,
+                LabelText::Day { day, aware } => legend_date_label(context, *day, *aware).map_err(diag::err_internal)?,
             };
             if let Some(text) = value_label((cx, cy, x.bandwidth, y.bandwidth), face, (&text, label.weight.as_deref(), &ink), aria.as_deref(), book).map_err(diag::err_internal)? {
                 described_label |= aria.is_some();
@@ -353,16 +357,16 @@ pub fn cell_label_ground(ground: Option<&str>, text: &Node, cell: (f64, f64, f64
 
 /// Vega's date legend label, `%b %d, %Y`: the date on the board zone's wall clock for an `aware` scale; a `NaN` date prints as d3
 /// formats an invalid one.
-pub fn legend_date_label(day: f64, aware: bool) -> Result<String, String> {
+pub fn legend_date_label(context: &Context, day: f64, aware: bool) -> Result<String, String> {
     use crate::time_labels::vl_default_format;
     use bind::temporal::TimeUnit;
     use d3rs::calendar::civil_from_days;
     if day.is_nan() {
         return Ok("NaN, 0NaN".to_string());
     }
-    let day = if aware { bind::time_zone::wall_day(day)? } else { day };
+    let day = if aware { bind::time_zone::wall_day(&context.zone, day)? } else { day };
     let (y, m, d) = civil_from_days(day.floor() as i64);
-    vl_default_format(y, m, d, TimeUnit::YearMonthDate)
+    vl_default_format(context, y, m, d, TimeUnit::YearMonthDate)
 }
 
 /// A cell's value label centered in `cell` (`x, y, width, height`), or `None` where it does not fit: the font never shrinks and
@@ -491,13 +495,13 @@ impl HeatmapCard<'_> {
     }
 
     fn laid_out(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<Layout<Decisions>, Diagnostic> {
+        let context = self.context;
         c.align.refuse_unhonored("a heatmap")?;
         let shift = c.band.unwrap_or_default();
         let heat = self.heat;
         let width = c.width;
         let placement = crate::plot::legend::tiny_top(heat.placement, width);
-        let locale = active_number_locale();
-        let env = Env { book, locale: &locale, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false };
+        let env = Env { book, context, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false };
         if heat.panels != Panels::Single {
             return heatmap_facet::draw_boxed(self, c, &env, book, placement);
         }
@@ -518,7 +522,7 @@ impl HeatmapCard<'_> {
         // A date x axis's labels are the ISO starts the band axis labels by the calendar ladder.
         let x_text = match heat.x_grain {
             Some(_) => heat.x.domain.clone(),
-            None => x_parts.band_texts("x", &heat.x.domain)?,
+            None => x_parts.band_texts(context, "x", &heat.x.domain)?,
         };
         let x_frozen = c.frozen.map(|frozen| frozen.x_angle);
         let x_side = if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom };
@@ -546,8 +550,8 @@ impl HeatmapCard<'_> {
             y_title_warnings.extend(crate::plot::cartesian::hidden_title_warning(y_style, "y_label", (extent, 1.0), &env)?);
         }
         let y_text_at = |height: f64| match heat.y_grain {
-            Some(grain) => date_labels_y(&heat.y.domain, (grain, heat.y_format.as_deref()), &x_style, y_style, &y_parts, height),
-            None => y_parts.band_texts("y", &heat.y.domain).map(|texts| (texts, None)),
+            Some(grain) => date_labels_y(context, &heat.y.domain, (grain, heat.y_format.as_deref()), &x_style, y_style, &y_parts, height),
+            None => y_parts.band_texts(context, "y", &heat.y.domain).map(|texts| (texts, None)),
         };
         let attempt = |(y_text, greedy): &(Vec<String>, Option<f64>)| -> Result<Result<Layout<Decisions>, (Vec<String>, Option<f64>)>, Diagnostic> {
         let own_side = y_style.labels.as_ref().is_some_and(|labels| y_parts.labels_own_side(&labels.align, heat.y_grain.is_some()));
@@ -580,7 +584,7 @@ impl HeatmapCard<'_> {
             Ok(gutter)
         };
 
-        let heading = (self.title.is_some() || self.subtitle.is_some()).then_some(Heading { chart_id: self.id, style: self.placed, title: &self.frame.title, tier: self.title_width });
+        let heading = (self.title.is_some() || self.subtitle.is_some() || self.cut.is_some()).then_some(Heading { chart_id: self.id, style: self.placed, title: &self.frame.title, tier: self.title_width, cut: self.cut });
         let block = heading_block((self.title, self.subtitle), heading.as_ref(), width, (padding.left, padding.top - lift), padding.right, book)?;
         let band = block.as_ref().map(|(title, _)| &title.band);
         let marks = CellMarks::of(&heat.rect)?;
@@ -627,7 +631,7 @@ impl HeatmapCard<'_> {
             }
             // A mirror's ghost rules stroke the cells' colors, so a date bar is a disc per rung of its ladder as well.
             HeatColoring::Dates { scale, ends } if y_style.mirror => {
-                let (days, labels) = crate::plot::gradient_legend::ladder_at(scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
+                let (days, labels) = crate::plot::gradient_legend::ladder_at(context, scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
                 let entries: Vec<(String, String)> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
                 Some(SideLegend::discs(placement, flow(&[])?, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?)
             }
@@ -637,12 +641,12 @@ impl HeatmapCard<'_> {
             match (&symbols, &heat.coloring) {
                 (Some(symbols), _) => Ok(Some(Key::Symbols(symbols.clone()))),
                 (None, HeatColoring::Gradient { min, max, ticks, colors }) if drawn => {
-                    let bar = GradientLegend::over_ladder((colors, (*min, *max)), (ticks, &heat.gradient_labels), (&heat.legend.style.base, legend_title), (placement, !vertical), &gradient_id, book, plot)?;
+                    let bar = GradientLegend::over_ladder(context, (colors, (*min, *max)), (ticks, &heat.gradient_labels), (&heat.legend.style.base, legend_title), (placement, !vertical), &gradient_id, book, plot)?;
                     Ok(Some(Key::Bar(bar)))
                 }
                 (None, HeatColoring::Dates { scale, ends }) if drawn => {
                     let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: heat.legend.style.base.clone(), plain: true, placement, format: None };
-                    Ok(Some(Key::Bar(GradientLegend::lay_out(&key, &gradient_id, book, plot)?.labels_outside_block())))
+                    Ok(Some(Key::Bar(GradientLegend::lay_out(context, &key, &gradient_id, book, plot)?.labels_outside_block())))
                 }
                 (None, _) => Ok(None),
             }
@@ -712,7 +716,7 @@ impl HeatmapCard<'_> {
         };
         let rules = Rules::none();
 
-        let mut inner = cell_nodes(heat, (&heat.x.domain, &heat.y.domain), heat.cells.iter().zip(&paints), at, &marks, ghost.is_some(), (&canvas_hex(self.frame), book))?;
+        let mut inner = cell_nodes(context, heat, (&heat.x.domain, &heat.y.domain), heat.cells.iter().zip(&paints), at, &marks, ghost.is_some(), (&canvas_hex(self.frame), book))?;
         // A grained date axis's title is a mark of the chart after the axis group (`heatmap/layout.rs`); a category axis keeps it inside.
         let mut x_items = axis_items(book, &x_planned, None, (at.height, at.height), false, &rules, x_ticks, true)?;
         let x_title = (heat.x_grain.is_some() && x_planned.placement.title.is_some() && x_planned.title.is_some()).then(|| x_items.pop()).flatten();

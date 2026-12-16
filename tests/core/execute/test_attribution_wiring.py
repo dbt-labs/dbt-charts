@@ -8,7 +8,7 @@ connection identity but different `attribution:` must each get their own labels.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Never
 
 import nanoarrow as na
 import pyarrow as pa
@@ -36,6 +36,9 @@ class _RecordingBackend:
     def execute(self, source: Any, query: ResolvedQuery) -> na.Array:
         self.seen = current_attribution()
         return na.Array(pa.table({"n": pa.array([], pa.int64())}))
+
+    def schema_source(self, source: object, project: object) -> Never:
+        raise NotImplementedError
 
     def interrupt(self) -> None:
         pass

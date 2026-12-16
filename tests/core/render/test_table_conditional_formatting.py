@@ -8,9 +8,8 @@ Covers:
 - Integration with table rendering pipeline
 
 Threshold (``when``) rules are authored under the chart-level
-``conditional_formatting`` block and covered in
-``tests/core/test_conditional_formatting.py`` and
-``tests/core/test_table_renderer_reads_cf_block.py``. This file focuses on
+``conditional_formatting`` block and covered by the engine's ``table_conditional_*``
+board cases (``libs/chart-svg/engine/tests/it/board_inputs/``). This file focuses on
 the continuous ``scale`` encoding plus the interaction between ``scale``
 and block-sourced rules in the engine's table family.
 """

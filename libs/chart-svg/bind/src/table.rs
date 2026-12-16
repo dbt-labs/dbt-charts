@@ -2,8 +2,10 @@
 //! column heads with: a text column's humanized header, cased by the header font. What this slice
 //! does not model is refused by name.
 
+use crate::context::Context;
 use board_model::board::Board;
 use board_model::chart::ChartLink;
+use board_model::chart::tooltip::TooltipField;
 use board_model::chart::TableChart;
 use board_model::ids::{ChartId, QueryId};
 use board_model::facet::{Channel, ColorOrColumn, DisplayText, FontWeightValue};
@@ -18,7 +20,7 @@ use serde_json::{json, Value};
 use crate::board::declared_query;
 use crate::derived::Placed;
 use crate::links;
-use crate::formats::locale::{active_number_locale, NumberLocale};
+use crate::formats::locale::NumberLocale;
 use crate::formats::{board_sub_unit_specs, column_format, format_kpi_parts, ColumnScale, PartsOptions, inferred_number_format, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
 use crate::kpi::{authored_format, declared_column_formats};
 use indexmap::IndexMap;
@@ -35,7 +37,7 @@ use board_model::style::table::{
     TableColumnConfig, TableColumnDefaultsConfig, TableColumnType,
 };
 use crate::bound::{
-    CellLink, CellPaint, ColumnWidth, DecimalPad, Empty, FacePins, Failure, Family, HeaderSpan,
+    CellLink, CellPaint, ColumnLane, ColumnWidth, DecimalPad, Empty, FacePins, Failure, Family, HeaderSpan,
     Href, NumberCell, RowLink, RowRole, SortFacts, SortKind, Table, TableCell, TableColumn,
     TableLinks,
 };
@@ -50,7 +52,7 @@ fn named_format(config: Option<&TableColumnConfig>, declared: Option<&AuthoredFo
     })
 }
 
-/// `UNCOMPACTED_COLUMN_SPEC` (`numeral_scale.py`): what a default-format column prints when its vote declines to
+/// `UNCOMPACTED_COLUMN_SPEC`: what a default-format column prints when its vote declines to
 /// compact: grouped digits to the most precision a cell can carry, trimmed so whole values stay whole.
 const UNCOMPACTED_COLUMN_SPEC: &str = ",.6~f";
 
@@ -82,15 +84,17 @@ pub struct Source<'a> {
 
 /// Binds `chart` to its query's rows, with the `style` of the placement it is bound at.
 pub fn bind_table_chart(id: &ChartId, chart: &TableChart, placed: &Placed, board: &Board, run: &RunResult) -> Result<Result<Family, Failure>, Diagnostic> {
+    let context = placed.context;
     let query = crate::hoisted(chart.shared.base.query.as_ref())?;
     let spec = crate::placeholder::Spec { chart_type: "table", x: None, y: None, multiples: None };
-    let dataset = run.rows_or_placeholder(query, id, &spec)?;
+    let dataset = run.rows_or_placeholder(context, query, id, &spec)?;
     bind_table(id, placed, board, run, Source { dataset: &dataset, query, chart: Some(chart), shared_scale: true,
             authored: None, })
 }
 
 /// Binds a table to the rows `source` holds.
 pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult, source: Source<'_>) -> Result<Result<Family, Failure>, Diagnostic> {
+    let context = placed.context;
     let (board_style, own, board_formats) = (&placed.style.charts.table, &placed.own.charts.table, &placed.scope.total.formats);
     let mut deferred: Option<Failure> = None;
     // A cell its column's declared type does not hold fails the width measure's `check_rows` before any bind.
@@ -131,6 +135,14 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     };
     let transposed = style.transpose;
     let (dataset, chart) = (source.dataset, source.chart);
+    if style.columns.values().any(|column| !column.tooltip.is_empty()) {
+        if transposed {
+            return Err(Diagnostic::refused(format!("chart {id}: a column `tooltip` on a transposed table is not supported: its cells are the flattened text, not query rows")));
+        }
+        if chart_row_link(chart, placed.public_id, board, run)?.is_some() {
+            return Err(Diagnostic::refused(format!("chart {id}: a column `tooltip` on a table with a row link is not supported: a linked row's cells yield the pointer to its band")));
+        }
+    }
     // `column_type::lower`: a typed column's cells are cast once, before any lane is chosen.
     let typed: Vec<(&str, TableColumnType)> = style.columns.iter().filter_map(|(name, column)| column.r#type.map(|column_type| (name.as_str(), column_type))).collect();
     let lowered_dataset;
@@ -143,6 +155,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     };
     let declared_model = source.query.and_then(|query| declared_query(board, query).map(|model| (query.name().as_str(), model)));
     let row_role = chart.and_then(|chart| chart.row_role.as_deref());
+    let row_level = chart.and_then(|chart| chart.row_level.as_deref());
     // The conditional resolve raises a column rule's errors first, then the row-conditional resolve reads `is_pivot` off the
     // authored `columns`: both at resolve, before any render error.
     let pivoted = !pivot_fields(chart).1.is_empty();
@@ -196,7 +209,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         dataset.rows.as_slice()
     } else {
         let aliases = crate::formats::aliases(board_formats);
-        let formats = Formats::new(Some(&aliases));
+        let formats = Formats::new(&placed.context.number_locale, Some(&aliases));
         let columns: Vec<&str> = dataset.rows.first().map_or_else(Vec::new, |row| row.keys().map(String::as_str).collect());
         let declared: IndexMap<&str, AuthoredFormat> = match declared_model {
             Some((name, model)) => declared_column_formats(name, model, &columns)?.into_iter().map(|(column, format)| (column, AuthoredFormat::named(format.as_str()))).collect(),
@@ -234,7 +247,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         let key = name.rsplit(PIVOT_LEAF_SEP).next().unwrap_or(name);
         authored.get(name).map_or(materialized(key) && ((style.hide_underscore_columns && key.starts_with('_')) || inputs.contains(key)), |c| c.visible == Some(false))
     };
-    let shown: Vec<&str> = first.map_or_else(Vec::new, |first| first.keys().map(String::as_str).filter(|name| !is_hidden(name) && Some(*name) != row_role).collect());
+    let shown: Vec<&str> = first.map_or_else(Vec::new, |first| first.keys().map(String::as_str).filter(|name| !is_hidden(name) && Some(*name) != row_role && Some(*name) != row_level).collect());
     // The chart's own `style.columns` styles the columns it names and never moves them: a table draws them in the query's order.
     let column_order = if source.authored.is_none() && chart.is_some() && pivot.is_none() && !transposed {
         let styled: Vec<String> = style.columns.keys().filter(|name| shown.contains(&name.as_str())).cloned().collect();
@@ -267,7 +280,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let first = match first {
         Some(first) => first,
         None if style.columns.is_empty() => {
-            return Ok(Ok(Family::Table(Table { columns: Vec::new(), empty: Some(Empty { filters: run.empty_filters_line(placed.public_id) }), header_spans: Vec::new(), links: None, page: 1, page_runtime: run.env.page_runtime, row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None })));
+            return Ok(Ok(Family::Table(Table { columns: Vec::new(), empty: Some(Empty { filters: run.empty_filters_line(placed.public_id) }), header_spans: Vec::new(), links: None, page: 1, page_runtime: run.env.page_runtime, row_levels: Vec::new(), row_roles: Vec::new(), pins: Default::default(), truncation: None, column_order: None })));
         }
         None => &no_columns,
     };
@@ -292,6 +305,10 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     }
     // A transposed table with no row has nothing to flatten: it draws as any other over no rows.
     let transposed = transposed && !no_rows;
+    let levels = match row_level.filter(|_| !no_rows).map(|level| row_levels(level, first, rows, transposed)).transpose() {
+        Ok(levels) => levels.unwrap_or_default(),
+        Err(diagnostic) => return Ok(Err(chart_failure(id, diagnostic))),
+    };
     if transposed {
         let hidden = authored.iter().filter(|(_, config)| config.visible == Some(false)).map(|(name, _)| name.as_str());
         if let Err(diagnostic) = check_transpose_input(hidden, rows) {
@@ -309,7 +326,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         }
     }
     let aliases = crate::formats::aliases(board_formats);
-    let formats = Formats::new(Some(&aliases));
+    let formats = Formats::new(&placed.context.number_locale, Some(&aliases));
     // A pivot's wide rows name no measure, which the query's format is declared on: read the query's own columns.
     let result_columns: Vec<&str> = pivot.as_ref().and(dataset.rows.first()).unwrap_or(first).keys().map(String::as_str).collect();
     let declared: IndexMap<&str, AuthoredFormat> = match declared_model {
@@ -343,7 +360,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                 let column_type = config.and_then(|c| c.r#type);
                 let own = config.and_then(|c| c.format.as_ref()).map(authored_format);
                 let tiers = Tiers { own: own.as_ref(), column: declared.get(name), board: defaults_format.as_ref().filter(|format| format_fits(column_type, format, formats)), inferred: None };
-                Ok(match temporal_cell(name, Some(&Value::String(text.to_string())), kind, tiers, formats)? {
+                Ok(match temporal_cell(context, name, Some(&Value::String(text.to_string())), kind, tiers, formats)? {
                     TableCell::Date(text) | TableCell::Text(text) => Some(text),
                     _ => None,
                 })
@@ -364,7 +381,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let names: Vec<&String> = if no_rows {
         authored.keys().collect()
     } else {
-        first.keys().filter(|name| Some(name.as_str()) != row_role).chain(authored.keys().filter(|name| Some(name.as_str()) == row_role)).collect()
+        first.keys().filter(|name| Some(name.as_str()) != row_role && Some(name.as_str()) != row_level).chain(authored.keys().filter(|name| Some(name.as_str()) == row_role)).collect()
     };
     for (index, name) in names.into_iter().enumerate() {
         // A pivot leaf heads with the part of its key after the last separator: the innermost dimension value, or
@@ -497,6 +514,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             None
         };
         let mut default_align = CellAlign::Left;
+        let mut column_lane = ColumnLane::Text;
         // The time format a temporal cell prints through: a text-named column has none.
         let tiers = if text_format.is_some() {
             Tiers::default()
@@ -517,6 +535,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                 } else {
                     // A number column sits in its lane unless it authors `align: left` (`TableColumn::is_left_run`).
                     default_align = CellAlign::Right;
+                    column_lane = ColumnLane::Number;
                 pending.push(PendingNumbers { out: Some(columns.len()), numbers, text: false, own: own_format, declared: declared_format, board: column_defaults, name: name.clone(), at });
                 Vec::new()
                 }
@@ -567,6 +586,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                 if holds_a_number {
                     // Its numbers print through the column's bake as a number column's do; any other cell keeps its text in the lane.
                     default_align = CellAlign::Right;
+                    column_lane = ColumnLane::Number;
                     let numbers: Vec<Option<serde_json::Number>> = rows.iter().map(|row| match row.get(name) { Some(Value::Number(number)) => Some(number.clone()), _ => None }).collect();
                     let cells = cells.into_iter().zip(&numbers).map(|(cell, number)| match (number, cell) {
                         (Some(_), _) => TableCell::Null,
@@ -580,7 +600,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                 }
             }
             ColumnType::Date | ColumnType::Datetime | ColumnType::DatetimeTz => {
-                let cells = rows.iter().map(|row| temporal_cell(name, row.get(name), kind, tiers, formats)).collect::<Result<Vec<_>, _>>()?;
+                let cells = rows.iter().map(|row| temporal_cell(context, name, row.get(name), kind, tiers, formats)).collect::<Result<Vec<_>, _>>()?;
                 if matches!(kind, ColumnType::Date) && cells.iter().any(|cell| matches!(cell, TableCell::Date(_))) {
                     // Every cell of a `date` column is date-like, so it aligns right, and `is_date` makes it a
                     // lane. Any other authored alignment leaves the lane unless the column's format makes a null a lane cell
@@ -589,6 +609,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
                     let lane = date_lane(boxed.align, true, true, has_lane_cell);
                     if lane {
                         default_align = CellAlign::Right;
+                        column_lane = ColumnLane::Date;
                         // `null_body_font`: a null paints in the body face at the column's midpoint unless the column has a
                         // format, when it paints in the lane's numeral face.
                         in_numeral_face(cells, rows, name, kind, formatted)
@@ -669,8 +690,12 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         // Below an authored link and the filter link, and a page like any link a column bakes.
         let implied = text_format.map(|(format, _)| format).filter(|_| own_link.is_none() && !filter).map(|format| table_text_format::link_template(format, name));
         drawn.push(Drawn { name: name.as_str(), swatch, own_link, filter, implied });
-        let sort = sort_facts(rows, name, kind);
-        columns.push(TableColumn { key: name.to_string(), header, cells, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() }, format: named_format(config, declared.get(name.as_str()), defaults_format.as_ref(), rows, name) });
+        let sort = sort_facts(context, rows, name, kind);
+        let tips = match config.map(|c| c.tooltip.as_slice()).filter(|entries| !entries.is_empty()) {
+            Some(entries) => column_tips(id, name, entries, (pivot.as_ref(), index), (dataset, &style.columns), (placed, board, source.query), formats)?,
+            None => Vec::new(),
+        };
+        columns.push(TableColumn { key: name.to_string(), header, cells, lane: column_lane, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() }, format: named_format(config, declared.get(name.as_str()), defaults_format.as_ref(), rows, name), tips });
     }
     if columns.is_empty() {
         return Err(diag::err_table_shape_invalid("no column is visible"));
@@ -703,6 +728,16 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     if transposed {
         return bind_flattened(id, placed, board, run, &source, &columns, labels);
     }
+    if let Some(stub) = columns.first_mut().filter(|_| !levels.is_empty()) {
+        if stub.align != CellAlign::Left || stub.has_lane() || stub.swatch || stub.list || stub.spark.is_some() {
+            return Ok(Err(chart_failure(id, diag::err_table_row_level_unsupported(format!("its first column '{}' is not left-aligned text", stub.key)))));
+        }
+        let top = css_weight(&style.row.level.top_weight);
+        // A summary or total row's stub keeps its role's weight.
+        for ((paint, _), _) in stub.paint.iter_mut().zip(&levels).zip(&roles).filter(|((_, level), role)| **level == 0 && !role.is_summary()) {
+            paint.weight.get_or_insert_with(|| top.clone());
+        }
+    }
     let header_spans = match header_spans(id, chart, pivot.as_ref().zip(labeled.as_ref().map(|labeled| labeled.levels.as_slice())), &drawn, first) {
         // A spanner error is raised at draw, after the measure hugged the table: it keeps the table it bound.
         Err(error) if error.code == codes::ERR_TABLE_SPANNER_UNKNOWN_COLUMN.id || error.code == codes::ERR_TABLE_SPANNER_NOT_ADJACENT.id => {
@@ -724,13 +759,48 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     };
     let table = Table { columns, empty: no_rows.then(|| Empty {
             filters: run.empty_filters_line(placed.public_id),
-        }), header_spans, links, page, page_runtime: run.env.page_runtime, row_roles: roles,
+        }), header_spans, links, page, page_runtime: run.env.page_runtime, row_levels: levels, row_roles: roles,
         pins, truncation: dataset.truncation, column_order };
     // A check only the draw raises (`slot::table_hug`) leaves the table bound: the engine hugs its slot before the card.
     Ok(match deferred {
         Some(failure) => Err(Failure { table: Some(Box::new(table)), ..failure }),
         None => Ok(Family::Table(table)),
     })
+}
+
+/// The hover rows each body cell of column `name` adds to its card, read from the query row behind it: a flat table's own row, a
+/// pivot leaf's filling row (none for a leaf no row filled). A pivot's row dimension has no one query row to read.
+fn column_tips(
+    id: &ChartId,
+    name: &str,
+    entries: &[TooltipField],
+    (pivot, index): (Option<&PivotResult>, usize),
+    (dataset, authored): (&Dataset, &IndexMap<String, TableColumnConfig>),
+    (placed, board, query): (&Placed, &Board, Option<&QueryId>),
+    formats: Formats,
+) -> Result<Vec<Option<Vec<String>>>, Diagnostic> {
+    let at = format!("chart {id} style.columns.{name}.tooltip");
+    if pivot.is_some_and(|wide| index < wide.n_row_dims) {
+        return Err(Diagnostic::refused(format!("{at}: a pivot row dimension's cell has no one query row behind it; put the tooltip on a pivoted value")));
+    }
+    if let Some(entry) = entries.iter().find(|entry| !dataset.schema.0.contains_key(entry.column.as_str())) {
+        let mut columns: Vec<&str> = dataset.schema.0.keys().map(String::as_str).collect();
+        columns.sort_unstable();
+        return Err(Diagnostic::raised_by_resolve(format!("{at} names {:?}, which the query result does not return (columns: {})", entry.column.as_str(), columns.join(", "))));
+    }
+    let field_labels: IndexMap<String, String> = authored.iter().filter_map(|(column, config)| config.label.as_ref().map(|label| (column.clone(), label.as_str().to_string()))).collect();
+    let tooltip = crate::tooltip::resolve(entries, &field_labels, board, query, &dataset.rows, formats, placed.public_id)?;
+    let context = placed.context;
+    let rows = pivot.map_or(dataset.rows.len(), |wide| wide.rows.len());
+    (0..rows)
+        .map(|row| {
+            let source = match pivot {
+                Some(wide) => wide.leaf_sources[row].get(name).map(|&query_row| &dataset.rows[query_row]),
+                None => Some(&dataset.rows[row]),
+            };
+            source.map(|query_row| tooltip.rows(context, query_row, &dataset.schema, &context.number_locale)).transpose()
+        })
+        .collect()
 }
 
 /// A spark's marks are scaled over the value rows alone and a summary row draws none (`paint_data_rows`): its cell keeps its text.
@@ -791,6 +861,29 @@ fn chart_row_link<'a>(chart: Option<&'a TableChart>, public_id: &str, board: &Bo
         link => link,
     };
     links::chart_link(authored_link, links::automatic(run, public_id), board)
+}
+
+/// Each row's indent level from its `row_level` column: a non-negative integer, 0 on the first row and at most one deeper than the
+/// row before, else the error naming the row. A column the query does not return, or a transposed table, which has no first column
+/// of row labels, is an error too.
+fn row_levels(column: &str, first: &serde_json::Map<String, Value>, rows: &[serde_json::Map<String, Value>], transposed: bool) -> Result<Vec<u32>, Diagnostic> {
+    if !first.contains_key(column) {
+        return Err(diag::err_table_row_level_not_found(column, json!(first.keys().collect::<std::collections::BTreeSet<_>>())));
+    }
+    if transposed {
+        return Err(diag::err_table_row_level_unsupported("a transposed table has no first column of row labels"));
+    }
+    let mut levels = Vec::with_capacity(rows.len());
+    for (row, cells) in rows.iter().enumerate() {
+        let value = cells.get(column).unwrap_or(&Value::Null);
+        let level = value.as_u64().and_then(|level| u32::try_from(level).ok()).ok_or_else(|| diag::err_table_row_level_invalid(row + 1, value.clone(), column))?;
+        let deepest = levels.last().map_or(0, |previous| previous + 1);
+        if level > deepest {
+            return Err(diag::err_table_row_level_skipped(row + 1, level, deepest, column));
+        }
+        levels.push(level);
+    }
+    Ok(levels)
 }
 
 /// The failure of a table whose `row_role` names a column the query does not return, reported on its chart.
@@ -1038,7 +1131,7 @@ fn bind_flattened(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let dataset = Dataset { truncation: None, rows: rows.into(), schema, cell_text: Vec::new() };
     let column = |label: String, width: Option<PixelWidth>, align: Option<CellAlign>| -> Result<TableColumnConfig, Diagnostic> {
         let label = Some(DisplayText::try_from(label).map_err(diag::err_internal)?);
-        Ok(TableColumnConfig { visible: None, label, r#type: None, format: None, spark: None, swatch: None, list: None, width, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new() })
+        Ok(TableColumnConfig { visible: None, label, r#type: None, format: None, spark: None, swatch: None, list: None, width, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new(), tooltip: Vec::new() })
     };
     let flat_columns: IndexMap<String, TableColumnConfig> = IndexMap::from([
         (METRIC_KEY.to_string(), column(metric, Some(PixelWidth::Css(format!("{METRIC_WIDTH_PERCENT}%"))), None)?),
@@ -1047,7 +1140,7 @@ fn bind_flattened(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let mut style = placed.style.clone();
     style.charts.table.transpose = false;
     let chart = source.chart.map(|chart| TableChart { spanners: None, row_role: None, ..chart.clone() });
-    let flat = Placed { chart: placed.chart, chain: placed.chain.clone(), style: &style, own: placed.own, scope: placed.scope, rhythm_slot: placed.rhythm_slot, asks_labels: placed.asks_labels, public_id: placed.public_id, styles: placed.styles };
+    let flat = Placed { chart: placed.chart, chain: placed.chain.clone(), style: &style, own: placed.own, scope: placed.scope, rhythm_slot: placed.rhythm_slot, asks_labels: placed.asks_labels, asks_totals: placed.asks_totals, inks_labels: placed.inks_labels, authored_looks: placed.authored_looks, board_layer_labels: placed.board_layer_labels, public_id: placed.public_id, styles: placed.styles, context: placed.context };
     bind_table(id, &flat, board, run, Source { dataset: &dataset, query: source.query, chart: chart.as_ref(), shared_scale: source.shared_scale,
             authored: Some(&flat_columns) })
 }
@@ -1262,7 +1355,7 @@ fn in_numeral_face(cells: Vec<TableCell>, rows: &[serde_json::Map<String, Value>
 
 /// A `date` or `datetime` cell as `format_table_cell_value` prints it (`format_temporal_cell`): the wire's ISO text
 /// through the column's time format, a null the null dash. A date paints in its column's date lane, a timestamp as text.
-fn temporal_cell(name: &str, cell: Option<&Value>, kind: &ColumnType, tiers: Tiers<'_>, formats: Formats<'_>) -> Result<TableCell, Diagnostic> {
+fn temporal_cell(context: &Context, name: &str, cell: Option<&Value>, kind: &ColumnType, tiers: Tiers<'_>, formats: Formats<'_>) -> Result<TableCell, Diagnostic> {
     let text = match cell {
         None | Some(Value::Null) => return Ok(TableCell::Null),
         // A blank cell is the null dash, as in every other lane.
@@ -1270,7 +1363,7 @@ fn temporal_cell(name: &str, cell: Option<&Value>, kind: &ColumnType, tiers: Tie
         // Any other date spelling a `type: date` cast keeps (`03/15/2024`, `Mar 15`, `2024-03`, `Q1 2024`) prints as written, whatever the format
         // (`format_date_col`).
         Some(Value::String(text)) if matches!(crate::table_dates::parse_temporal(text.trim(), kind), Ok(None)) => text.clone(),
-        Some(Value::String(text)) => crate::display_text::temporal_text(text, kind, tiers, formats)?,
+        Some(Value::String(text)) => crate::display_text::temporal_text(context, text, kind, tiers, formats)?,
         Some(other) => return Err(Diagnostic::refused(format!("table: date column '{name}' holds {other}"))),
     };
     Ok(if matches!(kind, ColumnType::Date) { TableCell::Date(text) } else { TableCell::Text(text) })
@@ -1582,10 +1675,10 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
         resolved.push((values, format, has_format));
         tiers.push(input_tiers);
     }
-    let locale = active_number_locale();
+    let locale = formats.locale;
     let sub_unit_specs = board_sub_unit_specs(formats)?;
     let texts: Vec<bool> = inputs.iter().map(|input| input.role == Role::TextVote).collect();
-    let baked = bake_columns(&tiers, &resolved, &texts, formats, allow_shared_scale, &locale)?;
+    let baked = bake_columns(&tiers, &resolved, &texts, formats, allow_shared_scale)?;
     inputs
         .iter()
         .zip(baked)
@@ -1614,7 +1707,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
                     let Some(number) = cell else { return Ok(if *has_format || baked.exact { TableCell::TabularNull } else { TableCell::Null }) };
                     let value = as_double(number)?;
                     // The engine passes a printed sign through the digits, not into the prefix lane; `cell` quotes a percent-range refusal as the cell's own number, `25` and not `25.0`.
-                    let paint = |anchored: bool| format_kpi_parts(value, &baked.format.parts(), &PartsOptions { keep_affix_gaps: true, anchored, shared_scale: baked.scale.as_ref().map(ColumnScale::scaled), sub_unit_specs: Some(&sub_unit_specs), cell: Some(number), ..PartsOptions::default() });
+                    let paint = |anchored: bool| format_kpi_parts(formats.locale, value, &baked.format.parts(), &PartsOptions { keep_affix_gaps: true, anchored, shared_scale: baked.scale.as_ref().map(ColumnScale::scaled), sub_unit_specs: Some(&sub_unit_specs), cell: Some(number), ..PartsOptions::default() });
                     let lanes = paint(symbols == SymbolMode::Anchors)?;
                     // table/bind.rs:`bind_numbers`' `measured`: width reads the cell unanchored, in the locale's own currency
                     // placement; a shared scale reads its lanes, any other cell as `format_value` wraps it.
@@ -1627,7 +1720,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
                         None => DecimalPad::default(),
                     };
                     // table/bind.rs:`bind_numbers`' `painted`: the affixes a row paints, as an anchor row or not.
-                    let painted = |anchor: bool| if anchor { (lane(&lanes.prefix), lane(&lanes.suffix)) } else { (None, non_anchor_suffix(&lanes.suffix, &baked.format.suffix, &locale)) };
+                    let painted = |anchor: bool| if anchor { (lane(&lanes.prefix), lane(&lanes.suffix)) } else { (None, non_anchor_suffix(&lanes.suffix, &baked.format.suffix, locale)) };
                     let (prefix, suffix) = painted(symbols == SymbolMode::All || anchor_row == Some(row) || summary[row]);
                     // `by_anchor`: the cell as a row that is no anchor paints it, and as an anchor.
                     let by_anchor = (symbols == SymbolMode::Anchors).then(|| Box::new([painted(false), painted(true)]));
@@ -1651,7 +1744,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
 
 /// What the page runtime sorts column `name` by: each cell's raw value (table/layout.rs:`sort_key`) and, in a column
 /// of ISO dates or timestamps (table/bind.rs:`ColMeta.is_day`, no number column is one), each cell's day (`iso_day`).
-fn sort_facts(rows: &[serde_json::Map<String, Value>], name: &str, kind: &ColumnType) -> SortFacts {
+fn sort_facts(context: &Context, rows: &[serde_json::Map<String, Value>], name: &str, kind: &ColumnType) -> SortFacts {
     // A column sorts as numbers when some cell is a JSON number
     // reads no text), whatever its declared type.
     let is_number = rows.iter().any(|row| row.get(name).and_then(Value::as_f64).is_some());
@@ -1659,7 +1752,7 @@ fn sort_facts(rows: &[serde_json::Map<String, Value>], name: &str, kind: &Column
         row.get(name).filter(|value| !value.is_null())
     }
     let mut filled = rows.iter().filter_map(|row| raw(row, name)).filter(|value| !matches!(value, Value::String(text) if text.trim().is_empty())).peekable();
-    let is_day = !is_number && kind.is_temporal() && filled.peek().is_some() && filled.all(|value| iso_day(value).is_some());
+    let is_day = !is_number && kind.is_temporal() && filled.peek().is_some() && filled.all(|value| iso_day(context, value).is_some());
     let kind = if is_number {
         SortKind::Number
     } else if is_day {
@@ -1667,7 +1760,7 @@ fn sort_facts(rows: &[serde_json::Map<String, Value>], name: &str, kind: &Column
     } else {
         SortKind::Text
     };
-    let days: Vec<Option<String>> = if is_day { rows.iter().map(|row| raw(row, name).and_then(iso_day)).collect() } else { Vec::new() };
+    let days: Vec<Option<String>> = if is_day { rows.iter().map(|row| raw(row, name).and_then(|value| iso_day(context, value))).collect() } else { Vec::new() };
     let keys = rows
         .iter()
         .enumerate()
@@ -1686,21 +1779,21 @@ fn sort_facts(rows: &[serde_json::Map<String, Value>], name: &str, kind: &Column
 
 /// table/bind.rs:`iso_day`: the wall day an ISO date or timestamp cell prints in, as `YYYY-MM-DD`; a year, a month or a
 /// date followed by anything but a clock has none.
-fn iso_day(value: &Value) -> Option<String> {
+fn iso_day(context: &Context, value: &Value) -> Option<String> {
     let Value::String(text) = value else { return None };
     if text.len() < 10 {
         return None;
     }
     crate::time_axis::date_text_day(text)?;
-    let (year, month, day) = crate::time_axis::parse_iso_date(text)?;
+    let (year, month, day) = crate::time_axis::parse_iso_date(&context.zone, text)?;
     Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 /// Every column baked once, then again with the unit its siblings
 /// force and the precision they share.
-fn bake_columns(tiers: &[Tiers<'_>], resolved: &[(Vec<f64>, ResolvedFormat, bool)], texts: &[bool], formats: Formats<'_>, allow_shared_scale: bool, locale: &NumberLocale) -> Result<Vec<Baked>, Diagnostic> {
+fn bake_columns(tiers: &[Tiers<'_>], resolved: &[(Vec<f64>, ResolvedFormat, bool)], texts: &[bool], formats: Formats<'_>, allow_shared_scale: bool) -> Result<Vec<Baked>, Diagnostic> {
     let bake = |force_one_unit: bool, floors: &BTreeMap<i32, usize>| -> Result<Vec<Baked>, Diagnostic> {
-        tiers.iter().zip(resolved).map(|(tiers, (values, format, has_format))| bake_column(*tiers, values, format, *has_format, formats, allow_shared_scale, force_one_unit, floors, locale)).collect()
+        tiers.iter().zip(resolved).map(|(tiers, (values, format, has_format))| bake_column(*tiers, values, format, *has_format, formats, allow_shared_scale, force_one_unit, floors)).collect()
     };
     let mut baked = bake(false, &BTreeMap::new())?;
     if !allow_shared_scale {
@@ -1717,7 +1810,7 @@ fn bake_columns(tiers: &[Tiers<'_>], resolved: &[(Vec<f64>, ResolvedFormat, bool
         if *has_format || baked[index].exact || texts[index] {
             return Ok(false);
         }
-        Ok(si_cell_texts(format, formats, values)?.is_some_and(|texts| d3rs::numeral_pad::prints_si_suffix(&texts, &crate::formats::locale::active_number_locale().locale.currency[1])))
+        Ok(si_cell_texts(format, formats, values)?.is_some_and(|texts| d3rs::numeral_pad::prints_si_suffix(&texts, &formats.locale.locale.currency[1])))
     };
     let printing: Vec<bool> = (0..baked.len()).map(&prints_si).collect::<Result<_, _>>()?;
     let anchored: Vec<bool> = baked.iter().map(|column| column.scale.is_some()).collect();
@@ -1745,7 +1838,8 @@ fn bake_columns(tiers: &[Tiers<'_>], resolved: &[(Vec<f64>, ResolvedFormat, bool
 /// The scale-stops bake, one column: its shared magnitude, the exact digits that replace a default
 /// SI spec whose cells would mix units, and the precision its decimals are padded to.
 #[allow(clippy::too_many_arguments)]
-fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_format: bool, formats: Formats<'_>, allow_shared_scale: bool, force_one_unit: bool, floors: &BTreeMap<i32, usize>, locale: &NumberLocale) -> Result<Baked, Diagnostic> {
+fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_format: bool, formats: Formats<'_>, allow_shared_scale: bool, force_one_unit: bool, floors: &BTreeMap<i32, usize>) -> Result<Baked, Diagnostic> {
+    let locale = formats.locale;
     let si_parts = d3rs::format::parse_parts(&format.spec).ok().filter(|parts| parts.type_ == 's');
     let scale = match (&si_parts, allow_shared_scale) {
         (Some(parts), true) => d3rs::numeral_scale::shared_scale_for_column(values)
@@ -1833,7 +1927,7 @@ fn si_cell_texts(format: &ResolvedFormat, formats: Formats<'_>, values: &[f64]) 
         .iter()
         .map(|&value| {
             let spec = crate::formats::sub_unit_spec_for_value(format.raw.as_deref(), &format.spec, value, formats)?;
-            Ok((value, crate::formats::locale::d3_format(&spec, value).map_err(Diagnostic::refused)?))
+            Ok((value, crate::formats::locale::d3_format(formats.locale, &spec, value).map_err(Diagnostic::refused)?))
         })
         .collect::<Result<Vec<_>, Diagnostic>>()
         .map(Some)
@@ -1875,7 +1969,7 @@ fn numeric_text_mixes_units(rows: &[serde_json::Map<String, Value>], name: &str,
         return Ok(false);
     }
     let default = column_format(Kind::Number, Tiers::default(), formats, None, None, &[])?;
-    Ok(si_cell_texts(&default, formats, &values)?.is_some_and(|texts| !d3rs::numeral_pad::column_shares_one_printed_unit(&texts, &crate::formats::locale::active_number_locale().locale.currency[1])))
+    Ok(si_cell_texts(&default, formats, &values)?.is_some_and(|texts| !d3rs::numeral_pad::column_shares_one_printed_unit(&texts, &formats.locale.locale.currency[1])))
 }
 
 #[cfg(test)]
@@ -1908,9 +2002,10 @@ mod tests {
     /// table/bind.rs:`is_numeric`: the cells decide, never the declared type, so a column with no number sorts as text.
     #[test]
     fn a_column_sorts_as_numbers_only_when_some_cell_is_a_number() {
+    let context = &Context::default();
         let rows = [row(json!({"n": null, "m": 3})), row(json!({"n": null, "m": null}))];
-        assert_eq!(sort_facts(&rows, "n", &ColumnType::String).kind, SortKind::Text);
-        assert_eq!(sort_facts(&rows, "m", &ColumnType::String).kind, SortKind::Number);
+        assert_eq!(sort_facts(context, &rows, "n", &ColumnType::String).kind, SortKind::Text);
+        assert_eq!(sort_facts(context, &rows, "m", &ColumnType::String).kind, SortKind::Number);
     }
 
     #[test]

@@ -32,6 +32,7 @@ use crate::geoshape::bind_geoshape;
 use crate::pie::bind_pie;
 use crate::table::bind_table_chart;
 use crate::bound::{self, DrawnSet, Failure, Family};
+use crate::context::Context;
 use crate::run::RunResult;
 use crate::value_labels::{LabelMarks, MarkLabels};
 
@@ -46,6 +47,8 @@ use crate::value_labels::{LabelMarks, MarkLabels};
 /// style per tier; the chart's own tier alone is `own`.
 #[derive(Debug, Default, Clone)]
 pub struct ChartStyles {
+    /// The board's time zone, locales and week start (`regional:`), which every number and date it prints reads.
+    pub context: crate::context::Context,
     /// The effective theme's own background, the bottom of every canvas (`base_background` of the
     /// root board). Empty only for styles a test builds by hand, which then have no layer under the root's.
     pub theme_background: String,
@@ -82,6 +85,15 @@ pub struct ChartStyles {
     /// The placements whose value labels an author asked for (`value_labels::asks`) in the chart's own `style:` or the root's
     /// or a nested board's above it. A theme's default labels ask nothing.
     pub asks_labels: BTreeSet<ItemId>,
+    /// The placements whose stack totals an author asked for (`value_labels::asks_totals`), in the same tiers as `asks_labels`.
+    pub asks_totals: BTreeSet<ItemId>,
+    /// The placements whose line or area value labels an author inked (`value_labels::inks`), in the same tiers as `asks_labels`.
+    pub inks_labels: BTreeSet<ItemId>,
+    /// The theme looks each placement's author set (`derived::authored_looks`) in the chart's own `style:` or a board's above it.
+    pub authored_looks: BTreeMap<ItemId, Vec<&'static str>>,
+    /// The family label `visible`s the root's or a nested board's `style:` above each placement sets (`value_labels::board_layer_labels`),
+    /// which reach the chart's layers.
+    pub board_layer_labels: BTreeMap<ItemId, Vec<&'static str>>,
     /// The `color.categorical.palette` each placement's chart authors before the cascade bakes it to stops: `Some(name)` for a
     /// palette name, `None` for a color list. A placement that authors none has no entry. The cascade drops a name, and
     /// `WARN-PALETTE-UNSUPPORTED` reads it.
@@ -372,7 +384,7 @@ fn facts_in(
                 }
                 let chart = chart_named(board, id)?;
                 // A chart whose own style fails to lay over its scope draws its error card: it has no facts, and says why.
-                let placed = match placement_of(board, styles, &placement.id, chart) {
+                let placed = match self::placement(board, styles, &placement.id, chart) {
                     Ok(placed) => placed,
                     Err(reason) => {
                         report.failed.insert(public.to_string(), reason.to_string());
@@ -562,6 +574,7 @@ fn refused_legend_values(placed: &Placed<'_>, chart: &Chart, dataset: &column_ty
 /// A refused layered chart's warning, from the one law the drawn binds read (`legend::layered_warning`): each layer's name and own color
 /// values as the layer's own rows give them (`layers::color_ask`), the base's color values or its name, and the quantitative-y gate.
 fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &board_model::chart::CartesianChartFields, authored: &[String], dataset: &column_types::Dataset, run: &crate::run::RunResult, id: &ChartId) -> Result<Option<Diagnostic>, Diagnostic> {
+    let context = placed.context;
     use crate::layers;
     let (Some(Columns::One(y)), cartesian_layers) = (&fields.y, match chart {
         Chart::Bar(c) => &c.layers,
@@ -579,7 +592,7 @@ fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &bo
         let base = layer.base();
         let Some(layer_y) = base.y.as_deref() else { continue };
         let color = layers::color_ask(placed.style, layers::layer_dataset(id, layer, dataset, run)?, base.color.as_ref().map(board_model::chart::ColorColumn::as_str))?;
-        let label = placed.layer_label(id, base.label.as_deref(), run)?;
+        let label = placed.layer_label(context, id, base.label.as_deref(), run)?;
         entries.push(crate::legend::LayerEntry { label: layers::layer_name(label.as_deref(), layer_y, &labels)?, y: layer_y, legend: base.key, own_values: layers::own_values(&color) });
     }
     // A scatter's y is the one data-typed y of the layered families: over a text axis the engine builds no shared scale.
@@ -640,7 +653,7 @@ fn scale_bindings(
     if matches!(chart, Chart::Histogram(_)) {
         return Ok(Vec::new());
     }
-    let placed = placement_of(board, styles, at, chart)?;
+    let placed = placement(board, styles, at, chart)?;
     let channel = crate::channels::color_facts(chart, placed.own)
         .0
         .and_then(|(field, scale)| {
@@ -737,7 +750,7 @@ fn y_format_spec(
         .ok_or_else(|| diag::err_internal("a normalized board carries its total style"))?;
     let tiers = crate::style::Tiers::of(placed.chart, placed.own, &style.charts)?;
     let aliases = crate::formats::aliases(&style.formats);
-    let formats = Formats::new(Some(&aliases));
+    let formats = Formats::new(&placed.context.number_locale, Some(&aliases));
     // A wide chart's measures take a declared format only when every one of them declares the same (`declared_format`).
     let measures: Vec<&str> = match &fields.y {
         Some(Columns::One(y)) if wide_measures.is_empty() => vec![y.as_str()],
@@ -870,6 +883,7 @@ fn normalize_percent_format(board: &Board, placed: &Placed<'_>, chart: &Chart, d
 /// line binds raise for a chart they draw, read over the chart's rows as those binds read them. A refused or unreadable x (mixed labeled-temporal
 /// formats, a column too sparse in dates) is not this warning's to name.
 fn local_time_label_expr(placed: &Placed<'_>, chart: &Chart, dataset: &column_types::Dataset) -> Result<Option<Diagnostic>, Diagnostic> {
+    let context = placed.context;
     use crate::column_kind::{field_channel, Role};
     use crate::style::axis::{AxisLadder, AxisName};
     let (fields, literal_step, bar) = match chart {
@@ -885,7 +899,7 @@ fn local_time_label_expr(placed: &Placed<'_>, chart: &Chart, dataset: &column_ty
     let (_, wide) = crate::channels::color_facts(chart, placed.own);
     let horizontal = bar.is_some_and(|bar| crate::families::bar::orientation(bar, (x_field, ladder.time_unit_set()), &dataset.schema, &dataset.rows).is_ok_and(|orient| orient == bound::Orient::Horizontal));
     let band_step = bar.is_none() && literal_step && wide.is_empty();
-    Ok(crate::plot::time::local_time_label_expr(placed.public_id, fields, x_field, if bar.is_some() { "bar" } else { family(chart) }, &ladder, dataset, (horizontal, band_step)).unwrap_or(None))
+    Ok(crate::plot::time::local_time_label_expr(context, placed.public_id, fields, x_field, if bar.is_some() { "bar" } else { family(chart) }, &ladder, dataset, (horizontal, band_step)).unwrap_or(None))
 }
 
 /// The y pair the chart's own style pins, read as the bind reads it for a chart it draws: the ladder of tiers over its y axis.
@@ -936,14 +950,8 @@ fn label_marks(
 ) -> Result<(Option<LabelMarks>, Vec<LabelMarks>), Diagnostic> {
     use board_model::chart::layer::CartesianLayer as Layer;
     use board_model::style::marks::{labels_drawn, MarkLabelsBase};
-    let of = |base: &MarkLabelsBase| MarkLabels {
-        drawn: labels_drawn(&base.visible),
-        field: base.field.clone(),
-    };
-    let bar = |labels: &board_model::style::marks::BarLabelsStyle| MarkLabels {
-        drawn: labels_drawn(labels.visible()),
-        field: labels.labels.base.field.clone(),
-    };
+    let of = |base: &MarkLabelsBase| MarkLabels { drawn: labels_drawn(&base.visible) };
+    let bar = |labels: &board_model::style::marks::BarLabelsStyle| MarkLabels { drawn: labels_drawn(labels.visible()) };
     let line_or_point = |line: &MarkLabelsBase, point: &MarkLabelsBase| LabelMarks::LineOrPoint {
         line: of(line),
         point: of(point),
@@ -1000,57 +1008,18 @@ fn label_marks(
     Ok((Some(labels), layers))
 }
 
-/// `value_labels_crowd_width`'s anchor, for the value labels of the chart `id` placed at `at` (or of its authored layer `layer`): the
-/// `style.marks.<mark>.labels` they were switched on under, and the column they print (the label style's own `field`, else the measure the
-/// chart or layer names; none for a wide chart, whose `y` is the folded column no author wrote).
-pub fn value_labels_site(
-    board: &Board,
-    styles: &ChartStyles,
-    at: &ItemId,
-    id: &ChartId,
-    layer: Option<usize>,
-) -> Result<(diagnostic::ModelPath, Option<String>), Diagnostic> {
-    use board_model::chart::layer::CartesianLayer as Layer;
+/// The value-label warnings' anchor, for the value labels of the chart `id` placed at `at` (or of its authored layer `layer`): the
+/// `style.marks.<mark>.labels` they were switched on under.
+pub fn value_labels_site(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartId, layer: Option<usize>) -> Result<diagnostic::ModelPath, Diagnostic> {
     let chart = chart_named(board, id)?;
-    let placed = placement_of(board, styles, at, chart)?;
+    let placed = placement(board, styles, at, chart)?;
     let (labels, layers) = label_marks(&placed, chart)?;
     let no_labels = || diag::err_internal(format!("the chart {id:?} paints no value labels"));
-    let (marks, measure) = match layer {
-        None => {
-            let measure = match crate::checks::cartesian(chart).and_then(|c| c.y.as_ref()) {
-                Some(Columns::One(y)) => Some(y.as_str().to_string()),
-                _ => None,
-            };
-            (labels.ok_or_else(no_labels)?, measure)
-        }
-        Some(n) => {
-            let authored = match chart {
-                Chart::Bar(c) => c.layers.get(n),
-                Chart::Line(c) => c.layers.get(n),
-                Chart::Area(c) => c.layers.get(n),
-                Chart::Scatter(c) => c.layers.get(n),
-                _ => None,
-            }
-            .ok_or_else(no_labels)?;
-            let y = match authored {
-                Layer::Bar(l) => &l.base.y,
-                Layer::Line(l) => &l.base.y,
-                Layer::Area(l) => &l.base.y,
-                Layer::Scatter(l) => &l.base.y,
-            };
-            (layers.into_iter().nth(n).ok_or_else(no_labels)?, y.clone())
-        }
+    let marks = match layer {
+        None => labels.ok_or_else(no_labels)?,
+        Some(n) => layers.into_iter().nth(n).ok_or_else(no_labels)?,
     };
-    Ok(crate::value_labels::labels_site(placed.public_id, layer, &marks, measure.as_deref()))
-}
-
-fn placement_of<'a>(
-    board: &'a Board,
-    styles: &'a ChartStyles,
-    at: &ItemId,
-    chart: &'a Chart,
-) -> Result<Placed<'a>, Diagnostic> {
-    placement(board, styles, at, chart)
+    Ok(crate::value_labels::labels_site(placed.public_id, layer, &marks))
 }
 
 /// A choropleth's gradient bound to the column that shades it (`gradient_hinge_mismatch.scale_bindings`): the `value:`
@@ -1248,28 +1217,28 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             }
             // The rows' own warnings of a chart that did not draw; the bar and area binds raise the percent one for a chart they draw.
             if let (true, Some(dataset)) = (bound.family.is_err() && keep(Rows), dataset) {
-                found.extend(normalize_percent_format(board, &placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                found.extend(normalize_percent_format(board, &placement(board, styles, &at, chart)?, chart, dataset)?);
             }
             if keep(Data) {
                 found.extend(crate::checks::data(styles.public_id(id)?, chart, dataset));
             }
             if let (true, Some(dataset)) = ((chart_refused || after_error.is_some()) && keep(LegendValues), dataset) {
-                found.extend(refused_legend_values(&placement_of(board, styles, &at, chart)?, chart, dataset, run, id)?);
+                found.extend(refused_legend_values(&placement(board, styles, &at, chart)?, chart, dataset, run, id)?);
             }
             if chart_refused && !unresolved && matches!(chart, Chart::Line(_) | Chart::Area(_) | Chart::Scatter(_) | Chart::Bar(_)) {
-                let placed = placement_of(board, styles, &at, chart)?;
+                let placed = placement(board, styles, &at, chart)?;
                 found.extend(crate::layer_axis::refused_cuts(styles.public_id(id)?, chart, refused_y_domain(&placed, chart)?, run, id)?);
             }
             if bound.family.is_err() && after_error.is_some() && keep(LayeredScale) {
                 found.extend(layered_y_scale(styles.public_id(id)?, id, chart, run)?);
             }
             if let (true, Some(dataset)) = (chart_refused && keep(Data), dataset) {
-                found.extend(refused_color_categories(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                found.extend(refused_color_categories(&placement(board, styles, &at, chart)?, chart, dataset)?);
                 found.extend(crate::checks::too_many_x_categories_by_column(styles.public_id(id)?, chart, dataset));
             }
             if keep(Data) {
                 found.extend(unseen_overlay_x(
-                    &placement_of(board, styles, &at, chart)?,
+                    &placement(board, styles, &at, chart)?,
                     chart,
                     dataset.map_or(&[], |dataset| &dataset.rows),
                     styles.public_id(id)?,
@@ -1282,7 +1251,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
                     }
                     // The bar and line binds raise it for a chart they draw.
                     if bound.family.is_err() {
-                        found.extend(local_time_label_expr(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                        found.extend(local_time_label_expr(&placement(board, styles, &at, chart)?, chart, dataset)?);
                     }
                 }
                 let bindings = scale_bindings(board, styles, &at, chart, styles.public_id(id)?)?;
@@ -1294,11 +1263,11 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
                 // The bar family's own check raised it for a chart it bound; a refused one never reached it.
                 // An error raised after the data detectors ran leaves the chart the series warnings its rows earn.
                 if let (true, Some(dataset)) = (bound.family.is_err() && !chart_refused && after_error.is_some(), dataset) {
-                    found.extend(refused_color_categories(&placement_of(board, styles, &at, chart)?, chart, dataset)?);
+                    found.extend(refused_color_categories(&placement(board, styles, &at, chart)?, chart, dataset)?);
                 }
                 if let (true, Chart::Bar(bar), Some(dataset)) = (chart_refused, chart, dataset) {
                     found.extend(families::bar::category_ticks(
-                        &placement_of(board, styles, &at, chart)?,
+                        &placement(board, styles, &at, chart)?,
                         bar,
                         dataset,
                     )?);
@@ -1378,12 +1347,9 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             }
             // A map over no rows draws its base map and still says its query returned none.
             Ok(Family::Geoshape(geoshape)) => {
-                found.extend(
-                    geoshape
-                        .choropleth
-                        .as_ref()
-                        .and_then(|choropleth| choropleth.unresolved.clone()),
-                );
+                if let Some(choropleth) = &geoshape.choropleth {
+                    found.extend(choropleth.unresolved.iter().chain(&choropleth.excess_categories).cloned());
+                }
             }
             // A map over no rows draws what it can and still says its query returned none.
             Ok(Family::PointMap(point_map)) => {
@@ -1472,6 +1438,7 @@ pub fn bind(board: &Board, styles: &ChartStyles, run: &RunResult) -> Result<boun
             let placed = placement(board, styles, &at, chart_named(board, id)?)?;
             diagnostics.extend(crate::palette_warning::of(&placed, &at));
             diagnostics.extend(crate::visibility::of(&placed, &at, &bound, &pin_colors));
+            diagnostics.extend(crate::period_order::of(&placed, &bound)?);
         }
         // The engine decides a legend's width fallback at resolve, so a plot that fails at render, or draws no rows, still carries it.
         let held = match &bound.family {
@@ -1612,7 +1579,7 @@ pub fn naming(styles: &ChartStyles, id: &ChartId, refusal: Diagnostic) -> Result
 /// The authored title a failed chart draws above its card, and the refusal (here, so it is the chart's) of one whose face is not walked.
 fn failed_title(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartId, run: &RunResult) -> Result<Option<String>, Diagnostic> {
     let chart = chart_named(board, id)?;
-    let title = crate::failed::title(id, chart, run)?;
+    let title = crate::failed::title(&styles.context, id, chart, run)?;
     if title.is_some() {
         let placed = placement(board, styles, at, chart)?;
         crate::failed::title_style(chart, placed.own, placed.scope(), placed.public_id)?;
@@ -1718,7 +1685,7 @@ fn in_hidden_tab(hidden: &BTreeSet<ItemId>, item: &ItemId) -> bool {
 
 /// `eval_literal_condition`: an expression with no `{{` is
 /// wrapped in one, rendered over the variables and read through `coerce_bool`'s string arm.
-pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult) -> Result<(bool, Vec<usize>), Diagnostic> {
+pub(crate) fn expression_drawn(context: &crate::context::Context, expression: &str, surface: &str, run: &RunResult) -> Result<(bool, Vec<usize>), Diagnostic> {
     let source = if expression.contains("{{") { expression.to_string() } else { format!("{{{{ {expression} }}}}") };
     // The engine renders a condition strictly: a name no variable declares raises, where board text prints it empty.
     let info = template::parse(&source, template::environment::Kind::Text).map_err(|errors| {
@@ -1728,7 +1695,7 @@ pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult)
     if let Some(name) = info.variables.iter().find(|name| !run.variables.contains_key(*name)) {
         return Err(diag::err_unknown_variable(surface, expression, name.as_str()));
     }
-    let text = crate::display_text::render_text_in(&source, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
+    let text = crate::display_text::render_text_in(context, &source, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
     let held = match text.trim().to_lowercase().as_str() {
         "true" | "1" | "yes" => true,
         "false" | "0" | "no" => false,
@@ -1739,7 +1706,7 @@ pub(crate) fn expression_drawn(expression: &str, surface: &str, run: &RunResult)
             )))
         }
     };
-    let chunks = crate::display_text::text_chunks(&source, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
+    let chunks = crate::display_text::text_chunks(context, &source, &run.variables, &run.builtins, &IndexMap::new(), &Default::default(), &IndexMap::new())?;
     Ok((held, chunks))
 }
 
@@ -1753,7 +1720,7 @@ fn drawn_charged(visible: Option<&Visible>, styles: &ChartStyles, run: &RunResul
     match visible {
         None | Some(Visible::Flag(true)) => Ok((true, Vec::new())),
         Some(Visible::Flag(false)) => Ok((false, Vec::new())),
-        Some(Visible::Expression(expression)) => expression_drawn(expression, "layout item visible", run),
+        Some(Visible::Expression(expression)) => expression_drawn(&styles.context, expression, "layout item visible", run),
         Some(Visible::Probe(probe)) => probe_drawn(probe, "layout item visible", styles, run).map(|drawn| (drawn, Vec::new())),
     }
 }
@@ -1933,8 +1900,7 @@ pub(crate) fn chart_named<'a>(board: &'a Board, id: &ChartId) -> Result<&'a Char
 /// Binds the chart `id` placed at `at` on `board` to `run`: its error card when its query failed, else
 /// what its family binds. `scales` is the board-wide category color plan ([`crate::plan_colors_ranked`]),
 /// from which a chart's `color:` series take their paint.
-pub fn bind_chart(
-    board: &Board,
+pub fn bind_chart(board: &Board,
     styles: &ChartStyles,
     at: &ItemId,
     id: &ChartId,
@@ -1943,10 +1909,10 @@ pub fn bind_chart(
 ) -> Result<bound::Chart, Diagnostic> {
     let chart = chart_named(board, id)?;
     // A chart over weekly rows binds, and lays out, under the week start its rows take (`bind::weekly`).
-    // A chart whose query failed has no rows to read, and draws its own error card (`bind_chart_in_week`).
-    let rows_week = if run.chart_errors.contains_key(id) { None } else { crate::weekly::chart_week_start(chart, id, run)? };
-    let week_start = rows_week.unwrap_or_else(crate::time_locale::active_week_start);
-    crate::time_locale::with_week_start(week_start, || bind_chart_in_week(board, styles, at, id, run, scales))
+    // A chart whose query failed has no rows to read, and draws its own error card (`bind_chart_in`).
+    let rows_week = if run.chart_errors.contains_key(id) { None } else { crate::weekly::chart_week_start(&styles.context, chart, id, run)? };
+    let context = styles.context.with_week_start(rows_week.unwrap_or(styles.context.week_start));
+    bind_chart_in(board, styles, &context, at, id, run, scales)
 }
 
 /// The resolve errors the engine stamps with the chart they fail.
@@ -1954,9 +1920,10 @@ fn is_stamped_resolve_error(error: &Diagnostic) -> bool {
     [&codes::ERR_FORMAT_AFFIX_NOMINAL_AXIS_UNSUPPORTED, &codes::ERR_FORMAT_NATIVE_IN_CHART_SLOT].iter().any(|code| error.code == code.id)
 }
 
-fn bind_chart_in_week(
+fn bind_chart_in(
     board: &Board,
     styles: &ChartStyles,
+    context: &Context,
     at: &ItemId,
     id: &ChartId,
     run: &RunResult,
@@ -1973,9 +1940,9 @@ fn bind_chart_in_week(
             Ok(Some(_)) => {}
             Ok(None) => {
                 let fields = crate::positional::cartesian(chart).ok_or_else(|| diag::err_internal("a cartesian chart has its fields"))?;
-                let placed = placement(board, styles, at, chart)?;
-                let title = placed.chart_text(id, fields.shared.title.as_ref(), run)?;
-                let subtitle = placed.chart_text(id, fields.shared.subtitle.as_ref(), run)?;
+                let placed = placement_in(board, styles, context, at, chart)?;
+                let title = placed.chart_text(context, id, fields.shared.title.as_ref(), run)?;
+                let subtitle = placed.chart_text(context, id, fields.shared.subtitle.as_ref(), run)?;
                 return Ok(families::cartesian::no_data(placed.derive()?, public, run, title, subtitle));
             }
             Err(diagnostic) if diagnostic.code == codes::ERR_ENGINE_NEEDS_DATA.id => return Err(diagnostic),
@@ -1996,69 +1963,69 @@ fn bind_chart_in_week(
     }
     let bound = match chart {
         Chart::Bar(bar) | Chart::Funnel(bar) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             families::bar::bind(id, bar, board, run, &placed, scales)
         }
         Chart::Line(line) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             families::line::bind(id, line, board, run, &placed, scales)
         }
         Chart::Area(area) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             families::area::bind(id, area, board, run, &placed, scales)
         }
         Chart::Histogram(histogram) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             families::histogram::bind(id, histogram, board, run, &placed)
         }
         Chart::Heatmap(heatmap) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             families::heatmap::bind(id, heatmap, board, run, &placed, scales)
         }
         Chart::Scatter(scatter) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             families::scatter::bind(id, scatter, board, run, &placed, scales, true)
         }
         Chart::Pie(pie) | Chart::Donut(pie) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             let family = bind_pie(id, pie, matches!(chart, Chart::Donut(_)), board, run, &placed, scales)?;
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         Chart::Geoshape(geoshape) | Chart::Map(geoshape) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             bind_geoshape(id, geoshape, board, run, &placed, scales).map(|family| bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         Chart::PointMap(point_map) | Chart::BubbleMap(point_map) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             let family = crate::point_map::bind_point_map(id, point_map, board, run, &placed, scales)?;
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family })
         }
         Chart::Kpi(kpi) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family: bind_kpi(id, kpi, &placed, board, styles, run)? })
         }
         Chart::Table(table) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             let aliases = crate::formats::aliases(&placed.scope().formats);
-            let fill = |text: &Option<board_model::facet::DisplayText>| crate::display_text::filled_chart_text(id, text.as_ref().map(|text| text.as_str()), styles, run, &aliases);
+            let fill = |text: &Option<board_model::facet::DisplayText>| crate::display_text::filled_chart_text(context, id, text.as_ref().map(|text| text.as_str()), styles, run, &aliases);
             let (title, subtitle) = (fill(&table.shared.title)?, fill(&table.shared.subtitle)?);
             Ok(bound::Chart { title, subtitle, frame: None, family: bind_table_chart(id, table, &placed, board, run)? })
         }
-        Chart::SparkBar(spark) => Ok(bound::Chart { title: None, subtitle: None, frame: None, family: families::spark_bar::bind(id, spark, &styles.at(at)?.charts.spark_bar, run)? }),
+        Chart::SparkBar(spark) => Ok(bound::Chart { title: None, subtitle: None, frame: None, family: families::spark_bar::bind(context, id, spark, &styles.at(at)?.charts.spark_bar, run)? }),
         Chart::Callout(callout) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             Ok(bound::Chart { title: None, subtitle: None, frame: None, family: bind_callout(id, callout, &placed, styles, run)? })
         }
         Chart::Custom(custom) => {
-            let placed = placement(board, styles, at, chart)?;
+            let placed = placement_in(board, styles, context, at, chart)?;
             crate::legend::validated_placement(&placed)?;
             crate::custom::bind_custom(id, custom, &placed, board, styles, run, scales)
         }
@@ -2102,6 +2069,11 @@ fn bind_chart_in_week(
 /// `chart` as placed at `at`: the bodies that scope it, its folded style, its rhythm slot and the
 /// name errors give it.
 pub fn placement<'a>(board: &'a Board, styles: &'a ChartStyles, at: &ItemId, chart: &'a Chart) -> Result<Placed<'a>, Diagnostic> {
+    placement_in(board, styles, &styles.context, at, chart)
+}
+
+/// [`placement`] under `context`: a chart over weekly rows binds under the week start its rows take.
+pub fn placement_in<'a>(board: &'a Board, styles: &'a ChartStyles, context: &'a Context, at: &ItemId, chart: &'a Chart) -> Result<Placed<'a>, Diagnostic> {
     let mut chain = Vec::new();
     let mut id = None;
     if !placing(&board.body, &ItemId::root(), at, &mut chain, &mut id) {
@@ -2117,8 +2089,13 @@ pub fn placement<'a>(board: &'a Board, styles: &'a ChartStyles, at: &ItemId, cha
         scope: styles.scope_at(at)?,
         rhythm_slot: styles.rhythm.get(at).copied(),
         asks_labels: styles.asks_labels.contains(at),
+        asks_totals: styles.asks_totals.contains(at),
+        inks_labels: styles.inks_labels.contains(at),
+        authored_looks: styles.authored_looks.get(at).map_or(&[], Vec::as_slice),
+        board_layer_labels: styles.board_layer_labels.get(at).map_or(&[], Vec::as_slice),
         public_id: styles.public_id(id)?,
         styles,
+        context,
     })
 }
 
@@ -2248,9 +2225,10 @@ mod tests {
     /// (minijinja's, not Jinja2's) differs.
     #[test]
     fn an_unparsable_visible_expression_is_a_jinja_error() {
+    let context = &crate::context::Context::default();
         let run = crate::fixtures::run_result(IndexMap::new());
         for expression in ["{{ x == }}", "x ==", "{{ x }"] {
-            let error = expression_drawn(expression, "layout item visible", &run).expect_err(expression);
+            let error = expression_drawn(context, expression, "layout item visible", &run).expect_err(expression);
             assert_eq!(error.code, "ERR-JINJA-ERROR", "{expression}");
             assert_eq!(error.params.keys().copied().collect::<Vec<_>>(), ["message"], "{expression}");
             let message = error.params["message"].as_str().expect("a string message");

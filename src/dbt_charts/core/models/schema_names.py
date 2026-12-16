@@ -33,8 +33,6 @@ from dbt_charts.core.text.predefined_formats import (
     PREDEFINED_SPECS,
     PREDEFINED_TEXT_NAMES,
     PREDEFINED_TIME_SPECS,
-    PredefinedNumberFormat,
-    PredefinedTimeFormat,
 )
 from dbt_charts.core.utils import UniqueKeyLoader
 
@@ -204,8 +202,26 @@ _theme_names = [
 _palette_names = sorted(
     {*_palettes, *(f"{name}.{tier}" for name in _categorical for tier in VARIANT_WORDS)}
 )
+# A categorical palette with a stop that is no hex names a theme role there, which only
+# a role binding resolves: `palette()` refuses it.
+_role_stops = {
+    name
+    for name in _categorical
+    if any(
+        not color.startswith("#")
+        for color in yaml.load(
+            _palettes[name]["path"].read_text(encoding="utf-8"), Loader=UniqueKeyLoader
+        )["colors"]
+    )
+}
+_role_stop_names = {
+    *_role_stops,
+    *(f"{name}.{tier}" for name in _role_stops for tier in VARIANT_WORDS),
+}
 # A tone, pattern or line palette resolves to no stops: `palette()` refuses every one.
-_stops_palette_names = sorted(set(_palette_names) - _tones - _patterns - _lines)
+_stops_palette_names = sorted(
+    set(_palette_names) - _tones - _patterns - _lines - _role_stop_names
+)
 # `style.pattern.palette` takes a pattern palette or one of the theme's pattern
 # roles, which the theme's `palettes:` map binds to one.
 _pattern_roles = ("pattern_category", "pattern_sequential", "pattern_diverging")
@@ -221,15 +237,9 @@ _scale_palette_names = sorted(
 _category_slots = max(
     _color_count(_palettes[_category_binding(name)]) for name in _theme_names
 )
-# Native formatters (Python-only, Vega-invalid) have no d3 spec, so the spec
-# maps exclude them. Their keys are str-mixin enum members; a Literal needs the
-# plain values.
-_number_formats = sorted(
-    m.value for m in PredefinedNumberFormat if m in PREDEFINED_SPECS
-)
-_time_formats = sorted(
-    m.value for m in PredefinedTimeFormat if m in PREDEFINED_TIME_SPECS
-)
+# Native formatters have no d3 spec, so the spec tables exclude them.
+_number_formats = sorted(PREDEFINED_SPECS)
+_time_formats = sorted(PREDEFINED_TIME_SPECS)
 _warning_codes = REGISTRY.codes(level="warning")
 # A query-domain diagnostic never carries a chart id, so a chart-scoped
 # `warnings_ignore` naming one would silently suppress nothing.

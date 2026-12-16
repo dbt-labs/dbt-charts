@@ -1,8 +1,9 @@
-"""Board link resolution.
+"""Board link facts.
 
-Rewrites markdown board links at render time so authors can use
+Resolves the board slug an authored link names, so authors can use
 dashboard-root-relative paths (e.g. ``/zendesk/tickets/list?status=open``)
-that work in both ``dct serve`` and Cloud.
+that work in both ``dct serve`` and Cloud, and qualifies stored SVG links
+with a serving origin.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ _MD_LINK_RE = re.compile(r"(?<!!)\[([^\]]*)\]\(([^)]+)\)")
 
 # Raw HTML anchor pattern: captures the href= prefix and the root-relative path.
 # Only matches root-relative hrefs (starting with /) — external URLs are left to
-# resolve_href's _PASSTHROUGH_PREFIXES guard.
+# is_board_link's _PASSTHROUGH_PREFIXES guard.
 _RAW_ANCHOR_RE = re.compile(r'(<a\s[^>]*href=")(/[^"]*)"', re.IGNORECASE)
 
 # Stored SVG artifacts may contain links emitted for the in-app root. Standalone
@@ -97,36 +98,12 @@ class LinkContext:
             )
 
 
-def resolve_href(href: str, ctx: LinkContext) -> str:
-    """Resolve a single href against *ctx*.
-
-    - External URLs (``http:``, ``https:``, ``mailto:``, ``#``) pass through.
-    - Query-string-only URLs (``?…``) pass through unchanged for variables.js interception.
-    - Root-relative (``/path``) maps from author namespace.
-    - Relative (``../``, ``./``, bare) resolves against current board directory.
-    - ``.md`` / ``.yml`` / ``.yaml`` suffixes are stripped.
-    - Every slug — dashboard or system view — produces ``{origin}{root}/{slug}``.
-    """
-    for prefix in _PASSTHROUGH_PREFIXES:
-        if href.startswith(prefix):
-            return href
-
-    # Split path / query / fragment (can't use urlparse — Jinja braces aren't valid)
-    path, query, fragment = _split_url(href)
-
-    resolved = _resolve_slug(path, ctx.current_board_slug)
-
-    url = _build_url(resolved, query, ctx)
-    return f"{url}#{fragment}" if fragment else url
-
-
 def _resolve_slug(path: str, current_board_slug: str) -> str:
     """Map an authored link path to a board slug.
 
     Root-relative maps from the author namespace; relative resolves against the
     linking board's directory; ``.md``/``.yml``/``.yaml`` are author sugar and
-    come off. Shared by ``resolve_href`` (which needs a URL) and
-    ``link_target_slug`` (which needs the slug), so the two cannot drift.
+    come off.
     """
     if path.startswith("/"):
         resolved = path.lstrip("/")
@@ -149,9 +126,9 @@ def _resolve_slug(path: str, current_board_slug: str) -> str:
 def is_board_link(href: str) -> bool:
     """Whether *href* is in-app board navigation at all.
 
-    False for the passthrough schemes ``resolve_href`` leaves untouched —
-    external URLs, ``mailto:``, fragments, query-only variable links, and the
-    editor deeplinks. Those name no board, so there is nothing to resolve.
+    False for the passthrough schemes: external URLs, ``mailto:``, fragments,
+    query-only variable links, and the editor deeplinks. Those name no board,
+    so there is nothing to resolve.
     """
     return not href.startswith(_PASSTHROUGH_PREFIXES)
 
@@ -159,11 +136,10 @@ def is_board_link(href: str) -> bool:
 def board_link_slug(href: str, current_board_slug: str) -> str:
     """The board slug *href* navigates to.
 
-    The slug half of ``resolve_href``: same resolution and the same suffix
-    stripping, answering "which board" rather than "which URL", so a caller
-    that needs to know what a board points at (the Home network graph) and a
-    caller that renders the link agree by construction rather than by a second
-    implementation.
+    Answers "which board" a link names, for a caller that needs to know what
+    a board points at (the Home network graph). Root-relative paths map from
+    the author namespace, relative paths resolve against the linking board's
+    directory, and ``.md``/``.yml``/``.yaml`` suffixes come off.
 
     Callers gate on ``is_board_link`` first; passing a passthrough href here is
     a caller bug, not a value to encode in the return type. An empty slug is a
@@ -186,9 +162,9 @@ def board_link_slug(href: str, current_board_slug: str) -> str:
 def markdown_link_slugs(markdown: str, current_board_slug: str) -> list[str]:
     """Board slugs the links in *markdown* point at, in document order.
 
-    Reads the same two constructs ``rewrite_board_links`` rewrites — markdown
-    ``[text](url)`` and raw ``<a href="/path">`` — so a link that renders as
-    board navigation is exactly a link that shows up here.
+    Reads markdown ``[text](url)`` and raw ``<a href="/path">`` links, so a
+    link that renders as board navigation is exactly a link that shows up
+    here.
     """
     hrefs = [match.group(2) for match in _MD_LINK_RE.finditer(markdown)]
     hrefs += [match.group(2) for match in _RAW_ANCHOR_RE.finditer(markdown)]
@@ -210,71 +186,6 @@ def _split_url(href: str) -> tuple[str, str, str]:
     if q_idx == -1:
         return href, "", fragment
     return href[:q_idx], href[q_idx + 1 :], fragment
-
-
-def _build_url(slug: str, query: str, ctx: LinkContext) -> str:
-    """Build the final URL for *slug* in *ctx*.
-
-    Uniform shape: ``{origin}{root}/{slug}`` for every slug — slashless, matching
-    the canonical route each host registers (Cloud's ``d/<slug>`` reverse, serve's
-    board URLs). The registered-view router treats a path as directory-like, so
-    ``/data/wh/orders`` resolves like ``/data/wh/orders/``.
-
-    The empty-slug home branches keep their trailing slash on purpose: a root nav
-    link needs a valid target (``{root}/`` or ``/``), not a bare prefix — the
-    slug/home asymmetry is intentional, not an oversight to "fix".
-    """
-    slug = slug.rstrip("/")
-    if slug:
-        url = f"{ctx.root}/{slug}"
-    elif ctx.root:
-        url = f"{ctx.root}/"
-    else:
-        url = "/"
-    if query:
-        url = f"{url}?{query}"
-    if ctx.origin:
-        url = f"{ctx.origin}{url}"
-    return url
-
-
-# ---------------------------------------------------------------------------
-# Markdown-level rewriting
-# ---------------------------------------------------------------------------
-
-
-def _rewrite_raw_anchors(html: str, ctx: LinkContext) -> str:
-    """Rewrite root-relative href attributes in raw <a> tags through resolve_href.
-
-    Only runs when ctx.root is set (Cloud/serve-with-prefix); bare serve
-    (root empty) has no prefix so raw anchors can stay root-relative.
-    """
-    if not ctx.root:
-        return html
-
-    def _replace(m: re.Match[str]) -> str:
-        prefix, href = m.group(1), m.group(2)
-        return f'{prefix}{resolve_href(href, ctx)}"'
-
-    return _RAW_ANCHOR_RE.sub(_replace, html)
-
-
-def rewrite_board_links(markdown: str, ctx: LinkContext | None) -> str:
-    """Rewrite board links in *markdown* using *ctx*.
-
-    Handles both Markdown ``[text](url)`` syntax and raw ``<a href="/path">``
-    anchors (emitted by ``html_policy`` text blocks).  Returns *markdown*
-    unchanged when *ctx* is ``None``.
-    """
-    if ctx is None:
-        return markdown
-
-    def _replace(m: re.Match[str]) -> str:
-        text, href = m.group(1), m.group(2)
-        return f"[{text}]({resolve_href(href, ctx)})"
-
-    result = _MD_LINK_RE.sub(_replace, markdown)
-    return _rewrite_raw_anchors(result, ctx)
 
 
 def absolutize_svg_links(svg: str, origin: str) -> str:

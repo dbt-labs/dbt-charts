@@ -44,7 +44,7 @@ Included assets:
     and the export renderer's family lookup all say `Source Serif 4`) or moves any shared
     codepoint's `hmtx` advance width.
   - **`hmtx` equality does not cover FreeType measures.** Wrap points and title
-    columns come from summed `hmtx` advances (mdsvg), so a swap that keeps every
+    columns come from summed `hmtx` advances (`measure`), so a swap that keeps every
     advance identical keeps them identical. A measure through PIL/FreeType
     `getlength` (the test geometry sweeps) grid-fits the outline instead:
     Adobe's build carries no `gasp`/`prep` hinting tables where the old file did,
@@ -172,7 +172,7 @@ copies.
 
 ## The subset recipe
 
-Every served text face carries the same nine Unicode blocks, roman and italic alike.
+Every served text face carries the same ten Unicode blocks, roman and italic alike.
 The recipe is `dbt_charts.core.fonts.TEXT_SUBSET_RANGES`; `just rebuild-text-font-subsets`
 applies it to every face the registry serves as woff2, and
 `tests/core/render/test_font_registry.py` fails if a served face falls short of it.
@@ -188,9 +188,10 @@ applies it to every face the registry serves as woff2, and
 | Currency Symbols | U+20A0–20BF | |
 | Arrows | U+2190–21FF | |
 | Mathematical Operators | U+2200–22FF | ≤ ≥ ≈ ≠ ∑ √ ∞ |
+| Geometric Shapes | U+25A0–25FF | ▲ ▼ ■ ● ○ |
 
-Greek and the operator blocks are in the recipe because they are chart notation, not
-alphabets: a tool that draws statistics sets μ and ≥, and the previous recipe measured
+Greek, the operator blocks and Geometric Shapes are in the recipe because they are chart notation, not
+alphabets: a tool that draws statistics sets μ and ≥, and conditional formatting marks rows with ▲ ▼ ● ■ ○, and the previous recipe measured
 text against faces that had them while painting from files that did not. **Cyrillic and
 Vietnamese were considered and deliberately left out** — those are internationalization,
 a separate question from what a chart says, and adding them means committing to
@@ -212,7 +213,7 @@ Two things about applying it, both learned the expensive way:
   cannot paint — the gap that is left is what falls through to the reader's own fonts.
 
 Measured against Inter, against a strict-Latin baseline of 147.5 KiB: Greek +17.8 KiB,
-Mathematical Operators +3.9, Superscripts and Subscripts +0.1, Arrows +4.8.
+Mathematical Operators +3.9, Superscripts and Subscripts +0.1, Arrows +4.8, Geometric Shapes +1.5.
 
 ## Figure style and weight are painted, not baked
 

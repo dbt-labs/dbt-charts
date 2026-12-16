@@ -158,6 +158,9 @@ if TYPE_CHECKING:
         Project as Project,
         posix_relpath as posix_relpath,
     )
+    from dbt_charts.core.remote_geometry import (
+        allow_remote_geometry as allow_remote_geometry,
+    )
     from dbt_charts.core.render.board_links import LinkContext as LinkContext
     from dbt_charts.core.render.chart_interactivity import (
         hover_runtime_source as hover_runtime_source,
@@ -186,6 +189,7 @@ __all__ = [
     "ProjectSession",
     "attribute",
     "set_surface",
+    "allow_remote_geometry",
     "posix_relpath",
     "ProjectSourcesConfig",
     "QueryDiagnostic",
@@ -320,6 +324,10 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "extract_ref_calls": ("dbt_charts.core.dbt_ref_check", "extract_ref_calls"),
     "attribute": ("dbt_charts.core.attribution", "attribute"),
     "set_surface": ("dbt_charts.core.attribution", "set_surface"),
+    "allow_remote_geometry": (
+        "dbt_charts.core.remote_geometry",
+        "allow_remote_geometry",
+    ),
     "ProjectSourcesConfig": ("dbt_charts.core.config", "ProjectSourcesConfig"),
     "BoardRenderResult": ("dbt_charts.core.board", "BoardRenderResult"),
     "RenderFormat": ("dbt_charts.core.render_format", "RenderFormat"),

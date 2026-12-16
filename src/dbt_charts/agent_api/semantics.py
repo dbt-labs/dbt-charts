@@ -13,11 +13,11 @@ import difflib
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_METRICFLOW_NO_BUNDLE,
     ERR_METRICFLOW_UNKNOWN_OBJECT,
+    WARN_SEMANTIC_COMPILE_FAILED,
 )
-from dbt_charts.core.diagnostics.codes_query import WARN_SEMANTIC_COMPILE_FAILED
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.metricflow import SemanticLayer
 from dbt_charts.core.execute.semantic_bundle import (

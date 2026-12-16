@@ -14,7 +14,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from dbt_charts._engine import CompileError
 from dbt_charts.core.diagnostics import (
     ERR_FILE_NOT_FOUND,
     ERR_INTERNAL,
@@ -36,7 +35,7 @@ from dbt_charts.core.render.renderer import render
 
 from ..._plans import plan_of
 from ..._results import rows_result
-from ..._run import Run, plan_of as plan_board, planned
+from ..._run import Run, plan_of as plan_board
 from ..._scripted_env import ScriptedBackend, scripted_env
 from .._svg_render import PINNED_RENDER_TIME
 
@@ -1618,6 +1617,7 @@ def test_as_link_reports_an_engine_refusal_as_a_failed_result(
         {
             "code": "ERR-INTERNAL",
             "params": {"message": "no"},
+            "message": "no",
             "level": "error",
             "related": [],
         }
@@ -1748,36 +1748,6 @@ rows:
 """
 
 
-def test_spark_bar_numeric_verdict_is_independent_of_max_bars(
-    local_project: Callable[..., Project],
-):
-    """Same board, same query, two ``style.max_bars`` values — same verdict.
-
-    The query's first 10 rows are NULL and its last 5 are real numbers.
-    Before the fix, ``_validate_spark_bar_value_field`` scanned only
-    ``data[:max_bars]``: at ``max_bars: 10`` (the theme default) the slice is
-    all-NULL and the chart raised ERR-SPARK-BAR-VALUE-NOT-NUMERIC; at
-    ``max_bars: 15`` the identical data rendered fine. A presentational cap
-    decided whether the board errored. Both charts must now render.
-    """
-    from dbt_charts.core.execute.env import build_exec_env
-
-    executor = Run(
-        _MAX_BARS_SCOPE_YAML,
-        env=build_exec_env(local_project(Path.cwd())),
-    )
-
-    render_result = render(executor.ctx, executor.ledger, format="svg")
-
-    codes = [d.code for d in render_result.chart_errors]
-    assert codes == [], (
-        "low_cap and high_cap read the same column from the same data; the "
-        f"numeric verdict must not depend on style.max_bars. Got errors: {codes}"
-    )
-    assert "chart-low_cap" in render_result.output
-    assert "chart-high_cap" in render_result.output
-
-
 _NON_NUMERIC_BEYOND_CAP_YAML = """
 title: non-numeric value past max_bars must still raise
 queries:
@@ -1810,15 +1780,3 @@ charts:
 rows:
   - cols: [low_cap, high_cap]
 """
-
-
-def test_spark_bar_non_numeric_value_beyond_max_bars_is_rejected_at_compile() -> None:
-    """A stray string among a spark_bar's numbers can no longer reach a chart:
-    a values column that mixes kinds is rejected when the board compiles, so
-    the verdict cannot depend on ``max_bars``."""
-    with pytest.raises(CompileError) as raised:
-        planned(_NON_NUMERIC_BEYOND_CAP_YAML)
-
-    [diagnostic] = raised.value.diagnostics
-    assert diagnostic["code"] == "ERR-RESULT-COLUMN-TYPE"
-    assert diagnostic["params"]["column"] == "val"

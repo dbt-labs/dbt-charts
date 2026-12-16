@@ -126,7 +126,7 @@ class TestSqliteBackendExecutes:
     def test_missing_table_is_an_unknown_relation(self, tmp_path: Path) -> None:
         """SQLite's "no such table" carries ERR-BINDER-UNKNOWN-RELATION, not a
         generic runtime fault, so it gets the missing-relation guidance."""
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_BINDER_UNKNOWN_RELATION,
         )
         from dbt_charts.core.sources.models import SQLiteSourceConfig
@@ -143,7 +143,7 @@ class TestSqliteBackendExecutes:
         assert "no such table: nonexistent_table_xyz" in str(result.error)
 
     def test_other_sqlite_errors_stay_runtime_faults(self, tmp_path: Path) -> None:
-        from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_RUNTIME
+        from dbt_charts.core.diagnostics.codes import ERR_WAREHOUSE_RUNTIME
         from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
@@ -162,7 +162,7 @@ class TestSqliteBackendExecutes:
         query defect under --warehouse, so a missing file carrying it would
         report every query in the board as invalid SQL.
         """
-        from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_CONNECTION
+        from dbt_charts.core.diagnostics.codes import ERR_WAREHOUSE_CONNECTION
         from dbt_charts.core.sources.models import SQLiteSourceConfig
 
         from ...._backend_runner import SqliteRunner
@@ -567,7 +567,7 @@ class TestSqliteBackendDataDir:
         path that was already absolute. Drive with a literal string, not a
         real ``Path``, so the regression reproduces on any host.
         """
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_ADAPTER_RELATIVE_PATH_NO_DATA_DIR,
         )
         from dbt_charts.core.sources.models import SQLiteSourceConfig

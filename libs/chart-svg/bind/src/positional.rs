@@ -110,6 +110,7 @@ fn side_columns<'a>(chart: &'a Chart, own: &'a StylePatch) -> Vec<(&'static str,
             SupportTableEntry::Aggregate(e) => e.source.as_deref(),
             SupportTableEntry::PerSeries(e) => e.per_series.as_deref(),
             SupportTableEntry::Percent(e) => e.percent.as_deref(),
+            SupportTableEntry::ChangeOfPrevious(e) => e.change_of_previous.as_deref(),
         })
         .collect();
     let charts = &own.charts;
@@ -216,7 +217,7 @@ impl Respell<'_> {
                 SupportTableEntry::Source(e) => (&mut e.source, "source"),
                 SupportTableEntry::Aggregate(e) => (&mut e.source, "source"),
                 SupportTableEntry::PerSeries(e) => (&mut e.per_series, "per_series"),
-                SupportTableEntry::Percent(_) => continue,
+                SupportTableEntry::Percent(_) | SupportTableEntry::ChangeOfPrevious(_) => continue,
             };
             self.slot(slot, &self.columns, &format!("support_table.entries[{i}].{field}"))?;
         }

@@ -5,12 +5,10 @@ the project (``core/board_listings.py``) at render, as it runs text queries.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
 from jinja2 import Environment, TemplateSyntaxError, nodes as jinja_nodes
 from pydantic import BaseModel, Field
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_TEXT_LISTING_NONLITERAL,
     ERR_TEXT_LISTING_PATTERN,
 )
@@ -96,20 +94,3 @@ def extract_listing_calls(text: str) -> set[ListingCall]:
                 ERR_TEXT_LISTING_NONLITERAL, function=name.name
             )
     return calls
-
-
-ListingRow = dict[str, str | list[str]]
-
-
-def listing_helpers(
-    listings: TextListings,
-) -> dict[str, Callable[[str], list[ListingRow]]]:
-    """The two context callables, answering from already-resolved *listings*."""
-
-    def glob_boards(pattern: str) -> list[ListingRow]:
-        return [e.model_dump() for e in listings.boards[pattern]]
-
-    def glob_folders(pattern: str) -> list[ListingRow]:
-        return [e.model_dump() for e in listings.folders[pattern]]
-
-    return {GLOB_BOARDS: glob_boards, GLOB_FOLDERS: glob_folders}

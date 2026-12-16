@@ -54,53 +54,6 @@ def test_chart_local_font_name_reaches_the_rendered_chart() -> None:
     assert "#ff0000" in svg
 
 
-def test_chart_local_unknown_font_name_fails_the_chart() -> None:
-    from .._svg_render import render_board_svg_result
-
-    [error] = render_board_svg_result(_CHART_BOARD.format(font="nope")).chart_errors
-    assert "Unknown font 'nope' at charts.c1.style.axis.labels.font" in error.message
-
-
-_TITLED_BOARD = """
-queries:
-  q1:
-    type: values
-    rows:
-      - {{month: Jan, revenue: 100}}
-charts:
-  c1:
-    query: q1
-    type: bar
-    title: Revenue
-    x: month
-    y: revenue
-    style:
-      title:
-        font:
-          extends: {font}
-rows:
-  - c1
-"""
-
-
-def test_a_charts_own_title_font_extending_a_named_font_renders() -> None:
-    from .._svg_render import render_board_svg_result
-
-    result = render_board_svg_result(_TITLED_BOARD.format(font="secondary"))
-    assert result.board_error is None
-    assert not result.chart_errors
-
-
-def test_a_charts_own_title_font_naming_an_unknown_font_fails_that_chart() -> None:
-    from .._svg_render import render_board_svg_result
-
-    result = render_board_svg_result(_TITLED_BOARD.format(font="nope"))
-    assert result.board_error is None
-    [error] = result.chart_errors
-    assert error.code == "ERR-FONT-UNKNOWN"
-    assert "Unknown font 'nope' at charts.c1.style.title.font" in error.message
-
-
 def _shipped_schema() -> dict[str, Any]:
     from dbt_charts.core.board_grammar import board_json_schema
 

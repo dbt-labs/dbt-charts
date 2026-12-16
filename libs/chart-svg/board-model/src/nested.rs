@@ -14,6 +14,7 @@
 
 use crate::facet::Color;
 use crate::style::style::{Gap, StylePatch};
+use crate::style::variables::VariablesPosition;
 use model_core::Tri;
 
 /// The layouts whose `layout.<type>.gap` a nested board reads.
@@ -76,8 +77,12 @@ pub fn with_nested_layout_gap(mut patch: StylePatch, kind: Option<GapLayout>) ->
 /// Every control of a nested board's variable band, the input and
 /// the row alike, at `style.variables.compact_height` (the theme's, `theme_compact`, unless a layer
 /// authors one). A nested band sits inside a card, where a control the size of the board's own reads
-/// as a second header; a height authored on this board or an ancestor wins.
+/// as a second header; a height authored on this board or an ancestor wins. A float board draws no
+/// band in its card: its chip and menu keep the page's own size, the board's.
 pub fn with_compact_variable_controls(patch: StylePatch, theme_compact: f64) -> StylePatch {
+    if patch.variables.position == Some(VariablesPosition::Float) {
+        return patch;
+    }
     let compact = patch.variables.compact_height.unwrap_or(theme_compact);
     let mut heights = StylePatch::default();
     heights.variables.container_height = Some(compact);

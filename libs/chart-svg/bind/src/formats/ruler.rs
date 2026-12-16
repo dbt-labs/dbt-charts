@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use super::locale::active_number_locale;
+use super::locale::{self, NumberLocale};
 use super::{suffix_at_register, ResolvedFormat, SignPlacement};
 
 /// Ruler overlay on a continuous axis.
@@ -81,6 +81,7 @@ impl RulerConfig {
     /// anchor too, at zero) pads for it, between its digits and any trailing currency or affix.
     pub fn paint(
         &self,
+        locale: &NumberLocale,
         value: f64,
         idx: usize,
         total: usize,
@@ -107,7 +108,7 @@ impl RulerConfig {
         // has no d3 slot: its prefix leads the anchor's digits, its suffix trails
         // the word ("12.4 M EUR"), both on the ticks the currency rides.
         let (lead, trail) =
-            active_number_locale().composed_currency(&self.prefix, self.prefix_repeats);
+            locale.composed_currency(&self.prefix, self.prefix_repeats);
         let composed = !lead.is_empty() || !trail.is_empty();
         let authored =
             labels_format.filter(|slot| !slot.prefix.is_empty() || !slot.suffix.is_empty());
@@ -132,19 +133,19 @@ impl RulerConfig {
                 }),
                 ..ResolvedFormat::default()
             };
-            slot.paint(&active_number_locale(), scaled)
+            slot.paint(locale, scaled)
                 .map_err(|e| format!("ruler anchor spec {:?}: {e}", slot.spec))?
         } else if carries_prefix && !self.prefix.is_empty() && !composed {
             let spec = d3rs::format::with_symbol(&self.digit_spec, &self.prefix);
-            super::locale::d3_format(&spec, scaled)
+            locale::d3_format(locale, &spec, scaled)
                 .map_err(|e| format!("ruler anchor spec {spec:?}: {e}"))?
         } else {
-            super::locale::d3_format(&self.digit_spec, scaled)
+            locale::d3_format(locale, &self.digit_spec, scaled)
                 .map_err(|e| format!("ruler digit_spec {:?}: {e}", self.digit_spec))?
         };
         let trail = if carries_prefix { trail } else { String::new() };
         let tail = if carries_prefix { authored_suffix } else { "" };
-        let word = suffix_at_register(self.exponent, self.analytic()?)?;
+        let word = suffix_at_register(locale, self.exponent, self.analytic()?)?;
         if self.mode == "repeat" {
             // Repeat mode's `suffix_present` is `datum.value !== 0` — every
             // non-zero tick, not just the anchor — at the ruler's own register

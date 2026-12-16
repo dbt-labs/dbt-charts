@@ -10,11 +10,13 @@ use crate::deps::Dependencies;
 use crate::index::BoardIndex;
 use crate::stage::{Filled, Focused, Stage};
 use board_model::board::layout::{LayoutPatch, LayoutItemPatch};
+use board_model::board::BoardBodyPatch;
 use diagnostic::diag;
 use board_model::variable::Variable;
 use model_core::{Leaf, Tri};
 
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
+type StylePatch = <board_model::style::style::Style as model_core::Leaf>::Patch;
 
 /// `patch` narrowed to its `chart_focus`, when it names one; the key of the chart it kept.
 ///
@@ -51,6 +53,18 @@ pub(crate) fn focus(
         .ok_or_else(|| CompileError::internal("a focused chart has no dependencies"))?;
     let mut elsewhere = Vec::new();
     patch.body.layout.iter().for_each(|layout| declared_in_layout(layout, &mut elsewhere));
+    // The boards and tabs that held the chart go with the layout; their styles stay, folded over the root's in nesting order.
+    let mut holders = Vec::new();
+    if let Some(layout) = &patch.body.layout {
+        holders_in_layout(layout, key.as_str(), &mut holders);
+    }
+    let held: Vec<StylePatch> = holders.iter().filter_map(|body| crate::scope::own_patch(&body.style)).collect();
+    for style in held {
+        match &mut patch.body.style {
+            Tri::Value(root) => (**root).merge(style),
+            unset => *unset = Tri::Value(Box::new(style)),
+        }
+    }
     patch.body.variables.retain(|name, _| needed.contains(name));
     keep_declared(&mut patch, elsewhere, |name| needed.contains(name));
     patch.body.layout = Some(LayoutPatch::Rows(vec![LayoutItemPatch::Chart(key.clone())]));
@@ -119,6 +133,33 @@ fn declared_in_layout(layout: &LayoutPatch, out: &mut Vec<(String, <Variable as 
             }
         }
     }
+}
+
+/// The bodies of the nested boards and tabs around the first placement of `key` in `layout`, outermost first; whether
+/// `layout` places it.
+fn holders_in_layout<'a>(layout: &'a LayoutPatch, key: &str, out: &mut Vec<&'a BoardBodyPatch>) -> bool {
+    match layout {
+        LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => items.iter().any(|item| holders_in_item(item, key, out)),
+        LayoutPatch::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).any(|item| holders_in_item(item, key, out)),
+        LayoutPatch::Tabs(tabs) => tabs.values().any(|tab| holders_in_body(&tab.body, key, out)),
+    }
+}
+
+fn holders_in_item<'a>(item: &'a LayoutItemPatch, key: &str, out: &mut Vec<&'a BoardBodyPatch>) -> bool {
+    match item {
+        LayoutItemPatch::Chart(id) => id.as_str() == key,
+        LayoutItemPatch::InlineChart(_) => false,
+        LayoutItemPatch::Board(board) => holders_in_body(&board.body, key, out),
+    }
+}
+
+fn holders_in_body<'a>(body: &'a BoardBodyPatch, key: &str, out: &mut Vec<&'a BoardBodyPatch>) -> bool {
+    out.push(body);
+    let found = body.layout.as_ref().is_some_and(|layout| holders_in_layout(layout, key, out));
+    if !found {
+        out.pop();
+    }
+    found
 }
 
 /// The charts an item places, a nested board's included.

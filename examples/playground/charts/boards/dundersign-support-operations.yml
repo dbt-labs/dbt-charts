@@ -34,8 +34,8 @@ queries:
       FROM (VALUES ('Urgent'), ('High'), ('Normal'), ('Low')) AS p(priority)
 
   # ── KPI rail ────────────────────────────────────────────────────────────
-  # "Today" anchors to max(created_at) — the fixture stops on 2026-05-10
-  # so a wall-clock NOW() would push 100% of tickets into the "90d+" band.
+  # "Today" anchors to max(created_at) — the fixture stops months before the
+  # wall clock, so a wall-clock NOW() would age every open ticket by months.
   kpi_data:
     sql: |
       WITH tickets_cap AS (
@@ -49,31 +49,32 @@ queries:
       scoped AS (
         SELECT
           t.*,
-          (bounds.today - t.created_at::DATE) AS age_days
+          (bounds.today - t.created_at::DATE) AS age_days,
+          (bounds.today - t.updated_at::DATE) AS solved_days_ago
         FROM tickets_cap t, bounds
         WHERE {{ filter('priority', priority) }}
           AND {{ filter_date_range('created_at', date_range) }}
       )
       SELECT
-        COUNT(*) FILTER (WHERE status = 'new')                                  AS open_tickets,
-        COUNT(*) FILTER (WHERE status = 'new' AND age_days > 90)                AS aging_90,
-        COUNT(*) FILTER (WHERE status = 'new' AND age_days > 90)::FLOAT
-          / NULLIF(COUNT(*) FILTER (WHERE status = 'new'), 0)                   AS aging_share,
+        COUNT(*) FILTER (WHERE status <> 'solved')                              AS open_tickets,
+        COUNT(*) FILTER (WHERE status <> 'solved' AND age_days > 30)            AS aging_30,
+        COUNT(*) FILTER (WHERE status <> 'solved' AND age_days > 30)::FLOAT
+          / NULLIF(COUNT(*) FILTER (WHERE status <> 'solved'), 0)               AS aging_share,
         COUNT(*) FILTER (
           WHERE status = 'solved'
-            AND age_days <= 30
+            AND solved_days_ago <= 30
         )                                                                       AS solved_30,
         COUNT(*) FILTER (
           WHERE status = 'solved'
-            AND age_days <= 30
+            AND solved_days_ago <= 30
         )::FLOAT
           / NULLIF(COUNT(*) FILTER (
               WHERE status = 'solved'
-                AND age_days > 30
-                AND age_days <= 60
+                AND solved_days_ago > 30
+                AND solved_days_ago <= 60
             ), 0) - 1                                                           AS solved_30_growth,
-        MEDIAN(age_days) FILTER (WHERE status = 'new')::INT                     AS median_age,
-        MAX(age_days)    FILTER (WHERE status = 'new')::INT                     AS oldest_age
+        MEDIAN(age_days) FILTER (WHERE status <> 'solved')::INT                 AS median_age,
+        MAX(age_days)    FILTER (WHERE status <> 'solved')::INT                 AS oldest_age
       FROM scoped
 
   # ── Hero: queue counts by priority × age band ───────────────────────────
@@ -93,17 +94,17 @@ queries:
         SELECT
           priority,
           CASE
-            WHEN (today - created_at::DATE) <=   7 THEN '≤7 days'
+            WHEN (today - created_at::DATE) <=   1 THEN '≤1 day'
+            WHEN (today - created_at::DATE) <=   7 THEN '2–7 days'
             WHEN (today - created_at::DATE) <=  30 THEN '8–30 days'
             WHEN (today - created_at::DATE) <=  90 THEN '31–90 days'
-            WHEN (today - created_at::DATE) <= 180 THEN '91–180 days'
-            ELSE                                        '180+ days'
+            ELSE                                        '90+ days'
           END AS age_band,
           CASE
-            WHEN (today - created_at::DATE) <=   7 THEN 1
-            WHEN (today - created_at::DATE) <=  30 THEN 2
-            WHEN (today - created_at::DATE) <=  90 THEN 3
-            WHEN (today - created_at::DATE) <= 180 THEN 4
+            WHEN (today - created_at::DATE) <=   1 THEN 1
+            WHEN (today - created_at::DATE) <=   7 THEN 2
+            WHEN (today - created_at::DATE) <=  30 THEN 3
+            WHEN (today - created_at::DATE) <=  90 THEN 4
             ELSE                                        5
           END AS age_order,
           CASE priority
@@ -111,7 +112,7 @@ queries:
             WHEN 'Normal' THEN 3 WHEN 'Low'  THEN 4
           END AS priority_order
         FROM tickets_cap, bounds
-        WHERE status = 'new'
+        WHERE status <> 'solved'
           AND {{ filter('priority', priority) }}
           AND {{ filter_date_range('created_at', date_range) }}
       )
@@ -195,7 +196,8 @@ queries:
         status,
         COUNT(*)                                  AS tickets
       FROM tickets_cap
-      WHERE {{ filter('priority', priority) }}
+      WHERE status <> 'solved'
+        AND {{ filter('priority', priority) }}
         AND {{ filter_date_range('created_at', date_range) }}
       GROUP BY 1
       -- A count tie has no defined order without a tiebreaker.
@@ -232,7 +234,7 @@ queries:
             WHEN 'Normal' THEN 3 WHEN 'Low'  THEN 4
           END                                        AS prio_sort
         FROM tickets_cap, bounds
-        WHERE status = 'new'
+        WHERE status <> 'solved'
           AND {{ filter('priority', priority) }}
           AND {{ filter_date_range('created_at', date_range) }}
       )
@@ -249,8 +251,8 @@ charts:
   # ── KPIs ────────────────────────────────────────────────────────────────
   # Tones are hand-pinned per data sign (KPI ToneLiteral is a static enum —
   # there's no automatic sign-based tone). On the default Dundersign
-  # fixture the queue is 246-deep with 204 (83%) aging > 90 days — every
-  # KPI except "solved last 30 days" reads negative.
+  # fixture the queue is short and mostly fresh, with a thin tail of older
+  # tickets; "aging" and "oldest" read as warnings, "solved" as a rate.
   kpi_open:
     type: kpi
     query: kpi_data
@@ -263,14 +265,14 @@ charts:
         format: .0%
     support:
       value: aging_share
-      label: aging > 90 days
+      label: aging > 30 days
       good: down
 
   kpi_aging:
     type: kpi
     query: kpi_data
-    label: Aging > 90 days
-    value: aging_90
+    label: Aging > 30 days
+    value: aging_30
     style:
       value:
         format: ",.0f"
@@ -314,9 +316,8 @@ charts:
       glyph: "○"
 
   # ── Hero: vertical stacked column — queue by age, colored by priority ──
-  # One column per age band, urgency-stacked. The 180+ days column towers
-  # over the others (the queue's center of gravity is stale tickets) and
-  # the editorial endpoint labels on the right edge of each segment carry
+  # One column per age band, urgency-stacked. The freshest bands hold most of
+  # the queue, with a thin tail of older tickets, and the editorial endpoint labels on the right edge of each segment carry
   # the priority key inline so no separate legend is needed.
   hero_queue_age:
     query: queue_age_by_priority
@@ -408,7 +409,7 @@ charts:
     query: status_mix
     type: bar
     title: Status
-    subtitle: Active vs resolved
+    subtitle: Unsolved queue, by status
     x: status
     y: tickets
     style:
@@ -443,7 +444,7 @@ charts:
           width: 90
           conditional:
             - eq: problem
-              glyph: ✕
+              glyph: ×
               glyph_color: "#a8423a"
             - eq: incident
               glyph: "!"
@@ -480,10 +481,10 @@ charts:
             - lte: 7
               glyph: ●
               glyph_color: "#608470"
-            - gt: 90
-              glyph: ◐
+            - gt: 30
+              glyph: ◆
               glyph_color: "#d49656"
-            - gt: 365
+            - gt: 90
               glyph: ○
               glyph_color: "#ae6349"
         age_bar:

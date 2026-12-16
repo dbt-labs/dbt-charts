@@ -37,7 +37,7 @@ fn plan(
     let board = board.get();
     py.detach(|| {
         let built = board.1.board(&board.0)?;
-        engine::plan_on(&board.0, &built, &given, &builtins, now_epoch, all_queries, active_tab_only, strict, only_charts.as_deref())
+        engine::plan_on(&board.0, &built, &given, &builtins, now_epoch, engine::PlanOptions { all_queries, active_tab_only, strict, only_charts: only_charts.as_deref() })
     })
     .map_err(|d| coded_error(py, &d))
 }

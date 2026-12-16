@@ -32,7 +32,7 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
     if let Some((face, filters)) = filters {
         let ink = ink(face)?;
         let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: Some(400.0), italic: false, features: &[] };
-        let fitted = measure::fit::truncate_label_by(filters, area.width, |text| book.raw_advance(text, &measured).map_err(diag::err_internal))?;
+        let fitted = measure::fit::truncate(filters, area.width, |text| book.raw_advance(text, &measured).map_err(diag::err_internal))?;
         let at = (center.0, center.1 + headline.size / 2.0 + LINE_GAP + ink.size / 2.0);
         let full = (fitted != filters).then_some(filters);
         let attrs = ink.attrs(Some("middle")).set("data-authored-kind", "no_results_filters");

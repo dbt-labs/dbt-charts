@@ -181,8 +181,8 @@ pub fn wrap_title_block(
     // auto_split`'s compiled spec carries `limit: 568` with the FULL title
     // text (Python's own pre-pass measured ~550px in Inter and left it
     // alone), yet the reference SVG draws "...Only …" — ellipsized by Vega
-    // itself. `truncate_label` already ports Vega's own `truncate` rule;
-    // `shaped` picks the "Vega measures itself" branch of that law. This
+    // itself. `measure::fit::truncate` cuts it, measured shaped, as Vega
+    // measures it itself. This
     // runs AFTER `ink` (which reserves the wrap pass's own `limit`-capped
     // width regardless of what ends up drawn) — the DRAWN row can only get
     // shorter here, never wider, so the reservation above already covers it.
@@ -190,7 +190,7 @@ pub fn wrap_title_block(
         None => (wrap_lines, wrap_sub_lines),
         Some(l) => {
             let clip = |lines: Vec<String>, fam: &str, fs: f64| -> Result<Vec<String>, String> {
-                lines.into_iter().map(|line| crate::chrome::axis_labels::truncate_label(&line, l, fam, fs, fonts, true)).collect()
+                lines.into_iter().map(|line| measure::fit::truncate(&line, l, |s| fonts.shaped_width(s, measure::Typeface::plain(fam), fs))).collect()
             };
             (clip(wrap_lines, family, title_font_size)?, clip(wrap_sub_lines, sub_family, sub_fs)?)
         }

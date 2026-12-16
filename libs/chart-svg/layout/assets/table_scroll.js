@@ -271,7 +271,8 @@
             });
             shadows.forEach(function (s) {
                 var axis = s.getAttribute('data-dbt-scroll-shadow');
-                s.setAttribute('opacity', state[axis] > 0 ? '1' : '0');
+                var rest = s.getAttribute('data-dbt-scroll-shadow-rest');
+                s.setAttribute('opacity', state[axis] > 0 && !(rest && state[rest] > 0) ? '1' : '0');
             });
         }
 

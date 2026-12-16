@@ -43,7 +43,7 @@ class RenderError(DbtChartsError):
         self.fields: dict[str, Any] = {}
         super().__init__(self._format_message())
         if self.code is None:
-            from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
+            from dbt_charts.core.diagnostics.codes import ERR_INTERNAL
 
             self.code = ERR_INTERNAL
 

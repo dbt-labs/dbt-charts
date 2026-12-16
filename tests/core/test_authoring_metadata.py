@@ -16,6 +16,7 @@ from ._svg_render import (
     leaf_kind_subtrees,
     render_board_file,
     render_board_to_svg,
+    without_fold_alt,
 )
 
 # A themed value deliberately distinct from any shipped default, so a test
@@ -37,7 +38,7 @@ variables:
     default: All
 style:
   variables:
-    position: title_inline
+    position: inline
 queries:
   q:
     type: values
@@ -581,7 +582,7 @@ variables:
     default: East
 style:
   variables:
-    position: title_inline
+    position: inline
 queries:
   q:
     type: values
@@ -645,7 +646,9 @@ def test_every_variable_authored_in_this_file_carries_its_own_path() -> None:
     board-level path. A click there selects board settings, which is the
     resolve-up failure this argument exists to prevent.
     """
-    svg = render_board_to_svg(_ROOT_AND_NESTED_VARIABLES_BOARD)
+    svg = without_fold_alt(
+        render_board_to_svg(_ROOT_AND_NESTED_VARIABLES_BOARD, controls=True)
+    )
 
     handles = {
         group.get("data-dbt-variable"): group.get("data-authored-path")
@@ -663,7 +666,8 @@ def test_every_variable_authored_in_this_file_carries_its_own_path() -> None:
     # literal `"variables"`. Emptying that costs the root strip its handle and
     # nothing else in the repo notices.
     untitled = render_board_to_svg(
-        _ROOT_AND_NESTED_VARIABLES_BOARD.replace("title: Board Title\n", "")
+        _ROOT_AND_NESTED_VARIABLES_BOARD.replace("title: Board Title\n", ""),
+        controls=True,
     )
     assert 'data-authored-path="variables.scope"' in untitled
 
@@ -700,8 +704,9 @@ rows:
 """
     )
 
-    svg = render_board_file(importing)
+    svg = render_board_file(importing, controls=True)
     assert isinstance(svg, str)
+    svg = without_fold_alt(svg)
 
     # The importing board's own title still has one; the imported subtree does not.
     assert 'data-authored-path="title"' in svg
@@ -752,8 +757,9 @@ rows:
 """
     )
 
-    svg = render_board_file(importing)
+    svg = render_board_file(importing, controls=True)
     assert isinstance(svg, str)
+    svg = without_fold_alt(svg)
 
     handles = {
         group.get("data-dbt-variable"): group.get("data-authored-path")
@@ -839,8 +845,9 @@ def test_a_cross_file_variable_reference_carries_no_handle(tmp_path: Path) -> No
     filter chip into the board's own controls, and the save writes board YAML.
     Withholding is the same answer the imported chart wrapper already gives.
     """
-    svg = render_board_file(_write_cross_file_pair(tmp_path))
+    svg = render_board_file(_write_cross_file_pair(tmp_path), controls=True)
     assert isinstance(svg, str)
+    svg = without_fold_alt(svg)
 
     handles = {
         group.get("data-dbt-variable"): group.get("data-authored-path")
@@ -859,6 +866,7 @@ def test_a_cross_file_chart_reference_carries_no_handle(tmp_path: Path) -> None:
     """
     svg = render_board_file(_write_cross_file_pair(tmp_path))
     assert isinstance(svg, str)
+    svg = without_fold_alt(svg)
 
     assert 'data-authored-path="charts.own"' in svg
     assert 'data-authored-path="charts.borrowed"' not in svg
@@ -926,7 +934,7 @@ rows:
 def test_nested_inline_band_tags_the_title_not_the_variables_beside_it() -> None:
     """A leaf kind names one authored key, so it may not span two.
 
-    ``style.variables.position: title_inline`` puts the board's title and its
+    ``style.variables.position: inline`` puts the board's title and its
     variable controls in one band, and ``should_use_title_inline_band`` only
     fires when there *are* visible variables — so the band always holds both.
     Tagging the band wrapper ``kind="title"`` makes the nearest-kind lookup
@@ -995,7 +1003,9 @@ def test_a_variable_label_is_the_leaf_that_names_its_label_key() -> None:
     the handle and the editable key — ``variables.<name>.label``, composed by
     ``resolveAuthored`` from these two tags exactly as a chart title is.
     """
-    svg = render_board_to_svg(_ROOT_AND_NESTED_VARIABLES_BOARD)
+    svg = without_fold_alt(
+        render_board_to_svg(_ROOT_AND_NESTED_VARIABLES_BOARD, controls=True)
+    )
 
     labels = {
         group.get("data-dbt-variable"): [

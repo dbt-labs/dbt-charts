@@ -2,7 +2,6 @@
 
 import re
 
-from dbt_charts.core.models.primitives import FormatTable
 from dbt_charts.core.render.utils import slug_to_text
 
 from ._engine_render import render_chart_result
@@ -110,90 +109,3 @@ class TestGenerateLineChart:
 
         (error,) = result.chart_errors
         assert "Line chart 'c' requires pre-aggregated data" in error.message
-
-
-class TestFormatKpiParts:
-    """Tests for format_kpi_parts — decomposing formatted KPI values."""
-
-    _FORMATS = FormatTable(
-        aliases={"money": "$,.2f", "pct": ".1%", "tilde": ",.2s"}, currency="USD"
-    )
-
-    def test_currency_format(self):
-        from dbt_charts.core.format_value import format_kpi_parts
-
-        prefix, number, suffix = format_kpi_parts(
-            1234567.89, "currency_full", self._FORMATS
-        )
-        assert prefix == "$"
-        assert number == "1,234,567.89"
-        assert suffix == ""
-
-    def test_percent_format(self):
-        from dbt_charts.core.format_value import format_kpi_parts
-
-        prefix, number, suffix = format_kpi_parts(0.123, "percent", self._FORMATS)
-        assert prefix == ""
-        assert number == "12.3"
-        assert suffix == "%"
-
-    def test_compact_format(self):
-        from dbt_charts.core.format_value import format_kpi_parts
-
-        prefix, number, suffix = format_kpi_parts(1500000, "number", self._FORMATS)
-        assert prefix == ""
-        assert number == "1.5"
-        assert suffix == "M"
-
-    def test_format_config_prefix_suffix(self):
-        from dbt_charts.core.format_value import format_kpi_parts
-        from dbt_charts.core.models.primitives import FormatConfig
-
-        prefix, number, suffix = format_kpi_parts(
-            1234, FormatConfig(spec=",.0f", prefix="$", suffix=" USD")
-        )
-        assert prefix == "$"
-        assert number == "1,234"
-        assert suffix == "USD"
-
-    def test_no_format(self):
-        # KPI path (no default_format): below-threshold exact-digit fallback.
-        from dbt_charts.core.format_value import format_kpi_parts
-
-        prefix, number, suffix = format_kpi_parts(42000, None)
-        assert prefix == ""
-        assert number == "42,000"
-        assert suffix == ""
-
-    def test_none_value(self):
-        from dbt_charts.core.format_value import format_kpi_parts
-
-        prefix, number, suffix = format_kpi_parts(None, "currency", self._FORMATS)
-        assert number == "\u2014"
-
-    def test_percent_number_format(self):
-        # percent_number: value is already the whole-number percent (no \u00d7100)
-        from dbt_charts.core.format_value import format_kpi_parts, format_value
-
-        prefix, number, suffix = format_kpi_parts(12.8, "percent_number")
-        assert prefix == ""
-        assert number == "12.8"
-        assert suffix == "%"
-        # format_value round-trip
-        assert format_value(12.8, "percent_number") == "12.8%"
-        assert format_value(0.128, "percent_number") == "0.1%"  # NOT "12.8%"
-
-    def test_percent_number_delta_format(self):
-        from dbt_charts.core.format_value import format_value
-
-        assert format_value(3.2, "percent_number_delta") == "+3.2%"
-        # PREDEFINED_NATIVE bypasses d3_format, so its own lambda is
-        # responsible for the house minus glyph (U+2212).
-        assert format_value(-1.4, "percent_number_delta") == "−1.4%"
-
-    def test_percent_number_none(self):
-        from dbt_charts.core.format_value import format_kpi_parts, format_value
-
-        assert format_value(None, "percent_number") == "\u2014"
-        _, number, _ = format_kpi_parts(None, "percent_number")
-        assert number == "\u2014"

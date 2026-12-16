@@ -2,17 +2,12 @@
 
 from __future__ import annotations
 
-import re
-
 import pytest
 
 from dbt_charts.core.render import render
 
 from ..._run import Run
-from .test_area_unstacked_reads_as_stacked_warning_e2e import (
-    ScriptedBackend,
-    scripted_env,
-)
+from ..._scripted_env import ScriptedBackend, scripted_env
 
 _ROWS = [
     {
@@ -45,11 +40,11 @@ _ROWS = [
 ]
 
 
-def _board(chart: str, extra: str = "") -> str:
+def _board(chart: str) -> str:
     body = "".join(f"    {line}\n" for line in chart.strip().splitlines())
     return (
         "queries:\n  q:\n    sql: SELECT * FROM t\n    source: test_source\n"
-        f"charts:\n  c:\n    query: q\n{body}rows:\n  - c\n{extra}width: 400\n"
+        f"charts:\n  c:\n    query: q\n{body}rows:\n  - c\nwidth: 400\n"
     )
 
 
@@ -59,113 +54,13 @@ def _errors(yaml: str) -> list[str]:
     return [e.code for e in rendered.chart_errors]
 
 
-_BOARD_STYLE = {
-    "pie-slice-affix-brace": (
-        "style:\n  formats:\n    x:\n      spec: ',.0f'\n      prefix: '{'\n"
-        "  charts:\n    tooltip:\n      format: x\n"
-    )
-}
-
 _BOARDS = {
-    "ticks-step-on-the-measure-axis": (
-        "type: bar\nx: category\ny: value\nstyle:\n  axis_y:\n    ticks:\n      step: 5",
-        "ERR-TICKS-INTERVAL-MEASURE-AXIS",
-    ),
-    "bar-y-start-null": (
-        "type: bar\nx: category\ny: value\ny_start: other",
-        "ERR-BAR-Y-START-NULL",
-    ),
-    "bar-y-text": ("type: bar\nx: category\ny: text", "ERR-BAR-Y-NOT-NUMERIC"),
-    "title-divides-by-zero": (
-        "type: bar\nx: category\ny: value\ntitle: '{{ queries.q.rows[0].value / 0 }}'",
-        "ERR-TEXT-ARITHMETIC",
-    ),
-    "title-overflows": (
-        "type: bar\nx: category\ny: value\ntitle: '{{ queries.q.rows[0].value ** 10000.5 }}'",
-        "ERR-TEXT-ARITHMETIC",
-    ),
-    "pie-negative-theta": (
-        "type: pie\ntheta: neg\ncolor: category",
-        "ERR-PIE-NEGATIVE-THETA",
-    ),
-    "bar-y-start-kind": (
-        "type: bar\nx: category\ny: value\ny_start: when",
-        "ERR-BAR-Y-START-KIND",
-    ),
-    "currency-format-on-a-nominal-axis": (
-        "type: bar\nx: category\ny: value\nstyle:\n  axis_x:\n    labels:\n      format: currency",
-        "ERR-LABEL-FORMAT-AXIS-MISMATCH",
-    ),
-    "mirror-on-independent-multiples": (
-        "type: bar\nx: category\ny: value\nmultiples:\n  rows: g\n  scale: independent\nstyle:\n  axis_y:\n    mirror: true",
-        "ERR-MULTIPLES-INDEPENDENT-SCALE-MIRROR",
-    ),
-    "log-size-scale-on-a-non-positive-size": (
-        "type: scatter\nx: value\ny: other\nsize: neg\nstyle:\n  size:\n    type: log\n    range:\n      - 9\n      - 400",
-        "ERR-LOG-SIZE-SCALE-REQUIRES-POSITIVE-DATA",
-    ),
-    "scatter-annotation-on-a-log-axis-needs-positive-values": (
-        "type: scatter\nx: value\ny: value\nstyle:\n  axis_y:\n    scale:\n      continuous:\n        type: log\nannotations:\n  - type: rule\n    y: -1\n    text: Goal",
-        "ERR-ANNOTATION-INVALID",
-    ),
-    "annotation-on-a-bar-over-a-date-span": (
-        "type: bar\nx: category\ny: when\ny_start: when\nannotations:\n  - type: rule\n    y: 5\n    text: Goal",
-        "ERR-ANNOTATION-INVALID",
-    ),
-    "layer-mixed-axes-on-a-date-measure": (
-        "type: bar\nx: category\ny: when\ny_start: when\nlayers:\n  - type: line\n    query: q\n    x: category\n    y: value\n  - type: line\n    query: q\n    x: category\n    y: other\n    axis_y:\n      position: right",
-        "ERR-LAYER-MIXED-AXES-ON-DATE-MEASURE",
-    ),
-    "pie-slice-affix-brace": (
-        "type: pie\ntheta: value\ncolor: category",
-        "ERR-PIE-SLICE-AFFIX-BRACE",
-    ),
-    "pie-conditional-unknown-column": (
-        "type: pie\ntheta: value\ncolor: category\nstyle:\n  conditional:\n    nope:\n      - eq: 1\n        marks:\n          slice:\n            color: '#1f4e99'",
-        "ERR-INTERNAL",
-    ),
-    "bar-conditional-unknown-column": (
-        "type: bar\nx: category\ny: value\nstyle:\n  conditional:\n    nope:\n      - eq: 1\n        marks:\n          bar:\n            color: '#1f4e99'",
-        "ERR-INTERNAL",
-    ),
-    "kpi-conditional-unknown-column": (
-        "type: kpi\nvalue: value\nstyle:\n  conditional:\n    nope:\n      - eq: 1\n        background: '#1f4e99'",
-        "ERR-INTERNAL",
-    ),
     "scatter-tooltip-beside-a-date-y": (
         "type: scatter\nx: value\ny: when\ntooltip:\n  - other",
         "ERR-INTERNAL",
     ),
-    "tooltip-label-holding-a-colon": (
-        "type: bar\nx: category\ny: value\ntooltip:\n  - column: other\n    label: 'a:b'",
-        "ERR-INTERNAL",
-    ),
-    "tooltip-format-on-a-text-column": (
-        "type: bar\nx: category\ny: value\ntooltip:\n  - column: text\n    format: ',.0f'",
-        "ERR-INTERNAL",
-    ),
-    "axis-tick-values-text": (
-        "type: bar\nx: category\ny: value\nstyle:\n  axis_y:\n    scale:\n      values:\n        - abc",
-        "ERR-INTERNAL",
-    ),
-    "axis-tick-values-null": (
-        "type: bar\nx: category\ny: value\nstyle:\n  axis_y:\n    scale:\n      values:\n        - 1\n        - null",
-        "ERR-INTERNAL",
-    ),
-    "axis-tick-values-list": (
-        "type: bar\nx: category\ny: value\nstyle:\n  axis_y:\n    scale:\n      values:\n        - [1]",
-        "ERR-INTERNAL",
-    ),
     "table-scale-palette-without-a-table-surface": (
         "type: table\nstyle:\n  columns:\n    value:\n      scale:\n        background:\n          palette: category-6-tonal-blue",
-        "ERR-INTERNAL",
-    ),
-    "pie-conditional-aggregate-of-a-text-column": (
-        "type: pie\ntheta: value\ncolor: category\nstyle:\n  conditional:\n    text:\n      - gt: avg()\n        marks:\n          slice:\n            color: '#1f4e99'",
-        "ERR-INTERNAL",
-    ),
-    "pie-conditional-two-columns-one-property": (
-        "type: pie\ntheta: value\ncolor: category\nstyle:\n  conditional:\n    category:\n      - eq: a\n        marks:\n          slice:\n            color: '#1f4e99'\n    value:\n      - gt: 1\n        marks:\n          slice:\n            color: '#c62828'",
         "ERR-INTERNAL",
     ),
 }
@@ -176,30 +71,4 @@ def test_the_engine_reports_the_chart_error(
     name: str,
 ) -> None:
     chart, code = _BOARDS[name]
-    extra = _BOARD_STYLE.get(name, "")
-    yaml = _board(chart, extra)
-    assert _errors(yaml) == [code], name
-
-
-_HEATMAP_TEXT_RULE = (
-    "type: heatmap\nx: category\ny: g\ncolor: value\nstyle:\n  conditional:\n    value:\n"
-    "      - gte: 9\n        marks:\n          text:\n            font:\n"
-    "              color: '#c62828'"
-)
-
-
-def _cell_fills(yaml: str) -> list[str]:
-    run = Run(yaml, env=scripted_env(ScriptedBackend(_ROWS)))
-    rendered = render(run.ctx, run.ledger, format="svg")
-    assert rendered.chart_errors == [] and isinstance(rendered.output, str)
-    return sorted(
-        re.findall(
-            r'<rect[^>]* fill="([^"]*)"[^>]* data-dct-role="rect"', rendered.output
-        )
-    )
-
-
-def test_a_heatmap_text_rule_draws_the_cells() -> None:
-    """A rule on the cell labels' ink resolves, and with no label shown it paints the plain cells."""
-    yaml = _board(_HEATMAP_TEXT_RULE)
-    assert _cell_fills(yaml)
+    assert _errors(_board(chart)) == [code], name

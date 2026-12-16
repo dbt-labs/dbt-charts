@@ -1,0 +1,3 @@
+kind: Fixes
+body: A chart key on the top or bottom strip whose color and size keys do not fit side by side puts the size key on its own row, instead of cutting it off at the card edge.
+time: 2026-12-07T21:00:00.000000Z

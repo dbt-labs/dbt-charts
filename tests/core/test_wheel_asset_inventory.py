@@ -8,10 +8,7 @@ disappeared) means: update both the wheel target in `pyproject.toml` and
 
 Anchor-per-category, not exhaustive: pinning one file per category catches
 whole-category drops (e.g. a `packages` list that lost an entry) without
-forcing inventory edits for every legitimate new theme or skill. The
-trade-off: a partial-vendor regression (`<pkg>/__init__.py` ships but
-submodules drop) would not be caught by the anchor alone. See
-`test_packaging_mdsvg.py` for a deeper-than-anchor pin on `mdsvg/`.
+forcing inventory edits for every legitimate new theme or skill.
 """
 
 from __future__ import annotations
@@ -25,11 +22,6 @@ pytestmark = pytest.mark.xdist_group("dbt_charts_wheel")
 # Each tuple: (wheel path, reason this asset must be in the wheel).
 # The reason is rendered in the failure message, so keep it specific.
 EXPECTED_ASSETS: list[tuple[str, str]] = [
-    # Peer packages — top-level packages alongside `dbt-charts/`, added by
-    # `dbt-charts/_build_backend.py`. Pinning each `__init__.py` catches a
-    # regression where the backend loses one.
-    ("d3_format/__init__.py", "peer d3-format library"),
-    ("mdsvg/__init__.py", "peer markdown-svg renderer"),
     # Fonts and license files. Render paths load these by absolute path at
     # runtime; a missing font is a crash, not a fallback. License files are
     # redistributed under SIL OFL terms.
@@ -159,6 +151,10 @@ EXPECTED_ASSETS: list[tuple[str, str]] = [
         "dbt_charts/ai/examples/boards/kpi-overview.yml",
         "anchor board specimen — proves dbt_charts/ai/examples/ tree is shipped",
     ),
+    (
+        "dbt_charts/ai/examples/recipes/nps_visits.parquet",
+        "the nps_visits table the recipes query as an inline file source",
+    ),
     # Surface-macro renderer — wheel skills are authored with `{{ s_X }}`
     # macros expanded at runtime against this alias table.
     (
@@ -181,5 +177,5 @@ def test_wheel_bundles_expected_asset(
         f"missing bundled asset: {wheel_path!r}\n"
         f"why this asset must be in the wheel: {reason}\n"
         "If the drop was intentional, remove the entry from EXPECTED_ASSETS; "
-        "otherwise restore it in pyproject.toml's `[tool.maturin]` or `_build_backend.py`."
+        "otherwise restore it in pyproject.toml's `[tool.maturin]` or `build_backend/backend.py`."
     )

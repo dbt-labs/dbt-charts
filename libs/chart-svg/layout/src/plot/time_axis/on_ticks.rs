@@ -7,6 +7,7 @@
 //! `:2813` and the end points from `with_edge_point_labels` (`temporal.rs:2659`), and thins by
 //! `labelOverlap: parity` over the labels' ink `:3549`.
 
+use bind::context::Context;
 use bind::temporal::TimeUnit;
 use d3rs::calendar::{civil_from_days, days_from_civil, MS_PER_DAY};
 use diagnostic::{diag, Diagnostic};
@@ -19,23 +20,21 @@ use crate::plot::label::{
 };
 use crate::plot::time_axis::TimeAxis;
 use crate::plot::time_cadence::{
-    cased, decision_width, label_rows, labeled, Date, Rows,
+    cased, decision_width, label_rows, labeled, Date, Rows, TEMPORAL_LABEL_GAP_PX,
 };
 use crate::time_labels::{is_opener, none_label_text, opens_label_period};
 use crate::time_ladder::{interval_instants, native_tick_interval, AuthoredTickCadence};
 
-/// The share of the tick spacing an end-point label leaves empty beside its neighbor
-/// (`EDGE_LABEL_MIN_GAP_RATIO`, `constants/axis.rs:10`).
-const EDGE_LABEL_MIN_GAP_RATIO: f64 = 0.45;
-
-/// Whether an end-point label `w` wide keeps its place: empty space of at least
-/// [`EDGE_LABEL_MIN_GAP_RATIO`] of the tick spacing `pitch` (a fraction of the plot `plot_w`) beside the
-/// label it neighbors, `beside` being that label's distance from the end (a fraction) and width. A label
-/// with no width, or no neighbor, always fits.
-pub(super) fn edge_clear(plot_w: f64, w: f64, beside: Option<(f64, f64)>, pitch: f64) -> bool {
+/// Whether an end label `w` wide keeps its place beside the label it neighbors. `inset` is the end label's own distance from
+/// the plot's end (0 at the edge, a fraction of the plot `plot_w`, as is a tick step `pitch`); `beside` is the neighbor's
+/// distance from that end and its width. The neighbor stands at least half a step from the end label, so it does not read
+/// as the neighbor's own tick, and the two keep the room the ladder keeps between any two labels
+/// ([`TEMPORAL_LABEL_GAP_PX`]); an end label near the edge reaches no further in than its full width. An end label is
+/// dropped only for want of that room. A label with no width, or no neighbor, always fits.
+pub(super) fn edge_clear(plot_w: f64, (inset, w): (f64, f64), beside: Option<(f64, f64)>, pitch: f64) -> bool {
     match beside {
         Some((at, beside_w)) if w > 0.0 => {
-            at * plot_w - beside_w / 2.0 - w >= EDGE_LABEL_MIN_GAP_RATIO * pitch * plot_w
+            at - inset >= pitch / 2.0 && at * plot_w - beside_w / 2.0 - (inset * plot_w + w / 2.0).max(w) >= TEMPORAL_LABEL_GAP_PX
         }
         _ => true,
     }
@@ -53,20 +52,20 @@ pub(super) struct Slot {
 impl TimeAxis<'_> {
     /// The ticks and labels of a grained axis `plot` across whose labels stay on their ticks.
     pub(super) fn place_on_ticks(
-        &self,
+        &self, context: &Context,
         grained: &Grained,
         plot: Size,
     ) -> Result<Placement, Diagnostic> {
-        let (ticks, slots) = self.tick_slots(grained)?;
-        let slots = self.worded_by_expr(grained, slots)?;
+        let (ticks, slots) = self.tick_slots(context, grained)?;
+        let slots = self.worded_by_expr(context, grained, slots)?;
         // An authored cadence or `labels.values` pins its labels: no end point is named (`labels_unpinned`).
         let slots = if self.pinned() {
             slots
         } else {
-            self.with_end_points(grained, slots, &ticks, plot.width)?
+            self.with_end_points(context, grained, slots, &ticks, plot.width)?
         };
         let labels = self.on_tick_labels(grained, &slots, plot)?;
-        let gutter = gutter_of(&labels, plot.width);
+        let gutter = gutter_of(&labels, plot.width, self.spill);
         Ok(Placement {
             ticks,
             labels,
@@ -78,7 +77,7 @@ impl TimeAxis<'_> {
 
     /// An authored `labels.expr` words each tick on its own (`datum.value` the instant, `datum.label` the data grain's text), the one row
     /// under which the ladder's openers and context rows are gone.
-    fn worded_by_expr(&self, grained: &Grained, slots: Vec<Slot>) -> Result<Vec<Slot>, Diagnostic> {
+    fn worded_by_expr(&self, context: &Context, grained: &Grained, slots: Vec<Slot>) -> Result<Vec<Slot>, Diagnostic> {
         let Some(expr) = &self.expr else { return Ok(slots) };
         let count = slots.len();
         slots
@@ -89,9 +88,9 @@ impl TimeAxis<'_> {
                 // The quarter reads `Q1 2024` here, where the `time_unit: none` text is `2024 Q1`.
                 let label = match grained.data {
                     TimeUnit::YearQuarter => format!("Q{} {y}", (m - 1) / 3 + 1),
-                    data => none_label_text(y, m, d, data, None).map_err(diag::err_internal)?,
+                    data => none_label_text(context, y, m, d, data, None).map_err(diag::err_internal)?,
                 };
-                let text = crate::labels_expr::speak_instant(expr, slot.day * MS_PER_DAY, &label, index, count)?;
+                let text = crate::labels_expr::speak_instant(context, expr, slot.day * MS_PER_DAY, &label, index, count)?;
                 Ok(Slot { rows: (text, String::new()), ..slot })
             })
             .collect()
@@ -117,7 +116,7 @@ impl TimeAxis<'_> {
     /// bucket of the data's grain, a week's tick and its label standing on the week's first day; any
     /// other cadence ticks its openers, a week's raw date when the labels name a coarser period.
     /// An opener the data's span does not hold has no tick (`drop_off_domain_openers`).
-    fn tick_slots(&self, grained: &Grained) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
+    fn tick_slots(&self, context: &Context, grained: &Grained) -> Result<(Vec<f64>, Vec<Slot>), Diagnostic> {
         let Grained {
             data,
             fiscal_start,
@@ -138,23 +137,23 @@ impl TimeAxis<'_> {
             // the last bucket's start though the marks span to its end; an authored domain is the scale's own span.
             let last = span.last().map_or(hi, |&(y, m, d)| days_from_civil(y, m, d) as f64);
             let ticks = cadence
-                .bucketed_ticks(*data, (lo, if self.labels.spans_buckets && !self.authored_domain { hi.min(last) } else { hi }))
+                .bucketed_ticks(context, *data, (lo, if self.labels.spans_buckets && !self.authored_domain { hi.min(last) } else { hi }))
                 .map_err(Diagnostic::refused)?;
-            let slots = self.authored_slots(grained, &ticks)?;
+            let slots = self.authored_slots(context, grained, &ticks)?;
             return Ok((ticks, slots));
         }
         if native {
-            let ticks = interval_instants(native_tick_interval(*data), lo, hi, None)
+            let ticks = interval_instants(context, native_tick_interval(*data), lo, hi, None)
                 .map_err(Diagnostic::refused)?;
             let slots = ticks
                 .iter()
                 .enumerate()
                 .map(|(k, &day)| {
                     let rows = if *raw {
-                        self.raw_rows(day, *data)?
+                        self.raw_rows(context, day, *data)?
                     } else {
                         let date = civil_from_days(day as i64);
-                        label_rows(date, cadence.format, k == 0, *fiscal_start, &words)?
+                        label_rows(context, date, cadence.format, k == 0, *fiscal_start, &words)?
                     };
                     Ok(Slot { day, rows, edge: false })
                 })
@@ -162,7 +161,7 @@ impl TimeAxis<'_> {
             return Ok((ticks, slots));
         }
         let mut slots = Vec::new();
-        for (at, rows) in labeled(
+        for (at, rows) in labeled(context,
             span,
             *data,
             cadence,
@@ -186,7 +185,7 @@ impl TimeAxis<'_> {
     /// date opens a label period, never because a row sits on it. The anchor, which carries the year
     /// context, is the tick on the first opener of the data's span when the labels name a coarser
     /// period than the data (the first tick otherwise). Only the years divisible by the cadence's year step speak.
-    fn authored_slots(&self, grained: &Grained, ticks: &[f64]) -> Result<Vec<Slot>, Diagnostic> {
+    fn authored_slots(&self, context: &Context, grained: &Grained, ticks: &[f64]) -> Result<Vec<Slot>, Diagnostic> {
         let Grained {
             data,
             fiscal_start,
@@ -198,11 +197,11 @@ impl TimeAxis<'_> {
         if *raw {
             return ticks
                 .iter()
-                .map(|&day| Ok(Slot { day, rows: self.raw_rows(day, *data)?, edge: false }))
+                .map(|&day| Ok(Slot { day, rows: self.raw_rows(context, day, *data)?, edge: false }))
                 .collect();
         }
         // `anchor_formats`: the data grain's own `utcFormat` pattern, a week comparing as `%Y-%U`.
-        let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
+        let locale = &context.time_locale;
         let spec = match data {
             TimeUnit::Year => "%Y",
             TimeUnit::YearQuarter | TimeUnit::YearMonth => "%Y-%m",
@@ -211,7 +210,7 @@ impl TimeAxis<'_> {
         };
         let key = |(y, m, d): Date| {
             let ms = days_from_civil(y, m, d) as f64 * MS_PER_DAY;
-            d3rs::time_format::format(spec, ms, 0.0, &locale).map_err(diag::err_internal)
+            d3rs::time_format::format(spec, ms, 0.0, locale).map_err(diag::err_internal)
         };
         let anchor = if cadence.visibility == *data {
             None
@@ -233,7 +232,7 @@ impl TimeAxis<'_> {
                 None => k == 0,
             };
             if anchored || opens_label_period(date.0, date.1, date.2, *data, cadence.visibility, *fiscal_start) {
-                let rows = label_rows(
+                let rows = label_rows(context,
                     date,
                     cadence.format,
                     anchored,
@@ -248,10 +247,10 @@ impl TimeAxis<'_> {
 
     /// What Vega paints at a tick of a `labels.time_unit: none` axis: one row, the author's format
     /// or the grain's own default text (`none_tick_labels`).
-    fn raw_rows(&self, day: f64, data: TimeUnit) -> Result<Rows, Diagnostic> {
+    fn raw_rows(&self, context: &Context, day: f64, data: TimeUnit) -> Result<Rows, Diagnostic> {
         let (y, m, d) = civil_from_days(day.floor() as i64);
         let words = self.labels.words();
-        let text = none_label_text(y, m, d, data, words.format).map_err(diag::err_internal)?;
+        let text = none_label_text(context, y, m, d, data, words.format).map_err(diag::err_internal)?;
         Ok((cased(words.case, &text)?, String::new()))
     }
 
@@ -269,13 +268,12 @@ impl TimeAxis<'_> {
         decision_width(self.book, text, &self.labels.font)
     }
 
-    /// `with_edge_point_labels`: the data's first and last points are named at the plot's edges when
-    /// each has empty space beside the label it neighbors of at least [`EDGE_LABEL_MIN_GAP_RATIO`]
-    /// of the tick spacing (row one against the nearest label, the context row against the
+    /// The data's first and last points are named at the plot's edges when each has room beside the label
+    /// it neighbors ([`edge_clear`]: row one against the nearest label, the context row against the
     /// nearest label that has one). The first takes the context row the first tick's label would
     /// have carried; a month or coarser that repeats its outermost tick's name is not repeated.
     pub(super) fn with_end_points(
-        &self,
+        &self, context: &Context,
         grained: &Grained,
         mut slots: Vec<Slot>,
         ticks: &[f64],
@@ -291,7 +289,7 @@ impl TimeAxis<'_> {
             ..
         } = grained;
         let point = |day: f64, first: bool| {
-            label_rows(
+            label_rows(context,
                 civil_from_days(day.floor() as i64),
                 cadence.format,
                 first,
@@ -299,7 +297,10 @@ impl TimeAxis<'_> {
                 &self.labels.words(),
             )
         };
-        let (first, last) = (point(lo, true)?, point(hi, false)?);
+        // The last label is one more tick on the cadence's grid: the period holding the data's last day, at its start.
+        let (y, m, d) = ::bind::temporal::floor_to_bucket_start(civil_from_days(hi.floor() as i64), cadence.format, *fiscal_start);
+        let last_day = days_from_civil(y, m, d) as f64;
+        let (first, last) = (point(lo, true)?, point(last_day, false)?);
         let first_context = std::mem::take(&mut slots[0].rows.1);
         let handed_over = first_context == first.1;
         if !handed_over {
@@ -321,8 +322,8 @@ impl TimeAxis<'_> {
             .collect::<Result<Vec<_>, _>>()?;
         let (first_w, last_w) = (widths(&first)?, widths(&last)?);
         let end = slots.len() - 1;
-        let clear =
-            |w: f64, beside: Option<(f64, f64)>, pitch: f64| edge_clear(width, w, beside, pitch);
+        let clear = |inset: f64, w: f64, beside: Option<(f64, f64)>, pitch: f64| edge_clear(width, (inset, w), beside, pitch);
+        let last_inset = 1.0 - frac(last_day);
         let n = tick_fracs.len();
         let (head_pitch, tail_pitch) = (
             tick_fracs[1] - tick_fracs[0],
@@ -331,18 +332,21 @@ impl TimeAxis<'_> {
         let row_one = |k: usize| (frac(slots[k].day), slot_widths[k].0);
         let context_of = |k: usize| (frac(slots[k].day), slot_widths[k].1);
         let has_context = |&k: &usize| !slots[k].rows.1.is_empty();
-        let first_fits = clear(first_w.0, Some(row_one(0)), head_pitch);
-        let last_fits = clear(
+        let first_fits = clear(0.0, first_w.0, Some(row_one(0)), head_pitch);
+        let last_fits = last_day > slots[end].day && clear(
+            last_inset,
             last_w.0,
             Some((1.0 - row_one(end).0, row_one(end).1)),
             tail_pitch,
         );
         let first_context_fits = clear(
+            0.0,
             first_w.1,
             (0..slots.len()).find(has_context).map(context_of),
             head_pitch,
         );
         let last_context_fits = clear(
+            last_inset,
             last_w.1,
             (0..slots.len())
                 .rev()
@@ -368,7 +372,7 @@ impl TimeAxis<'_> {
         }
         if last_fits && last_context_fits && !last_repeats {
             slots.push(Slot {
-                day: hi,
+                day: last_day,
                 rows: last,
                 edge: true,
             });
@@ -436,7 +440,7 @@ impl TimeAxis<'_> {
                 self.tilt_anchor(angle)
             };
             let cut = |text: &str| -> Result<String, Diagnostic> {
-                self.book.truncate(text, &font, limit).map_err(diag::err_internal)
+                measure::fit::truncate(text, limit, |t| self.book.advance(t, &font)).map_err(diag::err_internal)
             };
             let text = if rows == 2 {
                 format!("{}\n{}", cut(&row1)?, cut(row2)?)

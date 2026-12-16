@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_SQL_DIALECT_UNSUPPORTED
+from dbt_charts.core.diagnostics.codes import ERR_SQL_DIALECT_UNSUPPORTED
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.execute import sql_translate

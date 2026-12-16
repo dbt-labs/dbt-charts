@@ -118,7 +118,7 @@ class TestWarehouseValidatePlan:
     def test_a_plan_the_engine_refuses_is_reported_not_raised(
         self, tmp_path, monkeypatch
     ):
-        from dbt_charts.core.diagnostics.codes_render import ERR_ENGINE_REFUSED
+        from dbt_charts.core.diagnostics.codes import ERR_ENGINE_REFUSED
         from dbt_charts.core.diagnostics.execution import ExecutionError
 
         def refuse(*args, **kwargs):

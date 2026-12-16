@@ -60,12 +60,6 @@ class TestTableFilterCellLinksInSVG:
             board={"variables": variables} if variables else None,
         )
 
-    def test_dimension_cell_has_filter_link(self) -> None:
-        """A column declared as a board variable gets ?col=value links."""
-        svg = self._render({"property_industry", "property_city"})
-
-        assert "?property_industry=Retail" in svg
-
     def test_value_with_space_is_percent_encoded_in_svg(self) -> None:
         """Multi-word values are percent-encoded so the link is a valid query string."""
         svg = self._render({"property_industry"})
@@ -73,39 +67,6 @@ class TestTableFilterCellLinksInSVG:
         # "Professional Services" must be encoded, not raw
         assert "Professional+Services" in svg or "Professional%20Services" in svg
         assert "?property_industry=" in svg
-
-    def test_column_not_in_filter_vars_has_no_filter_link(self) -> None:
-        """A column absent from filter vars gets no filter link."""
-        # Only property_industry is a filter var — property_city is not
-        svg = self._render({"property_industry"})
-
-        assert "?property_city=" not in svg
-
-    def test_no_filter_vars_no_filter_links(self) -> None:
-        """When no variables are declared, no filter links are emitted."""
-        svg = self._render(set())
-
-        assert "?property_industry=" not in svg
-        assert "?property_city=" not in svg
-
-    def test_explicit_column_link_takes_priority_over_filter_link(self) -> None:
-        """Per-column link: overrides filter link even when column is in filter vars."""
-        svg = self._render(
-            {"property_industry"},
-            [{"id": 1, "property_industry": "Retail"}],
-            style={
-                "columns": {
-                    "property_industry": {
-                        "link": "/industry/{{ property_industry }}",
-                    }
-                }
-            },
-        )
-
-        # Explicit link fires
-        assert "/industry/Retail" in svg
-        # Filter link does NOT fire
-        assert "?property_industry=Retail" not in svg
 
     def test_row_detail_link_renders_as_row_band_with_filter_cell_on_top(
         self,

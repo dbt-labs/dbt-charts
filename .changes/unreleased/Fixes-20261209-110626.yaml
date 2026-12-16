@@ -1,0 +1,3 @@
+kind: Fixes
+body: '`currency` and `currency_compact` no longer print money in tenths: below 100 an amount reads in whole units or two decimals (`$12`, `$12.50`, not `$12.5`).'
+time: 2026-12-09T11:06:26.396509-08:00

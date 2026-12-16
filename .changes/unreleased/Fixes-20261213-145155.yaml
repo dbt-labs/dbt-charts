@@ -1,0 +1,3 @@
+kind: Fixes
+body: The read-only SQL check now inspects each query's final SQL exactly as it is sent to the warehouse.
+time: 2026-12-13T14:51:55.303015-05:00

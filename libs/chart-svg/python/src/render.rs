@@ -16,7 +16,7 @@ use serde_json::Value;
 /// The shaped font book of a fonts directory, loaded once by the host and passed to every
 /// `render_board`: the engine keeps no process-wide font state of its own.
 #[pyclass(frozen, module = "dbt_charts._engine")]
-pub struct ShapedFonts(FontBook);
+pub struct ShapedFonts(pub(crate) FontBook);
 
 /// `load_shaped_fonts(fonts_dir)`: reads the served faces of the directory. The GIL is released while loading.
 #[pyfunction]
@@ -245,7 +245,7 @@ impl RunVariables {
     }
 }
 
-/// What the host measured about one render. `truncations` is `{plan key: QueryCut}`, `chart_errors` is `{chart id: execute error}`,
+/// What the host measured about one render. `truncations` is `{plan key: QueryCut}`, `chart_errors` is `{chart id: execute error}`, `query_errors` `{plan key: execute error}`,
 /// `link_facts` `{chart id: LinkFacts}` what the host found for each chart's automatic link (the engine decides it), `x_date_ranges` `{plan key: {column: (start, end)}}` the ISO dates each query column is proven filtered to, `images` the project images a callout or the board's text writes, `{reference: data URI}`,
 /// `image_failures` why the host could not read each other one the board's text writes, `{reference: reason}` `builtins` the host's
 /// directory variables a custom chart's template reads (`{name: JSON value}`), `derived_formats` `{plan key: {column: format}}` the formats the host
@@ -280,7 +280,7 @@ impl RunFacts {
         geo: &str,
         default_view: DefaultView,
         focused_item: Option<usize>,
-        query_errors: Option<IndexMap<String, String>>,
+        query_errors: Option<&Bound<'_, pyo3::types::PyDict>>,
         listings: Option<&Bound<'_, pyo3::types::PyDict>>,
         linked_legends: IndexMap<String, LinkedLegend>,
     ) -> PyResult<Self> {
@@ -307,7 +307,7 @@ impl RunFacts {
                 DefaultView::Rows { datasets } => run_input::DefaultView::Rows { datasets: datasets.0 },
             },
             focused_item,
-            query_errors,
+            query_errors: query_errors.map(object_of).transpose()?,
             linked_legends: linked_legends
                 .into_iter()
                 .map(|(chart, legend)| {

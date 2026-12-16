@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.diagnostics.codes_compile import WARN_LINK_TARGET_NOT_FOUND
+from dbt_charts.core.diagnostics.codes import WARN_LINK_TARGET_NOT_FOUND
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.diagnostics.hints import suggest_close_board
 from dbt_charts.core.project import board_slug

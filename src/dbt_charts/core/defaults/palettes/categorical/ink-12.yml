@@ -1,0 +1,24 @@
+# Categorical palette — ink-12
+#
+# Twelve stops that are all the `ink` role. A theme that binds it to the
+# `category` role makes every `category[N]` the ink, a board's own `roles.ink`
+# included. Only a `role[N]` token reads it; as a palette name it is refused.
+
+name: ink-12
+description: |
+  Twelve stops, each the theme's ink, for a one-ink theme to bind to the
+  `category` role.
+
+colors:
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink
+  - ink

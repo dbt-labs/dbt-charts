@@ -1,6 +1,7 @@
 //! The x a layer shares with its base: the shared domain every layer's own x column widens
 //! (`rendered_x_domain`) and the paint-order warning when that widening has no order to follow.
 
+use crate::context::Context;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
@@ -166,7 +167,7 @@ impl Slots {
     /// A time scale: each x text at its instant on the scale's grain, in the slot of its bucket among the scale's. A date the
     /// scale does not hold joins an ungrained one as data (`TimeDomain::widen`) and only moves a grained one's end
     /// (`TimeDomain::reach`; `bars` names the texts a bar layer holds), as every layer's x joins the engine's scale.
-    pub fn time(domain: &mut TimeDomain, texts: &[String], bars: &HashSet<String>, (chart_id, x_field): (&str, &str), hours24: bool) -> Result<Self, Diagnostic> {
+    pub fn time(context: &Context, domain: &mut TimeDomain, texts: &[String], bars: &HashSet<String>, (chart_id, x_field): (&str, &str), hours24: bool) -> Result<Self, Diagnostic> {
         let mut instants = Vec::with_capacity(texts.len());
         for text in texts {
             let instant = domain.axis.read(text).map_err(|unreadable| unreadable.diagnostic(chart_id, x_field, "bar"))?.clone();
@@ -198,12 +199,12 @@ impl Slots {
         let mut at = HashMap::new();
         let mut header = HashMap::new();
         // Timed rows over a grainless axis head their hover by the time of day, as the base's do.
-        let clock = domain.clock_header(hours24)?;
+        let clock = domain.clock_header(context, hours24)?;
         for (text, instant) in instants {
             let slot = poses.binary_search_by(|pos| pos.total_cmp(&instant.pos)).expect("a layer date is a pos of the shared time scale");
             let head = match &clock {
-                Some(clock) => clock.text(instant.at).map_err(diag::err_internal)?,
-                None => crate::temporal::tooltip_header_date(instant.date, domain.header_grain()).map_err(diag::err_internal)?,
+                Some(clock) => clock.text(context, instant.at).map_err(diag::err_internal)?,
+                None => crate::temporal::tooltip_header_date(context, instant.date, domain.header_grain()).map_err(diag::err_internal)?,
             };
             header.insert(text.clone(), head);
             at.insert(text.clone(), (slot, Pos::Time(instant)));
@@ -213,7 +214,7 @@ impl Slots {
 
     /// A padded numeric scale: each x text at its number, in the slot of its rank among the scale's distinct numbers. The bars'
     /// own x (`bars`, every row with a number) and every layer's x name the scale.
-    pub fn numeric(bars: &[String], layers: &[String], header_format: HeaderFormat<'_>) -> Result<Self, Diagnostic> {
+    pub fn numeric(context: &Context, bars: &[String], layers: &[String], header_format: HeaderFormat<'_>) -> Result<Self, Diagnostic> {
         let number = |text: &String| text.parse::<f64>().map(|at| (text.clone(), at)).map_err(|_| diag::err_internal(format!("a numeric x text {text:?} reads as a number")));
         let mut numbers: Vec<(String, f64)> = bars.iter().map(number).collect::<Result<_, _>>()?;
         for text in layers {
@@ -225,8 +226,8 @@ impl Slots {
         // A number x the query declares a format for heads its hover in that format, else as the cell was written.
         let header = match header_format(&ranks)? {
             Some(own) => {
-                let locale = crate::formats::locale::active_number_locale();
-                numbers.iter().map(|(text, at)| Ok((text.clone(), own.paint(&locale, *at)?))).collect::<Result<_, Diagnostic>>()?
+                let locale = &context.number_locale;
+                numbers.iter().map(|(text, at)| Ok((text.clone(), own.paint(locale, *at)?))).collect::<Result<_, Diagnostic>>()?
             }
             None => numbers.iter().map(|(text, _)| (text.clone(), text.clone())).collect(),
         };

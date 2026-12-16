@@ -164,6 +164,9 @@ pub struct Chart {
     pub content_sized: bool,
     /// Whether it is a KPI, which a `cols` row of KPIs alone leaves at its own height.
     pub kpi: bool,
+    /// Whether it draws a chart title in its card width's tier face, which it shares with the titled charts
+    /// beside it in a `cols` row: they all take the narrowest one's tier.
+    pub titled: bool,
     pub table: bool,
     /// Whether its row's title shift draws the card taller: a table or a spark_bar.
     pub grows: bool,

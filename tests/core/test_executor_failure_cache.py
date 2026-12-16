@@ -13,7 +13,7 @@ import pytest
 
 from dbt_charts.core.diagnostics import ERR_INTERNAL
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_WAREHOUSE_RUNTIME,
 )
@@ -442,7 +442,7 @@ class TestQueryErrorCodePreservation:
     """
 
     def test_adapter_execution_error_code_preserved_in_query_error(self, routes: Mock):
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_DBT_MANIFEST_UNREADABLE,
         )
         from dbt_charts.core.diagnostics.execution import ExecutionError

@@ -8,7 +8,7 @@
 
 use crate::compose::{check_composed, composed_queries};
 use crate::files::ProjectFiles;
-use crate::hoist::{check_layers, HoistError};
+use crate::hoist::{chart_path, check_layers, HoistError};
 use crate::meta::merged_patch;
 use crate::sources::SourceUse;
 use board_model::ids::{ChartRef, QueryId, QueryName, QueryRef, VariableRef};
@@ -201,7 +201,13 @@ impl External<'_> {
                 chart,
                 spec,
                 known.iter().cloned().collect::<Vec<String>>(),
-            )]));
+            )
+            .at_path(diagnostic::ModelPath(
+                chart_path(chart)
+                    .into_iter()
+                    .chain(["query".to_string()])
+                    .collect(),
+            ))]));
         }
         if name.is_empty() {
             return Err(HoistError::refused(diag::err_query_ref_invalid(spec)));

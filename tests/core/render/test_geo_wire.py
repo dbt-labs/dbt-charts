@@ -7,12 +7,19 @@ from types import SimpleNamespace
 
 import pytest
 
+from dbt_charts import _engine
+from dbt_charts.core.config import get_config
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import ERR_GEO_SOURCE_UNAVAILABLE
+from dbt_charts.core.diagnostics.codes import ERR_GEO_SOURCE_UNAVAILABLE
 from dbt_charts.core.models.config import ConfigNode
 from dbt_charts.core.render.geo import sources
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
-from dbt_charts.core.render.geo.sources import geo_descriptor, geo_wire
+from dbt_charts.core.render.geo.sources import geo_wire
+
+
+def geo_descriptor(source: str) -> dict[str, object]:
+    registry = json.dumps(get_config().geo_sources.to_plain_dict())
+    return json.loads(_engine.resolve_geo_source(registry, source))
 
 
 def test_a_board_without_maps_sends_no_geo() -> None:
@@ -60,14 +67,26 @@ def test_a_chart_that_already_failed_loads_nothing() -> None:
     assert (text, failures) == ("{}", {})
 
 
-def test_a_registered_format_the_engine_does_not_read_is_described_as_topojson(
+def test_a_registry_entry_the_engine_cannot_read_fails_each_chart_naming_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    entry = ConfigNode.model_validate({"url": "bundled:us-10m.json", "format": "shp"})
-    monkeypatch.setattr(
-        sources, "get_config", lambda: SimpleNamespace(geo_sources={"mine": entry})
+    registry = ConfigNode.model_validate(
+        {"mine": {"url": "bundled:us-10m.json", "format": "shp"}}
     )
-    assert geo_descriptor("mine")["format_type"] == "topojson"
+    monkeypatch.setattr(
+        sources, "get_config", lambda: SimpleNamespace(geo_sources=registry)
+    )
+    with pytest.raises(ValueError, match="mine"):
+        geo_descriptor("mine")
+    text, failures = geo_wire({"a": "mine"}, set())
+    assert text == "{}"
+    assert failures["a"].code == ERR_GEO_SOURCE_UNAVAILABLE
+
+
+def test_an_unregistered_name_that_is_no_url_fails_the_chart_naming_it() -> None:
+    text, failures = geo_wire({"a": "nowhere"}, set())
+    assert text == "{}"
+    assert failures["a"].code == ERR_GEO_SOURCE_UNAVAILABLE
 
 
 def test_a_registry_name_describes_its_entry_with_its_projection_name() -> None:

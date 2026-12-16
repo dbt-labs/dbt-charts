@@ -4,6 +4,7 @@ Tests the dbt_charts.core.sources.models module and source propagation
 in the normalizer.
 """
 
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -18,11 +19,12 @@ from dbt_charts.core.config import (
     load_project_sources,
     validate_project_config_data,
 )
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_CREDENTIAL_LITERAL
+from dbt_charts.core.diagnostics.codes import ERR_SOURCE_CREDENTIAL_LITERAL
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.run import run_query
 from dbt_charts.core.project import PROJECT_CONFIG_NAME
+from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
 from dbt_charts.core.sources.models import (
     VALID_SOURCE_TYPES,
     BigQuerySourceConfig,
@@ -153,17 +155,20 @@ class TestSourceTypes:
             parse_source_config({"type": "lookml", "path": "lkml"})
 
     def test_bigquery_source_config_resolves_env_vars(self, monkeypatch):
-        """parse_source_config with env_var syntax yields resolved BigQuerySourceConfig."""
+        """A rendered env_var source parses to a resolved BigQuerySourceConfig."""
         monkeypatch.setenv("TEST_BQ_PROJECT", "my-gcp-project")
         monkeypatch.setenv("TEST_BQ_DATASET", "transforms_bi")
 
         config = parse_source_config(
-            {
-                "type": "bigquery",
-                "project": "{{ env_var('TEST_BQ_PROJECT') }}",
-                "dataset": "{{ env_var('TEST_BQ_DATASET') }}",
-                "location": "US",
-            }
+            render_dbt_jinja_in_dict(
+                {
+                    "type": "bigquery",
+                    "project": "{{ env_var('TEST_BQ_PROJECT') }}",
+                    "dataset": "{{ env_var('TEST_BQ_DATASET') }}",
+                    "location": "US",
+                },
+                env=os.environ,
+            )
         )
 
         assert isinstance(config, BigQuerySourceConfig)
@@ -892,24 +897,24 @@ class TestRegistryTypedAtLoad:
         assert "wh" in str(exc.value)
 
 
-class TestParseSourceConfigEnv:
-    """``env`` is the one render the parser performs: a sealed caller (Cloud,
-    reading a tenant's committed YAML) passes ``{}`` and the process
-    environment is unreachable; the default is the live environment."""
+class TestRenderEnv:
+    """``env`` is the environment a source's ``env_var()`` renders against: a
+    sealed caller (Cloud, reading a tenant's committed YAML) passes ``{}`` and the
+    process environment is unreachable."""
 
-    def test_sealed_parse_cannot_read_the_process_environment(
+    def test_sealed_render_cannot_read_the_process_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dbt_charts.core.sources.models import parse_source_config
-
         monkeypatch.setenv("SEALED_SECRET", "data/from_env.csv")
         data = {"type": "csv", "files": {"t": "{{ env_var('SEALED_SECRET') }}"}}
 
-        default = parse_source_config(data)
-        assert default.model_dump(by_alias=True)["files"]["t"] == "data/from_env.csv"
+        live = parse_source_config(render_dbt_jinja_in_dict(data, env=os.environ))
+        assert live.model_dump(by_alias=True)["files"]["t"] == "data/from_env.csv"
         with pytest.raises(ValueError, match="SEALED_SECRET"):
-            parse_source_config(data, env={})
-        supplied = parse_source_config(data, env={"SEALED_SECRET": "data/given.csv"})
+            render_dbt_jinja_in_dict(data, env={})
+        supplied = parse_source_config(
+            render_dbt_jinja_in_dict(data, env={"SEALED_SECRET": "data/given.csv"})
+        )
         assert supplied.model_dump(by_alias=True)["files"]["t"] == "data/given.csv"
 
 

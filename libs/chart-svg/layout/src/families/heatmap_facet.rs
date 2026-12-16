@@ -16,6 +16,7 @@
 //! beside narrowed bands), a mirror repeats the labels there and turns the color bar into a ladder of discs, and a facet
 //! paints its y labels whatever `labels.visible` says.
 
+use bind::context::Context;
 use bind::legend_position::Placement;
 use bind::bound::{GradientKey, Grid, HeatColoring, Side as Edge};
 use bind::legend::runs_vertical;
@@ -360,7 +361,7 @@ struct Shared<'a> {
 
 impl<'a> Shared<'a> {
     /// Panel `index` on a plot of `size`.
-    fn panel(&self, index: usize, size: Size, right: RightAxis) -> Result<PanelGeometry<PanelX<'a>>, Diagnostic> {
+    fn panel(&self, context: &Context, index: usize, size: Size, right: RightAxis) -> Result<PanelGeometry<PanelX<'a>>, Diagnostic> {
         let heat = self.heat;
         let cells = heat.cells.iter().zip(self.paints).filter(|(cell, _)| cell.panel.0 == index);
         let x_domain: &'a [String] = if self.narrow_x { &heat.narrowing.x[index] } else { &heat.x.domain };
@@ -376,11 +377,11 @@ impl<'a> Shared<'a> {
         });
         let bands = self
             .y_parts
-            .band_texts("y", y_domain)?
+            .band_texts(context, "y", y_domain)?
             .into_iter()
             .map(|text| Ok(RowBand { width: self.y_parts.widest_label(std::slice::from_ref(&text), self.book)?.min(self.y_parts.limit), ghost: text.clone(), shown: text }))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        let plan = PanelPlan { size, cells: self.plot_fill.map(|fill| databox_rect(fill, size.width, size.height)).into_iter().chain(cell_nodes(heat, (x_domain, y_domain), cells, size, self.marks, self.y.mirror, (self.canvas, self.book))?).collect(), bands, caption, axis, cell_x, right };
+        let plan = PanelPlan { size, cells: self.plot_fill.map(|fill| databox_rect(fill, size.width, size.height)).into_iter().chain(cell_nodes(context, heat, (x_domain, y_domain), cells, size, self.marks, self.y.mirror, (self.canvas, self.book))?).collect(), bands, caption, axis, cell_x, right };
         panel(self.book, self.y, plan)
     }
 }
@@ -406,10 +407,10 @@ pub(super) fn wrapped_title(text: &str, face: &crate::plot::cartesian::Ink, (ext
 
 /// The widest y label as painted (cased, at its weight), capped at the label limit: what an extra y axis costs a panel beyond its chrome
 /// (`facet_extra_axis_width_px`).
-fn y_parts_for_budget(heat: &bind::bound::Heatmap, style: &bind::bound::AxisStyle, book: &FontBook) -> Result<f64, Diagnostic> {
+fn y_parts_for_budget(context: &Context, heat: &bind::bound::Heatmap, style: &bind::bound::AxisStyle, book: &FontBook) -> Result<f64, Diagnostic> {
     let parts = parts(style, true, heat.y.title.as_deref(), AuthoredAngle::Ignored)?;
     let font = parts.labels.font();
-    let widest = parts.band_texts("y", &heat.y.domain)?.iter().try_fold(0.0_f64, |widest, text| book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
+    let widest = parts.band_texts(context, "y", &heat.y.domain)?.iter().try_fold(0.0_f64, |widest, text| book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
     Ok(widest.min(parts.limit))
 }
 
@@ -458,6 +459,7 @@ pub(crate) fn stands_upright_on_top(heat: &bind::bound::Heatmap, width: f64) -> 
 
 /// The faceted heatmap drawn in a card `height` tall; a `sizing` render is the estimate's own.
 fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBook, placement: Placement, (height, sizing): (f64, bool)) -> Result<Layout<Decisions>, Diagnostic> {
+    let context = env.context;
     let heat = card.heat;
     let grid = grid_of(heat)?;
     let [authored_y] = heat.axes.y.as_slice() else {
@@ -487,7 +489,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let (rows, cols) = (grid.rows().map_or(1, <[bind::bound::Key]>::len), grid.cols().map_or(1, <[bind::bound::Key]>::len));
     // A y that panels narrow draws an axis in each cell, worth its width only while a panel stays legible
     // (`extra_axis_is_affordable`); an independent scale draws one whatever the panels hold, at no budgeted cost.
-    let widest_y = y_parts_for_budget(heat, y_style, book)?;
+    let widest_y = y_parts_for_budget(context, heat, y_style, book)?;
     let y_extra_px = if grid.cols().is_some() { CHROME_PX + widest_y } else { 0.0 };
     let narrow_y = !mirror && !heat.narrowing.y.is_empty() && extra_axis_is_affordable(facet_panel_width(width, cols, false, 0.0), y_extra_px);
     let narrow_x = !heat.narrowing.x.is_empty();
@@ -598,7 +600,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         panel_w_guess,
     };
 
-    let heading = (card.title.is_some() || card.subtitle.is_some()).then_some(Heading { chart_id: card.id, style: card.placed, title: &card.frame.title, tier: card.title_width });
+    let heading = (card.title.is_some() || card.subtitle.is_some() || card.cut.is_some()).then_some(Heading { chart_id: card.id, style: card.placed, title: &card.frame.title, tier: card.title_width, cut: card.cut });
     let title = heading_title((card.title, card.subtitle), heading.as_ref(), width, padding, book)?;
     warn_title_cut(title.as_ref());
     let gradient_id = format!("heat_grad-{}", placed_scope(card.id, card.placement));
@@ -620,15 +622,15 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
                 Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
             HeatColoring::Dates { scale, ends } if mirror => {
-                let (days, labels) = crate::plot::gradient_legend::ladder_at(scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
+                let (days, labels) = crate::plot::gradient_legend::ladder_at(context, scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
                 let entries: Vec<(String, String)> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
                 let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &[] as &[&str], width, book))?;
                 Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
-            HeatColoring::Gradient { min, max, ticks, colors } => Ok(Key::Bar(GradientLegend::over_ladder((colors, (*min, *max)), (ticks, &heat.gradient_labels), (&legend_base, legend_title), (placement, across), &gradient_id, book, unit)?)),
+            HeatColoring::Gradient { min, max, ticks, colors } => Ok(Key::Bar(GradientLegend::over_ladder(context, (colors, (*min, *max)), (ticks, &heat.gradient_labels), (&legend_base, legend_title), (placement, across), &gradient_id, book, unit)?)),
             HeatColoring::Dates { scale, ends } => {
                 let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: legend_base.clone(), plain: true, placement, format: None };
-                Ok(Key::Bar(GradientLegend::lay_out(&key, &gradient_id, book, unit)?.labels_outside_block()))
+                Ok(Key::Bar(GradientLegend::lay_out(context, &key, &gradient_id, book, unit)?.labels_outside_block()))
             }
             HeatColoring::Categories { domain, fills } => {
                 let entries = heat.legend_order.iter().map(|&at| (domain[at].clone(), fills[at].clone())).collect::<Vec<_>>();
@@ -648,7 +650,7 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
                 edge: legend_edge,
                 width: Box::new(|panel_w, panel_h| sized(Size { width: panel_w, height: panel_h }).size().0),
                 height: Box::new(|panel_h| sized(Size { width: 0.0, height: panel_h }).size().1),
-                paint: Box::new(|x, y, panel_w, panel_h| sized(Size { width: panel_w, height: panel_h }).nodes((x, y), &canvas)),
+                paint: Box::new(|x, y, panel_w, panel_h, _| Ok(sized(Size { width: panel_w, height: panel_h }).nodes((x, y), &canvas))),
             })
             .collect(),
     };
@@ -658,10 +660,10 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
     let shared = Shared { heat, x: x_plans, x_parts: &x_parts, y_parts: &y_parts, marks: &marks, y: &y_face, narrow_x, narrow_y, paints: &paints, book, canvas: &canvas, plot_fill: card.frame.plot_fill.as_deref() };
     let render_pass = |plot_w: f64, plot_h: f64, stand_off: f64| -> Result<Vec<PanelGeometry<PanelX<'_>>>, Diagnostic> {
         let size = Size { width: plot_w, height: plot_h };
-        (0..grid.panel_count()).map(|index| shared.panel(index, size, RightAxis { paint: (missing + index) % cols == cols - 1, fold: cols == 1, overhang: stand_off })).collect()
+        (0..grid.panel_count()).map(|index| shared.panel(context, index, size, RightAxis { paint: (missing + index) % cols == cols - 1, fold: cols == 1, overhang: stand_off })).collect()
     };
     let at = FacetBox { width, height, padding, continuous_height: None, measuring: sizing, chart_id: card.id };
-    let composed = compose_facet_full(&at, book, &spec, Some(&chrome), (!cells_y && !y_right).then_some(&row_axis), &render_pass)?;
+    let composed = compose_facet_full(context, &at, book, &spec, Some(&chrome), (!cells_y && !y_right).then_some(&row_axis), &render_pass)?;
     let inside = |extent: scene::Extent| Rect { x: padding.left, y: padding.top, width: extent.width - padding.left - padding.right, height: extent.height - padding.top - padding.bottom };
     let band = title.as_ref().map(|facet| facet.title.band);
     Layout::boxed(vec![composed], inside, min_height, band, Decisions { x_angle: 0.0 }, Vec::new())

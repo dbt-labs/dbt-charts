@@ -93,6 +93,8 @@ const COINCIDENT: f64 = 6.0;
 const PAIR_REACH: f64 = 12.0;
 /// Both offsets of a label set off a corner of its datum.
 const DIAGONAL: f64 = 4.0;
+/// A label set off each corner of its datum, as `value_label_anchor` gives a side: `(align, baseline, dx, dy)`.
+pub const DIAGONALS: [(&str, &str, f64, f64); 4] = [("left", "bottom", DIAGONAL, -DIAGONAL), ("right", "bottom", -DIAGONAL, -DIAGONAL), ("left", "top", DIAGONAL, DIAGONAL), ("right", "top", -DIAGONAL, DIAGONAL)];
 /// The radius a label's default offset already clears; a larger marker pushes it out.
 const OWN_REF_RADIUS: f64 = 3.0;
 /// A label with no clear spot slides sideways along its row in steps this wide before it drops.
@@ -618,10 +620,8 @@ fn tightened(r: &LabelReq, size: f64, c: CaptionSpot, field: &Field) -> (Caption
     let reach = rx.max(ry).floor() as usize;
     let clear = |t: &CaptionSpot| {
         let b = drawn(r, t, size, &room);
-        let center = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
         b.x1 >= room.x1 - EPS && b.y1 >= room.y1 - EPS && b.x2 <= room.x2 + EPS && b.y2 <= room.y2 + EPS
-            && field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).all(|o| o.slack(&b) >= -EPS)
-            && !field.obstacles.iter().any(|o| o.hard() && o.parts(r.anchor, center))
+            && clear_of(&field.obstacles, r.anchor, &b)
     };
     let s = (0..reach).map(|d| CaptionSpot { dx: toward(c.dx, ox, rx, d as f64), dy: toward(c.dy, oy, ry, d as f64), ..c }).find(clear).unwrap_or(c);
     (s, slide(r, &s, size, &room))
@@ -631,6 +631,13 @@ fn tightened(r: &LabelReq, size: f64, c: CaptionSpot, field: &Field) -> (Caption
 fn drawn(r: &LabelReq, s: &CaptionSpot, size: f64, room: &Bounds) -> Bounds {
     let (b, by) = (flat(r, s, size), slide(r, s, size, room));
     Bounds::new(b.x1 + by, b.y1, b.x2 + by, b.y2)
+}
+
+/// Whether the label box `b` of the point at `anchor` clears every hard obstacle but that point's marker, with no line
+/// or rule running between the two.
+pub fn clear_of(obstacles: &[Obstacle], anchor: (f64, f64), b: &Bounds) -> bool {
+    let center = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
+    obstacles.iter().filter(|o| o.hard()).all(|o| (own_marker(o, anchor) || o.slack(b) >= -EPS) && !o.parts(anchor, center))
 }
 
 /// Whether `o` is the marker of the datum at `anchor`: a box centered on it, which the offset clears by its radius instead.
@@ -665,17 +672,36 @@ fn with_sides(reqs: &[LabelReq], turn: &[Option<Turn>], placed: &[Option<(Captio
         .collect()
 }
 
+/// How far a label steps out from a marker of `radius`: the excess past [`OWN_REF_RADIUS`].
+fn push_of(radius: f64) -> f64 {
+    (radius - OWN_REF_RADIUS).max(0.0)
+}
+
+/// Offset `d` stepped out by `push`, away from the datum.
+fn out_by(d: f64, push: f64) -> f64 {
+    if d == 0.0 { 0.0 } else { d + push * d.signum() }
+}
+
+/// `spot` set off a marker of `radius` at its datum: each offset steps out by the radius past [`OWN_REF_RADIUS`]. A spot anchored
+/// at a band edge stands off no marker.
+pub fn pushed(spot: CaptionSpot, radius: f64) -> CaptionSpot {
+    if spot.edge.is_some() {
+        return spot;
+    }
+    let push = push_of(radius);
+    CaptionSpot { dx: out_by(spot.dx, push), dy: out_by(spot.dy, push), ..spot }
+}
+
 fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
-    let push = (r.own_radius - OWN_REF_RADIUS).max(0.0);
-    let out = |d: f64| if d == 0.0 { 0.0 } else { d + push * d.signum() };
-    let spot = |align, baseline, dx: f64, dy: f64| CaptionSpot { edge: None, align, baseline, dx: out(dx), dy: out(dy) };
+    let push = push_of(r.own_radius);
+    let out = |d: f64| out_by(d, push);
+    let spot = |align, baseline, dx: f64, dy: f64| pushed(CaptionSpot { edge: None, align, baseline, dx, dy }, r.own_radius);
     let preferred = spot(r.preferred.align, r.preferred.baseline, r.preferred.dx, r.preferred.dy);
     let anchors = ["top", "bottom", "right", "left"].map(|position| {
         let (align, baseline, dx, dy) = value_label_anchor(position).expect("a value-label position");
         spot(align, baseline, dx, dy)
     });
-    let diagonals = [("left", "bottom", DIAGONAL, -DIAGONAL), ("right", "bottom", -DIAGONAL, -DIAGONAL), ("left", "top", DIAGONAL, DIAGONAL), ("right", "top", -DIAGONAL, DIAGONAL)]
-        .map(|(align, baseline, dx, dy)| spot(align, baseline, dx, dy));
+    let diagonals = DIAGONALS.map(|(align, baseline, dx, dy)| spot(align, baseline, dx, dy));
     let away = |v: f64, d: f64| if v == 0.0 { 0.0 } else { v + d * v.signum() };
     let stepped = |s: CaptionSpot| STEP_OUT.map(|d| CaptionSpot { dx: away(s.dx, d), dy: away(s.dy, d), ..s });
     let spots: Vec<(u8, CaptionSpot)> = std::iter::once((0, preferred))

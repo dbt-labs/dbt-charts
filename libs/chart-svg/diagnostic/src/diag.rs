@@ -386,6 +386,10 @@ pub fn err_dbt_manifest_missing(kind: impl Into<Value>, paths: impl Into<Value>)
     Diagnostic::new(&codes::ERR_DBT_MANIFEST_MISSING, [("kind", kind.into()), ("paths", paths.into())])
 }
 
+pub fn err_dbt_manifest_unavailable(kind: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_DBT_MANIFEST_UNAVAILABLE, [("kind", kind.into()), ("reason", reason.into())])
+}
+
 pub fn err_dbt_manifest_unreadable(relpath: impl Into<Value>, detail: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_DBT_MANIFEST_UNREADABLE, [("relpath", relpath.into()), ("detail", detail.into())])
 }
@@ -866,10 +870,6 @@ pub fn err_layer_outside_pinned_domain(chart_id: impl Into<Value>, domain: impl 
     Diagnostic::new(&codes::ERR_LAYER_OUTSIDE_PINNED_DOMAIN, [("chart_id", chart_id.into()), ("domain", domain.into()), ("layer", layer.into()), ("low", low.into()), ("high", high.into())])
 }
 
-pub fn err_layer_step_orientation(chart_id: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_LAYER_STEP_ORIENTATION, [("chart_id", chart_id.into())])
-}
-
 pub fn err_layer_style_invalid(reason: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LAYER_STYLE_INVALID, [("reason", reason.into())])
 }
@@ -888,10 +888,6 @@ pub fn err_layer_y_kind_mismatch(field_path: impl Into<Value>, y_field: impl Int
 
 pub fn err_layered_no_palette(chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_LAYERED_NO_PALETTE, [("chart_id", chart_id.into())])
-}
-
-pub fn err_layers_ambiguous_y_domain(chart_id: impl Into<Value>, domain: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_LAYERS_AMBIGUOUS_Y_DOMAIN, [("chart_id", chart_id.into()), ("domain", domain.into())])
 }
 
 pub fn err_legend_align_unsupported(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
@@ -1130,8 +1126,8 @@ pub fn err_pattern_fallback_flat(chart_id: impl Into<Value>, count: impl Into<Va
     Diagnostic::new(&codes::ERR_PATTERN_FALLBACK_FLAT, [("chart_id", chart_id.into()), ("count", count.into())])
 }
 
-pub fn err_percent_entry_not_funnel(chart_id: impl Into<Value>, column: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_PERCENT_ENTRY_NOT_FUNNEL, [("chart_id", chart_id.into()), ("column", column.into())])
+pub fn err_percent_entry_not_funnel(chart_id: impl Into<Value>, key: impl Into<Value>, column: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_PERCENT_ENTRY_NOT_FUNNEL, [("chart_id", chart_id.into()), ("key", key.into()), ("column", column.into())])
 }
 
 pub fn err_percent_range(value: impl Into<Value>, format_spec: impl Into<Value>) -> Diagnostic {
@@ -1500,6 +1496,22 @@ pub fn err_table_pivot_no_measures(observed: impl Into<Value>) -> Diagnostic {
 
 pub fn err_table_pivot_row_role_conflict(row: impl Into<Value>, stored_role: impl Into<Value>, this_role: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_TABLE_PIVOT_ROW_ROLE_CONFLICT, [("row", row.into()), ("stored_role", stored_role.into()), ("this_role", this_role.into())])
+}
+
+pub fn err_table_row_level_invalid(row: impl Into<Value>, value: impl Into<Value>, row_level: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TABLE_ROW_LEVEL_INVALID, [("row", row.into()), ("value", value.into()), ("row_level", row_level.into())])
+}
+
+pub fn err_table_row_level_not_found(row_level: impl Into<Value>, observed: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TABLE_ROW_LEVEL_NOT_FOUND, [("row_level", row_level.into()), ("observed", observed.into())])
+}
+
+pub fn err_table_row_level_skipped(row: impl Into<Value>, level: impl Into<Value>, row_level: impl Into<Value>, deepest: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TABLE_ROW_LEVEL_SKIPPED, [("row", row.into()), ("level", level.into()), ("row_level", row_level.into()), ("deepest", deepest.into())])
+}
+
+pub fn err_table_row_level_unsupported(reason: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_TABLE_ROW_LEVEL_UNSUPPORTED, [("reason", reason.into())])
 }
 
 pub fn err_table_row_role_not_found(row_role: impl Into<Value>, observed: impl Into<Value>) -> Diagnostic {
@@ -1878,8 +1890,8 @@ pub fn warn_column_check_unavailable(adapter_type: impl Into<Value>, mechanism: 
     Diagnostic::new(&codes::WARN_COLUMN_CHECK_UNAVAILABLE, [("adapter_type", adapter_type.into()), ("mechanism", mechanism.into())])
 }
 
-pub fn warn_custom_color_mismatch(chart_id: impl Into<Value>, values: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_CUSTOM_COLOR_MISMATCH, [("chart_id", chart_id.into()), ("values", values.into())])
+pub fn warn_data_outside_x_domain(chart_id: impl Into<Value>, column: impl Into<Value>, data_min: impl Into<Value>, data_max: impl Into<Value>, lo: impl Into<Value>, hi: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_DATA_OUTSIDE_X_DOMAIN, [("chart_id", chart_id.into()), ("column", column.into()), ("data_min", data_min.into()), ("data_max", data_max.into()), ("lo", lo.into()), ("hi", hi.into())])
 }
 
 pub fn warn_date_as_text(query_name: impl Into<Value>, message: impl Into<Value>) -> Diagnostic {
@@ -1918,8 +1930,20 @@ pub fn warn_dual_axis_competing_scales(chart_id: impl Into<Value>, layer_col: im
     Diagnostic::new(&codes::WARN_DUAL_AXIS_COMPETING_SCALES, [("chart_id", chart_id.into()), ("layer_col", layer_col.into()), ("base_col", base_col.into())])
 }
 
+pub fn warn_endpoint_label_below_axis(chart_id: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_ENDPOINT_LABEL_BELOW_AXIS, [("chart_id", chart_id.into())])
+}
+
 pub fn warn_endpoint_label_gap_overflow(chart_id: impl Into<Value>, series_count: impl Into<Value>, gap_px: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_ENDPOINT_LABEL_GAP_OVERFLOW, [("chart_id", chart_id.into()), ("series_count", series_count.into()), ("gap_px", gap_px.into())])
+}
+
+pub fn warn_endpoint_label_in_column(chart_id: impl Into<Value>, names: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_ENDPOINT_LABEL_IN_COLUMN, [("chart_id", chart_id.into()), ("names", names.into())])
+}
+
+pub fn warn_endpoint_label_left_out(chart_id: impl Into<Value>, names: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_ENDPOINT_LABEL_LEFT_OUT, [("chart_id", chart_id.into()), ("names", names.into())])
 }
 
 pub fn warn_endpoint_label_rail_overflow(chart_id: impl Into<Value>, dropped_count: impl Into<Value>, series_count: impl Into<Value>, gap_px: impl Into<Value>) -> Diagnostic {
@@ -2014,6 +2038,10 @@ pub fn warn_layout_min_exceeds_height(chart_id: impl Into<Value>, n_categories: 
     Diagnostic::new(&codes::WARN_LAYOUT_MIN_EXCEEDS_HEIGHT, [("chart_id", chart_id.into()), ("n_categories", n_categories.into()), ("min_height", min_height.into()), ("authored_height", authored_height.into())])
 }
 
+pub fn warn_legend_entries_folded(chart_id: impl Into<Value>, dropped_count: impl Into<Value>, series_count: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_LEGEND_ENTRIES_FOLDED, [("chart_id", chart_id.into()), ("dropped_count", dropped_count.into()), ("series_count", series_count.into())])
+}
+
 pub fn warn_legend_overlay_covers_marks(chart_id: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_LEGEND_OVERLAY_COVERS_MARKS, [("chart_id", chart_id.into())])
 }
@@ -2028,6 +2056,10 @@ pub fn warn_legend_values_unresolved(chart_id: impl Into<Value>, values: impl In
 
 pub fn warn_line_joins_missing_periods(chart_id: impl Into<Value>, chart_type: impl Into<Value>, detail: impl Into<Value>, y_field: impl Into<Value>, grain: impl Into<Value>, first: impl Into<Value>, last: impl Into<Value>, by_series: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_LINE_JOINS_MISSING_PERIODS, [("chart_id", chart_id.into()), ("chart_type", chart_type.into()), ("detail", detail.into()), ("y_field", y_field.into()), ("grain", grain.into()), ("first", first.into()), ("last", last.into()), ("by_series", by_series.into())])
+}
+
+pub fn warn_link_filters_own_query(chart_id: impl Into<Value>, variable: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_LINK_FILTERS_OWN_QUERY, [("chart_id", chart_id.into()), ("variable", variable.into())])
 }
 
 pub fn warn_link_target_not_found(link: impl Into<Value>, field_path: impl Into<Value>, slug: impl Into<Value>) -> Diagnostic {
@@ -2072,6 +2104,10 @@ pub fn warn_parse_error(query_name: impl Into<Value>, message: impl Into<Value>)
 
 pub fn warn_pattern_fallback_flat(chart_id: impl Into<Value>, count: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_PATTERN_FALLBACK_FLAT, [("chart_id", chart_id.into()), ("count", count.into())])
+}
+
+pub fn warn_period_order(chart_id: impl Into<Value>, column: impl Into<Value>, kind: impl Into<Value>, order: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_PERIOD_ORDER, [("chart_id", chart_id.into()), ("column", column.into()), ("kind", kind.into()), ("order", order.into())])
 }
 
 pub fn warn_pie_dominant_segment(chart_id: impl Into<Value>, dominant_field: impl Into<Value>, dominant_share: impl Into<Value>) -> Diagnostic {
@@ -2252,10 +2288,6 @@ pub fn warn_unreferenced_chart(chart_id: impl Into<Value>) -> Diagnostic {
 
 pub fn warn_unreferenced_query(query: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_UNREFERENCED_QUERY, [("query", query.into())])
-}
-
-pub fn warn_value_labels_crowd_width(chart_id: impl Into<Value>, label_width: impl Into<Value>, slot_width: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_VALUE_LABELS_CROWD_WIDTH, [("chart_id", chart_id.into()), ("label_width", label_width.into()), ("slot_width", slot_width.into())])
 }
 
 pub fn warn_value_labels_left_out(chart_id: impl Into<Value>, left_out: impl Into<Value>) -> Diagnostic {

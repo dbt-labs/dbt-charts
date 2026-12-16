@@ -5,7 +5,7 @@
 
 use board_model::style::style::Style;
 use color::vision::{ciede2000, closest_red_green, lab_seen};
-use color::{composite_over, is_color_token, parse_css_color, rgb01_to_hex, wcag_contrast, Rgba};
+use color::{composite_over, is_chrome_token, is_color_token, parse_css_color, rgb01_to_hex, wcag_contrast, Rgba};
 use color::{CONTEXT_MARK_MIN_RATIO, MARK_MIN_RATIO, PRIMARY_TEXT_MIN_RATIO, RED_GREEN_MIN_DELTA_E};
 use diagnostic::{diag, Diagnostic};
 use model_core::{Leaf, Tri};
@@ -32,9 +32,19 @@ pub(crate) fn typed_hex(color: &str) -> Option<String> {
     (a > 0.0).then(|| rgb01_to_hex(r, g, b))
 }
 
+/// `color` as `typed_color` keeps it for the check: the hex of a typed color, or a `chrome` token as written, which `of` resolves
+/// against the scope's palettes. The neutral ramp is the one theme color an author reaches for as a mark, and its light stops lose
+/// the reader as a pale hex does; the other palettes are the theme's own curated colors and never warn.
+fn typed_color(color: &str) -> Option<String> {
+    if is_color_token(color) {
+        return is_chrome_token(color).then(|| color.to_string());
+    }
+    typed_hex(color)
+}
+
 fn palette_hexes(choice: &board_model::primitives::PaletteChoice) -> Vec<String> {
     match choice {
-        board_model::primitives::PaletteChoice::Colors(colors) => colors.iter().filter_map(|c| typed_hex(c.as_str())).collect(),
+        board_model::primitives::PaletteChoice::Colors(colors) | board_model::primitives::PaletteChoice::Grayed(colors, _) => colors.iter().filter_map(|c| typed_color(c.as_str())).collect(),
         board_model::primitives::PaletteChoice::Name(_) => Vec::new(),
     }
 }
@@ -47,7 +57,7 @@ pub fn typed_colors(slot: &str, layer: &<Style as Leaf>::Patch) -> Typed {
         ($family:ident, $own:ident => $mark:expr, $key:literal) => {{
             let $own = &charts.$family;
             if let Some(model_core::Engine::Value(color)) = $mark {
-                typed.paints.extend(typed_hex(color.as_str()).map(|hex| (hex, $key.to_string())));
+                typed.paints.extend(typed_color(color.as_str()).map(|hex| (hex, $key.to_string())));
             }
             if let Tri::Value(categorical) = &$own.cartesian.painted.color.categorical {
                 for (field, choice) in [("palette", &categorical.palette), ("single_series_palette", &categorical.single_series_palette)] {
@@ -175,8 +185,10 @@ pub(crate) fn of(placed: &Placed, at: &board_model::ids::ItemId, chart: &bound::
     match &chart.family {
         Ok(Family::Cartesian(Cartesian::Plane(plane))) => {
             let Some(frame) = &chart.frame else { return found };
-            let mut typed: Vec<(String, String)> = own.paints.into_iter().map(|(hex, key)| (hex, format!("charts.{}.style.{key}", placed.public_id))).collect();
-            typed.extend(board_palettes(placed));
+            let scope = format!("charts.{}.style", placed.public_id);
+            let hex_of = |color: String| if is_color_token(&color) { crate::derived::resolve_color_token(placed.style, &color, &scope).ok().and_then(|hex| typed_hex(&hex)) } else { Some(color) };
+            let mut typed: Vec<(String, String)> = own.paints.into_iter().filter_map(|(color, key)| Some((hex_of(color)?, format!("charts.{}.style.{key}", placed.public_id)))).collect();
+            typed.extend(board_palettes(placed).into_iter().filter_map(|(color, key)| Some((hex_of(color)?, key))));
             typed.extend(pins.iter().cloned());
             found.extend(mark_contrast(placed, plane, frame.canvas, &typed));
             found.extend(lookalike(placed, plane, frame.canvas, &typed));

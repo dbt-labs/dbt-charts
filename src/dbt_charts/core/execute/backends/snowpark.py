@@ -31,7 +31,9 @@ from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 from dbt_charts.core.sources.models import SnowflakeSourceConfig
 
 if TYPE_CHECKING:
+    from dbt_charts.core.execute.backends.base import LiveSchemaSource
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
@@ -162,6 +164,14 @@ class SnowparkBackend:
             session: The host's live Snowpark session.
         """
         self._session = session
+
+    def schema_source(
+        self, source: ResolvedSourceConfig, project: Project
+    ) -> LiveSchemaSource:
+        raise DbtChartsError(
+            "A source routed to a Snowpark session has no live schema "
+            "introspection; the session belongs to the host."
+        )
 
     def execute(self, source: ResolvedSourceConfig, query: ResolvedQuery) -> TypedRows:
         if query.setup_sql:

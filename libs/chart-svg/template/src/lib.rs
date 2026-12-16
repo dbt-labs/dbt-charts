@@ -346,7 +346,7 @@ fn header(source: &str) -> Result<Option<String>, Vec<Diagnostic>> {
 }
 
 /// A `where:` source's bare expression and its byte offset in `source`: one outer `{{ }}`
-/// pair is dropped (`labels_env.py::strip_jinja_braces`), a nested pair refused.
+/// pair is dropped, a nested pair refused.
 pub fn where_clause(source: &str) -> Result<(&str, usize), Vec<Diagnostic>> {
     let lead = source.len() - source.trim_start().len();
     let s = source.trim();

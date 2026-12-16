@@ -10,7 +10,7 @@ from __future__ import annotations
 import dataclasses
 from datetime import date, datetime
 from functools import cached_property
-from typing import Annotated, Any, Literal, NamedTuple, TypeGuard, get_args
+from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
 from pydantic import (
@@ -21,37 +21,27 @@ from pydantic import (
     GetCoreSchemaHandler,
     PlainSerializer,
     PositiveInt,
-    SerializationInfo,
     StringConstraints,
     ValidationError,
     ValidatorFunctionWrapHandler,
-    model_serializer,
     model_validator,
 )
 from pydantic_core import core_schema
 
-from d3_format import LocaleDefinition
 from dbt_charts import _engine
-from dbt_charts.core.text.currencies import CURRENCIES, CurrencyCode, with_symbol
-from dbt_charts.core.text.format_d3 import (
+from dbt_charts.core.text.board_text import (
     VEGA_SAFE_TIME_DIRECTIVES,
     WEEKDAYS,
-    HouseLocale,
     Notation,
     NumberLocaleName,
     SignPlacement,
-    TimeLocaleDefinition,
     TimeLocaleName,
     WeekdayName,
-    default_sign_placement,
-    house_locale,
     magnitude_words,
-    number_locale_definition,
     time_directive_letters,
-    time_locale_definition,
     unsupported_time_directives,
 )
-from dbt_charts.core.text.predefined_formats import PREDEFINED_NUMBER_NAMES
+from dbt_charts.core.text.currencies import CurrencyCode
 from dbt_charts.core.text.time_zones import TIME_ZONE_NAMES, UTC, TimeZoneName
 
 # A frozenset dumps in Python's per-process hash-seed order, so two otherwise-
@@ -348,10 +338,6 @@ LanguageCode = Literal[
 ]  # fmt: skip
 
 
-def _is_language_code(value: str) -> TypeGuard[LanguageCode]:
-    return value in get_args(LanguageCode)
-
-
 class RegionalLocale(BaseModel):
     """The d3 locales a board writes numbers and dates in."""
 
@@ -447,20 +433,6 @@ class Regional(BaseModel):
             )
         return instant.astimezone(self.zone).date()
 
-    @cached_property
-    def resolved_language(self) -> LanguageCode:
-        """The authored language, else the one `locale.time` names (`en` for a
-        custom definition or a locale with no catalog)."""
-        if self.language is not None:
-            return self.language
-        locale = self.locale.resolved_time
-        language = _engine.language_for_time_locale(
-            locale if isinstance(locale, str) else None
-        )
-        if not _is_language_code(language):
-            raise ValueError(f"the engine named an unknown language {language!r}")
-        return language
-
     @model_validator(mode="after")
     def _currency_has_a_place(self) -> Regional:
         number = self.locale.number
@@ -475,48 +447,6 @@ class Regional(BaseModel):
                 'template one (e.g. ["$", ""]).'
             )
         return self
-
-    @cached_property
-    def format_locale(self) -> HouseLocale:
-        locale = self.locale.number
-        definition: LocaleDefinition
-        if isinstance(locale, NumberLocale):
-            definition = {
-                "decimal": locale.decimal,
-                "thousands": locale.thousands,
-                "grouping": list(locale.grouping),
-                "currency": list(locale.currency),
-                "percent": locale.percent,
-                "minus": locale.minus,
-            }
-            analytic, narrative = locale.analytic, locale.narrative
-        else:
-            definition = number_locale_definition(locale).copy()
-            analytic, narrative = magnitude_words(locale)
-        if self.currency is not None:
-            template = definition.get("currency")
-            if template is None:
-                raise ValueError(f"locale {locale!r} has no currency template")
-            before, after = template
-            symbol = CURRENCIES[self.currency].symbol
-            definition["currency"] = list(with_symbol((before, after), symbol))
-        return house_locale(definition, analytic, narrative)
-
-    @cached_property
-    def time_locale(self) -> TimeLocaleDefinition:
-        locale = self.locale.resolved_time
-        if isinstance(locale, str):
-            return time_locale_definition(locale)
-        return {
-            "dateTime": locale.date_time,
-            "date": locale.date,
-            "time": locale.time,
-            "periods": list(locale.periods),
-            "days": list(locale.days),
-            "shortDays": list(locale.short_days),
-            "months": list(locale.months),
-            "shortMonths": list(locale.short_months),
-        }
 
     @cached_property
     def week_start(self) -> int:
@@ -547,131 +477,6 @@ class FormatTable(BaseModel):
 
     def __getitem__(self, name: str) -> AuthoredFormat:
         return self.aliases[name]
-
-
-AUTHORED_FORMATS = "authored_formats"
-"""Serialization context flag: dump each ``ResolvedFormat`` as authored board YAML."""
-
-
-class BareRun(NamedTuple):
-    """A run of labels printing bare digits in ``10**exponent`` units (``-2``
-    for percent). A trailing zero is a precision claim: the run's ordinary
-    labels (``ordinary_digits`` integer digits) print at ``pad`` places, zeros
-    included, and any other label trims its zeros, up to ``decimals``."""
-
-    exponent: int
-    decimals: int
-    ordinary_digits: int
-    pad: int
-
-
-class ResolvedFormat(FormatConfig):
-    """A resolved d3 spec plus the affix/notation it cannot carry, and the
-    authored spec (``raw``) house rules key on.
-
-    Serializes to the bare spec when it carries neither affix nor ``raw``, else
-    to a ``FormatConfig``-shaped object plus ``raw``.
-    """
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    spec: str = ""
-    prefix: str = ""
-    suffix: str = ""
-    notation: Notation | None = None
-    repeat: AffixRepeat | None = None
-    raw: str | None = None
-    # A run of line labels that joins its value axis's unit. Resolve-only,
-    # never authored.
-    bare: BareRun | None = None
-
-    @model_validator(mode="before")
-    @classmethod
-    def _from_wire(
-        cls,
-        value: Any,  # type-state: explicit_any — validator boundary input
-    ) -> Any:  # type-state: explicit_any — validator boundary output
-        if isinstance(value, cls):
-            return value
-        if isinstance(value, str):
-            return {"spec": value}
-        if isinstance(value, FormatConfig):
-            value = value.model_dump()
-        if isinstance(value, dict):
-            return {
-                k: "" if v is None and k in ("spec", "prefix", "suffix") else v
-                for k, v in value.items()
-            }
-        return value
-
-    @model_serializer(mode="plain")
-    def _to_wire(
-        self, info: SerializationInfo
-    ) -> str | dict[str, Any]:  # type-state: explicit_any — JSON object
-        if info.context and info.context.get(AUTHORED_FORMATS):
-            if self._is_bare:
-                return self.spec if self.raw is None else self.raw
-            config = self._config().model_dump(exclude_none=True)
-            return config if self.raw is None else {**config, "spec": self.raw}
-        if self._is_bare and self.raw is None and self.bare is None:
-            return self.spec
-        wire = self._config().model_dump(exclude_none=True)
-        if self.raw is not None:
-            wire["raw"] = self.raw
-        if self.bare is not None:
-            wire["bare_exponent"] = self.bare.exponent
-            wire["bare_decimals"] = self.bare.decimals
-            wire["bare_ordinary_digits"] = self.bare.ordinary_digits
-            wire["bare_pad"] = self.bare.pad
-        return wire
-
-    @classmethod
-    def __get_pydantic_json_schema__(
-        cls,
-        core_schema: Any,  # type-state: explicit_any — pydantic CoreSchema
-        handler: Any,  # type-state: explicit_any — pydantic GetJsonSchemaHandler
-    ) -> Any:  # type-state: explicit_any — JsonSchemaValue
-        return {"anyOf": [{"type": "string"}, handler(core_schema)]}
-
-    @property
-    def has_affix(self) -> bool:
-        return bool(self.prefix or self.suffix or self.notation is not None)
-
-    @property
-    def _is_bare(self) -> bool:
-        return (
-            not self.has_affix and self.repeat is None and self.sign_placement is None
-        )
-
-    @property
-    def placement(self) -> SignPlacement:
-        """Effective placement; ``sign_placement`` is the authored value, None
-        when unset."""
-        if self.sign_placement is not None:
-            return self.sign_placement
-        return default_sign_placement(self.prefix)
-
-    @property
-    def is_house(self) -> bool:
-        """True when ``raw`` names a predefined number format (house rules apply)."""
-        return self.raw is not None and self.raw in PREDEFINED_NUMBER_NAMES
-
-    @property
-    def authored(self) -> AuthoredFormat | None:
-        """The authored input, to re-resolve through ``format_value``."""
-        if self.raw is None or self._is_bare:
-            return self.raw
-        return self._config().model_copy(update={"spec": self.raw})
-
-    def _config(self) -> FormatConfig:
-        return FormatConfig(
-            spec=self.spec or None,
-            prefix=self.prefix or None,
-            suffix=self.suffix or None,
-            notation=self.notation,
-            sign_placement=self.sign_placement,
-            repeat=self.repeat,
-        )
 
 
 # =============================================================================

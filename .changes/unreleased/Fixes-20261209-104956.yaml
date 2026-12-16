@@ -1,0 +1,3 @@
+kind: Fixes
+body: The AI agent now says when the provider rejects an attached file as corrupted or unsupported.
+time: 2026-12-09T10:49:56.806106-05:00

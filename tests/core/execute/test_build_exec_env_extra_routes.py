@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 
 import pytest
 
@@ -40,6 +40,9 @@ class _StubBackend:
     def execute(self, source: Any, query: ResolvedQuery) -> TypedRows:
         self.ran.append(query.sql)
         return TypedRows(["stub"], [(True,)], [ColumnType(kind="boolean")], None)
+
+    def schema_source(self, source: object, project: object) -> Never:
+        raise NotImplementedError
 
     def interrupt(self) -> None:
         pass

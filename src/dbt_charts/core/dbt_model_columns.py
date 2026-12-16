@@ -54,7 +54,7 @@ from dbt_charts.core.column_refs import parse_sql_statements, query_column_refs
 from dbt_charts.core.dbt_manifest import LoadedManifest, load_manifest
 from dbt_charts.core.dbt_ref_check import query_target_paths
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DBT_MODEL_COLUMN_MISSING,
     WARN_DBT_MODEL_COLUMNS_UNRESOLVED,
     WARN_DBT_QUERY_COLUMNS_INDETERMINATE,

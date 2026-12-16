@@ -34,7 +34,7 @@ queries:
         ELSE 'One-time'
       END as segment,
       COUNT(*) as customer_count,
-      ROUND(AVG(total_spent), 2) as avg_lifetime_value,
+      ROUND(SUM(total_spent) / COUNT(*), 2) as avg_lifetime_value,
       ROUND(SUM(total_spent), 2) as segment_revenue
     FROM customer_orders
     GROUP BY 1
@@ -123,7 +123,7 @@ charts:
         format: integer
 
   avg_customer_value:
-    label: "Avg Customer Value"
+    label: "Avg customer value"
     type: kpi
     query: summary
     value: avg_customer_value
@@ -132,7 +132,7 @@ charts:
         format: currency_full
 
   avg_order_value:
-    label: "Avg Order Value"
+    label: "Avg order value"
     type: kpi
     query: summary
     value: avg_order_value

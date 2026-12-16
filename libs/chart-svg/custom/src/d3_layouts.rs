@@ -4,6 +4,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use ::bind::context::Context;
+use ::bind::formats::locale::NumberLocale;
 use d3rs::color::{format_rgb, interpolate_hcl_color, interpolate_rgb_color, parse_color, Color, Rgb};
 use d3rs::format::spec_width;
 use d3rs::sankey::{Align, Sankey};
@@ -35,12 +37,13 @@ const SCHEMES: [(&str, &[Rgb]); 9] = [
     ("scheme_set3", &vega_schemes::SET3),
 ];
 
-pub(super) fn register(m: &mut BTreeMap<&'static str, Value>) {
+pub(super) fn register(m: &mut BTreeMap<&'static str, Value>, context: &Context) {
     m.insert("sankey", Value::from_function(|args: Rest<Value>| sankey(&args)));
     m.insert("sankey_link_horizontal", Value::from_function(|args: Rest<Value>| sankey_link(&args)));
     m.insert("stack", Value::from_function(|args: Rest<Value>| stack(&args)));
     m.insert("symbol", Value::from_function(|args: Rest<Value>| symbol(&args)));
-    m.insert("format", Value::from_function(|args: Rest<Value>| format(&args)));
+    let number = context.number_locale.clone();
+    m.insert("format", Value::from_function(move |args: Rest<Value>| format(&number, &args)));
     m.insert("interpolate_rgb", Value::from_function(|args: Rest<Value>| interpolate("interpolate_rgb", &args)));
     m.insert("interpolate_hcl", Value::from_function(|args: Rest<Value>| interpolate("interpolate_hcl", &args)));
     for (name, scheme) in SCHEMES {
@@ -305,17 +308,18 @@ fn symbol(args: &[Value]) -> Result<Value, Error> {
 // ── Format ──────────────────────────────────────────────────────────────────
 
 /// `d3.format(spec)`: a function printing a number through the board's
-/// active number locale.
-fn format(args: &[Value]) -> Result<Value, Error> {
+/// board's number locale.
+fn format(locale: &Arc<NumberLocale>, args: &[Value]) -> Result<Value, Error> {
     const SITE: &str = "d3.format()";
     let [spec] = bind(SITE, ["spec"], 1, args)?.map(|v| v.expect("required"));
     let spec = text(SITE, "spec", &spec)?;
     spec_width(&spec).map_err(|e| invalid(std::format!("{SITE}: {e}")))?;
-    Ok(Value::from_object(Formatter { spec }))
+    Ok(Value::from_object(Formatter { locale: locale.clone(), spec }))
 }
 
 #[derive(Debug)]
 struct Formatter {
+    locale: Arc<NumberLocale>,
     spec: String,
 }
 
@@ -328,7 +332,7 @@ impl Object for Formatter {
         let site = std::format!("d3.format({:?})()", self.spec);
         let [value] = bind(&site, ["value"], 1, args)?.map(|v| v.expect("required"));
         let value = finite(&site, "value", &value)?;
-        ::bind::formats::locale::d3_format(&self.spec, value)
+        ::bind::formats::locale::d3_format(&self.locale, &self.spec, value)
             .map(Value::from)
             .map_err(|e| invalid(std::format!("{site}: {e}")))
     }
@@ -386,7 +390,7 @@ mod tests {
             assert!(!scheme.is_empty(), "{name}");
         }
         let mut m = BTreeMap::new();
-        register(&mut m);
+        register(&mut m, &Context::default());
         let list: Vec<Value> = m["scheme_category10"].try_iter().unwrap().collect();
         assert_eq!(list[0].as_str(), Some("#1f77b4"));
         assert_eq!(list.len(), 10);

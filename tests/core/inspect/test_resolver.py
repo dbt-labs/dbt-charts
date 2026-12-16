@@ -7,6 +7,8 @@ from collections.abc import Callable, Iterator
 import pytest
 
 from dbt_charts.core.config import ProjectSourcesConfig
+from dbt_charts.core.execute.backends.base import BackendRegistry
+from dbt_charts.core.execute.backends.sqlite import SqliteBackend
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.inspect.resolver import LayeredSchemaResolver
 from dbt_charts.core.project import Project, ProjectDirectory, ProjectPath
@@ -70,6 +72,7 @@ class TestDbtForSqliteWindowsAbsolutePath:
             project_sources=ProjectSourcesConfig(
                 sources={"shop": {"type": "sqlite", "path": r"C:\Users\x\bird.sqlite"}}
             ),
+            backends=BackendRegistry({"sqlite": SqliteBackend()}),
         )
         resolver = LayeredSchemaResolver(
             cache=None, env=registry, project=registry.project

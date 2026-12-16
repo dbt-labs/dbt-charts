@@ -1,0 +1,5 @@
+kind: Features
+body: Tables take `style.charts.table.scroll_shadow.visible` to turn off the shade under a scrolling header, and a pager arrow that cannot page keeps its slot but is no longer drawn.
+time: 2026-12-07T18:51:31.511674-08:00
+custom:
+    Feature: chart_table

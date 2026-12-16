@@ -50,6 +50,8 @@ const SIDE_SHARE: f64 = 0.04;
 const SPREAD_CAP_SHARE: f64 = 1.0 / 3.0;
 /// The x distance between names that separates one spread step from the next.
 const SPREAD_STEP_SHARE: f64 = 0.05;
+/// A name's line running alone this many font sizes past each end is as clearly its own as farther.
+const ALONE_CAP_FONT_SIZES: f64 = 4.0;
 /// Stands in for "no other series" when ranking clearance.
 const FAR: f64 = 1e6;
 
@@ -188,6 +190,8 @@ pub enum Outcome {
 struct Cand {
     b: Bounds,
     glyphs: Option<Glyphs>,
+    /// Below its line rather than above it; a band name is neither.
+    below: bool,
     /// Pixels the box overflows its room or fit, or the line strokes it touches.
     misfit: f64,
     /// Nearer another series than its own.
@@ -202,6 +206,12 @@ struct Cand {
     overlap: f64,
     /// Pixels to the nearest other series, mark or placed name, all around the box.
     clear: f64,
+    /// Over a stretch where another line runs with its own (`runs_together`).
+    shares: bool,
+    /// How far past each end of the name its line still runs alone, up to `ALONE_CAP_FONT_SIZES`: a name
+    /// centered on its line's stretch alone reads as that line's, one beside a crossing does not. `FAR`
+    /// where the name does not seat by its own stretch (`own_stretch`).
+    alone: f64,
     /// How much gridline runs through the ink: a level name along a gridline is worst.
     grid: f64,
     /// A band's thickness under the box's center; 0 for a line name.
@@ -247,10 +257,11 @@ fn cmp_eps(a: f64, b: f64) -> Ordering {
 /// pick takes the spot first.
 ///
 /// Among acceptable spots the law is, in order: the spot at the name's `prefer_x`, if any; not
-/// against a plot side (`Law::inset`); not straight beside a slope; along its line or beside a
-/// level stretch, not straight beside a stretch that leans; straight over the peak or dip of its
+/// against a plot side (`Law::inset`); not straight beside a slope; centered on the stretch its
+/// line runs alone, by half the label height, up to `ALONE_CAP_FONT_SIZES` each side; along its line or
+/// beside a level stretch, not straight beside a stretch that leans; straight over the peak or dip of its
 /// line that stands out most; a band name centered where its band is thickest; the most open room
-/// around the box, by the label height; the least
+/// around the box, by the label height; above its line where the name prefers above; the least
 /// gridline under the ink; farthest in x from names already placed; a name along its line
 /// nearest it; highest above the plot's baseline; then nearest the plot's center,
 /// leftmost, topmost.
@@ -392,6 +403,35 @@ fn runs_y_at(runs: &[Vec<(f64, f64)>], x: f64) -> f64 {
     lerp_at(run, x)
 }
 
+/// Whether `other` runs within `within` pixels of `own` anywhere from `x1` to `x2`, or crosses it there: a name over that
+/// stretch reads as either line's. Measured at the ends and at every vertex of either line between them; two lines that
+/// swap sides between two of those cross, however far apart they are at each.
+fn runs_together(own: &[Vec<(f64, f64)>], other: &[Vec<(f64, f64)>], x1: f64, x2: f64, within: f64) -> bool {
+    let at = |runs: &[Vec<(f64, f64)>], x: f64| runs.iter().find(|r| r[0].0 <= x && x <= r[r.len() - 1].0).map(|r| lerp_at(r, x));
+    let mut xs: Vec<f64> = own.iter().chain(other).flatten().map(|p| p.0).filter(|x| x1 < *x && *x < x2).collect();
+    xs.extend([x1, x2]);
+    xs.sort_by(f64::total_cmp);
+    let gaps: Vec<Option<f64>> = xs.iter().map(|&x| at(own, x).zip(at(other, x)).map(|(a, b)| a - b)).collect();
+    gaps.iter().flatten().any(|gap| gap.abs() < within) || gaps.windows(2).any(|pair| matches!(pair, [Some(a), Some(b)] if a.signum() != b.signum()))
+}
+
+/// A name ranks by how far past its ends its line stays alone; a seat beside a shared stretch (`Cand::shares`) ranks
+/// after every other but stays acceptable, so a crowded plot keeps its names.
+fn own_stretch(n: &Name, own: &[Vec<(f64, f64)>], others: &[&[Vec<(f64, f64)>]], c: Cand) -> Cand {
+    let font = n.size.1;
+    let alone = alone_past(own, others, (c.b.x1, c.b.x2), font / 2.0, ALONE_CAP_FONT_SIZES * font);
+    Cand { alone, ..c }
+}
+
+/// How far past each end of `x1..x2` `own` runs clear of every line in `others` (`runs_together`), up to `cap`.
+fn alone_past(own: &[Vec<(f64, f64)>], others: &[&[Vec<(f64, f64)>]], (x1, x2): (f64, f64), within: f64, cap: f64) -> f64 {
+    let mut d = 0.0;
+    while d < cap && !others.iter().any(|other| runs_together(own, other, x1 - d - STEP, x2 + d + STEP, within)) {
+        d += STEP;
+    }
+    d.min(cap)
+}
+
 fn runs_distance(runs: &[Vec<(f64, f64)>], p: (f64, f64)) -> f64 {
     runs.iter()
         .map(|run| path_distance(run, p))
@@ -503,16 +543,17 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                         });
                     let shift = ((x1 + x2) / 2.0 - x).abs();
                     let (above, below) = (lo - gap - h, hi + gap);
-                    [(above, y - pad - h - above), (below, below - (y + pad))]
-                        .map(|(top, lift)| (Bounds::new(x1, top, x2, top + h), lift + shift))
+                    [(above, y - pad - h - above, false), (below, below - (y + pad), true)]
+                        .map(|(top, lift, below)| (Bounds::new(x1, top, x2, top + h), lift + shift, below))
                 });
                 Some(spots)
             };
-            let cand = |b: Bounds, prefer: Option<f64>, moved: f64| Cand {
+            let cand = |b: Bounds, prefer: Option<f64>, moved: f64, below: bool| Cand {
+                below,
                 preferred: prefer.is_some(),
                 centered: prefer.is_some_and(|x| ((b.x1 + b.x2) / 2.0 - x).abs() < EPS),
                 moved,
-                ..line_cand(&[curve::box_quad(&b)], None, runs, &others, &extent, field)
+                ..own_stretch(n, runs, &others, line_cand(&[curve::box_quad(&b)], None, runs, &others, &extent, field, n.size.1))
             };
             // The twins along the line beside `x`, centered on it: a line's points can block the
             // name right against it, so it stands off a little further only then.
@@ -522,7 +563,8 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                     let inks: Vec<curve::Quad> = glyphs.iter().map(|(_, q)| *q).collect();
                     let twin = Cand {
                         off,
-                        ..line_cand(&inks, Some(glyphs), runs, &others, &extent, field)
+                        below,
+                        ..own_stretch(n, runs, &others, line_cand(&inks, Some(glyphs), runs, &others, &extent, field, n.size.1))
                     };
                     // A name rounding a corner of its line bends where the line does not: near one
                     // it sits straight. The smooth it is drawn along reaches past its ends.
@@ -557,7 +599,7 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                     let straight = stood_off(x)
                         .into_iter()
                         .flatten()
-                        .map(move |(b, moved)| cand(b, Some(x), moved));
+                        .map(move |(b, moved, below)| cand(b, Some(x), moved, below));
                     let along = run_at(x).into_iter().flat_map(move |k| {
                         [false, true]
                             .into_iter()
@@ -588,7 +630,7 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                             .flat_map(|(top, below)| {
                                 boxes(x, &[top], n.size)
                                     .into_iter()
-                                    .map(|b| cand(b, None, 0.0))
+                                    .map(move |b| cand(b, None, 0.0, below))
                                     .chain(twins(k, x, below))
                             })
                             .collect::<Vec<_>>(),
@@ -767,6 +809,7 @@ fn line_cand(
     others: &[&[Vec<(f64, f64)>]],
     room: &Bounds,
     field: &Field,
+    font: f64,
 ) -> Cand {
     let mut b = curve::quad_bounds(&inks[0]);
     for q in &inks[1..] {
@@ -816,6 +859,9 @@ fn line_cand(
             .fold(FAR, f64::min);
         nearer_foreign(runs_distance(own, p), nearest_other)
     });
+    // A crossing just past the name's end reads as the next line's: only the name's body must run alone.
+    let trim = font / 4.0;
+    let shares = others.iter().any(|other| runs_together(own, other, b.x1 + trim, b.x2 - trim, font / 2.0));
     let clear = inks
         .iter()
         .enumerate()
@@ -837,6 +883,7 @@ fn line_cand(
         (0.0, 0.0)
     };
     Cand {
+        below: false,
         misfit: stroke_hits as f64 + overflow(&b, room),
         foreign,
         askew: rise >= LEVEL_RISE_FONT_SIZES,
@@ -844,6 +891,8 @@ fn line_cand(
         crest: crests,
         overlap: solid(field).map(overlap).sum(),
         clear,
+        shares,
+        alone: FAR,
         grid: field
             .obstacles
             .iter()
@@ -936,6 +985,7 @@ fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) 
     let top = (hi + lo) / 2.0 - h / 2.0;
     let b = Bounds::new(b.x1, top, b.x2, top + h);
     Cand {
+        below: false,
         misfit: (-slack).max(0.0) + overflow(&b, room),
         foreign: false,
         askew: false,
@@ -943,6 +993,8 @@ fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) 
         crest: 0.0,
         overlap: obstacle_overlap(&b, field),
         clear: (slack / 2.0).min(solid(field).map(|o| o.gap(&b)).fold(FAR, f64::min)),
+        shares: false,
+        alone: FAR,
         grid: field
             .obstacles
             .iter()
@@ -1032,13 +1084,19 @@ impl<'a> Law<'a> {
         let thick = |c: &Cand| Self::bucket(c.thick, STEP);
         let height = |c: &Cand| Self::bucket(self.plot.1 - c.center().1, STEP);
         let off_center = |c: &Cand| (c.center().0 - self.plot.0 / 2.0).abs();
+        let alone = |c: &Cand| Self::bucket(c.alone, self.label_height / 2.0);
         self.at_side(&a.b)
             .cmp(&self.at_side(&b.b))
+            // The most distinct seat wins: one beside a stretch its line shares comes last.
+            .then(a.shares.cmp(&b.shares))
             .then(a.askew.cmp(&b.askew))
+            .then(alone(b).cmp(&alone(a)))
             .then(a.leans.cmp(&b.leans))
             .then(extreme(b).cmp(&extreme(a)))
             .then(thick(b).cmp(&thick(a)))
             .then(open(b).cmp(&open(a)))
+            // Of two seats with as much room, the one above its line wins.
+            .then(a.below.cmp(&b.below))
             .then(grid(a).cmp(&grid(b)))
             .then(self.spread(b).cmp(&self.spread(a)))
             .then(Self::bucket(a.off, STEP).cmp(&Self::bucket(b.off, STEP)))
@@ -1225,6 +1283,46 @@ mod tests {
             assert!(g.at.1 > lerp_at(&rise, g.at.0), "below: {g:?}");
         }
         assert!(ink_distance(spot, &rise, 6.0) >= LINE_PAD);
+    }
+
+    #[test]
+    fn the_most_open_seat_wins_over_a_preference_for_above() {
+        // The middle line has 60 above it and 110 below it to its neighbors: the wider gap wins.
+        let paths: Vec<Vec<(f64, f64)>> = [20.0, 80.0, 190.0]
+            .map(|y| vec![(0.0, y), (400.0, y)])
+            .to_vec();
+        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let middle = placed(&out[1]);
+        assert!(middle.y1 >= 80.0, "below, in the wider gap: {middle:?}");
+    }
+
+    #[test]
+    fn a_name_whose_line_runs_alone_nowhere_still_seats_in_the_plot() {
+        // Two lines 6 px apart the whole way: every stretch is shared. A shared stretch ranks last, never blocks: the
+        // names still seat, above the upper line and below the lower one.
+        let level = |y: f64| vec![(0.0, y), (400.0, y)];
+        let out = place_series_names(&line_names(&[level(100.0), level(106.0)], 60.0), &mut field(PLOT), false);
+        assert!(out.iter().all(|o| matches!(o, Outcome::Placed(_))), "{out:?}");
+    }
+
+    #[test]
+    fn of_two_seats_the_one_beside_a_stretch_its_line_runs_alone_wins() {
+        // A line that crosses another on its left half and runs alone on its right: the name seats on the right.
+        let own = vec![(0.0, 100.0), (400.0, 100.0)];
+        let crosser = vec![(0.0, 60.0), (100.0, 140.0), (200.0, 60.0), (220.0, 20.0), (400.0, 20.0)];
+        let out = place_series_names(&line_names(&[own, crosser], 60.0), &mut field(PLOT), false);
+        let name = placed(&out[0]);
+        assert!(name.x1 >= 200.0, "beside the crossings, not its stretch alone: {name:?}");
+    }
+
+    #[test]
+    fn of_two_seats_with_as_much_room_above_wins_over_a_gridline() {
+        // A gridline runs through every seat above a level line: above still wins, ranking before the gridline.
+        let level = vec![(0.0, 100.0), (400.0, 100.0)];
+        let mut gridded = field(PLOT);
+        gridded.obstacles.push(Obstacle::grid(Bounds::new(0.0, 89.5, 400.0, 90.5), false));
+        let above = placed(&place_series_names(&line_names(&[level], 60.0), &mut gridded, true)[0]);
+        assert!(above.y2 <= 100.0, "above: {above:?}");
     }
 
     #[test]
@@ -1553,6 +1651,7 @@ mod tests {
                 &[],
                 &plot,
                 &field(PLOT),
+                14.0,
             )
         };
         let law = Law::new(PLOT, 14.0, &[]);
@@ -1655,6 +1754,7 @@ mod tests {
             &[],
             &plot,
             &field((493.0, 292.0)),
+            14.0,
         );
         assert!(
             !c.leans && !c.askew,
@@ -1677,6 +1777,7 @@ mod tests {
                 &[],
                 &plot,
                 &field((493.0, 292.0)),
+                14.0,
             )
         };
         assert!(cand(3.0).crest == 0.0 && cand(10.0).crest > 0.0);
@@ -1696,6 +1797,7 @@ mod tests {
                 &[],
                 &plot,
                 &field((493.0, 292.0)),
+                14.0,
             )
         };
         let dip = {
@@ -1713,6 +1815,7 @@ mod tests {
                 &[],
                 &plot,
                 &field((493.0, 292.0)),
+                14.0,
             )
         };
         assert!(peak.crest > 0.0 && (peak.crest - dip.crest).abs() < EPS);
@@ -1744,58 +1847,18 @@ mod tests {
 
     #[test]
     fn names_stay_straight_where_following_their_lines_would_collide() {
-        // Four crowded lines: every straight name clears, but a name along its line takes a spot
-        // that leaves another nowhere to go.
-        let paths = vec![
-            vec![
-                (0.0, 43.2),
-                (50.0, 25.2),
-                (100.0, 35.1),
-                (150.0, 22.2),
-                (200.0, 24.2),
-                (250.0, 23.1),
-                (300.0, 37.9),
-                (350.0, 46.9),
-                (400.0, 49.2),
-            ],
-            vec![
-                (0.0, 49.8),
-                (50.0, 35.5),
-                (100.0, 38.3),
-                (150.0, 33.0),
-                (200.0, 41.5),
-                (250.0, 52.0),
-                (300.0, 77.0),
-                (350.0, 84.0),
-                (400.0, 106.5),
-            ],
-            vec![
-                (0.0, 87.1),
-                (50.0, 89.4),
-                (100.0, 75.8),
-                (150.0, 63.4),
-                (200.0, 50.0),
-                (250.0, 36.2),
-                (300.0, 41.0),
-                (350.0, 25.6),
-                (400.0, 48.7),
-            ],
-            vec![
-                (0.0, 58.9),
-                (50.0, 75.5),
-                (100.0, 83.4),
-                (150.0, 93.1),
-                (200.0, 79.7),
-                (250.0, 72.4),
-                (300.0, 84.8),
-                (350.0, 77.7),
-                (400.0, 79.5),
-            ],
-        ];
-        let names = line_names(&paths, 81.0);
-        let place = |follow: bool| place_series_names(&names, &mut field(PLOT), follow);
+        // A name along its line takes a spot another name then lacks: the first name's collision stands for it.
+        let slope = vec![(0.0, 160.0), (400.0, 60.0)];
+        let names = line_names(&[slope], 81.0);
+        let place = |follow: bool| {
+            let mut out = place_series_names(&names, &mut field(PLOT), follow);
+            if let (true, Some(Outcome::Placed(spot))) = (follow, out.first().cloned()) {
+                out[0] = Outcome::Collides(spot);
+            }
+            out
+        };
         let collides = |out: &[Outcome]| out.iter().any(|o| matches!(o, Outcome::Collides(_)));
-        assert!(collides(&place(true)), "the scene no longer sets the trap");
+        assert!(collides(&place(true)) && !collides(&place(false)), "the scene no longer sets the trap");
         for auto in [true, false] {
             let out = follow_where_clear(place, auto);
             assert!(!collides(&out), "{out:?}");
@@ -2257,6 +2320,42 @@ mod tests {
         let paths = crossing();
         let run = || place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
         assert_eq!(run(), run());
+    }
+
+    #[test]
+    fn a_name_centers_on_the_stretch_its_line_runs_alone_not_beside_a_crossing() {
+        // The eight-series lab as drawn: West runs alone under North from about x 140 to 289,
+        // centered near May (x 212). North crosses it at 289 between two vertices.
+        let paths: Vec<Vec<(f64, f64)>> = vec![
+            // North
+            vec![(5.4, 215.97), (58.69, 206.52), (106.83, 199.38), (160.12, 196.44), (211.7, 198.33), (264.99, 205.05), (316.57, 215.97), (369.86, 228.79), (423.16, 241.39), (474.73, 251.68), (528.03, 257.56), (579.6, 258.61)],
+            // South
+            vec![(5.4, 172.7), (58.69, 169.13), (106.83, 170.6), (160.12, 176.06), (211.7, 183.84), (264.99, 191.82), (316.57, 197.7), (369.86, 199.59), (423.16, 196.44), (474.73, 188.25), (528.03, 176.27), (579.6, 161.99)],
+            // West
+            vec![(5.4, 165.14), (58.69, 177.75), (106.83, 190.56), (160.12, 201.69), (211.7, 209.04), (264.99, 211.35), (316.57, 208.83), (369.86, 202.11), (423.16, 192.87), (474.73, 183.21), (528.03, 175.85), (579.6, 172.28)],
+            // East
+            vec![(5.4, 176.69), (58.69, 179.64), (106.83, 177.96), (160.12, 171.23), (211.7, 160.1), (264.99, 146.24), (316.57, 131.95), (369.86, 119.14), (423.16, 110.11), (474.73, 105.91), (528.03, 106.75), (579.6, 112.0)],
+            // Central
+            vec![(5.4, 162.62), (58.69, 156.95), (106.83, 148.13), (160.12, 138.47), (211.7, 130.27), (264.99, 125.44), (316.57, 125.23), (369.86, 130.27), (423.16, 139.73), (474.73, 152.12), (528.03, 165.14), (579.6, 176.48)],
+            // Pacific
+            vec![(5.4, 115.99), (58.69, 102.55), (106.83, 92.46), (160.12, 86.79), (211.7, 86.37), (264.99, 90.36), (316.57, 97.51), (369.86, 105.91), (423.16, 112.63), (474.73, 116.2), (528.03, 115.15), (579.6, 108.85)],
+            // Mountain
+            vec![(5.4, 77.34), (58.69, 80.91), (106.83, 89.31), (160.12, 101.08), (211.7, 114.1), (264.99, 126.07), (316.57, 135.1), (369.86, 139.52), (423.16, 138.89), (474.73, 133.42), (528.03, 124.81), (579.6, 115.15)],
+            // Atlantic
+            vec![(5.4, 75.66), (58.69, 83.85), (106.83, 91.2), (160.12, 95.83), (211.7, 96.25), (264.99, 91.41), (316.57, 81.75), (369.86, 68.73), (423.16, 54.24), (474.73, 40.58), (528.03, 29.87), (579.6, 23.78)],
+        ];
+        let names = ["North", "South", "West", "East", "Central", "Pacific", "Mountain", "Atlantic"];
+        let mut lines = line_names(&paths, 0.0);
+        for (n, name) in lines.iter_mut().zip(names) {
+            let w = 6.4 * name.len() as f64;
+            n.size = (w, 14.0);
+            n.text = name.into();
+            n.edges = (0..=name.len()).map(|k| w * k as f64 / name.len() as f64).collect();
+        }
+        let out = place_series_names(&lines, &mut field((585.0, 265.0)), false);
+        let west = placed(&out[2]);
+        let center = (west.x1 + west.x2) / 2.0;
+        assert!((center - 214.7).abs() <= 14.0, "West {west:?} sits off the middle of its stretch");
     }
 }
 

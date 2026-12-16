@@ -7,7 +7,7 @@ from datetime import date, datetime
 import duckdb
 import pytest
 
-from dbt_charts.core.diagnostics.codes_compile import ERR_FILTER_DATE_RANGE_TIMESTAMP
+from dbt_charts.core.diagnostics.codes import ERR_FILTER_DATE_RANGE_TIMESTAMP
 from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.template.daterange import BoardClock, board_clock

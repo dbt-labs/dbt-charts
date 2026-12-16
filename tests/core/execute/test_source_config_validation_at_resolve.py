@@ -9,7 +9,7 @@ from __future__ import annotations
 import pytest
 
 from dbt_charts.core.config import ProjectSourcesConfig
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_SOURCE_INVALID_TYPE,
     ERR_SOURCE_MISSING_TYPE,
 )

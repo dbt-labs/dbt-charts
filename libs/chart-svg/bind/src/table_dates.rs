@@ -1,12 +1,12 @@
 //! A temporal cell's formatting — `format_table_cell_value`'s temporal path
 //! (`table_support`) over an ISO date or timestamp, painted through
-//! `portable_strftime` (`text/format_d3.py`). Month, day and period names and
+//! `portable_strftime`. Month, day and period names and
 //! the `%c %x %X` patterns come from the board's time locale; a directive that
 //! depends on the host time zone refuses by name.
 
 use column_types::ColumnType;
 
-use crate::time_locale::active_time_locale;
+use crate::context::Context;
 use d3rs::calendar::{civil_from_days, days_from_civil, days_in_month, is_leap_year, weekday};
 
 /// glibc's C-locale `%h`, which `portable_strftime` leaves to the host
@@ -42,7 +42,7 @@ pub const NUMERIC_REMEDY: &str =
 /// `ERR_*_TEMPORAL_FORMAT_INVALID` reason (the spec's directive, then the parse);
 /// `Unported` a spec or an instant that cannot be printed. Each caller
 /// owns the kind check before it and the codes it raises.
-pub fn paint_cell(
+pub fn paint_cell(context: &crate::context::Context, 
     parsed: Result<Option<Moment>, TemporalError>,
     spec: &str,
     prefix: &str,
@@ -53,11 +53,11 @@ pub fn paint_cell(
     }
     validate_spec(spec).map_err(TemporalError::Invalid)?;
     let Some(moment) = parsed? else { return Ok(None) };
-    let date = strftime(moment, spec).map_err(TemporalError::Unported)?;
+    let date = strftime(context, moment, spec).map_err(TemporalError::Unported)?;
     Ok(Some(format!("{prefix}{date}{suffix}")))
 }
 
-/// `find_unsupported_directive` (`text/format_d3.py`) as the engine's
+/// `find_unsupported_directive` as the engine's
 /// The strftime validation words it.
 pub fn validate_spec(spec: &str) -> Result<(), String> {
     let stripped = spec.replace("%%", "");
@@ -188,7 +188,7 @@ impl Moment {
         }
     }
 
-    /// `_week_monday_first` (`text/format_d3.py`): `%W`, with a real week 00.
+    /// `_week_monday_first`: `%W`, with a real week 00.
     fn week_monday_first(self) -> u32 {
         let since_jan1 = self.day_of_year() - 1;
         let to_first_monday = (7 - Moment {
@@ -380,7 +380,7 @@ fn time_tail(tail: &str) -> Option<TimeTail> {
 pub use d3rs::format_spec::is_time_format;
 
 /// The text `d.strftime("%<letter>")` gives for the single-field numeric
-/// directives `_PADDED_NUMERIC_DIRECTIVES` (`text/format_d3.py`) carries, in
+/// directives `_PADDED_NUMERIC_DIRECTIVES` carries, in
 /// the padding the unmodified directive has (`_DIRECTIVE_COMPUTERS` for the
 /// twelve the CRT lacks, glibc for the rest).
 fn padded_numeric(m: Moment, letter: char) -> Option<String> {
@@ -415,7 +415,7 @@ fn padded_numeric(m: Moment, letter: char) -> Option<String> {
 
 /// `_expand_composites`: `%c %x %X` (modified or not) become the locale's
 /// patterns until none is left; `%%` is skipped so `%%c` stays literal.
-fn expand_composites(spec: &str) -> Result<String, String> {
+fn expand_composites(context: &Context, spec: &str) -> Result<String, String> {
     let mut spec = spec.to_string();
     for _ in 0..COMPOSITE_ROUNDS {
         let chars: Vec<char> = spec.chars().collect();
@@ -436,7 +436,7 @@ fn expand_composites(spec: &str) -> Result<String, String> {
             };
             match at(letter_at) {
                 Some(letter @ ('c' | 'x' | 'X')) => {
-                    let locale = active_time_locale()?;
+                    let locale = &context.time_locale;
                     out.push_str(match letter {
                         'c' => &locale.date_time,
                         'x' => &locale.date,
@@ -465,8 +465,8 @@ fn expand_composites(spec: &str) -> Result<String, String> {
     ))
 }
 
-fn locale_word(m: Moment, letter: char) -> Result<String, String> {
-    let locale = active_time_locale()?;
+fn locale_word(context: &Context, m: Moment, letter: char) -> Result<String, String> {
+    let locale = &context.time_locale;
     let weekday = (m.weekday() + 1) % 7;
     let month = m.month as usize - 1;
     let period = &locale.periods[usize::from(m.hour >= 12)];
@@ -489,7 +489,7 @@ pub fn clock_moment(at: f64) -> Result<Moment, String> {
     Ok(Moment::at_clock(year, m.into(), d.into(), (ms / 3_600_000) as u32, (ms / 60_000 % 60) as u32, (ms / 1000 % 60) as u32))
 }
 
-/// `portable_strftime(d, spec)` (`text/format_d3.py`): the `-`/`_`/`0` padding
+/// `portable_strftime(d, spec)`: the `-`/`_`/`0` padding
 /// modifiers on `_PADDED_NUMERIC_DIRECTIVES` (`lstrip("0") or "0"`, then
 /// `rjust`), the CRT-unsupported directives computed in Python, the rest by
 /// glibc `strftime` in the C locale; the name directives and `%c %x %X` read
@@ -497,15 +497,15 @@ pub fn clock_moment(at: f64) -> Result<Moment, String> {
 /// zone, with `%z`/`%Z` naming that zone; a naive one prints as written.
 /// Refused by name: a modifier on any other directive,
 /// a directive `PYTHON_STRFTIME_DIRECTIVES` rejects, and a trailing `%`.
-pub fn strftime(m: Moment, spec: &str) -> Result<String, String> {
+pub fn strftime(context: &Context, m: Moment, spec: &str) -> Result<String, String> {
     if !m.utc {
-        return wall_strftime(m, None, spec);
+        return wall_strftime(context, m, None, spec);
     }
     let instant = m.epoch_millis();
-    let wall = crate::time_zone::wall_ms(instant)?;
-    let (offset, name) = crate::time_zone::zone_names(instant)?;
+    let wall = crate::time_zone::wall_ms(&context.zone, instant)?;
+    let (offset, name) = crate::time_zone::zone_names(&context.zone, instant)?;
     let zone = Zone { offset, name, instant };
-    wall_strftime(Moment { micro: m.micro, ..Moment::from_epoch_millis(wall)? }, Some(&zone), spec)
+    wall_strftime(context, Moment { micro: m.micro, ..Moment::from_epoch_millis(wall)? }, Some(&zone), spec)
 }
 
 /// The board zone an aware moment's wall clock reads in, and the instant it
@@ -516,8 +516,8 @@ struct Zone {
     instant: i64,
 }
 
-fn wall_strftime(m: Moment, zone: Option<&Zone>, spec: &str) -> Result<String, String> {
-    let spec = expand_composites(spec)?;
+fn wall_strftime(context: &Context, m: Moment, zone: Option<&Zone>, spec: &str) -> Result<String, String> {
+    let spec = expand_composites(context, spec)?;
     let mut out = String::new();
     let mut chars = spec.chars();
     while let Some(c) = chars.next() {
@@ -546,7 +546,7 @@ fn wall_strftime(m: Moment, zone: Option<&Zone>, spec: &str) -> Result<String, S
             continue;
         }
         if matches!(letter, 'a' | 'A' | 'b' | 'B' | 'p' | 'P') {
-            out.push_str(&locale_word(m, letter)?);
+            out.push_str(&locale_word(context, m, letter)?);
             continue;
         }
         if let Some(modifier) = modifier {
@@ -564,18 +564,18 @@ fn wall_strftime(m: Moment, zone: Option<&Zone>, spec: &str) -> Result<String, S
         }
         let text = match letter {
             'h' => C_LOCALE_SHORT_MONTHS[m.month as usize - 1].to_string(),
-            'D' => wall_strftime(m, zone, "%m/%d/%y")?,
+            'D' => wall_strftime(context, m, zone, "%m/%d/%y")?,
             'f' => format!("{:06}", m.micro),
-            'F' => wall_strftime(m, zone, "%Y-%m-%d")?,
+            'F' => wall_strftime(context, m, zone, "%Y-%m-%d")?,
             'g' => format!("{:02}", m.iso_week().0 % 100),
             'n' => "\n".to_string(),
             'r' => format!(
                 "{} {}",
-                wall_strftime(m, zone, "%I:%M:%S")?,
+                wall_strftime(context, m, zone, "%I:%M:%S")?,
                 if m.hour < 12 { "AM" } else { "PM" }
             ),
-            'R' => wall_strftime(m, zone, "%H:%M")?,
-            'T' => wall_strftime(m, zone, "%H:%M:%S")?,
+            'R' => wall_strftime(context, m, zone, "%H:%M")?,
+            'T' => wall_strftime(context, m, zone, "%H:%M:%S")?,
             'z' => zone.map_or(String::new(), |z| z.offset.clone()),
             'Z' => zone.map_or(String::new(), |z| z.name.clone()),
             _ => padded_numeric(m, letter).ok_or_else(unsupported)?,
@@ -588,11 +588,12 @@ fn wall_strftime(m: Moment, zone: Option<&Zone>, spec: &str) -> Result<String, S
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time_locale::{de_de, en_us, with_time_locale};
+    use crate::context::Context;
+    use crate::time_locale::{de_de, en_us};
     use d3rs::time_format::Locale;
 
     fn in_locale(locale: &Locale, m: Moment, spec: &str) -> Result<String, String> {
-        with_time_locale(locale, || strftime(m, spec))
+        strftime(&Context::default().with_time_locale(locale.clone()), m, spec)
     }
 
     fn en_strftime(m: Moment, spec: &str) -> Result<String, String> {
@@ -658,14 +659,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_without_a_scope_refuses_and_a_numeric_spec_does_not() {
-        let m = moment("2024-03-05");
-        assert!(strftime(m, "%b").unwrap_err().contains("time_locale"));
-        assert!(strftime(m, "%x").unwrap_err().contains("time_locale"));
-        assert_eq!(strftime(m, "%Y-%m-%d").unwrap(), "2024-03-05");
-    }
-
-    #[test]
     fn c_locale_directives_ignore_the_board_locale() {
         assert_eq!(
             de_strftime("2024-10-05T14:30:00", "%h|%P|%r"),
@@ -728,16 +721,16 @@ mod tests {
 
     #[test]
     fn an_aware_cell_prints_in_the_board_zone_and_a_naive_one_as_written() {
-        let _zone = crate::time_zone::zone_scope("America/New_York");
+        let new_york = Context::in_zone("America/New_York");
         let at = |s: &str, declared: ColumnType| {
-            en_strftime(parse_temporal(s, &declared).unwrap().unwrap(), "%Y-%m-%d %H:%M %Z %z").unwrap()
+            strftime(&new_york, parse_temporal(s, &declared).unwrap().unwrap(), "%Y-%m-%d %H:%M %Z %z").unwrap()
         };
         // 2024-03-10 is New York's spring-forward day: 07:00Z is 03:00 EDT.
         assert_eq!(at("2024-03-10T06:30:00Z", ColumnType::DatetimeTz), "2024-03-10 01:30 EST -0500");
         assert_eq!(at("2024-03-10T07:30:00+00:00", ColumnType::DatetimeTz), "2024-03-10 03:30 EDT -0400");
         assert_eq!(at("2024-03-10T06:30:00", ColumnType::Datetime), "2024-03-10 06:30  ");
         let instant = parse_temporal("2024-03-10T07:30:00Z", &ColumnType::DatetimeTz).unwrap().unwrap();
-        assert_eq!(en_strftime(instant, "%Q %-Q").unwrap(), "1710055800000 1710055800000");
+        assert_eq!(strftime(&new_york, instant, "%Q %-Q").unwrap(), "1710055800000 1710055800000");
     }
 
     #[test]

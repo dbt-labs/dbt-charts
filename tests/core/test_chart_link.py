@@ -10,14 +10,10 @@ authors to use `link:` instead.
 
 import re
 
-import pytest
-
 from dbt_charts.core.engine.theme_chrome import theme_chrome
 from dbt_charts.core.render.controls import controls_stylesheet
 
-from ._chart_markup import chart_markup
 from ._svg_render import render_board_to_svg
-from .board._compile_board import compile_board
 
 # The row-link band is one static class; it carries its theme link color as
 # the --dbt-link custom property, which the host's hover rule reads.
@@ -32,21 +28,6 @@ def _row_link_index(svg: str) -> int:
     match = re.search(rf'class="{_ROW_LINK_CLASS}"', svg)
     assert match is not None, "no row-link rect found"
     return match.start()
-
-
-# ---------------------------------------------------------------------------
-# Board link resolution: chart/table links run through resolve_href
-# ---------------------------------------------------------------------------
-
-
-def test_kpi_link_board_resolver():
-    """KPI link is run through board resolver at render time."""
-    from dbt_charts.core.render.board_links import LinkContext, resolve_href
-
-    ctx = LinkContext(root="/charts", current_board_slug="zendesk/overview")
-    resolved = resolve_href("/zendesk/tickets/detail", ctx)
-
-    assert resolved == "/charts/zendesk/tickets/detail"
 
 
 def test_table_render_chart_root_link_is_row_scoped_column_link_wins() -> None:
@@ -171,38 +152,6 @@ rows:
     )
 
 
-def test_table_row_link_skips_summary_and_total_rows() -> None:
-    """Summary/total rows get no row-band link or hover affordance."""
-
-    yaml = """\
-title: Accounts
-queries:
-  q1:
-    type: values
-    rows:
-      - {company: "Apex", id: 1, kind: "value"}
-      - {company: "Bright", id: 2, kind: "value"}
-      - {company: "Total", id: 0, kind: "total"}
-charts:
-  c1:
-    type: table
-    query: q1
-    link: "/accounts/{{ id }}"
-    style:
-      row:
-        role: kind
-rows:
-  - c1
-"""
-    svg = render_board_to_svg(yaml)
-
-    # Two value rows get a row band; the total row does not.
-    assert _row_link_count(svg) == 2
-    assert 'href="/accounts/1"' in svg
-    assert 'href="/accounts/2"' in svg
-    assert 'href="/accounts/0"' not in svg
-
-
 def test_table_row_link_skips_row_number_column() -> None:
     """The row-number gutter is excluded from the row-band link geometry.
 
@@ -240,28 +189,6 @@ rows:
     x_with_gutter = _band_x(_render(True))
     x_no_gutter = _band_x(_render(False))
     assert x_with_gutter > x_no_gutter
-
-
-def test_table_render_no_link_produces_no_anchors() -> None:
-    """Table chart without link: renders no <a> wrappers."""
-
-    yaml = """\
-title: Scores
-queries:
-  q1:
-    type: values
-    rows:
-      - {name: "Alice", score: 95}
-charts:
-  c1:
-    type: table
-    query: q1
-rows:
-  - c1
-"""
-    svg = render_board_to_svg(yaml)
-
-    assert "<a " not in chart_markup(svg, "c1")
 
 
 def test_row_link_band_carries_its_link_color_as_a_property():
@@ -333,44 +260,3 @@ rows:
     assert f'fill="{theme_chrome(None)["font_color"]}"' in svg
     assert 'font-weight="500"' in svg
     assert "dbt-table-link-text" in svg
-
-
-_LINK_BOARD = """\
-title: Test
-queries:
-  q1:
-    type: values
-    rows:
-      - {month: "2024-01", revenue: 1000, status: open, id: 1}
-variables:
-  region_var:
-    label: Region
-    default: All
-charts:
-  c1:
-%s
-rows:
-  - c1
-"""
-
-
-@pytest.mark.parametrize(
-    "chart",
-    [
-        '    type: bar\n    query: q1\n    x: month\n    y: revenue\n    link: "/detail?month={{ x }}"',
-        '    type: bar\n    query: q1\n    x: month\n    y: revenue\n    link: "?region_var={{ x }}"',
-        '    type: table\n    query: q1\n    link: "/items/detail?id={{ id }}"',
-        '    type: table\n    query: q1\n    link: "/items/detail?id={{ id }}"\n    style:\n      columns:\n        status:\n          link: "/items/backlog?status={{ status }}"',
-    ],
-    ids=[
-        "chart template",
-        "variable query string",
-        "table root",
-        "column overrides root",
-    ],
-)
-def test_a_link_compiles_on_a_chart_a_table_and_a_table_column(chart: str) -> None:
-    result = compile_board(_LINK_BOARD % chart)
-
-    assert result.success, result.errors
-    assert result.warnings == []

@@ -24,7 +24,7 @@ from dbt_charts.core.config import (
     resolve_max_workers,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
+from dbt_charts.core.diagnostics.codes import ERR_QUERY_INTERRUPTED
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.dialects.identifier import result_column_name
@@ -41,7 +41,9 @@ from dbt_charts.core.execute.sql_translate import engine_dialect
 from dbt_charts.core.query.sql_guard import sqlglot_dialect
 
 if TYPE_CHECKING:
+    from dbt_charts.core.execute.backends.base import LiveSchemaSource
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 logger = logging.getLogger(__name__)
@@ -512,6 +514,15 @@ class DbtBackend:
         return typed._replace(
             columns=[result_column_name(col, dialect) for col in typed.columns]
         )
+
+    def schema_source(
+        self, source: ResolvedSourceConfig, project: Project
+    ) -> LiveSchemaSource:
+        from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
+        from dbt_charts.core.inspect.sources.dbt import DbtSchemaSource
+
+        adapter = build_adapter(source.model_dump(by_alias=True), read_only=True)
+        return DbtSchemaSource(adapter=adapter, project=project)
 
     def _get_source_pool(
         self,

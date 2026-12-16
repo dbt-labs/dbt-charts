@@ -1,7 +1,5 @@
-"""Shared Jinja helpers used by core/template/parameterized.py and core/template/jinja.py.
-
-Both modules need identical lenient-undefined and query-namespace behavior;
-this module is the single canonical home. Consumers import from here.
+"""Shared Jinja helpers for core/template/parameterized.py: lenient undefined,
+the query namespace, and the error-location and advice text for a failed render.
 """
 
 from __future__ import annotations

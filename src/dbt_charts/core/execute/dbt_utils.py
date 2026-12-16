@@ -7,9 +7,10 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DBT_CALL_UNSUPPORTED,
     ERR_DBT_MANIFEST_MISSING,
+    ERR_DBT_MANIFEST_UNAVAILABLE,
     ERR_DBT_REF_UNKNOWN_NODE,
     ERR_DBT_SOURCE_UNKNOWN_TABLE,
 )
@@ -149,7 +150,8 @@ class DbtRefResolver:
 
         Raises:
             ExecutionError: ERR-DBT-MANIFEST-MISSING when the SQL calls ref() or
-                source() and no manifest is available;
+                source() and no manifest is available, ERR-DBT-MANIFEST-UNAVAILABLE
+                instead when the project says why (``missing_manifest_reason``);
                 ERR-DBT-REF-UNKNOWN-NODE / ERR-DBT-SOURCE-UNKNOWN-TABLE when a
                 manifest is available but does not contain the node named;
                 ERR-DBT-CALL-UNSUPPORTED when the call is in a form this engine
@@ -161,6 +163,17 @@ class DbtRefResolver:
 
         relpath, _version, index = self._snapshot(target_path)
         if index is None:
+            reason = (
+                self._project.manifest_project().missing_manifest_reason(relpath)
+                if self._project is not None
+                else None
+            )
+            if reason is not None:
+                raise ExecutionError.from_code(
+                    ERR_DBT_MANIFEST_UNAVAILABLE,
+                    kind=dbt_macro_kind(sql),
+                    reason=reason,
+                )
             raise ExecutionError.from_code(
                 ERR_DBT_MANIFEST_MISSING,
                 kind=dbt_macro_kind(sql),

@@ -30,8 +30,6 @@ _INFRASTRUCTURE_FILES = (
     "config.py",
     "errors.py",
     "file_refs.py",
-    "format.py",
-    "format_value.py",
     "image_assets.py",
     "import_refs.py",
     "merge.py",
@@ -123,7 +121,7 @@ def test_compile_dialect_and_sql_guard_edges_are_relocated() -> None:
     dbt_charts.core.execute.{dialects,sql_guard,errors} module paths anymore.
 
     The remaining compile->execute edges (DbtBackend/
-    _read_target_dict in sources.py) are real adapter-class usage, not
+    read_target_dict in sources.py) are real adapter-class usage, not
     relocatable leaf behavior — still accepted debt, each carrying its own
     `# tach-ignore(...)`. normalize/queries.py's edge left with the
     MetricFlow lowering removal.

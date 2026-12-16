@@ -8,12 +8,16 @@ as dbt would — rather than a hand-rolled regex.
 from __future__ import annotations
 
 import contextlib
+import functools
+import os
 
 import pytest
 
-from dbt_charts.core.sources.dbt_jinja import (
-    nothing_to_render,
-    render_dbt_jinja_in_dict,
+from dbt_charts.core.sources import dbt_jinja
+from dbt_charts.core.sources.dbt_jinja import nothing_to_render
+
+render_dbt_jinja_in_dict = functools.partial(
+    dbt_jinja.render_dbt_jinja_in_dict, env=os.environ
 )
 
 
@@ -132,9 +136,10 @@ class TestJinjaFreeFastPath:
                 render_dbt_jinja_in_dict,
             )
 
-            render_dbt_jinja_in_dict({})
+            render_dbt_jinja_in_dict({}, env={})
             render_dbt_jinja_in_dict(
-                {"type": "duckdb", "path": "a.db", "port": 5432, "opts": ["x"]}
+                {"type": "duckdb", "path": "a.db", "port": 5432, "opts": ["x"]},
+                env={},
             )
             assert "dbt.config" not in sys.modules, "dbt-core was imported anyway"
             print("clean")
@@ -181,7 +186,7 @@ class TestJinjaFreeFastPath:
                 render_dbt_jinja_in_dict,
             )
 
-            assert render_dbt_jinja_in_dict({"h": "trailing }}"}) == {
+            assert render_dbt_jinja_in_dict({"h": "trailing }}"}, env={}) == {
                 "h": "trailing }}"
             }
             assert "dbt.config" in sys.modules, "fast path narrowed past dbt's pattern"

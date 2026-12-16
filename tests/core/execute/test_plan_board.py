@@ -6,7 +6,7 @@ import pytest
 
 from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import ERR_UNKNOWN_VARIABLE_OVERRIDE
+from dbt_charts.core.diagnostics.codes import ERR_UNKNOWN_VARIABLE_OVERRIDE
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.engine.compile import engine_compile
 from dbt_charts.core.execute import planned

@@ -13,6 +13,7 @@
 //! width only feeds the view bounds Vega's autosize reads
 //! (`docs/laws-shared.md#font-measurement-policy`).
 
+use bind::context::Context;
 use std::collections::HashMap;
 use serde_json::Value;
 
@@ -133,7 +134,7 @@ pub fn warn_block_share(chart_id: &str, block_width: f64, plot_width: f64, share
 /// on that series' sub-band, `sub_offsets[i]` past the category's band center.
 /// `ribbon_rows` adds a funnel's rows between consecutive stages to every plain
 /// column: the change from the stage above.
-pub fn build_block(
+pub fn build_block(context: &Context, 
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
     cat_field: &str,
@@ -156,13 +157,13 @@ pub fn build_block(
     let entries = config
         .entries
         .iter()
-        .map(|entry| Ok(StripEntry { entry: entry.clone(), lines: entry_lines(entry, rows, cat_field, domain, color_field, series_order, ribbon_rows)? }))
+        .map(|entry| Ok(StripEntry { entry: entry.clone(), lines: entry_lines(context, entry, rows, cat_field, domain, color_field, series_order, ribbon_rows)? }))
         .collect::<Result<Vec<_>, Diagnostic>>()?;
-    block_of(&entries, config.cell_copies(), domain, centers, fonts, style, numeral, side, axis_label_padding, series_order, series_ink, sub_offsets, links)
+    block_of(context, &entries, config.cell_copies(), domain, centers, fonts, style, numeral, side, axis_label_padding, series_order, series_ink, sub_offsets, links)
 }
 
 /// [`build_block`] over entries already resolved against the rows: a bound chart's strip.
-pub fn block_of(
+pub fn block_of(context: &Context, 
     entries: &[StripEntry],
     cell_copies: usize,
     domain: &[String],
@@ -227,7 +228,7 @@ pub fn block_of(
         match (&numerals, spec) {
             (Some(n), Some(_)) => {
                 for &v in nums.iter().filter(|v| v.is_finite()) {
-                    digits_w = digits_w.max(fonts.measure(&n.cell_text(v)?, numeral, font_size)?);
+                    digits_w = digits_w.max(fonts.measure(&n.cell_text(context, v)?, numeral, font_size)?);
                 }
             }
             _ => {
@@ -250,7 +251,7 @@ pub fn block_of(
             for (si, series) in series_order.iter().enumerate() {
                 let series_centers: Vec<f64> = centers.iter().map(|c| c + offsets[si]).collect();
                 let (series_cells, _bare_w) =
-                    build_cells(&lines[si], &series_centers, numerals, spec, fonts, numeral, font_size)?;
+                    build_cells(context, &lines[si], &series_centers, numerals, spec, fonts, numeral, font_size)?;
                 for (ci, mut cell) in series_cells.into_iter().enumerate() {
                     if lines[si][ci].is_none() {
                         continue;
@@ -281,9 +282,12 @@ pub fn block_of(
             let values: Vec<Option<CellValue>> = lines[i].iter().chain(ribbons).cloned().collect();
             let positions: Vec<f64> = centers.iter().chain(&ribbon_centers).copied().collect();
             let (mut cells, _bare_w) =
-                build_cells(&values, &positions, numerals, spec, fonts, numeral, font_size)?;
+                build_cells(context, &values, &positions, numerals, spec, fonts, numeral, font_size)?;
             let ribbon_cells: Vec<ComposedCell> =
                 cells.split_off(centers.len()).into_iter().zip(ribbons).filter(|(_, change)| change.is_some()).map(|(cell, _)| cell).collect();
+            if entry.change_of_previous {
+                cells.clear();
+            }
             link_cells(&mut cells, entry, domain, links);
             let header_shaped = fonts.measure_shaped(&header, label_face, label_size)?;
             columns.push(Column {
@@ -519,18 +523,18 @@ mod tests {
             .collect()
     }
 
-    fn block_of(entries: serde_json::Value) -> Result<ColumnBlock, Diagnostic> {
-        block_over(&rows(), entries)
+    fn block_of(context: &Context, entries: serde_json::Value) -> Result<ColumnBlock, Diagnostic> {
+        block_over(context, &rows(), entries)
     }
 
-    fn block_over(
+    fn block_over(context: &Context, 
         rows: &[serde_json::Map<String, Value>],
         entries: serde_json::Value,
     ) -> Result<ColumnBlock, Diagnostic> {
         let config = parse_config(&serde_json::json!({ "entries": entries }), "bar").unwrap();
         let dom = domain();
         let centers = [10.0, 30.0, 50.0];
-        build_block(
+        build_block(context, 
             &config,
             rows,
             "cat",
@@ -580,8 +584,9 @@ mod tests {
     /// cells measured with the tabular typeface, the header with the Inter stand-in.
     #[test]
     fn column_width_is_the_widest_cell_or_header_plus_two_paddings() {
+    let context = &Context::default();
         let fonts = test_fonts();
-        let block = block_of(serde_json::json!([{"source": "units", "format": ",d", "label": "U"}]))
+        let block = block_of(context, serde_json::json!([{"source": "units", "format": ",d", "label": "U"}]))
             .unwrap();
         let cell_w = fonts.measure_featured("60", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap();
         let header_w = fonts.measure("U", "Inter", 11.0).unwrap();
@@ -592,12 +597,13 @@ mod tests {
     /// A column that cannot share a tier prints full digits, and is as wide as its widest cell.
     #[test]
     fn a_column_is_as_wide_as_its_widest_full_digit_cell() {
+    let context = &Context::default();
         let fonts = test_fonts();
         let rows: Vec<serde_json::Map<String, Value>> = [("A", 999.0), ("B", 1000.0), ("C", 5.0)]
             .iter()
             .map(|(c, u)| serde_json::from_value(serde_json::json!({"cat": c, "units": u})).unwrap())
             .collect();
-        let block = block_over(
+        let block = block_over(context, 
             &rows,
             serde_json::json!([{"source": "units", "format": {"spec": ".3~s", "raw": "number"}, "label": "U"}]),
         )
@@ -610,10 +616,11 @@ mod tests {
     /// 26F: a header wider than every value sizes its own column.
     #[test]
     fn a_long_header_widens_its_column_past_the_values() {
+    let context = &Context::default();
         let fonts = test_fonts();
         let label = "A Very Long Column Header Name";
         let block =
-            block_of(serde_json::json!([{"source": "units", "format": ",d", "label": label}]))
+            block_of(context, serde_json::json!([{"source": "units", "format": ",d", "label": label}]))
                 .unwrap();
         assert_eq!(block.columns[0].width, fonts.measure(label, "Inter", 11.0).unwrap() + 12.0);
     }
@@ -622,9 +629,10 @@ mod tests {
     /// its widest cell or header.
     #[test]
     fn a_column_prints_bare_cells_under_a_header_that_names_the_unit() {
+    let context = &Context::default();
         let fonts = test_fonts();
         let block =
-            block_of(serde_json::json!([{"source": "revenue", "format": {"spec": "$,.0f", "raw": "currency_whole"}, "label": "R"}]))
+            block_of(context, serde_json::json!([{"source": "revenue", "format": {"spec": "$,.0f", "raw": "currency_whole"}, "label": "R"}]))
                 .unwrap();
         let widest = fonts.measure_featured("1,200,000", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap();
         assert_eq!(block.columns[0].width, widest + 12.0);
@@ -644,7 +652,8 @@ mod tests {
     /// stays on the block's label ink.
     #[test]
     fn a_column_header_takes_its_baked_ink() {
-        let mut block = block_of(
+    let context = &Context::default();
+        let mut block = block_of(context, 
             serde_json::json!([
                 {"source": "units", "label": "U"},
                 {"source": "revenue", "label": "V"},
@@ -663,8 +672,9 @@ mod tests {
     /// Python's `str(float)` (`320` paints, `320.0` is measured).
     #[test]
     fn an_unformatted_entry_reserves_python_float_repr_width() {
+    let context = &Context::default();
         let fonts = test_fonts();
-        let block = block_of(serde_json::json!([{"source": "units", "label": "U"}])).unwrap();
+        let block = block_of(context, serde_json::json!([{"source": "units", "label": "U"}])).unwrap();
         assert_eq!(block.columns[0].width, fonts.measure_featured("60.0", TAB_FONT, &*TAB_FEATURES, 11.0).unwrap() + 12.0);
         assert_eq!(block.columns[0].cells[1].text, "60");
     }
@@ -672,7 +682,8 @@ mod tests {
     /// No `label:`: the header is the title-cased source name.
     #[test]
     fn the_default_header_is_the_title_cased_source() {
-        let block = block_of(serde_json::json!([{"source": "units", "format": ",d"}])).unwrap();
+    let context = &Context::default();
+        let block = block_of(context, serde_json::json!([{"source": "units", "format": ",d"}])).unwrap();
         assert_eq!(block.columns[0].header, "Units");
     }
 
@@ -680,6 +691,7 @@ mod tests {
     /// sized to the widest series name or value; headers are the series names.
     #[test]
     fn per_series_columns_share_one_width_and_take_series_names() {
+    let context = &Context::default();
         let fonts = test_fonts();
         let config = parse_config(&serde_json::json!({"entries": [{"per_series": "revenue", "format": ",d"}]}), "bar").unwrap();
         let rows: Vec<serde_json::Map<String, Value>> = [
@@ -692,7 +704,7 @@ mod tests {
         let dom: Vec<String> = vec!["A".into(), "B".into()];
         let series: Vec<String> = vec!["Online".into(), "Retail Stores".into()];
         let ink: Vec<String> = vec!["#111111".into(), "#222222".into()];
-        let block = build_block(
+        let block = build_block(context, 
             &config, &rows, "cat", &dom, &[10.0, 30.0], &fonts, &style(), tab(), Side::Left, 6.0,
             Some("series"), &series, Some(&ink), None, None, false)
         .unwrap();
@@ -709,7 +721,8 @@ mod tests {
     /// column is plain right-aligned text with no decimal pad.
     #[test]
     fn a_trim_fixed_point_spec_paints_trimmed_cells_with_no_pad() {
-        let block = block_of(serde_json::json!([{"source": "units", "format": ",.2~f", "label": "U"}]))
+    let context = &Context::default();
+        let block = block_of(context, serde_json::json!([{"source": "units", "format": ",.2~f", "label": "U"}]))
             .unwrap();
         let texts: Vec<&str> = block.columns[0].cells.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts, ["5", "60", "7"]);
@@ -719,11 +732,12 @@ mod tests {
     /// (`15`, `3.5`) prints each as is, no pad spaces, and its header names the tier.
     #[test]
     fn an_si_row_with_mixed_fractional_depths_prints_each_cell_as_is() {
+    let context = &Context::default();
         let rows: Vec<serde_json::Map<String, Value>> = [("A", 15000.0), ("B", 5000.0), ("C", 3500.0)]
             .iter()
             .map(|(c, r)| serde_json::from_value(serde_json::json!({"cat": c, "revenue": r})).unwrap())
             .collect();
-        let block = block_over(
+        let block = block_over(context, 
             &rows,
             serde_json::json!([{"source": "revenue", "format": {"spec": ".3~s", "raw": "number"}, "label": "R"}]),
         )
@@ -737,7 +751,8 @@ mod tests {
     /// position, so nothing pads.
     #[test]
     fn an_si_row_printing_different_units_pads_nothing() {
-        let block = block_of(serde_json::json!([{"source": "revenue", "format": {"spec": ".3~s", "raw": "number"}, "label": "R"}]))
+    let context = &Context::default();
+        let block = block_of(context, serde_json::json!([{"source": "revenue", "format": {"spec": ".3~s", "raw": "number"}, "label": "R"}]))
             .unwrap();
         assert_eq!(block.columns[0].cells[1].text, "30");
     }
@@ -746,6 +761,7 @@ mod tests {
     /// width (the header still does), whatever the text reads like.
     #[test]
     fn a_text_cell_paints_verbatim_and_reserves_no_width() {
+    let context = &Context::default();
         let config = parse_config(&serde_json::json!({"entries": [{"source": "note"}]}), "bar").unwrap();
         let block = |notes: [&str; 2]| {
             let rows: Vec<serde_json::Map<String, Value>> = [("A", notes[0]), ("B", notes[1])]
@@ -753,7 +769,7 @@ mod tests {
                 .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "note": n})).unwrap())
                 .collect();
             let dom: Vec<String> = vec!["A".into(), "B".into()];
-            build_block(
+            build_block(context, 
                 &config, &rows, "cat", &dom, &[10.0, 30.0], &test_fonts(), &style(), tab(), Side::Left, 6.0, None, &[], None, None, None, false)
             .unwrap()
         };
@@ -768,10 +784,11 @@ mod tests {
     /// repeated category is ambiguous (`validate_support_table_against_data`).
     #[test]
     fn a_source_over_a_repeated_category_refuses() {
+    let context = &Context::default();
         let config = parse_config(&serde_json::json!({"entries": [{"source": "units", "format": ",d"}]}), "bar").unwrap();
         let mut rows = rows();
         rows.push(rows[0].clone());
-        let err = build_block(
+        let err = build_block(context, 
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(),
             tab(),
             Side::Left, 6.0, None, &[], None, None, None, false)
@@ -793,8 +810,8 @@ mod tests {
         serde_json::from_value(value).unwrap()
     }
 
-    fn rendered(style: &SupportTableStyle) -> String {
-        let block = block_of(
+    fn rendered(context: &Context, style: &SupportTableStyle) -> String {
+        let block = block_of(context, 
             serde_json::json!([
                 {"source": "units", "format": ",d", "label": "U"},
                 {"source": "revenue", "format": ",d", "label": "R"}
@@ -809,8 +826,9 @@ mod tests {
     /// edge and spans the plot's full height.
     #[test]
     fn a_rule_sits_one_padding_past_the_left_columns_edge() {
-        let out = rendered(&divider_style(true, 1.0, "#8A8C8F", None));
-        let block = block_of(
+    let context = &Context::default();
+        let out = rendered(context, &divider_style(true, 1.0, "#8A8C8F", None));
+        let block = block_of(context, 
             serde_json::json!([
                 {"source": "units", "format": ",d", "label": "U"},
                 {"source": "revenue", "format": ",d", "label": "R"}
@@ -831,7 +849,8 @@ mod tests {
     /// comma-joined `strokeDash` Vega writes.
     #[test]
     fn a_dashed_divider_paints_its_own_width_color_and_dash() {
-        let out = rendered(&divider_style(true, 2.0, "#cc7700", Some("6 3")));
+    let context = &Context::default();
+        let out = rendered(context, &divider_style(true, 2.0, "#cc7700", Some("6 3")));
         assert!(out.contains("stroke=\"#cc7700\" stroke-width=\"2\" stroke-dasharray=\""), "{out}");
         let dashed = crate::dash_probe::dashed_strokes(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{out}</svg>"));
         assert!(!dashed.is_empty(), "{out}");
@@ -843,13 +862,15 @@ mod tests {
     /// `visible: false` switches the line off whatever width or color it carries.
     #[test]
     fn a_hidden_divider_paints_nothing() {
-        assert!(!rendered(&divider_style(false, 3.0, "#8A8C8F", Some("6 3"))).contains("<line"));
+    let context = &Context::default();
+        assert!(!rendered(context, &divider_style(false, 3.0, "#8A8C8F", Some("6 3"))).contains("<line"));
     }
 
     /// The theme cascade always bakes the cell font's size and ink and the
     /// header's ink; a missing size raises rather than being guessed.
     #[test]
     fn a_style_missing_its_font_size_or_ink_refuses_by_name() {
+    let context = &Context::default();
         let config = parse_config(&serde_json::json!({"entries": [{"source": "units", "format": ",d"}]}), "bar").unwrap();
         for (path, needle) in [
             (["font", "size"], "font.size"),
@@ -858,7 +879,7 @@ mod tests {
             let mut value = style_json();
             value[path[0]].as_object_mut().unwrap().remove(path[1]);
             let style: SupportTableStyle = serde_json::from_value(value).unwrap();
-            let err = build_block(
+            let err = build_block(context, 
                 &config, &rows(), "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style,
                 tab(),
                 Side::Left, 6.0, None, &[], None, None, None, false)
@@ -868,7 +889,7 @@ mod tests {
         let mut value = style_json();
         value["label"]["font"].as_object_mut().unwrap().remove("color");
         let style: SupportTableStyle = serde_json::from_value(value).unwrap();
-        let err = build_block(
+        let err = build_block(context, 
             &config, &rows(), "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style,
             tab(),
             Side::Left, 6.0, None, &[], None, None, None, false)
@@ -876,13 +897,13 @@ mod tests {
         assert!(err.contains("label.font.color"), "{err}");
     }
 
-    fn funnel_block(entries: serde_json::Value, ribbon_rows: bool) -> Result<ColumnBlock, Diagnostic> {
+    fn funnel_block(context: &Context, entries: serde_json::Value, ribbon_rows: bool) -> Result<ColumnBlock, Diagnostic> {
         let config = parse_config(&serde_json::json!({ "entries": entries }), "bar").unwrap();
         let rows: Vec<serde_json::Map<String, Value>> = [("A", 200.0), ("B", 100.0), ("C", 50.0)]
             .iter()
             .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "n": n})).unwrap())
             .collect();
-        build_block(
+        build_block(context, 
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), tab(),
             Side::Left, 6.0, None, &[], None, None, None, ribbon_rows,
         )
@@ -894,7 +915,8 @@ mod tests {
 
     #[test]
     fn a_funnel_column_adds_the_change_between_stages_midway_between_their_rows() {
-        let block = funnel_block(serde_json::json!([{"source": "n", "format": ",d"}]), true).unwrap();
+    let context = &Context::default();
+        let block = funnel_block(context, serde_json::json!([{"source": "n", "format": ",d"}]), true).unwrap();
         let column = &block.columns[0];
         assert_eq!(texts(&column.cells), ["200", "100", "50"]);
         assert_eq!(texts(&column.ribbon_cells), ["\u{2212}100", "\u{2212}50"]);
@@ -902,28 +924,41 @@ mod tests {
     }
 
     #[test]
-    fn a_percent_column_is_a_share_of_the_first_stage_and_its_change_a_share_of_the_previous_its_unit_in_the_header() {
-        let block = funnel_block(serde_json::json!([{"percent": "n", "format": ".0%"}]), true).unwrap();
+    fn a_percent_column_is_a_share_of_the_first_stage_and_its_ribbon_rows_the_points_between_shares() {
+    let context = &Context::default();
+        let block = funnel_block(context, serde_json::json!([{"percent": "n", "format": ".0%"}]), true).unwrap();
         let column = &block.columns[0];
         assert!(column.header.ends_with('%'), "{}", column.header);
         assert_eq!(texts(&column.cells), ["100", "50", "25"]);
+        assert_eq!(texts(&column.ribbon_cells), ["\u{2212}50", "\u{2212}25"]);
+    }
+
+    #[test]
+    fn a_change_of_previous_column_prints_the_step_rate_on_ribbon_rows_and_nothing_on_stage_rows() {
+    let context = &Context::default();
+        let block = funnel_block(context, serde_json::json!([{"change_of_previous": "n", "format": ".0%"}]), true).unwrap();
+        let column = &block.columns[0];
+        assert!(column.header.ends_with('%'), "{}", column.header);
+        assert!(column.cells.is_empty(), "{:?}", texts(&column.cells));
         assert_eq!(texts(&column.ribbon_cells), ["\u{2212}50", "\u{2212}50"]);
     }
 
     #[test]
     fn an_aggregate_column_has_no_ribbon_rows() {
-        let block = funnel_block(serde_json::json!([{"aggregate": "sum", "source": "n", "format": ",d"}]), true).unwrap();
+    let context = &Context::default();
+        let block = funnel_block(context, serde_json::json!([{"aggregate": "sum", "source": "n", "format": ",d"}]), true).unwrap();
         assert!(block.columns[0].ribbon_cells.is_empty());
     }
 
     #[test]
     fn a_percent_column_over_a_zero_first_stage_refuses() {
+    let context = &Context::default();
         let config = parse_config(&serde_json::json!({"entries": [{"percent": "n", "format": ".0%"}]}), "bar").unwrap();
         let rows: Vec<serde_json::Map<String, Value>> = [("A", 0.0), ("B", 1.0), ("C", 2.0)]
             .iter()
             .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "n": n})).unwrap())
             .collect();
-        let err = build_block(
+        let err = build_block(context, 
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), tab(),
             Side::Left, 6.0, None, &[], None, None, None, true,
         )
@@ -933,6 +968,7 @@ mod tests {
 
     #[test]
     fn an_integer_format_carries_no_pad() {
-        block_of(serde_json::json!([{"source": "units", "format": ",d", "label": "U"}])).unwrap();
+    let context = &Context::default();
+        block_of(context, serde_json::json!([{"source": "units", "format": ",d", "label": "U"}])).unwrap();
     }
 }

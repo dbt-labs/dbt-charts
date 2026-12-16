@@ -1,0 +1,3 @@
+kind: Fixes
+body: A KPI `support` delta that prints as zero draws no arrow and no tone.
+time: 2026-12-07T14:11:26.539882-08:00

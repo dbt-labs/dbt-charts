@@ -31,7 +31,7 @@ impl TimeAxis<'_> {
                 }
                 None => {
                     let bucket_x = self.x_of(day, width);
-                    Column { x: bucket_x, align: column_align(flush_align(bucket_x - inset, width - 2.0 * inset, self.labels.crowding.flush)) }
+                    Column { x: bucket_x, align: column_align(flush_align(bucket_x - inset.left, width - (inset.left + inset.right), self.labels.crowding.flush)) }
                 }
             })
             .collect();

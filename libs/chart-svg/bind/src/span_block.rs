@@ -3,6 +3,7 @@
 //! end and their difference. A nested ranged bar layer reads its open, the bar's high, low and its own close instead, with
 //! its own difference. An end a named layer already reads is not repeated.
 
+use crate::context::Context;
 use diagnostic::{diag, Diagnostic};
 use serde_json::{Map, Value};
 
@@ -60,7 +61,7 @@ impl<'a> SpanBlock<'a> {
 
     /// One datum's rows. A row short of a value fails the render at the first mark that reads it (`label_of`).
     /// `layer_bar` is a ranged bar layer's mark, whose date duration reads in milliseconds.
-    pub fn entries(&self, row: &Map<String, Value>, format: &ResolvedFormat, locale: &NumberLocale, layer_bar: bool) -> Result<Vec<TooltipEntry>, Diagnostic> {
+    pub fn entries(&self, context: &Context, row: &Map<String, Value>, format: &ResolvedFormat, locale: &NumberLocale, layer_bar: bool) -> Result<Vec<TooltipEntry>, Diagnostic> {
         let number = |field: &str| row_num(row, field).ok_or_else(|| unsupported(format!("bar: tooltip block: row has no numeric {field:?}")));
         let titled = |title: &str, swatch: &Option<String>| match swatch {
             Some(color) => format!("{SWATCH}{color}{SWATCH}{title}"),
@@ -70,7 +71,7 @@ impl<'a> SpanBlock<'a> {
         for block in &self.rows {
             let value = number(block.field)?;
             let value = match self.duration {
-                Some(_) => crate::duration::tooltip_date(value).map_err(diag::err_internal)?,
+                Some(_) => crate::duration::tooltip_date(context, value).map_err(diag::err_internal)?,
                 None => format.paint_hover(locale, value)?,
             };
             entries.push(TooltipEntry { title: titled(&block.title, &block.swatch), value });
@@ -79,10 +80,10 @@ impl<'a> SpanBlock<'a> {
         match self.duration {
             Some(unit) => {
                 let days = end - start;
-                let length = if layer_bar { format.paint_hover(locale, days * 86_400_000.0)? } else { unit.text(days).map_err(diag::err_internal)? };
+                let length = if layer_bar { format.paint_hover(locale, days * 86_400_000.0)? } else { unit.text(&context.number_locale, days).map_err(diag::err_internal)? };
                 let duration = display_text::language::tr("tooltip.duration", None, &[]).map_err(diag::err_internal)?;
                 entries.push(TooltipEntry { title: titled(&duration, &self.change_swatch), value: length });
-                entries.push(TooltipEntry { title: format!("{}{}", crate::pie::MUTED, titled("", &self.change_swatch)), value: unit.native_text(days).map_err(diag::err_internal)? });
+                entries.push(TooltipEntry { title: format!("{}{}", crate::pie::MUTED, titled("", &self.change_swatch)), value: unit.native_text(&context.number_locale, days).map_err(diag::err_internal)? });
             }
             None => entries.push(TooltipEntry { title: titled("\u{394}", &self.change_swatch), value: format.span_difference(locale, self.rises_only, start, end)? }),
         }

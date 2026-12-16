@@ -114,10 +114,11 @@ pub struct ScatterChartStyleConditional {
     pub marks: Option<ScatterChartMarksStyleConditional>,
 }
 
-/// Required wrapper for scatter-layer mark overrides.
+/// A scatter layer's own style: its color treatment and mark overrides.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(complete)]
 pub struct ScatterLayerStyle {
+    /// Palette override for this layer's color series.
+    pub color: crate::primitives::LayerColorStyle,
     /// Mark overrides for this scatter layer.
     pub marks: ScatterLayerMarksStyle,
 }

@@ -2,6 +2,7 @@
 //! against it. Everything here is computed in channel space `(a, b)` (x
 //! channel, y channel) and swapped to screen space once.
 
+use bind::context::Context;
 use super::axis_map::{AxisMap, Site};
 use super::model::{Align, Anchor, Annotation, Connector as ConnectorKind, Curve, Edge, Enclose, Kind, Position, Style, YAxis};
 use super::text::{self, Block};
@@ -270,7 +271,9 @@ fn rule_shape(ann: &Annotation, ctx: &AnnotationCtx, b_map: &AxisMap, site: &Sit
     let (cross_max, along_max) = if horizontal { (h, w) } else { (w, h) };
     let clipped = (0.0..=cross_max).contains(&at).then(|| clip(span.0, span.1, along_max)).flatten();
     let Some((lo, hi)) = clipped else {
-        site.nothing_drawn("the rule falls outside the plot");
+        if on_y || !ann.x.as_ref().is_some_and(|x| ctx.x.past_variable_end(x)) {
+            site.nothing_drawn("the rule falls outside the plot");
+        }
         return Ok(None);
     };
     Ok(Some(if horizontal {
@@ -280,9 +283,9 @@ fn rule_shape(ann: &Annotation, ctx: &AnnotationCtx, b_map: &AxisMap, site: &Sit
     }))
 }
 
-fn band_shape(ann: &Annotation, ctx: &AnnotationCtx, b_map: &AxisMap, site: &Site) -> Result<Option<Shape>, Diagnostic> {
+fn band_shape(context: &Context, ann: &Annotation, ctx: &AnnotationCtx, b_map: &AxisMap, site: &Site) -> Result<Option<Shape>, Diagnostic> {
     let sa = match &ann.x {
-        Some(a) => ctx.x.band_span(a, site)?,
+        Some(a) => ctx.x.band_span(context, a, site)?,
         None => Some(ctx.x.range_px()),
     };
     let Some(sa) = sa else { return Ok(None) };
@@ -290,7 +293,9 @@ fn band_shape(ann: &Annotation, ctx: &AnnotationCtx, b_map: &AxisMap, site: &Sit
     let (x0, y0) = screen(ctx.orientation, sa.0, sb.0);
     let (x1, y1) = screen(ctx.orientation, sa.1, sb.1);
     let (Some((x0, x1)), Some((y0, y1))) = (clip(x0, x1, ctx.plot.w), clip(y0, y1, ctx.plot.h)) else {
-        site.nothing_drawn("the band falls outside the plot");
+        if !ann.x.as_ref().is_some_and(|x| ctx.x.past_variable_end(x)) {
+            site.nothing_drawn("the band falls outside the plot");
+        }
         return Ok(None);
     };
     Ok(Some((
@@ -664,7 +669,7 @@ fn leader_needed(ann: &Annotation, ctx: &AnnotationCtx, site: &Site, text: (f64,
 
 /// One annotation's placed geometry; `None` when it draws nothing on this
 /// panel or names nothing on the axis (the warning is recorded).
-pub(crate) fn place<'a>(ann: &'a Annotation, ctx: &AnnotationCtx) -> Result<Option<Placed<'a>>, Diagnostic> {
+pub(crate) fn place<'a>(context: &Context, ann: &'a Annotation, ctx: &AnnotationCtx) -> Result<Option<Placed<'a>>, Diagnostic> {
     if ann.panel.as_deref().is_some_and(|p| ctx.panel != Some(p)) {
         return Ok(None);
     }
@@ -703,7 +708,7 @@ pub(crate) fn place<'a>(ann: &'a Annotation, ctx: &AnnotationCtx) -> Result<Opti
     let pad = if style.text.frame.visible { style.text.frame.padding } else { 0.0 };
     let cap = style.text.max_share.map_or(f64::INFINITY, |share| share * ctx.plot.w);
     // A band's label wraps to the band's own width unless the style key sets one.
-    let band = (ann.kind == Kind::Band).then(|| band_shape(ann, ctx, b_map, &site)).transpose()?;
+    let band = (ann.kind == Kind::Band).then(|| band_shape(context, ann, ctx, b_map, &site)).transpose()?;
     let band_width = match &band {
         Some(Some((_, Some(Geom::Rect { x0, x1, .. })))) => Some(x1 - x0 - 2.0 * pad),
         _ => None,
@@ -905,20 +910,21 @@ mod tests {
         assert!(close(x, 30.0) && close(y, 50.0 - 8.0 - GAP - H));
     }
 
-    fn circle_radius(radius: f64) -> f64 {
+    fn circle_radius(context: &Context, radius: f64) -> f64 {
         let mut anns = contract();
         anns[7].style.circle.as_mut().unwrap().radius = radius;
         anns[7].enclose = Some(Enclose::Circle);
         let fonts = fonts();
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        let Some(Mark::Circle { r, .. }) = place(&anns[7], &c).unwrap().unwrap().enclosure else { panic!() };
+        let Some(Mark::Circle { r, .. }) = place(context, &anns[7], &c).unwrap().unwrap().enclosure else { panic!() };
         r
     }
 
     #[test]
     fn a_circle_takes_the_radius_the_payload_bakes() {
-        assert!(close(circle_radius(8.8), 8.8));
-        assert!(close(circle_radius(3.0), 3.0));
+    let context = &Context::default();
+        assert!(close(circle_radius(context, 8.8), 8.8));
+        assert!(close(circle_radius(context, 3.0), 3.0));
     }
 
     fn tb(x: f64, y: f64) -> (f64, f64, f64, f64) {
@@ -983,7 +989,7 @@ mod tests {
                 Orientation::Horizontal => PlotRect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 },
             },
             reach: Reach::default(),
-            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, along), grain: None },
+            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, along), grain: None, held: [None; 2] },
             y: AxisMap::Linear { domain: (0.0, 40_000_000.0), range: y_range },
             layer_y: vec![AxisMap::Linear { domain: (0.0, 20.0), range: y_range }],
             orientation,
@@ -995,16 +1001,17 @@ mod tests {
         }
     }
 
-    fn placed(i: usize, orientation: Orientation) -> Option<Placed<'static>> {
+    fn placed(context: &Context, i: usize, orientation: Orientation) -> Option<Placed<'static>> {
         let anns: &'static [Annotation] = Box::leak(contract().into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let c = ctx(anns, fonts, orientation);
-        place(&anns[i], &c).unwrap()
+        place(context, &anns[i], &c).unwrap()
     }
 
     #[test]
     fn a_y_rule_runs_across_the_plot_and_its_text_sits_above_the_right_end() {
-        let p = placed(0, Orientation::Vertical).unwrap();
+    let context = &Context::default();
+        let p = placed(context, 0, Orientation::Vertical).unwrap();
         assert_eq!(p.mark, Some(Mark::Segment { a: (0.0, 37.5), b: (200.0, 37.5) }));
         let t = p.text.unwrap();
         assert!(close(t.x + t.w, 200.0) && close(t.y + t.h, 37.5 - GAP));
@@ -1013,20 +1020,22 @@ mod tests {
 
     #[test]
     fn orientation_swaps_the_channels_once() {
-        let p = placed(0, Orientation::Horizontal).unwrap();
+    let context = &Context::default();
+        let p = placed(context, 0, Orientation::Horizontal).unwrap();
         // The y channel runs along screen x on a horizontal chart.
         assert_eq!(p.mark, Some(Mark::Segment { a: (125.0, 0.0), b: (125.0, 100.0) }));
-        let x_rule = placed(1, Orientation::Horizontal).unwrap();
+        let x_rule = placed(context, 1, Orientation::Horizontal).unwrap();
         let Some(Mark::Segment { a, b }) = x_rule.mark else { panic!() };
         assert_eq!(a.1, b.1);
-        let v = placed(1, Orientation::Vertical).unwrap();
+        let v = placed(context, 1, Orientation::Vertical).unwrap();
         let Some(Mark::Segment { a, b }) = v.mark else { panic!() };
         assert_eq!(a.0, b.0);
     }
 
     #[test]
     fn a_rule_segment_spans_its_range_on_the_other_axis() {
-        let p = placed(2, Orientation::Vertical).unwrap();
+    let context = &Context::default();
+        let p = placed(context, 2, Orientation::Vertical).unwrap();
         let Some(Mark::Segment { a, b }) = p.mark else { panic!() };
         let start = (day("2024-10-01") - day("2024-01-01")) / (day("2024-12-31") - day("2024-01-01")) * 200.0;
         assert!(close(a.0, start) && close(b.0, 200.0));
@@ -1034,7 +1043,8 @@ mod tests {
 
     #[test]
     fn a_band_is_the_rect_of_its_spans_with_unset_axes_full() {
-        let p = placed(4, Orientation::Vertical).unwrap();
+    let context = &Context::default();
+        let p = placed(context, 4, Orientation::Vertical).unwrap();
         // y from 0.95 up: on a 0..40M axis that is the whole plot above ~0.
         let Some(Mark::Rect { x, y, w, h }) = p.mark else { panic!() };
         assert_eq!((x, y, w), (0.0, 0.0, 200.0));
@@ -1056,6 +1066,7 @@ mod tests {
     /// Under a tear an unset span ends on the wave at its own x, never past it.
     #[test]
     fn an_unset_span_ends_on_the_tear() {
+    let context = &Context::default();
         let mut anns = contract();
         anns[4].x = Some(Anchor::Range { from: Some(super::super::model::Scalar::Date("2024-03-01".into())), to: Some(super::super::model::Scalar::Date("2024-06-01".into())) });
         anns[4].y = None;
@@ -1064,9 +1075,9 @@ mod tests {
         c.y = AxisMap::Linear { domain: (0.0, 40_000_000.0), range: (85.0, 0.0) };
         c.tear = Some(wave());
         let tear = c.tear.clone().unwrap();
-        let Some(Mark::Segment { a, b }) = place(&anns[1], &c).unwrap().unwrap().mark else { panic!() };
+        let Some(Mark::Segment { a, b }) = place(context, &anns[1], &c).unwrap().unwrap().mark else { panic!() };
         assert_eq!((a.1, b.1), (0.0, crate::plot::tear::torn_across_at(&tear.cubics, a.0)), "x rule ends on the wave");
-        let placed = place(&anns[4], &c).unwrap().unwrap();
+        let placed = place(context, &anns[4], &c).unwrap().unwrap();
         let Some(Mark::Rect { x, w, .. }) = placed.mark else { panic!() };
         let (cubics, far) = placed.torn.expect("x band follows the tear");
         assert_eq!(cubics, crate::plot::tear::torn_slice(&tear.cubics, x, x + w, 0.0));
@@ -1076,32 +1087,35 @@ mod tests {
     /// A torn baseline pads the y range past the domain's floor; an unset span still reaches the plot's edge.
     #[test]
     fn an_unset_span_reaches_the_plot_edge_when_the_y_range_is_padded() {
+    let context = &Context::default();
         let mut anns = contract();
         anns[4].x = Some(Anchor::Range { from: Some(super::super::model::Scalar::Date("2024-03-01".into())), to: Some(super::super::model::Scalar::Date("2024-06-01".into())) });
         anns[4].y = None;
         let fonts = fonts();
         let mut c = ctx(&anns, &fonts, Orientation::Vertical);
         c.y = AxisMap::Linear { domain: (0.0, 40_000_000.0), range: (85.0, 0.0) };
-        let Some(Mark::Segment { a, b }) = place(&anns[1], &c).unwrap().unwrap().mark else { panic!() };
+        let Some(Mark::Segment { a, b }) = place(context, &anns[1], &c).unwrap().unwrap().mark else { panic!() };
         assert_eq!((a.1.min(b.1), a.1.max(b.1)), (0.0, 100.0), "x rule spans the plot");
-        let Some(Mark::Rect { y, h, .. }) = place(&anns[4], &c).unwrap().unwrap().mark else { panic!() };
+        let Some(Mark::Rect { y, h, .. }) = place(context, &anns[4], &c).unwrap().unwrap().mark else { panic!() };
         assert_eq!((y, h), (0.0, 100.0), "x band spans the plot");
     }
 
     #[test]
     fn a_rule_outside_the_plot_warns_and_draws_nothing() {
+    let context = &Context::default();
         let mut anns = contract();
         anns[0].y = Some(Anchor::Value { value: super::super::model::Scalar::Number(90_000_000.0) });
         let fonts = fonts();
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        let (out, warnings) = collect(|| place(&anns[0], &c).unwrap());
+        let (out, warnings) = collect(|| place(context, &anns[0], &c).unwrap());
         assert!(out.is_none());
         assert_eq!(warnings[0].code, "WARN-ANNOTATION-NOTHING-DRAWN");
     }
 
     #[test]
     fn a_note_places_its_text_and_connector_against_its_point() {
-        let p = placed(7, Orientation::Vertical).unwrap();
+    let context = &Context::default();
+        let p = placed(context, 7, Orientation::Vertical).unwrap();
         assert!(p.mark.is_none());
         let t = p.text.as_ref().unwrap();
         let conn = p.connector.unwrap();
@@ -1112,11 +1126,11 @@ mod tests {
         assert!(conn.control.is_some() && conn.arrow.is_some());
     }
 
-    fn note(edit: impl FnOnce(&mut Annotation)) -> Placed<'static> {
-        note_at(None, edit)
+    fn note(context: &Context, edit: impl FnOnce(&mut Annotation)) -> Placed<'static> {
+        note_at(context, None, edit)
     }
 
-    fn note_at(point_radius: Option<f64>, edit: impl FnOnce(&mut Annotation)) -> Placed<'static> {
+    fn note_at(context: &Context, point_radius: Option<f64>, edit: impl FnOnce(&mut Annotation)) -> Placed<'static> {
         let mut anns = contract();
         anns[7].style.text.dx = 0.0;
         anns[7].style.text.dy = 0.0;
@@ -1126,7 +1140,7 @@ mod tests {
         let anns: &'static [Annotation] = Box::leak(anns.into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let c = ctx(anns, fonts, Orientation::Vertical);
-        place(&anns[7], &c).unwrap().unwrap()
+        place(context, &anns[7], &c).unwrap().unwrap()
     }
 
     fn anchor_7() -> (f64, f64) {
@@ -1136,7 +1150,8 @@ mod tests {
 
     #[test]
     fn a_connected_note_sits_its_line_length_off_the_anchor_and_the_arrow_tips_the_anchor() {
-        let p = note(|_| {});
+    let context = &Context::default();
+        let p = note(context, |_| {});
         let (px, py) = anchor_7();
         let t = p.text.unwrap();
         let length = p.style.line().length.unwrap();
@@ -1152,8 +1167,9 @@ mod tests {
 
     #[test]
     fn the_connector_s_text_end_tracks_dx_dy() {
-        let base = note(|_| {});
-        let moved = note(|a| {
+    let context = &Context::default();
+        let base = note(context, |_| {});
+        let moved = note(context, |a| {
             a.style.text.dx = 30.0;
             a.style.text.dy = -10.0;
         });
@@ -1172,9 +1188,10 @@ mod tests {
 
     #[test]
     fn an_overlay_connected_note_sits_its_line_length_off_the_anchor_like_a_non_overlay_one() {
+        let context = &Context::default();
         for kind in [ConnectorKind::Line, ConnectorKind::Arrow] {
             let set = |overlay: bool| {
-                note(move |a| {
+                note(context, move |a| {
                     a.connector = kind;
                     a.style.text.position.overlay = overlay;
                 })
@@ -1190,8 +1207,9 @@ mod tests {
 
     #[test]
     fn an_overlay_connected_note_follows_dx_and_the_connector_follows_the_text() {
-        let base = note(|a| a.style.text.position.overlay = true);
-        let moved = note(|a| {
+        let context = &Context::default();
+        let base = note(context, |a| a.style.text.position.overlay = true);
+        let moved = note(context, |a| {
             a.style.text.position.overlay = true;
             a.style.text.dx = 25.0;
         });
@@ -1203,7 +1221,8 @@ mod tests {
 
     #[test]
     fn an_overlay_note_without_a_connector_stays_centered_on_its_anchor() {
-        let p = note(|a| {
+        let context = &Context::default();
+        let p = note(context, |a| {
             a.connector = ConnectorKind::None;
             a.style.text.position.overlay = true;
         });
@@ -1215,7 +1234,8 @@ mod tests {
 
     #[test]
     fn a_note_without_a_connector_sits_gap_off_its_anchor() {
-        let p = note(|a| a.connector = ConnectorKind::None);
+        let context = &Context::default();
+        let p = note(context, |a| a.connector = ConnectorKind::None);
         let t = p.text.unwrap();
         assert!(close(t.y + t.h, anchor_7().1 - GAP));
         assert!(p.connector.is_none());
@@ -1223,7 +1243,8 @@ mod tests {
 
     #[test]
     fn an_enclosed_note_s_connector_starts_on_the_enclosure() {
-        let circled = note(|a| a.enclose = Some(Enclose::Circle));
+        let context = &Context::default();
+        let circled = note(context, |a| a.enclose = Some(Enclose::Circle));
         let (px, py) = anchor_7();
         let Some(Mark::Circle { r, .. }) = circled.enclosure else { panic!() };
         let t = circled.text.unwrap();
@@ -1232,7 +1253,7 @@ mod tests {
         let c = circled.connector.unwrap();
         assert!(close(c.from.0, px) && close(c.from.1, py - r));
         assert_eq!(c.arrow.unwrap()[0], c.from);
-        let boxed = note(|a| a.enclose = Some(Enclose::Rect));
+        let boxed = note(context, |a| a.enclose = Some(Enclose::Rect));
         let t = boxed.text.unwrap();
         let Some(Mark::Rect { y, h, .. }) = boxed.enclosure else { panic!() };
         assert!(close(y, t.y - 4.0) && y + h < py);
@@ -1242,22 +1263,24 @@ mod tests {
 
     #[test]
     fn an_unenclosed_connector_starts_at_the_point_marker_edge_and_the_arrow_tips_it() {
+    let context = &Context::default();
         let (px, py) = anchor_7();
-        let bare = note(|_| {});
-        let drawn = note_at(Some(5.0), |_| {});
+        let bare = note(context, |_| {});
+        let drawn = note_at(context, Some(5.0), |_| {});
         let c = drawn.connector.unwrap();
         assert!(close(c.from.0, px) && close(c.from.1, py - 5.0));
         assert_eq!(c.arrow.unwrap()[0], c.from);
         assert!(close(c.to.1, bare.connector.unwrap().to.1));
-        let line = note_at(Some(5.0), |a| a.connector = ConnectorKind::Line);
+        let line = note_at(context, Some(5.0), |a| a.connector = ConnectorKind::Line);
         assert!(close(line.connector.unwrap().from.1, py - 5.0));
     }
 
     #[test]
     fn an_enclosing_circle_wins_over_the_point_marker_and_a_rect_leaves_it_at_the_point_edge() {
+    let context = &Context::default();
         let (_, py) = anchor_7();
-        let plain = note(|a| a.enclose = Some(Enclose::Circle));
-        let with_point = note_at(Some(5.0), |a| a.enclose = Some(Enclose::Circle));
+        let plain = note(context, |a| a.enclose = Some(Enclose::Circle));
+        let with_point = note_at(context, Some(5.0), |a| a.enclose = Some(Enclose::Circle));
         let r = |p: &Placed| match &p.enclosure {
             Some(Mark::Circle { r, .. }) => *r,
             _ => panic!(),
@@ -1265,12 +1288,13 @@ mod tests {
         assert!(close(r(&with_point), r(&plain)) && close(r(&plain), 8.0));
         let circle_r = r(&with_point);
         assert!(close(with_point.connector.unwrap().from.1, py - circle_r));
-        let boxed = note_at(Some(5.0), |a| a.enclose = Some(Enclose::Rect));
+        let boxed = note_at(context, Some(5.0), |a| a.enclose = Some(Enclose::Rect));
         assert!(close(boxed.connector.unwrap().from.1, py - 5.0));
     }
 
     #[test]
     fn enclosures_wrap_the_point_or_the_centered_text() {
+    let context = &Context::default();
         let mut anns = contract();
         for a in &mut anns {
             a.x = a.x.take().map(|x| match x {
@@ -1282,12 +1306,12 @@ mod tests {
         }
         let fonts = fonts();
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        let circle = place(&anns[8], &c).unwrap().unwrap();
+        let circle = place(context, &anns[8], &c).unwrap().unwrap();
         let Some(Mark::Circle { r, .. }) = circle.enclosure else { panic!() };
         assert_eq!(r, 8.0);
         let mut centered = anns[9].clone();
         centered.connector = ConnectorKind::None;
-        let rect = place(&centered, &c).unwrap().unwrap();
+        let rect = place(context, &centered, &c).unwrap().unwrap();
         let t = rect.text.unwrap();
         let Some(Mark::Rect { x, y, w, h }) = rect.enclosure else { panic!() };
         assert!(close(x, t.x - 4.0) && close(y, t.y - 4.0) && close(w, t.w + 8.0) && close(h, t.h + 8.0));
@@ -1298,24 +1322,25 @@ mod tests {
 
     #[test]
     fn a_frame_note_sits_on_the_plot_frame_and_panels_filter() {
+    let context = &Context::default();
         let mut anns = contract();
         anns[10].panel = None;
         let fonts = fonts();
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        let p = place(&anns[10], &c).unwrap().unwrap();
+        let p = place(context, &anns[10], &c).unwrap().unwrap();
         let t = p.text.unwrap();
         assert!(close(t.x, 0.0) && close(t.y, GAP));
         anns[10].panel = Some("EMEA".into());
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        assert!(place(&anns[10], &c).unwrap().is_none());
+        assert!(place(context, &anns[10], &c).unwrap().is_none());
         let mut c = ctx(&anns, &fonts, Orientation::Vertical);
         c.panel = Some("EMEA");
-        assert!(place(&anns[10], &c).unwrap().is_some());
+        assert!(place(context, &anns[10], &c).unwrap().is_some());
     }
 
     const LONG: &str = "Pipeline coverage fell below plan after the pricing change shipped in March, and the enterprise segment has not recovered since then";
 
-    fn frame_box(text: &str, width: Option<f64>, position: Position) -> TextBox {
+    fn frame_box(context: &Context, text: &str, width: Option<f64>, position: Position) -> TextBox {
         let mut anns = contract();
         anns[10].panel = None;
         anns[10].text = Some(text.to_string());
@@ -1323,7 +1348,7 @@ mod tests {
         anns[10].style.text.position = position;
         let fonts = fonts();
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        place(&anns[10], &c).unwrap().unwrap().text.unwrap()
+        place(context, &anns[10], &c).unwrap().unwrap().text.unwrap()
     }
 
     /// What resolve bakes `auto` to: 28 glyph widths of "n".
@@ -1337,9 +1362,10 @@ mod tests {
 
     #[test]
     fn a_long_frame_note_wraps_within_its_measure_and_stays_in_the_plot() {
+    let context = &Context::default();
         let auto = Some(auto_measure());
         for position in [pos(Edge::Bottom, Align::End, true), pos(Edge::Top, Align::Start, true)] {
-            let t = frame_box(LONG, auto, position);
+            let t = frame_box(context, LONG, auto, position);
             assert!(t.lines.len() > 2, "{:?}", t.lines);
             assert_eq!(t.lines.join(" "), LONG);
             let limit = auto_measure().min(200.0 - 2.0 * GAP);
@@ -1348,17 +1374,18 @@ mod tests {
             assert!(close(t.h, single.h + t.line_h * (t.lines.len() - 1) as f64));
             assert!(t.x >= -1e-9 && t.x + t.w <= 200.0 + 1e-9 && t.y >= -1e-9 && t.y + t.h <= 100.0 + 1e-9, "{t:?}");
         }
-        let bottom = frame_box(LONG, auto, pos(Edge::Bottom, Align::End, true));
+        let bottom = frame_box(context, LONG, auto, pos(Edge::Bottom, Align::End, true));
         assert!(close(bottom.y + bottom.h, 100.0 - GAP) && close(bottom.x + bottom.w, 200.0));
     }
 
     #[test]
     fn a_short_frame_note_stays_on_one_line_and_a_narrower_measure_wraps_more() {
+    let context = &Context::default();
         let auto = Some(auto_measure());
         let top = pos(Edge::Top, Align::Start, true);
-        assert_eq!(frame_box("Dashed = forecast", auto, top).lines, ["Dashed = forecast"]);
-        let narrow = frame_box(LONG, Some(70.0), top);
-        let wide = frame_box(LONG, Some(150.0), top);
+        assert_eq!(frame_box(context, "Dashed = forecast", auto, top).lines, ["Dashed = forecast"]);
+        let narrow = frame_box(context, LONG, Some(70.0), top);
+        let wide = frame_box(context, LONG, Some(150.0), top);
         assert!(narrow.lines.len() > wide.lines.len() && wide.lines.len() > 1);
         assert!(narrow.lines.iter().all(|l| line_width(l) <= 70.0 + 1e-9), "{:?}", narrow.lines);
         assert!(wide.w > narrow.w && wide.w <= 150.0 + 1e-9);
@@ -1366,7 +1393,8 @@ mod tests {
 
     #[test]
     fn a_measure_wider_than_the_plot_wraps_at_the_plots_room() {
-        let t = frame_box(LONG, Some(1000.0), pos(Edge::Top, Align::Start, true));
+    let context = &Context::default();
+        let t = frame_box(context, LONG, Some(1000.0), pos(Edge::Top, Align::Start, true));
         let room = 200.0 - 2.0 * GAP;
         assert!(t.lines.len() > 1, "{:?}", t.lines);
         assert!(t.lines.iter().all(|l| line_width(l) <= room + 1e-9), "{:?}", t.lines);
@@ -1374,14 +1402,16 @@ mod tests {
 
     #[test]
     fn a_word_wider_than_the_measure_keeps_its_own_line() {
+    let context = &Context::default();
         let word = "Supercalifragilisticexpialidocious";
-        let t = frame_box(&format!("a {word} b"), Some(40.0), pos(Edge::Top, Align::Start, true));
+        let t = frame_box(context, &format!("a {word} b"), Some(40.0), pos(Edge::Top, Align::Start, true));
         assert_eq!(t.lines, ["a", word, "b"]);
     }
 
     #[test]
     fn a_note_without_a_measure_never_wraps_and_only_a_frame_note_may_carry_one() {
-        assert_eq!(frame_box(LONG, None, pos(Edge::Top, Align::Start, true)).lines, [LONG]);
+    let context = &Context::default();
+        assert_eq!(frame_box(context, LONG, None, pos(Edge::Top, Align::Start, true)).lines, [LONG]);
         let mut point = contract()[7].clone();
         point.style.text.max_width = Some(60.0);
         assert!(point.validate("c").unwrap_err().params["reason"].as_str().unwrap().contains("only a frame note, a band or a trend sets its wrap width"));
@@ -1389,7 +1419,8 @@ mod tests {
 
     #[test]
     fn a_trend_reads_its_layer_axis_and_places_text_at_its_end() {
-        let p = placed(11, Orientation::Vertical).unwrap();
+    let context = &Context::default();
+        let p = placed(context, 11, Orientation::Vertical).unwrap();
         let Some(Mark::Polyline(line)) = &p.mark else { panic!() };
         // Layer 0 is 0..20 over 100px: y 15 at 25px.
         assert!(close(line[2].1, 25.0));
@@ -1402,12 +1433,13 @@ mod tests {
 
     #[test]
     fn overlay_trend_text_ends_at_the_curve_end_instead_of_straddling_it() {
+    let context = &Context::default();
         let mut anns = contract();
         let fonts = fonts();
         let text = &mut anns[11].style.text;
         text.position = Position { edge: Edge::Top, align: Align::Start, overlay: true, auto_edge: false, auto_align: false };
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        let p = place(&anns[11], &c).unwrap().unwrap();
+        let p = place(context, &anns[11], &c).unwrap().unwrap();
         let Some(Mark::Polyline(line)) = &p.mark else { panic!() };
         let t = p.text.unwrap();
         assert!(close(t.x + t.w, line[2].0) && close(t.y + t.h / 2.0, line[2].1));
@@ -1415,11 +1447,12 @@ mod tests {
 
     #[test]
     fn right_edge_overlay_trend_text_ends_inside_the_plot_at_the_curve_end() {
+    let context = &Context::default();
         let mut anns = contract();
         let fonts = fonts();
         anns[11].style.text.position = Position { edge: Edge::Right, align: Align::Center, overlay: true, auto_edge: false, auto_align: false };
         let c = ctx(&anns, &fonts, Orientation::Vertical);
-        let p = place(&anns[11], &c).unwrap().unwrap();
+        let p = place(context, &anns[11], &c).unwrap().unwrap();
         let Some(Mark::Polyline(line)) = &p.mark else { panic!() };
         let t = p.text.unwrap();
         assert!(t.x + t.w <= line[2].0 && close(t.y + t.h / 2.0, line[2].1));
@@ -1427,24 +1460,25 @@ mod tests {
 
     #[test]
     fn bands_and_notes_swap_on_a_horizontal_chart() {
+    let context = &Context::default();
         // Horizontal: the x channel runs down screen y (0..100), y across screen x (0..200).
-        let band = placed(3, Orientation::Horizontal).unwrap();
+        let band = placed(context, 3, Orientation::Horizontal).unwrap();
         let Some(Mark::Rect { x, y, w, h }) = band.mark else { panic!() };
         let along = |d: &str| (day(d) - day("2024-01-01")) / (day("2024-12-31") - day("2024-01-01")) * 100.0;
         assert_eq!((x, w), (0.0, 200.0));
         assert!(close(y, along("2024-06-01")) && close(y + h, along("2024-08-01")));
-        let note = placed(7, Orientation::Horizontal).unwrap();
+        let note = placed(context, 7, Orientation::Horizontal).unwrap();
         let from = note.connector.unwrap().from;
         assert!(close(from.0, 18_400_000.0 / 40_000_000.0 * 200.0) && close(from.1, along("2024-07-01T09:30")));
     }
 
-    fn resolved(anns: Vec<Annotation>, reach: Reach) -> Vec<Placed<'static>> {
+    fn resolved(context: &Context, anns: Vec<Annotation>, reach: Reach) -> Vec<Placed<'static>> {
         let anns: &'static [Annotation] = Box::leak(anns.into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, Orientation::Vertical);
         c.reach = reach;
         let c: &'static AnnotationCtx = Box::leak(Box::new(c));
-        super::super::resolve(c).unwrap()
+        super::super::resolve(context, c).unwrap()
     }
 
     fn date_value(s: &str) -> Option<super::super::model::Scalar> {
@@ -1481,7 +1515,8 @@ mod tests {
 
     #[test]
     fn close_x_rules_with_fixed_aligns_take_two_lines_and_the_rule_runs_to_the_upper_label() {
-        let items = resolved(
+    let context = &Context::default();
+        let items = resolved(context,
             copies(1, &[&|a| a.x = date("2024-02-01"), &|a| {
                 a.x = date("2024-02-03");
                 a.text = Some("x avg".into());
@@ -1497,16 +1532,18 @@ mod tests {
 
     #[test]
     fn crowded_labels_near_the_plot_edge_stay_inside_it() {
-        let items = resolved(auto_rules(&[("2024-12-01", "Pricing change"), ("2024-12-04", "Pricing change")], false), Reach::default());
+    let context = &Context::default();
+        let items = resolved(context, auto_rules(&[("2024-12-01", "Pricing change"), ("2024-12-04", "Pricing change")], false), Reach::default());
         assert_the_law(&items);
         assert!(items.iter().all(|p| text_of(p).x >= 0.0 && text_of(p).x + text_of(p).w <= 200.0));
     }
 
     #[test]
     fn outside_trend_text_sits_past_the_axis_column_whatever_the_curve_end() {
+    let context = &Context::default();
         let reach = Reach { left: 0.0, top: 0.0, right: 40.0, bottom: 0.0 };
         for end in ["2024-07-01", "2024-12-31"] {
-            let items = resolved(copies(11, &[&|a| {
+            let items = resolved(context, copies(11, &[&|a| {
                 let trend = a.trend.as_mut().unwrap();
                 trend.line.last_mut().unwrap().0 = super::super::model::Scalar::Date(end.into());
                 trend.interval = None;
@@ -1518,8 +1555,8 @@ mod tests {
         }
     }
 
-    fn long_trend_text(share: f64) -> TextBox {
-        let items = resolved(copies(11, &[&|a| {
+    fn long_trend_text(context: &Context, share: f64) -> TextBox {
+        let items = resolved(context, copies(11, &[&|a| {
             a.text = Some(LONG.into());
             a.style.text.max_share = Some(share);
         }]), Reach::default());
@@ -1528,18 +1565,20 @@ mod tests {
 
     #[test]
     fn a_long_trend_text_wraps_and_its_share_of_the_plot_caps_the_measure() {
-        let (open, capped) = (long_trend_text(1.0), long_trend_text(0.5));
+    let context = &Context::default();
+        let (open, capped) = (long_trend_text(context, 1.0), long_trend_text(context, 0.5));
         assert!(open.lines.len() > 1 && open.w < 200.0, "{open:?}");
         assert!(capped.lines.len() > open.lines.len() && capped.w <= 100.0, "{capped:?}");
         // The cap narrows the measure; a word wider than it stays whole.
-        let narrow = long_trend_text(0.1);
+        let narrow = long_trend_text(context, 0.1);
         assert!(narrow.lines.iter().all(|l| !l.contains(' ')) || narrow.w <= 20.0, "{narrow:?}");
         assert!(narrow.w < capped.w, "{narrow:?}");
     }
 
     #[test]
     fn trend_texts_sharing_an_end_slide_apart_along_y() {
-        let items = resolved(copies(11, &[&|_| {}, &|a| a.text = Some("pred80".into())]), Reach::default());
+    let context = &Context::default();
+        let items = resolved(context, copies(11, &[&|_| {}, &|a| a.text = Some("pred80".into())]), Reach::default());
         let (a, b) = (text_of(&items[0]), text_of(&items[1]));
         assert!(!overlap(&items[0], &items[1]), "{a:?} {b:?}");
         assert!(close(a.x, b.x) && !close(a.y, b.y));
@@ -1547,33 +1586,34 @@ mod tests {
 
     #[test]
     fn band_texts_on_one_edge_slide_along_it() {
+    let context = &Context::default();
         let mut anns = copies(3, &[&|_| {}]);
         anns.extend(copies(4, &[&|a| {
             a.index = 1;
             a.text = Some("y above".into());
             a.style.text.position = Position { edge: Edge::Top, align: Align::Center, overlay: true, auto_edge: false, auto_align: false };
         }]));
-        let items = resolved(anns, Reach::default());
+        let items = resolved(context, anns, Reach::default());
         let (a, b) = (text_of(&items[0]), text_of(&items[1]));
         assert!(!overlap(&items[0], &items[1]), "{a:?} {b:?}");
         assert!(close(a.y, b.y));
     }
 
     /// The contract band over `from..to` (dates), labeled `text`, placed against the 200px test plot.
-    fn labeled_band(from: &str, to: &str, text: &str) -> (TextBox, (f64, f64)) {
+    fn labeled_band(context: &Context, from: &str, to: &str, text: &str) -> (TextBox, (f64, f64)) {
         let anns = copies(3, &[&|a| {
             a.x = Some(Anchor::Range { from: date_value(from), to: date_value(to) });
             a.y = None;
             a.text = Some(text.into());
             a.style.text.position = Position { edge: Edge::Top, align: Align::Center, overlay: true, auto_edge: false, auto_align: false };
         }]);
-        let items = resolved(anns, Reach::default());
+        let items = resolved(context, anns, Reach::default());
         let Some(Mark::Rect { x, w, .. }) = items[0].mark else { panic!() };
         (text_of(&items[0]).clone(), (x, x + w))
     }
 
     /// A band across the full plot width, over y 0..20M, labeled `Now` at `edge` with overlay off.
-    fn outside_band_text(edge: Edge, dx: f64) -> TextBox {
+    fn outside_band_text(context: &Context, edge: Edge, dx: f64) -> TextBox {
         let anns = copies(3, &[&|a| {
             a.x = None;
             a.y = Some(Anchor::Range { from: Some(super::super::model::Scalar::Number(0.0)), to: Some(super::super::model::Scalar::Number(20_000_000.0)) });
@@ -1581,24 +1621,26 @@ mod tests {
             a.style.text.dx = dx;
             a.style.text.position = Position { edge, align: Align::Center, overlay: false, auto_edge: false, auto_align: false };
         }]);
-        text_of(&resolved(anns, Reach::default())[0]).clone()
+        text_of(&resolved(context, anns, Reach::default())[0]).clone()
     }
 
     #[test]
     fn a_band_label_placed_outside_stays_outside_the_plot_edges() {
-        let right = outside_band_text(Edge::Right, 0.0);
+    let context = &Context::default();
+        let right = outside_band_text(context, Edge::Right, 0.0);
         assert!(right.x >= 200.0, "{right:?}");
-        let left = outside_band_text(Edge::Left, 0.0);
+        let left = outside_band_text(context, Edge::Left, 0.0);
         assert!(left.x + left.w <= 0.0 + 1e-9, "{left:?}");
     }
 
     #[test]
     fn an_authored_dx_moves_a_band_label_past_the_plot_edge() {
-        let t = labeled_band_dx("2024-12-01", "2024-12-31", 30.0);
+    let context = &Context::default();
+        let t = labeled_band_dx(context, "2024-12-01", "2024-12-31", 30.0);
         assert!(t.x + t.w > 200.0, "{t:?}");
     }
 
-    fn labeled_band_dx(from: &str, to: &str, dx: f64) -> TextBox {
+    fn labeled_band_dx(context: &Context, from: &str, to: &str, dx: f64) -> TextBox {
         let anns = copies(3, &[&|a| {
             a.x = Some(Anchor::Range { from: date_value(from), to: date_value(to) });
             a.y = None;
@@ -1606,7 +1648,7 @@ mod tests {
             a.style.text.dx = dx;
             a.style.text.position = Position { edge: Edge::Top, align: Align::Center, overlay: true, auto_edge: false, auto_align: false };
         }]);
-        text_of(&resolved(anns, Reach::default())[0]).clone()
+        text_of(&resolved(context, anns, Reach::default())[0]).clone()
     }
 
     fn band_line_width(line: &str) -> f64 {
@@ -1615,7 +1657,8 @@ mod tests {
 
     #[test]
     fn a_band_label_is_centered_and_wraps_to_the_band_by_words() {
-        let (t, (x0, x1)) = labeled_band("2024-02-01", "2024-06-01", "Current month label");
+    let context = &Context::default();
+        let (t, (x0, x1)) = labeled_band(context, "2024-02-01", "2024-06-01", "Current month label");
         assert!(t.lines.len() > 1, "{:?}", t.lines);
         assert_eq!(t.lines.join(" "), "Current month label");
         assert!(t.lines.iter().all(|l| band_line_width(l) <= x1 - x0 + 1e-9), "{:?} in {}", t.lines, x1 - x0);
@@ -1625,6 +1668,7 @@ mod tests {
 
     #[test]
     fn a_band_label_wraps_to_its_max_width_in_place_of_the_band() {
+    let context = &Context::default();
         let band = |max_width: Option<f64>| {
             let anns = copies(3, &[&|a| {
                 a.x = Some(Anchor::Range { from: date_value("2024-03-01"), to: date_value("2024-03-20") });
@@ -1634,7 +1678,7 @@ mod tests {
                 a.style.text.position = Position { edge: Edge::Top, align: Align::Center, overlay: true, auto_edge: false, auto_align: false };
             }]);
             anns[0].validate("c").expect("a band takes a max_width");
-            text_of(&resolved(anns, Reach::default())[0]).clone()
+            text_of(&resolved(context, anns, Reach::default())[0]).clone()
         };
         assert_eq!(band(None).lines, ["Current", "month"]);
         assert_eq!(band(Some(150.0)).lines, ["Current month"]);
@@ -1642,14 +1686,16 @@ mod tests {
 
     #[test]
     fn a_short_band_label_stays_one_line() {
-        let (t, (x0, x1)) = labeled_band("2024-03-01", "2024-06-01", "Now");
+    let context = &Context::default();
+        let (t, (x0, x1)) = labeled_band(context, "2024-03-01", "2024-06-01", "Now");
         assert_eq!(t.lines, ["Now"]);
         assert!(close(t.x + t.w / 2.0, (x0 + x1) / 2.0));
     }
 
     #[test]
     fn a_word_wider_than_its_band_stays_whole_centered_and_may_pass_the_band_edges() {
-        let (t, (x0, x1)) = labeled_band("2024-03-01", "2024-03-20", "Current month");
+    let context = &Context::default();
+        let (t, (x0, x1)) = labeled_band(context, "2024-03-01", "2024-03-20", "Current month");
         assert_eq!(t.lines, ["Current", "month"]);
         assert!(t.w > x1 - x0, "{t:?}");
         assert!(close(t.x + t.w / 2.0, (x0 + x1) / 2.0), "{t:?}");
@@ -1657,14 +1703,16 @@ mod tests {
 
     #[test]
     fn a_band_label_wider_than_its_band_shifts_inward_at_the_plot_edge() {
-        let (t, _) = labeled_band("2024-01-01", "2024-01-10", "Current month");
+    let context = &Context::default();
+        let (t, _) = labeled_band(context, "2024-01-01", "2024-01-10", "Current month");
         assert!(t.x >= -1e-9, "{t:?}");
-        let (t, _) = labeled_band("2024-12-20", "2024-12-31", "Current month");
+        let (t, _) = labeled_band(context, "2024-12-20", "2024-12-31", "Current month");
         assert!(t.x + t.w <= 200.0 + 1e-9, "{t:?}");
     }
 
     #[test]
     fn a_band_label_that_must_move_off_a_mark_flips_across_the_band_staying_centered() {
+    let context = &Context::default();
         let anns = copies(3, &[&|a| {
             a.x = Some(Anchor::Range { from: date_value("2024-03-01"), to: date_value("2024-07-01") });
             a.y = None;
@@ -1672,7 +1720,7 @@ mod tests {
             a.style.text.position = Position { edge: Edge::Top, align: Align::Center, overlay: true, auto_edge: true, auto_align: false };
         }]);
         let mark = DataMark::Box(Bounds::new(0.0, 0.0, 200.0, 25.0));
-        let items = resolved_over(anns, vec![mark.clone()]);
+        let items = resolved_over(context, anns, vec![mark.clone()]);
         let (t, Some(Mark::Rect { x, w, .. })) = (text_of(&items[0]), &items[0].mark) else { panic!() };
         assert!(!hits(&items[0], &mark), "{t:?}");
         assert_eq!(t.anchor, TextAnchor::Middle, "{t:?}");
@@ -1681,22 +1729,23 @@ mod tests {
 
     /// A 543x339 plot with the right axis' ink beside it, dated so that
     /// 2025-12-01 sits at x 364.6 and 2026-10-20 at x 520.
-    fn wide_resolved(anns: Vec<Annotation>) -> Vec<Placed<'static>> {
+    fn wide_resolved(context: &Context, anns: Vec<Annotation>) -> Vec<Placed<'static>> {
         let anns: &'static [Annotation] = Box::leak(anns.into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, Orientation::Vertical);
         c.plot = PlotRect { x: 0.0, y: 0.0, w: 543.0, h: 339.0 };
         let per_day = (520.0 - 364.6) / (day("2026-10-20") - day("2025-12-01"));
         let start = day("2025-12-01") - 364.6 / per_day;
-        c.x = AxisMap::Time { extent: (start, start + 543.0 / per_day), range: (0.0, 543.0), grain: None };
+        c.x = AxisMap::Time { extent: (start, start + 543.0 / per_day), range: (0.0, 543.0), grain: None, held: [None; 2] };
         c.y = AxisMap::Linear { domain: (0.0, 31.0), range: (339.0, 0.0) };
         c.reach = Reach { left: 0.0, top: 0.0, right: 40.0, bottom: 30.0 };
         let c: &'static AnnotationCtx = Box::leak(Box::new(c));
-        super::super::resolve(c).unwrap()
+        super::super::resolve(context, c).unwrap()
     }
 
     #[test]
     fn a_displaced_band_text_stays_beside_what_it_clears() {
+    let context = &Context::default();
         let mut anns = copies(7, &[&|a| {
             a.x = date("2025-12-01");
             a.y = Some(Anchor::Value { value: super::super::model::Scalar::Number(30.75) });
@@ -1711,7 +1760,7 @@ mod tests {
             a.x = Some(Anchor::Range { from: date_value("2026-10-01"), to: date_value("2026-10-31") });
             a.text = Some("current month (outside data)".into());
         }]));
-        let items = wide_resolved(anns);
+        let items = wide_resolved(context, anns);
         let (note, band) = (text_of(&items[0]), text_of(&items[1]));
         // The texts share their rows and collide only by their halos: the band's
         // text slides past the note, not across the plot.
@@ -1721,6 +1770,7 @@ mod tests {
 
     #[test]
     fn a_slid_note_s_connector_and_rect_follow_its_text() {
+    let context = &Context::default();
         let flat = |a: &mut Annotation| {
             a.style.text.dx = 0.0;
             a.style.text.dy = 0.0;
@@ -1730,11 +1780,11 @@ mod tests {
             a.x = date("2024-03-05");
             a.enclose = Some(Enclose::Rect);
         };
-        let items = resolved(copies(7, &[&|a| {
+        let items = resolved(context, copies(7, &[&|a| {
             flat(a);
             a.x = date("2024-03-01");
         }, &boxed]), Reach::default());
-        let alone = resolved(copies(7, &[&boxed]), Reach::default());
+        let alone = resolved(context, copies(7, &[&boxed]), Reach::default());
         let (moved, own) = (text_of(&items[1]), text_of(&alone[0]));
         assert!(!overlap(&items[0], &items[1]));
         assert!(close(moved.y, own.y) && !close(moved.x, own.x), "{moved:?} {own:?}");
@@ -1747,17 +1797,18 @@ mod tests {
 
     #[test]
     fn edge_text_outside_the_plot_clears_the_axis_ink_there() {
+    let context = &Context::default();
         let reach = Reach { left: 30.0, top: 6.0, right: 40.0, bottom: 25.0 };
         let bottom = |a: &mut Annotation| a.style.text.position = Position { edge: Edge::Bottom, align: Align::Start, overlay: false, auto_edge: false, auto_align: false };
-        let rule = resolved(copies(1, &[&bottom]), reach);
+        let rule = resolved(context, copies(1, &[&bottom]), reach);
         assert!(close(text_of(&rule[0]).y, 100.0 + 25.0 + GAP));
-        let frame = resolved(copies(10, &[&|a| {
+        let frame = resolved(context, copies(10, &[&|a| {
             a.panel = None;
             bottom(a);
         }]), reach);
         assert!(close(text_of(&frame[0]).y, 100.0 + 25.0 + GAP));
         // A trend's text right of its end, past the plot: beyond the right axis.
-        let trend = resolved(copies(11, &[&|a| {
+        let trend = resolved(context, copies(11, &[&|a| {
             let trend = a.trend.as_mut().unwrap();
             trend.line.last_mut().unwrap().0 = super::super::model::Scalar::Date("2024-12-31".into());
             trend.interval = None;
@@ -1766,15 +1817,16 @@ mod tests {
         let t = text_of(&trend[0]);
         assert!(close(line[2].0, 200.0) && close(t.x, 200.0 + 40.0 + AXIS_GAP));
         // No ink past an edge: text there stays where it was placed.
-        let bare = resolved(copies(1, &[&bottom]), Reach::default());
+        let bare = resolved(context, copies(1, &[&bottom]), Reach::default());
         assert!(close(text_of(&bare[0]).y, 100.0 + GAP));
     }
 
     #[test]
     fn text_mostly_inside_the_plot_pulls_back_off_the_axis_ink() {
+    let context = &Context::default();
         let reach = Reach { left: 30.0, top: 6.0, right: 40.0, bottom: 25.0 };
         // A y rule 12px under the plot top: its text above it crosses the top edge.
-        let items = resolved(copies(0, &[&|a| {
+        let items = resolved(context, copies(0, &[&|a| {
             a.y = Some(Anchor::Value { value: super::super::model::Scalar::Number(35_200_000.0) })
         }]), reach);
         let t = text_of(&items[0]);
@@ -1782,22 +1834,22 @@ mod tests {
         // Text in the top margin past the right edge clears the top ink and
         // stays clear of the right axis' rows, so it keeps its x.
         let x = (day("2024-12-20") - day("2024-01-01")) / (day("2024-12-31") - day("2024-01-01")) * 200.0;
-        let corner = resolved(copies(1, &[&|a| a.x = date("2024-12-20")]), reach);
+        let corner = resolved(context, copies(1, &[&|a| a.x = date("2024-12-20")]), reach);
         let t = text_of(&corner[0]);
         assert!(close(t.x, x) && close(t.y + t.h, -6.0 - GAP), "{t:?}");
     }
 
-    fn resolved_over(anns: Vec<Annotation>, occupied: Vec<DataMark>) -> Vec<Placed<'static>> {
-        resolved_over_in(anns, occupied, Orientation::Vertical)
+    fn resolved_over(context: &Context, anns: Vec<Annotation>, occupied: Vec<DataMark>) -> Vec<Placed<'static>> {
+        resolved_over_in(context, anns, occupied, Orientation::Vertical)
     }
 
-    fn resolved_over_in(anns: Vec<Annotation>, occupied: Vec<DataMark>, orientation: Orientation) -> Vec<Placed<'static>> {
+    fn resolved_over_in(context: &Context, anns: Vec<Annotation>, occupied: Vec<DataMark>, orientation: Orientation) -> Vec<Placed<'static>> {
         let anns: &'static [Annotation] = Box::leak(anns.into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, orientation);
         c.occupied = occupied;
         let c: &'static AnnotationCtx = Box::leak(Box::new(c));
-        super::super::resolve(c).unwrap()
+        super::super::resolve(context, c).unwrap()
     }
 
     fn hits(p: &Placed, m: &DataMark) -> bool {
@@ -1819,13 +1871,14 @@ mod tests {
 
     #[test]
     fn neighboring_notes_clear_each_other_and_the_marks() {
+    let context = &Context::default();
         let (a, b) = (auto_note("2024-03-01"), auto_note("2024-03-08"));
-        let alone = resolved(copies(7, &[&a]), Reach::default());
+        let alone = resolved(context, copies(7, &[&a]), Reach::default());
         // A taller bar right of each anchor, over where its text would sit.
         let t = text_of(&alone[0]);
         let bars: Vec<DataMark> =
             [t.x + t.w / 2.0 + 2.0, t.x + t.w / 2.0 + 14.0].map(|x| DataMark::rect(x, 10.0, 8.0, 90.0)).into();
-        let items = resolved_over(copies(7, &[&a, &b]), bars.clone());
+        let items = resolved_over(context, copies(7, &[&a, &b]), bars.clone());
         assert!(!overlap(&items[0], &items[1]), "{:?} {:?}", text_of(&items[0]), text_of(&items[1]));
         for p in &items {
             assert!(bars.iter().all(|m| !hits(p, m)), "{:?}", text_of(p));
@@ -1834,10 +1887,11 @@ mod tests {
 
     #[test]
     fn a_rule_label_on_a_tick_label_slides_along_its_edge() {
-        let alone = resolved(copies(0, &[&|_| {}]), Reach::default());
+    let context = &Context::default();
+        let alone = resolved(context, copies(0, &[&|_| {}]), Reach::default());
         let own = text_of(&alone[0]).clone();
         let tick = DataMark::rect(own.x + own.w - 12.0, own.y, 12.0, own.h);
-        let items = resolved_over(copies(0, &[&|_| {}]), vec![tick.clone()]);
+        let items = resolved_over(context, copies(0, &[&|_| {}]), vec![tick.clone()]);
         let moved = text_of(&items[0]);
         assert!(!hits(&items[0], &tick), "{moved:?}");
         assert!(close(moved.y, own.y) && close(moved.x + moved.w, own.x + own.w - 12.0 - CLEAR), "{moved:?} {own:?}");
@@ -1846,14 +1900,15 @@ mod tests {
 
     #[test]
     fn an_auto_rule_label_takes_another_spot_on_its_rule_before_it_slides() {
+    let context = &Context::default();
         let auto = |a: &mut Annotation| {
             a.style.text.position.auto_edge = true;
             a.style.text.position.auto_align = true;
         };
-        let alone = resolved(copies(0, &[&auto]), Reach::default());
+        let alone = resolved(context, copies(0, &[&auto]), Reach::default());
         let own = text_of(&alone[0]).clone();
         let tick = DataMark::rect(own.x + own.w - 12.0, own.y, 12.0, own.h);
-        let items = resolved_over(copies(0, &[&auto]), vec![tick.clone()]);
+        let items = resolved_over(context, copies(0, &[&auto]), vec![tick.clone()]);
         let moved = text_of(&items[0]);
         // The nearest free spot: under the rule's right end, not a slide along the top.
         assert!(!hits(&items[0], &tick), "{moved:?}");
@@ -1862,31 +1917,33 @@ mod tests {
 
     #[test]
     fn auto_moves_a_band_s_text_never_its_rect() {
+    let context = &Context::default();
         let auto = |a: &mut Annotation| a.style.text.position.auto_edge = true;
-        let alone = resolved(copies(3, &[&auto]), Reach::default());
+        let alone = resolved(context, copies(3, &[&auto]), Reach::default());
         let own = text_of(&alone[0]).clone();
         let mark = DataMark::rect(own.x - 20.0, own.y - 4.0, own.w + 40.0, own.h + 8.0);
-        let items = resolved_over(copies(3, &[&auto]), vec![mark.clone()]);
+        let items = resolved_over(context, copies(3, &[&auto]), vec![mark.clone()]);
         assert!(!hits(&items[0], &mark), "{:?}", text_of(&items[0]));
         assert_eq!(items[0].mark, alone[0].mark);
     }
 
     #[test]
     fn a_blocked_band_text_moves_to_the_middle_of_its_column_and_stays_centered() {
+    let context = &Context::default();
         let current = |a: &mut Annotation| {
             a.x = Some(Anchor::Range { from: date_value("2024-05-01"), to: date_value("2024-09-01") });
             a.text = Some("Current".into());
             a.style.text.position.auto_edge = true;
             a.style.text.position.auto_align = true;
         };
-        let alone = resolved(copies(3, &[&current]), Reach::default());
+        let alone = resolved(context, copies(3, &[&current]), Reach::default());
         let own = text_of(&alone[0]).clone();
         let Some(Mark::Rect { x, w, .. }) = alone[0].mark else { panic!("a band draws a rect") };
         assert!(close(own.x + own.w / 2.0, x + w / 2.0), "{own:?}");
         // A target line across the top of the band, and a short bar at its foot.
         let line = DataMark::rect(x - 10.0, own.y + own.h / 2.0 - 1.5, w + 20.0, 3.0);
         let bar = DataMark::rect(x + 4.0, 80.0, w - 8.0, 20.0);
-        let items = resolved_over(copies(3, &[&current]), vec![line.clone(), bar.clone()]);
+        let items = resolved_over(context, copies(3, &[&current]), vec![line.clone(), bar.clone()]);
         let moved = text_of(&items[0]);
         assert!(!hits(&items[0], &line) && !hits(&items[0], &bar), "{moved:?}");
         assert!(close(moved.y + moved.h / 2.0, 50.0) && close(moved.x, own.x) && moved.anchor == own.anchor, "{moved:?} {own:?}");
@@ -1896,6 +1953,7 @@ mod tests {
     /// column, across a row.
     #[test]
     fn a_blocked_band_text_slides_along_its_band_on_any_edge() {
+    let context = &Context::default();
         for (orientation, edge) in [
             (Orientation::Vertical, Edge::Right),
             (Orientation::Horizontal, Edge::Top),
@@ -1906,11 +1964,11 @@ mod tests {
                 a.text = Some("Current".into());
                 a.style.text.position = Position { edge, align: Align::Center, overlay: true, auto_edge: false, auto_align: false };
             };
-            let alone = resolved_over_in(copies(3, &[&band]), Vec::new(), orientation);
+            let alone = resolved_over_in(context, copies(3, &[&band]), Vec::new(), orientation);
             let own = text_of(&alone[0]).clone();
             let Some(Mark::Rect { x, y, w, h }) = alone[0].mark else { panic!("a band draws a rect") };
             let blocker = DataMark::rect(own.x - 1.0, own.y - 1.0, own.w + 2.0, own.h + 2.0);
-            let items = resolved_over_in(copies(3, &[&band]), vec![blocker.clone()], orientation);
+            let items = resolved_over_in(context, copies(3, &[&band]), vec![blocker.clone()], orientation);
             let moved = text_of(&items[0]);
             let (cx, cy) = (moved.x + moved.w / 2.0, moved.y + moved.h / 2.0);
             assert!(!hits(&items[0], &blocker), "{orientation:?} {edge:?}: {moved:?}");
@@ -1920,24 +1978,26 @@ mod tests {
 
     #[test]
     fn a_note_leaving_its_side_draws_its_connector_or_warns() {
+    let context = &Context::default();
         let note = auto_note("2024-07-01");
-        let alone = resolved(copies(7, &[&note]), Reach::default());
+        let alone = resolved(context, copies(7, &[&note]), Reach::default());
         let own = text_of(&alone[0]).clone();
         // Everything above the anchor is taken.
         let above = || vec![DataMark::rect(0.0, 0.0, 200.0, own.y + own.h + GAP / 2.0)];
-        let bare = resolved_over(copies(7, &[&note]), above());
+        let bare = resolved_over(context, copies(7, &[&note]), above());
         assert!(text_of(&bare[0]).y > own.y + own.h, "{:?}", text_of(&bare[0]));
         assert!(bare[0].connector.is_none() && bare[0].strayed);
         let linked = |a: &mut Annotation| {
             note(a);
             a.connector = ConnectorKind::Line;
         };
-        let items = resolved_over(copies(7, &[&linked]), above());
+        let items = resolved_over(context, copies(7, &[&linked]), above());
         assert!(items[0].connector.is_some() && !items[0].strayed);
     }
 
     #[test]
     fn a_rule_and_a_note_sit_at_a_category_s_slot_center() {
+    let context = &Context::default();
         for (o, along) in [(Orientation::Vertical, 200.0), (Orientation::Horizontal, 100.0)] {
             let mut anns = contract();
             let west = Some(Anchor::Category { value: "West".into() });
@@ -1953,8 +2013,8 @@ mod tests {
                 range: (0.0, along),
             };
             let center = along * 0.75;
-            let Some(Mark::Segment { a, b }) = place(&anns[1], &c).unwrap().unwrap().mark else { panic!() };
-            let note = place(&anns[7], &c).unwrap().unwrap();
+            let Some(Mark::Segment { a, b }) = place(context, &anns[1], &c).unwrap().unwrap().mark else { panic!() };
+            let note = place(context, &anns[7], &c).unwrap().unwrap();
             assert!(note.connector.is_some());
             let Some(Mark::Circle { c: at, .. }) = note.enclosure else { panic!() };
             match o {
@@ -1966,7 +2026,7 @@ mod tests {
 
     /// The contract's note on "West" of a band axis of `slots` slots, `along` px
     /// across, with the given connector.
-    fn bar_note(o: Orientation, slots: usize, connector: ConnectorKind) -> Placed<'static> {
+    fn bar_note(context: &Context, o: Orientation, slots: usize, connector: ConnectorKind) -> Placed<'static> {
         let along = if o == Orientation::Vertical { 200.0 } else { 100.0 };
         let mut anns = contract();
         anns[7].x = Some(Anchor::Category { value: "West".into() });
@@ -1983,27 +2043,29 @@ mod tests {
             days: None,
             range: (0.0, along),
         };
-        place(&anns[7], &c).unwrap().unwrap()
+        place(context, &anns[7], &c).unwrap().unwrap()
     }
 
     #[test]
     fn a_bar_note_gets_a_leader_only_when_its_text_outspans_its_slot() {
+    let context = &Context::default();
         for o in [Orientation::Vertical, Orientation::Horizontal] {
-            assert!(bar_note(o, 1, ConnectorKind::None).connector.is_none(), "{o:?}: a wide slot claims its text");
-            assert!(bar_note(o, 40, ConnectorKind::None).connector.is_some(), "{o:?}: a thin slot cannot");
+            assert!(bar_note(context, o, 1, ConnectorKind::None).connector.is_none(), "{o:?}: a wide slot claims its text");
+            assert!(bar_note(context, o, 40, ConnectorKind::None).connector.is_some(), "{o:?}: a thin slot cannot");
         }
     }
 
     #[test]
     fn an_authored_connector_always_draws_on_a_bar_note() {
-        assert!(bar_note(Orientation::Vertical, 1, ConnectorKind::Line).connector.is_some());
+    let context = &Context::default();
+        assert!(bar_note(context, Orientation::Vertical, 1, ConnectorKind::Line).connector.is_some());
     }
 
     /// Four monthly bars over 200px (step 50, centers 25..175), with a trend
     /// whose y is the day count since 2024-01-01 at the given sample days.
     type Curve2 = Vec<(f64, f64)>;
 
-    fn monthly_trend(samples: &[&str], range: Option<(&str, &str)>) -> (Curve2, Curve2) {
+    fn monthly_trend(context: &Context, samples: &[&str], range: Option<(&str, &str)>) -> (Curve2, Curve2) {
         use super::super::model::{Scalar, Trend};
         let days = ["2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01"];
         let fit = |d: &str| Scalar::Date(d.into()).days().unwrap() - Scalar::Date(days[0].into()).days().unwrap();
@@ -2022,7 +2084,7 @@ mod tests {
             range: (0.0, 200.0),
         };
         c.layer_y = vec![AxisMap::Linear { domain: (0.0, 200.0), range: (100.0, 0.0) }];
-        let p = place(&anns[11], &c).unwrap().unwrap();
+        let p = place(context, &anns[11], &c).unwrap().unwrap();
         let Some(Mark::Polyline(line)) = p.mark else { panic!() };
         let Some(Mark::Area { hi, .. }) = p.interval else { panic!() };
         (line, hi)
@@ -2030,8 +2092,9 @@ mod tests {
 
     #[test]
     fn a_band_trend_runs_from_the_first_bands_left_edge_to_the_last_bands_right_edge() {
+    let context = &Context::default();
         // Half a band out: 15.5 days before Jan 1 and after Apr 1.
-        let (line, hi) = monthly_trend(&["2023-12-16T12:00:00", "2024-01-01", "2024-04-01", "2024-04-16T12:00:00"], None);
+        let (line, hi) = monthly_trend(context, &["2023-12-16T12:00:00", "2024-01-01", "2024-04-01", "2024-04-16T12:00:00"], None);
         assert!(close(line[0].0, 0.0) && close(line[3].0, 200.0), "{line:?}");
         assert!(close(line[1].0, 25.0) && close(line[2].0, 175.0), "{line:?}");
         assert!(close(hi[0].0, 0.0) && close(hi[3].0, 200.0));
@@ -2041,8 +2104,9 @@ mod tests {
 
     #[test]
     fn a_band_trend_range_cuts_at_the_outer_edges_of_the_bands_it_covers() {
+    let context = &Context::default();
         let dense = ["2023-12-01", "2024-01-01", "2024-02-01", "2024-03-01", "2024-04-01", "2024-05-01"];
-        let (line, hi) = monthly_trend(&dense, Some(("2024-02-01", "2024-04-01")));
+        let (line, hi) = monthly_trend(context, &dense, Some(("2024-02-01", "2024-04-01")));
         // Feb and Mar: 50..150px.
         assert!(close(line.first().unwrap().0, 50.0) && close(line.last().unwrap().0, 150.0), "{line:?}");
         assert!(close(hi.first().unwrap().0, 50.0) && close(hi.last().unwrap().0, 150.0));
@@ -2052,11 +2116,12 @@ mod tests {
 
     #[test]
     fn a_missing_layer_is_a_payload_error() {
+    let context = &Context::default();
         let anns = contract();
         let fonts = fonts();
         let mut c = ctx(&anns, &fonts, Orientation::Vertical);
         c.layer_y.clear();
-        assert_eq!(place(&anns[11], &c).unwrap_err().code, "ERR-ANNOTATION-PAYLOAD");
+        assert_eq!(place(context, &anns[11], &c).unwrap_err().code, "ERR-ANNOTATION-PAYLOAD");
     }
 
     /// Rules at `date`s, labeled, whose position leaves edge and align to placement.
@@ -2076,20 +2141,20 @@ mod tests {
     }
 
     /// `resolved` over a plot `w` wide (the dates span it).
-    fn resolved_wide(anns: Vec<Annotation>, w: f64) -> Vec<Placed<'static>> {
-        resolved_wide_over(anns, w, Vec::new())
+    fn resolved_wide(context: &Context, anns: Vec<Annotation>, w: f64) -> Vec<Placed<'static>> {
+        resolved_wide_over(context, anns, w, Vec::new())
     }
 
     /// `resolved_wide` with `occupied` data marks under the annotations.
-    fn resolved_wide_over(anns: Vec<Annotation>, w: f64, occupied: Vec<DataMark>) -> Vec<Placed<'static>> {
+    fn resolved_wide_over(context: &Context, anns: Vec<Annotation>, w: f64, occupied: Vec<DataMark>) -> Vec<Placed<'static>> {
         let anns: &'static [Annotation] = Box::leak(anns.into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, Orientation::Vertical);
         c.plot.w = w;
-        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None };
+        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None, held: [None; 2] };
         c.occupied = occupied;
         let c: &'static AnnotationCtx = Box::leak(Box::new(c));
-        super::super::resolve(c).unwrap()
+        super::super::resolve(context, c).unwrap()
     }
 
     fn rule_x(p: &Placed) -> f64 {
@@ -2123,7 +2188,8 @@ mod tests {
 
     #[test]
     fn crowded_rule_labels_stay_at_their_rules_and_in_order() {
-        let items = resolved_wide(auto_rules(&LAUNCHES, false), 800.0);
+    let context = &Context::default();
+        let items = resolved_wide(context, auto_rules(&LAUNCHES, false), 800.0);
         assert_the_law(&items);
         // Extra lines go up into the top margin, each rule running on to its label.
         assert!(items.iter().any(|p| p.stem.is_some()));
@@ -2132,7 +2198,8 @@ mod tests {
 
     #[test]
     fn crowded_overlay_labels_step_down_inside_the_plot_and_no_label_covers_a_rule() {
-        let items = resolved_wide(auto_rules(&LAUNCHES, true), 800.0);
+    let context = &Context::default();
+        let items = resolved_wide(context, auto_rules(&LAUNCHES, true), 800.0);
         assert_the_law(&items);
         assert!(items.iter().all(|p| text_of(p).y >= 0.0 && p.stem.is_none()));
         // A rule in the crowd stops at its own label.
@@ -2146,10 +2213,11 @@ mod tests {
 
     #[test]
     fn four_crowded_labels_number_every_rule_and_key_them_below_the_plot() {
+    let context = &Context::default();
         let mut rules = LAUNCHES.to_vec();
         rules.push(("2024-08-10", "Pricing page test"));
         rules.push(("2024-01-15", "Docs relaunch"));
-        let items = resolved_wide(auto_rules(&rules, false), 800.0);
+        let items = resolved_wide(context, auto_rules(&rules, false), 800.0);
         let mut by_x: Vec<&Placed> = items.iter().collect();
         by_x.sort_by(|a, b| rule_x(a).total_cmp(&rule_x(b)));
         // Rules a week apart seat as one circle each, numbered in rule order, each keyed under the plot.
@@ -2159,6 +2227,7 @@ mod tests {
 
     #[test]
     fn crowded_y_rule_labels_step_out_into_columns_beside_their_rules() {
+    let context = &Context::default();
         let anns: Vec<Annotation> = [(25_000_000.0, "Q3 target"), (23_800_000.0, "Plan"), (22_600_000.0, "Last year avg")]
             .iter()
             .enumerate()
@@ -2171,7 +2240,7 @@ mod tests {
                 a
             })
             .collect();
-        let items = resolved(anns, Reach::default());
+        let items = resolved(context, anns, Reach::default());
         for (i, p) in items.iter().enumerate() {
             let t = text_of(p);
             let Some(Mark::Segment { a, .. }) = p.mark else { panic!() };
@@ -2194,20 +2263,21 @@ mod tests {
 
     #[test]
     fn a_label_that_would_cross_the_plot_edge_ends_at_its_rule_instead() {
+    let context = &Context::default();
         let long = "Hide compare for non-customers";
-        let items = resolved(auto_rules(&[("2024-12-24", long)], false), Reach::default());
+        let items = resolved(context, auto_rules(&[("2024-12-24", long)], false), Reach::default());
         let t = text_of(&items[0]);
         assert!(close(t.x + t.w, rule_x(&items[0])) && t.x >= 0.0 && t.anchor == TextAnchor::End, "{t:?}");
         // Nothing reaches past the plot sideways, so the fit reserves no margin there.
         let anns: &'static [Annotation] = Box::leak(auto_rules(&[("2024-12-24", long)], false).into_boxed_slice());
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let c = ctx(anns, fonts, Orientation::Vertical);
-        assert!(super::super::bounds(&c).unwrap().x2 <= 200.0);
+        assert!(super::super::bounds(context, &c).unwrap().x2 <= 200.0);
         // An explicit align keeps its side, and the margin grows.
         let mut anns = auto_rules(&[("2024-12-24", long)], false);
         anns[0].style.text.position.auto_align = false;
         anns[0].style.text.position.align = Align::End;
-        let t = text_of(&resolved(anns, Reach::default())[0]).clone();
+        let t = text_of(&resolved(context, anns, Reach::default())[0]).clone();
         assert!(t.x + t.w > 200.0);
     }
 
@@ -2237,24 +2307,26 @@ mod tests {
 
     #[test]
     fn an_overlay_crowd_keeps_its_labels_off_the_data_under_the_top_band() {
+    let context = &Context::default();
         // The data fills the band over the first two rules' labels, so those rows are no seat.
         let data = Bounds::new(300.0, 0.0, 520.0, 20.0);
-        let items = resolved_wide_over(auto_rules(&LAUNCHES, true), 800.0, vec![DataMark::Box(data)]);
+        let items = resolved_wide_over(context, auto_rules(&LAUNCHES, true), 800.0, vec![DataMark::Box(data)]);
         for (i, p) in items.iter().enumerate() {
             assert!(!boxes_meet(&box_of(p), &data), "label {i} sits on the data: {:?}", text_of(p));
             assert!(p.badges.iter().all(|&(x, y)| !boxes_meet(&Bounds::new(x - 7.0, y - 7.0, x + 7.0, y + 7.0), &data)) || p.number.is_none());
         }
         assert_the_law(&items);
         // Without the data the labels take the top row, so the data did move them.
-        let free = resolved_wide(auto_rules(&LAUNCHES, true), 800.0);
+        let free = resolved_wide(context, auto_rules(&LAUNCHES, true), 800.0);
         assert!(free.iter().any(|p| boxes_meet(&box_of(p), &data)));
     }
 
     #[test]
     fn y_rule_columns_start_past_the_axis_ink_beside_the_plot() {
+    let context = &Context::default();
         let reach = Reach { left: 0.0, top: 0.0, right: 30.0, bottom: 0.0 };
         let rules = [(25_000_000.0, "Q3 target"), (23_800_000.0, "Plan"), (22_600_000.0, "Last year avg")];
-        let items = resolved(y_rules(&rules), reach);
+        let items = resolved(context, y_rules(&rules), reach);
         for p in &items {
             // The tick-label column spans the plot's right edge to `reach.right`.
             assert!(text_of(p).x >= 200.0 + 30.0, "{:?}", text_of(p));
@@ -2267,21 +2339,22 @@ mod tests {
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, Orientation::Vertical);
         c.plot.w = w;
-        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None };
+        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None, held: [None; 2] };
         c.occupied = occupied;
         Box::leak(Box::new(c))
     }
 
     #[test]
     fn numbers_forced_by_the_data_alone_reach_the_fit_through_a_second_layout() {
+    let context = &Context::default();
         // The data leaves a gap only a circle fits through, so only paint (which sees the data) numbers the rules.
         let data = vec![DataMark::Box(Bounds::new(150.0, 0.0, 449.0, 60.0)), DataMark::Box(Bounds::new(520.0, 0.0, 800.0, 60.0))];
         let anns: &'static [Annotation] = Box::leak(auto_rules(&LAUNCHES, true).into_boxed_slice());
         let layout = || {
-            let fit = super::super::resolve(wide_ctx(anns, 800.0, Vec::new()))?;
+            let fit = super::super::resolve(context, wide_ctx(anns, 800.0, Vec::new()))?;
             let painted = wide_ctx(anns, 800.0, data.clone());
-            super::super::nodes(painted, Plane::Foreground)?;
-            Ok((fit, super::super::resolve(painted)?))
+            super::super::nodes(context, painted, Plane::Foreground)?;
+            Ok((fit, super::super::resolve(context, painted)?))
         };
         let (once_fit, _) = layout().unwrap();
         assert!(once_fit.iter().all(|p| p.number.is_none()), "the fit alone seats the labels");
@@ -2297,11 +2370,12 @@ mod tests {
 
     #[test]
     fn rules_at_one_position_each_keep_a_label_or_a_circle() {
+    let context = &Context::default();
         for gap in [0.0, 1.0] {
             let day2 = if gap == 0.0 { "2024-07-01" } else { "2024-07-02" };
             // A day is 2.2px on an 800px plot: a pixel apart needs a plot where a day is about one.
             let w = if gap == 0.0 { 800.0 } else { 365.0 };
-            let items = resolved_wide(auto_rules(&[("2024-07-01", "Removed registration gating"), (day2, "Binary auto-install")], false), w);
+            let items = resolved_wide(context, auto_rules(&[("2024-07-01", "Removed registration gating"), (day2, "Binary auto-install")], false), w);
             assert_eq!(items.len(), 2);
             for p in &items {
                 assert!(p.text.is_some() && p.number.is_none(), "two rules draw as labels");
@@ -2329,16 +2403,18 @@ mod tests {
 
     #[test]
     fn four_rules_on_one_date_share_one_circle_and_the_key_lists_all_four() {
-        let items = resolved_wide(auto_rules(&shared_rules(["2024-07-01"; 4]), false), 800.0);
+    let context = &Context::default();
+        let items = resolved_wide(context, auto_rules(&shared_rules(["2024-07-01"; 4]), false), 800.0);
         assert_one_shared_circle(&items);
     }
 
     #[test]
     fn rules_a_pixel_and_a_half_apart_that_cannot_all_seat_merge_until_they_do() {
+    let context = &Context::default();
         // A day is 0.74px on a 270px plot: two days is 1.5px. Eight rules cannot seat as eight circles.
         let days = ["2024-07-01", "2024-07-03", "2024-07-05", "2024-07-07", "2024-07-09", "2024-07-11", "2024-07-13", "2024-07-15"];
         let rules: Vec<(&str, &str)> = days.into_iter().zip(SHARED.into_iter().cycle()).collect();
-        let items = resolved_wide(auto_rules(&rules, false), 270.0);
+        let items = resolved_wide(context, auto_rules(&rules, false), 270.0);
         assert!(items.iter().all(|p| p.number.is_some() && p.stem.is_some()));
         let keys = keyed(&items);
         assert!(!keys.is_empty() && keys.len() < 8, "{} circles", keys.len());
@@ -2356,15 +2432,17 @@ mod tests {
 
     #[test]
     fn four_rules_a_pixel_and_a_half_apart_seat_as_four_circles() {
-        let items = resolved_wide(auto_rules(&shared_rules(["2024-07-01", "2024-07-03", "2024-07-05", "2024-07-07"]), false), 270.0);
+    let context = &Context::default();
+        let items = resolved_wide(context, auto_rules(&shared_rules(["2024-07-01", "2024-07-03", "2024-07-05", "2024-07-07"]), false), 270.0);
         assert_eq!(keyed(&items).len(), 4);
         assert!(items.iter().enumerate().all(|(i, p)| p.number == Some(i + 1)));
     }
 
     #[test]
     fn two_groups_far_apart_keep_two_circles() {
+    let context = &Context::default();
         let rules: Vec<(&str, &str)> = ["2024-02-01"; 4].into_iter().chain(["2024-09-01"; 4]).zip(SHARED.into_iter().cycle()).collect();
-        let items = resolved_wide(auto_rules(&rules, false), 800.0);
+        let items = resolved_wide(context, auto_rules(&rules, false), 800.0);
         let mut numbers: Vec<usize> = keyed(&items).iter().map(|p| p.number.unwrap()).collect();
         numbers.sort_unstable();
         assert_eq!(numbers, [1, 2]);
@@ -2372,9 +2450,10 @@ mod tests {
 
     #[test]
     fn circles_sit_over_the_data_when_every_seat_is_on_it() {
+    let context = &Context::default();
         // The data fills the whole plot, so no seat clears it; a circle over a line still names its rule.
         let data = vec![DataMark::Box(Bounds::new(0.0, 0.0, 800.0, 100.0))];
-        let items = resolved_wide_over(auto_rules(&shared_rules(["2024-07-01"; 4]), true), 800.0, data);
+        let items = resolved_wide_over(context, auto_rules(&shared_rules(["2024-07-01"; 4]), true), 800.0, data);
         let keys = keyed(&items);
         assert_eq!(keys.len(), 1);
         assert!(keys[0].badges[0].1 < 100.0, "the circle sits in the plot");
@@ -2382,15 +2461,17 @@ mod tests {
 
     #[test]
     fn a_label_flipped_off_the_plot_edge_is_seated_with_the_crowd_it_joins() {
+    let context = &Context::default();
         // 120 and 130 crowd as authored; 190's label crosses the edge and flips back over them.
         let rules = [("2024-08-07", "Pricing change"), ("2024-08-25", "Binary auto-install"), ("2024-12-10", "Pricing change")];
-        let items = resolved(auto_rules(&rules, false), Reach::default());
+        let items = resolved(context, auto_rules(&rules, false), Reach::default());
         assert_the_law(&items);
         assert!(items.iter().all(|p| text_of(p).x >= 0.0 && text_of(p).x + text_of(p).w <= 200.0));
     }
 
     #[test]
     fn a_note_keeps_off_a_settled_circle_and_its_extension() {
+    let context = &Context::default();
         let mut anns = auto_rules(&shared_rules(["2024-07-01"; 4]), false);
         let mut note = contract()[7].clone();
         note.index = 4;
@@ -2401,7 +2482,7 @@ mod tests {
         note.style.text.dx = 0.0;
         note.style.text.dy = 0.0;
         anns.push(note);
-        let items = resolved_wide(anns, 800.0);
+        let items = resolved_wide(context, anns, 800.0);
         let note = box_of(&items[4]);
         for p in &items[..4] {
             for &(x, y) in &p.badges {

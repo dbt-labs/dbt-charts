@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from dbt_charts.core.project import ProjectDirectory
 
 from dbt_charts.core.diagnostics.ansi import strip_ansi
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_FILE_SOURCE_INVALID,
     ERR_HTTP_QUERY_REMOVED,
     ERR_INCREMENTAL_NOT_SQL,

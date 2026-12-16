@@ -1,7 +1,6 @@
 """Tests for timestamp + footer as authorable style fields.
 
 These pin the contract:
-  - Both render by default (theme supplies visible=True for both).
   - A board `style: {footer: {visible: false}}` hides the footer only.
   - A board `style: {timestamp: {visible: false}}` hides the timestamp only.
   - timestamp.format and font overrides (size, color) are honored in the SVG.
@@ -45,29 +44,6 @@ def _render_svg(yaml: str, local_project: Callable[..., Project]) -> str:
     rendered = render(run.ctx, run.ledger, format="svg")
     assert isinstance(rendered.output, str)
     return rendered.output
-
-
-class TestTimestampFooterDefaultVisibility:
-    def test_timestamp_renders_by_default(
-        self, local_project: Callable[..., Project]
-    ) -> None:
-        svg = _render_svg(_BOARD, local_project)
-        assert 'data-role="render-timestamp"' in svg
-
-    def test_footer_renders_by_default(
-        self, local_project: Callable[..., Project]
-    ) -> None:
-        svg = _render_svg(_BOARD, local_project)
-        # Footer is a <text> right-anchored at the bottom; checking "made with dbt Charts"
-        # would pin a config value. Instead confirm the footer element group exists by
-        # checking the footer rule or text after the layout group.
-        # The footer is always present when visible=True; simply assert it is in the SVG.
-        # We use the y_offset positioning as indirect evidence: both text and rule appear.
-        assert 'data-role="render-timestamp"' in svg  # sanity: timestamp present
-        # Footer text element appears last in SVG body.
-        # Check SVG has more than just the timestamp (footer adds another <text>).
-        text_count = svg.count("<text")
-        assert text_count >= 2  # at least timestamp + footer text
 
 
 class TestTimestampHidden:

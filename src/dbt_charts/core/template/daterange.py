@@ -150,10 +150,6 @@ def _parse(name: str) -> DaterangePreset | None:
     return DaterangePreset(kind, unit, n, fiscal)
 
 
-def is_daterange_preset(value: str) -> bool:
-    return _parse(value) is not None
-
-
 def parse_daterange_preset(name: str) -> DaterangePreset:
     """The preset ``name`` spells; ``ValueError`` stating the grammar otherwise."""
     preset = _parse(name)
@@ -163,19 +159,6 @@ def parse_daterange_preset(name: str) -> DaterangePreset:
             f"got {name!r}"
         )
     return preset
-
-
-def resolve_daterange_preset(
-    preset: str, clock: BoardClock
-) -> tuple[date | None, date]:
-    """The inclusive ``(start, end)`` a preset names on ``clock``."""
-    return parse_daterange_preset(preset).window(clock)
-
-
-def resolve_daterange_preset_iso(preset: str, clock: BoardClock) -> list[str]:
-    """The preset's window as the ISO ``[start, end]`` an authored range is."""
-    start, end = resolve_daterange_preset(preset, clock)
-    return ["" if start is None else start.isoformat(), end.isoformat()]
 
 
 # No default: resolving a preset outside a render has no board clock.

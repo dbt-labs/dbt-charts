@@ -12,7 +12,7 @@ from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics import ERR_CHART_PAINTED_NO_MARKS
-from dbt_charts.core.diagnostics.codes_render import WARN_TABLE_HEADER_EXTRA_WRAP
+from dbt_charts.core.diagnostics.codes import WARN_TABLE_HEADER_EXTRA_WRAP
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render.render_result import RenderResult
 

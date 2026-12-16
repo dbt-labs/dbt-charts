@@ -51,7 +51,7 @@ fn main() {
         let compiled = serde_json::from_value::<CompileContext>(context.clone()).unwrap().compile(&recorded, &path).unwrap().unwrap_or_else(|e| panic!("{name}: {:?}", e.error));
         let now = RENDERED_AT.parse::<jiff::Timestamp>().unwrap().as_second();
         let board = engine::host::board_of(&compiled).unwrap();
-        let plan = engine::plan_on(&compiled, &board, &Default::default(), &Default::default(), now, false, true, false, None).unwrap();
+        let plan = engine::plan_on(&compiled, &board, &Default::default(), &Default::default(), now, engine::PlanOptions { active_tab_only: true, ..Default::default() }).unwrap();
         let planned: Value = serde_json::from_str(&plan).unwrap();
 
         let datasets: serde_json::Map<String, Value> = case["datasets"]

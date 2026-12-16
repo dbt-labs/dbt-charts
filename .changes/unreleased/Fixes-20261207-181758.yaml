@@ -1,0 +1,3 @@
+kind: Fixes
+body: An annotation `x` on a time axis accepts a labeled bucket such as `Sep 2026` or `2026-Q3`.
+time: 2026-12-07T18:17:58.128243-08:00

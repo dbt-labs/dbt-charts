@@ -29,6 +29,7 @@ mod scales;
 mod val;
 pub mod view;
 
+use bind::context::Context;
 use diagnostic::{diag, Diagnostic};
 use parse::{Node, Parser};
 pub use val::{EvalEnv, EvalError, Text, Val};
@@ -94,8 +95,8 @@ impl Expr {
     }
 
     /// The lines of text one tick paints.
-    pub fn eval_lines(&self, tick: &Tick, env: &EvalEnv) -> Res<Vec<String>> {
-        let _evaluation = val::Evaluation::begin(env);
+    pub fn eval_lines(&self, context: &Context, tick: &Tick, env: &EvalEnv) -> Res<Vec<String>> {
+        let _evaluation = val::Evaluation::begin(env, context);
         let datum = Val::tuple(vec![
             ("index".into(), Val::Num(tick.index)),
             ("value".into(), tick.value.clone()),
@@ -132,16 +133,16 @@ impl Expr {
 
     /// The text one tick paints: its lines joined by [`measure::LINE_SEP`], which a painter measures by the
     /// widest line and layout paints as a `tspan` each.
-    pub fn eval(&self, tick: &Tick, env: &EvalEnv) -> Res<String> {
+    pub fn eval(&self, context: &Context, tick: &Tick, env: &EvalEnv) -> Res<String> {
         let sep = measure::LINE_SEP.to_string();
         // A line holding the separator itself paints the noncharacter beside it, which looks the same.
-        Ok(self.eval_lines(tick, env)?.iter().map(|l| l.replace(measure::LINE_SEP, "\u{FDD1}")).collect::<Vec<_>>().join(&sep))
+        Ok(self.eval_lines(context, tick, env)?.iter().map(|l| l.replace(measure::LINE_SEP, "\u{FDD1}")).collect::<Vec<_>>().join(&sep))
     }
 
     /// The text a band axis paints for its band `raw`, which is both `datum.value` and the default `datum.label`.
-    pub fn rewrite_band(&self, raw: &str, index: usize, count: usize, env: &EvalEnv) -> Result<String, String> {
+    pub fn rewrite_band(&self, context: &Context, raw: &str, index: usize, count: usize, env: &EvalEnv) -> Result<String, String> {
         let value = Val::string(raw.to_string()).map_err(|e| describe(&e, &format!("the band {raw:?}"), &self.src))?;
-        self.eval(&Tick::at(index, count, value, raw), env).map_err(|e| describe(&e, &format!("the band {raw:?}"), &self.src))
+        self.eval(context, &Tick::at(index, count, value, raw), env).map_err(|e| describe(&e, &format!("the band {raw:?}"), &self.src))
     }
 }
 
@@ -171,30 +172,30 @@ pub fn parse_on(src: &str, scale: &'static str) -> Result<Expr, String> {
 
 /// What each band of a discrete axis paints under `expr`: it rewrites the raw band (`labelExpr` runs on `datum.value`),
 /// at the band's index among all of `domain`'s (`labels_expr.rs::band_texts`).
-pub fn band_texts(expr: &Expr, domain: &[String]) -> Result<Vec<String>, String> {
-    domain.iter().enumerate().map(|(i, band)| expr.rewrite_band(band, i, domain.len(), &env())).collect()
+pub fn band_texts(context: &Context, expr: &Expr, domain: &[String]) -> Result<Vec<String>, String> {
+    domain.iter().enumerate().map(|(i, band)| expr.rewrite_band(context, band, i, domain.len(), &env())).collect()
 }
 
 /// A value tick's text under the authored expression `src`: `datum.value` the number, `datum.label` its own text.
-pub fn speak_value(scale: &'static str, src: &str, value: f64, label: &str, index: usize, count: usize, env: &EvalEnv) -> Result<String, String> {
+pub fn speak_value(context: &Context, scale: &'static str, src: &str, value: f64, label: &str, index: usize, count: usize, env: &EvalEnv) -> Result<String, String> {
     let expr = parse_on(src, scale)?;
-    expr.eval(&Tick::at(index, count, Val::Num(value), label), env).map_err(|e| describe(&e, &format!("the tick {value}"), src))
+    expr.eval(context, &Tick::at(index, count, Val::Num(value), label), env).map_err(|e| describe(&e, &format!("the tick {value}"), src))
 }
 
 /// A value tick's text under the authored expression `src`, as `AxisLabels::apply_expr_uncased` speaks
 /// it: the expression wins over the composed label, so an authored format (`spec`) keeps only its d3 digits as
 /// `datum.label` (`compose_axis_format`) and its affix is dropped.
-pub fn speak_tick(scale: &'static str, src: &str, spec: Option<&str>, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
+pub fn speak_tick(context: &Context, scale: &'static str, src: &str, spec: Option<&str>, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
     let label = match spec {
-        Some(spec) => ::bind::formats::locale::d3_format(spec, value).map_err(|e| format!("labels.format {spec:?}: {e}"))?,
+        Some(spec) => ::bind::formats::locale::d3_format(&context.number_locale, spec, value).map_err(|e| format!("labels.format {spec:?}: {e}"))?,
         None => label,
     };
-    speak_value(scale, src, value, &label, index, count, &env())
+    speak_value(context, scale, src, value, &label, index, count, &env())
 }
 
 /// A time tick's text under `expr`: `datum.value` the instant (milliseconds), `datum.label` its own text.
-pub fn speak_instant(expr: &Expr, ms: f64, label: &str, index: usize, count: usize) -> Result<String, Diagnostic> {
-    expr.eval(&Tick::at(index, count, Val::Date(ms), label), &env()).map_err(|e| raised(describe(&e, &format!("the tick {ms}"), expr.src())))
+pub fn speak_instant(context: &Context, expr: &Expr, ms: f64, label: &str, index: usize, count: usize) -> Result<String, Diagnostic> {
+    expr.eval(context, &Tick::at(index, count, Val::Date(ms), label), &env()).map_err(|e| raised(describe(&e, &format!("the tick {ms}"), expr.src())))
 }
 
 /// An expression the compiler rejects: `reason` is the message of a plain `Error`, or of the named class (`RangeError: ...`).

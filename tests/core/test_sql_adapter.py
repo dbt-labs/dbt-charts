@@ -10,7 +10,7 @@ from pydantic import ValidationError
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
-from dbt_charts.core.diagnostics.codes_execute import ERR_UNPARSEABLE_SQL
+from dbt_charts.core.diagnostics.codes import ERR_UNPARSEABLE_SQL
 from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
 from dbt_charts.core.execute.backends.typed_fetch import TypedRows
 from dbt_charts.core.execute.compose import ResolvedQuery
@@ -1211,7 +1211,7 @@ class TestDbtProfileSourceCallsiteUsesDbpProjectPath:
     """DefaultSourceResolver._expand_dbt_profile uses dbt_project_path (not project root).
 
     The regression: dbt_profile expansion previously passed the dbt-charts project root
-    to _read_target_dict. When the dbt project root differs from the dbt-charts project
+    to read_target_dict. When the dbt project root differs from the dbt-charts project
     root, profiles.yml is only found under the dbt root, so the wrong path produces
     a FileNotFoundError. Expansion now lives in the resolver and is called with the
     DbtContext.dbt_project_path from the registry's dbt context.
@@ -1236,7 +1236,7 @@ class TestDbtProfileSourceCallsiteUsesDbpProjectPath:
         dbt_dir.mkdir()
         dbt_charts_dir.mkdir()
 
-        # Minimal DuckDB profiles.yml that _read_target_dict can parse.
+        # Minimal DuckDB profiles.yml that read_target_dict can parse.
         (dbt_dir / "profiles.yml").write_text(
             textwrap.dedent(
                 """\

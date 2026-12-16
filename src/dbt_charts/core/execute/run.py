@@ -42,7 +42,7 @@ from dbt_charts.core.column_types import (
     declared_literal_cells,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_QUERY_FORMAT_COLUMN_MISSING,
@@ -552,12 +552,16 @@ def run_misses(
         for probe in miss.planned.option_types.values()
     }
     probed = _run_type_probes(ctx, ledger, probes, max_workers) if probes else {}
-    # A miss with the same key as a probe (every variable it reads is unset)
-    # settles from the probe's outcome instead of running twice.
+    # A miss with the same key as a probe that ran (every variable it reads is
+    # unset) settles from the probe's outcome instead of running twice. The
+    # probe's own upstreams ran too, but are no probes; a probe the store
+    # answered ran nothing.
     reused = {
         miss.name
         for miss in found.misses
-        if miss.name in probed and miss.cache_key == probes[miss.name].cache_key
+        if miss.name in probes
+        and miss.name in probed
+        and miss.cache_key == probes[miss.name].cache_key
     }
     for miss in found.misses:
         if miss.name in reused:

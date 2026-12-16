@@ -11,7 +11,11 @@ use std::hash::Hash;
 use d3rs::scale::Continuous;
 use scene::{Attrs, Node, Role, Shape};
 
+use crate::plot::placement::EPS;
+use crate::plot::seat::{Own, Seats};
 use crate::plot::tear::{Cubic, torn_fill, torn_slice};
+use crate::text_ink;
+use crate::vega_bounds::Bounds;
 
 /// The gap between a cap or bar and its label.
 const CAP_GAP: f64 = 4.0;
@@ -322,9 +326,10 @@ impl Torn {
         Ok(CAP_GAP + widest)
     }
 
-    /// Every cap and its label, and the tallest untorn bar's label. Caps of different values
-    /// never overlap along the value axis: a higher value always sits wholly further out.
-    pub fn caps(&self, caps: Caps, linear: &Continuous, font: &CapLabels, fonts: &impl crate::plot::rail::RailFonts) -> Result<Vec<Node>, String> {
+    /// Every cap and its label, and the tallest untorn bar's label, which takes the first clear seat (`Seats::clear`) of its home
+    /// and a slide inside its bar toward the base, or is left out. Caps of different values never overlap along the value axis: a
+    /// higher value always sits wholly further out.
+    pub fn caps(&self, caps: Caps, linear: &Continuous, font: &CapLabels, fonts: &impl crate::plot::rail::RailFonts, seats: &mut Seats) -> Result<Vec<Node>, String> {
         let Caps { tear, far_tear, mut caps, ends } = caps;
         let ink = font.color.unwrap_or(font.ink);
         // A label names its bar's datum inside a value-label group, so hover recedes it with its bar.
@@ -353,18 +358,38 @@ impl Torn {
         let tallest = ends.values().filter(|column| column.end <= self.break_value).max_by(|a, b| a.end.total_cmp(&b.end));
         if let (false, Some(&Column { along, end, ref aria })) = (self.labeled, tallest) {
             let text = (font.text)(end)?;
-            let reach = if self.horizontal { (font.width)(&text)? } else { font.size };
-            let (end_px, mid) = (linear.scale(end), (along.0 + along.1) / 2.0);
+            let width = (font.width)(&text)?;
+            let reach = if self.horizontal { width } else { font.size };
+            let (end_px, base_px, mid) = (linear.scale(end), linear.scale(0.0), (along.0 + along.1) / 2.0);
             let (top, bite) = below(&torn_slice(&tear, along.0, along.1, 0.0));
             let notch = break_px - s * (bite - top);
             let fits = s * (notch - end_px) >= CAP_GAP + reach;
-            let (dir, fill) = if fits { (1.0, ink) } else { (-1.0, font.canvas) };
-            let at = end_px + dir * s * CAP_GAP;
-            nodes.push(if self.horizontal {
-                text_node((at, mid), if fits { "start" } else { "end" }, "middle", fill, text, aria.as_deref())?
+            let bar = if self.horizontal {
+                Bounds::new(base_px.min(end_px), along.0, base_px.max(end_px), along.1)
             } else {
-                text_node((mid, at), "middle", if fits { "bottom" } else { "top" }, fill, text, aria.as_deref())?
-            });
+                Bounds::new(along.0, base_px.min(end_px), along.1, base_px.max(end_px))
+            };
+            let seat = |at: f64, inside: bool| {
+                let (anchor, baseline) = match (self.horizontal, inside) {
+                    (true, false) => ("start", "middle"),
+                    (true, true) => ("end", "middle"),
+                    (false, false) => ("middle", "bottom"),
+                    (false, true) => ("middle", "top"),
+                };
+                let align = match anchor { "start" => "left", "end" => "right", _ => "center" };
+                let (x, y) = if self.horizontal { (at, mid) } else { (mid, at) };
+                (at, inside, anchor, baseline, text_ink::text_ink(x, y, width, font.size, align, baseline))
+            };
+            let home = fits.then(|| seat(end_px + s * CAP_GAP, false));
+            let slides = (0..=(end_px - base_px).abs().floor() as usize).map(|step| seat(end_px - s * (CAP_GAP + step as f64), true)).take_while(|(.., b)| bar.x1 - EPS <= b.x1 && bar.y1 - EPS <= b.y1 && b.x2 <= bar.x2 + EPS && b.y2 <= bar.y2 + EPS);
+            let own = Own::Bar { bar, horizontal: self.horizontal };
+            let anchor = if self.horizontal { (end_px, mid) } else { (mid, end_px) };
+            if let Some((at, inside, text_anchor, baseline, held)) = home.into_iter().chain(slides).find(|(.., b)| seats.clear(b, anchor, Some(&own))) {
+                seats.hold(held);
+                let fill = if inside { font.canvas } else { ink };
+                let at = if self.horizontal { (at, mid) } else { (mid, at) };
+                nodes.push(text_node(at, text_anchor, baseline, fill, text, aria.as_deref())?);
+            }
         }
         if caps.is_empty() {
             return Ok(nodes);

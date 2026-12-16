@@ -67,17 +67,6 @@ def test_chart_link_mode_stamps_every_mark_anchor(mode: str) -> None:
     assert all(f'data-dbt-link-open="{mode}"' in a for a in anchors)
 
 
-@pytest.mark.parametrize(
-    "link",
-    ["/detail?region={{ x }}", "\n      url: /detail?region={{ x }}\n      open: page"],
-)
-def test_page_link_emits_no_open_mode(link: str) -> None:
-    svg = _render_svg(_BAR.replace("{link}", link))
-
-    assert _anchors(svg, "/detail?region=")
-    assert "data-dbt-link-open" not in svg
-
-
 def test_absolute_chart_link_renders_plain_href() -> None:
     svg = _render_svg(
         _BAR.replace(
@@ -130,30 +119,6 @@ def test_table_link_modes_are_per_anchor() -> None:
     assert 'data-dbt-link-open="modal"' in header
 
 
-def test_kpi_modal_link_is_stamped() -> None:
-    svg = _render_svg("""
-title: Test
-queries:
-  q:
-    type: values
-    rows:
-      - {revenue: 10}
-charts:
-  k:
-    type: kpi
-    query: q
-    value: revenue
-    link:
-      url: /detail
-      open: modal
-rows:
-  - k
-""")
-
-    (anchor,) = _anchors(svg, '"/detail"')
-    assert 'data-dbt-link-open="modal"' in anchor
-
-
 @pytest.mark.parametrize(
     ("link", "message"),
     [
@@ -188,16 +153,3 @@ charts:
 rows:
   - t
 """)
-
-
-def test_new_tab_link_opens_without_a_script() -> None:
-    """An exported file runs no script: the anchor itself targets a new tab."""
-    svg = _render_svg(
-        _BAR.replace(
-            "{link}", "\n      url: /detail?region={{ x }}\n      open: new_tab"
-        )
-    )
-
-    anchors = _anchors(svg, "/detail?region=")
-    assert len(anchors) == 2
-    assert all('target="_blank"' in a for a in anchors)

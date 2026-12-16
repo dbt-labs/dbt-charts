@@ -17,7 +17,7 @@ class TestReadTargetDict:
         The old `startswith('config')` filter hid such profiles — exact != 'config'
         is the fix.
         """
-        from dbt_charts.core.execute.backends.dbt_profile import _read_target_dict
+        from dbt_charts.core.execute.backends.dbt_profile import read_target_dict
 
         (tmp_path / "profiles.yml").write_text(
             "config_dev:\n"
@@ -29,7 +29,7 @@ class TestReadTargetDict:
         )
 
         with pytest.raises(ValueError, match="config_dev"):
-            _read_target_dict(tmp_path, "nonexistent", "dev")
+            read_target_dict(tmp_path, "nonexistent", "dev")
 
 
 class TestReadTargetDictWithoutProject:
@@ -38,7 +38,7 @@ class TestReadTargetDictWithoutProject:
     def test_relative_path_stays_relative_and_profile_comes_from_env_dir(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dbt_charts.core.execute.backends.dbt_profile import _read_target_dict
+        from dbt_charts.core.execute.backends.dbt_profile import read_target_dict
 
         (tmp_path / "profiles.yml").write_text(
             "demo:\n"
@@ -50,13 +50,13 @@ class TestReadTargetDictWithoutProject:
         )
         monkeypatch.setenv("DBT_PROFILES_DIR", str(tmp_path))
 
-        target = _read_target_dict(None, "demo", "dev")
+        target = read_target_dict(None, "demo", "dev")
         assert target["path"] == "warehouse.duckdb"
 
     def test_missing_profile_error_names_the_profiles_file(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        from dbt_charts.core.execute.backends.dbt_profile import _read_target_dict
+        from dbt_charts.core.execute.backends.dbt_profile import read_target_dict
 
         (tmp_path / "profiles.yml").write_text(
             "demo:\n  outputs:\n    dev:\n      type: duckdb\n"
@@ -64,7 +64,7 @@ class TestReadTargetDictWithoutProject:
         monkeypatch.setenv("DBT_PROFILES_DIR", str(tmp_path))
 
         with pytest.raises(ValueError, match="nonexistent") as exc_info:
-            _read_target_dict(None, "nonexistent", "dev")
+            read_target_dict(None, "nonexistent", "dev")
         assert str(tmp_path / "profiles.yml") in str(exc_info.value)
 
 
@@ -101,14 +101,14 @@ class TestMissingAdapterPackage:
         from dbt_charts.core.execute.backends.dbt_adapter_factory import (
             AdapterNotInstalledError,
         )
-        from dbt_charts.core.execute.backends.dbt_profile import _read_target_dict
+        from dbt_charts.core.execute.backends.dbt_profile import read_target_dict
 
         self._write_profile(tmp_path, "snowflake")
         monkeypatch.setitem(sys.modules, "dbt.adapters.snowflake", None)
         monkeypatch.setattr("dbt.adapters.factory.load_plugin", self._plugin_not_found)
 
         with pytest.raises(AdapterNotInstalledError) as exc_info:
-            _read_target_dict(tmp_path, "demo", "dev")
+            read_target_dict(tmp_path, "demo", "dev")
         assert exc_info.value.code is ERR_ADAPTER_NOT_INSTALLED
         assert "dbt-charts[snowflake]" in str(exc_info.value)
 
@@ -116,13 +116,13 @@ class TestMissingAdapterPackage:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """A type dbt Charts has no mapping for keeps dbt's own text."""
-        from dbt_charts.core.execute.backends.dbt_profile import _read_target_dict
+        from dbt_charts.core.execute.backends.dbt_profile import read_target_dict
 
         self._write_profile(tmp_path, "sqlserver")
         monkeypatch.setattr("dbt.adapters.factory.load_plugin", self._plugin_not_found)
 
         with pytest.raises(ValueError, match="Could not find adapter type sqlserver"):
-            _read_target_dict(tmp_path, "demo", "dev")
+            read_target_dict(tmp_path, "demo", "dev")
 
 
 class TestReadProfilesYml:

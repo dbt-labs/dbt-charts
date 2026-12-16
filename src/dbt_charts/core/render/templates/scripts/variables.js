@@ -279,11 +279,15 @@
     /*{# that window (getAllVariableValues, below) sees the value the user just #}*/
     /*{# replaced. Write it back at the moment of commit so the published state #}*/
     /*{# and the committed state never disagree, and every reader stays a reader. #}*/
+    /*{# A board with a fold draws every control twice (the open strip and the #}*/
+    /*{# folded menu), so each copy is written: a swap shows the same state. #}*/
     function publishCommitted(name, value) {
-        var el = document.querySelector(
+        document.querySelectorAll(
             '[data-dbt-variable="' + (window.CSS && CSS.escape ? CSS.escape(name) : name) + '"]'
-        );
-        if (!el) return;   /*{# hidden variable: nothing drawn to update #}*/
+        ).forEach(function(el) { _publishTo(el, value); });
+    }
+
+    function _publishTo(el, value) {
         if (el.getAttribute('data-dbt-input') === 'checkbox') {
             el.setAttribute('data-dbt-checked', value ? 'true' : 'false');
         }
@@ -1523,8 +1527,11 @@
     function _drawnValueText(el, field) {
         var drawnX = field && parseFloat(field.getAttribute('x'));
         if (!(drawnX >= 0)) return null;
+        /*{# A label above its field shares the field's x; its baseline sits above the field. #}*/
+        var drawnY = parseFloat(field.getAttribute('y'));
         return Array.prototype.filter.call(el.querySelectorAll('text'), function(t) {
-            return parseFloat(t.getAttribute('x')) >= drawnX;
+            return parseFloat(t.getAttribute('x')) >= drawnX
+                && parseFloat(t.getAttribute('y')) > drawnY;
         })[0] || null;
     }
 
@@ -1573,6 +1580,9 @@
 
             var input = document.createElement('input');
             input.className = 'dbt-variable-overlay';
+            /*{# On the page, outside the strip: it takes the strip's ink by copy. #}*/
+            var strip = el.closest('[data-dbt-variables]');
+            if (strip) copyCustomProperties(strip, input);
             input.type = inputType === 'number' ? 'number' : 'text';
             input.value = el.getAttribute('data-dbt-value') || '';
             var hint = el.getAttribute('data-dbt-placeholder');
@@ -1782,7 +1792,9 @@
             var cx = xAt(value);
             if (cx === null) return;
             if (!tip) {
-                var root = el.closest('[data-dbt-tooltip-style]');
+                /*{# A control in a mounted menu finds the board's root through its strip. #}*/
+                var holder = el.closest('[data-dbt-variables]');
+                var root = ((holder && holder.__dbtSource) || el).closest('[data-dbt-tooltip-style]');
                 var ts = JSON.parse(root.dataset.dbtTooltipStyle);
                 tip = document.createElement('div');
                 tip.className = 'dbt-slider-tip';
@@ -2306,21 +2318,666 @@
             return;
         }
         el.setAttribute('tabindex', '0');
-        function reset() {
-            var changes = {};
-            el.closest('[data-dbt-variables]').querySelectorAll('[data-dbt-variable]')
-                .forEach(function(control) {
-                    changes[control.getAttribute('data-dbt-variable')] = null;
-                });
-            Object.keys(activeLegendViews(el.closest('[data-dbt-board]'))).forEach(function(param) {
-                changes[param] = null;
-            });
-            updateVariables(changes);
-        }
+        function reset() { _clearAll(el.closest('[data-dbt-variables]'), el.closest('[data-dbt-board]')); }
         el.addEventListener('click', reset);
         el.addEventListener('keydown', function(e) {
             if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reset(); }
         });
+    }
+
+    /*{# ── Two folded forms, which look nothing alike ──
+       A float board draws nothing: the board carries the hidden menu of every
+       filter and the words the chip is built from. This builds the chip as HTML
+       in a lane fixed at its section's content right edge, level with the
+       title's first line, so it is the UI's size whatever the board's scale
+       and sticks while its section scrolls past: "Reset all" (when something is set) and the
+       Filters button. The lane takes no click itself. The menu is a child of the
+       button's bar, so it travels with the button; opening it moves the drawn
+       menu into its own <svg> at scale 1, and it reflows to fewer columns where
+       the room is narrow. Every other board folds its strip to a read-only
+       readout and one caret at its right end: no button, no menu, no hover. #}*/
+
+    var SVG_NS = 'http://www.w3.org/2000/svg';
+    var DEFAULT_INSET = 8;
+    var FLOAT_STACK_GAP = 8;
+    var HOVER_OPEN_MS = 150;
+    var HOVER_CLOSE_MS = 300;
+    var CHEVRON_UP_PATH = 'm18 15-6-6-6 6';
+    var CHEVRON_DOWN_PATH = 'm6 9 6 6 6-6';
+    var HIDDEN_FORM = '[data-dbt-fold-alt][display="none"], [data-dbt-variables][display="none"]';
+    var _foldUnits = [];
+    var FILTERS_ICON_PATH = 'M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3';
+    var _filterStrips = [];
+    var _filterWired = false;
+    var _filterResize = null;
+
+    function _store(key, value) {
+        try {
+            if (value === null) sessionStorage.removeItem(key);
+            else sessionStorage.setItem(key, value);
+        } catch (e) { /*{# sessionStorage may be unavailable #}*/ }
+    }
+
+    function _stored(key) {
+        try { return sessionStorage.getItem(key); } catch (e) { return null; }
+    }
+
+    /*{# The host's keep-out margins at the chip's sides, as custom properties on #}*/
+    /*{# the board container (or any ancestor, as `:root`). #}*/
+    function floatInsets(board) {
+        var style = getComputedStyle(board);
+        var insets = {};
+        ['right', 'left'].forEach(function(side) {
+            var value = parseFloat(style.getPropertyValue('--dbt-float-inset-' + side));
+            insets[side] = isNaN(value) ? DEFAULT_INSET : value;
+        });
+        return insets;
+    }
+
+    /*{# Where the host's pinned chrome (a fixed or sticky header or toolbar over #}*/
+    /*{# the board) ends, in window pixels from its top: `--dbt-chrome-bottom` on #}*/
+    /*{# the board or an ancestor. A host with no pinned chrome sets nothing, and #}*/
+    /*{# a header that scrolls away with the page needs nothing: the board's own #}*/
+    /*{# top already sits below it. #}*/
+    function chromeBottom(board) {
+        var value = parseFloat(getComputedStyle(board).getPropertyValue('--dbt-chrome-bottom'));
+        return isNaN(value) ? 0 : value;
+    }
+
+    function scrollerOf(el) {
+        var view = el.ownerDocument.defaultView;
+        for (var node = el.parentElement; node && node !== el.ownerDocument.body; node = node.parentElement) {
+            if (/(auto|scroll|overlay)/.test(view.getComputedStyle(node).overflowY)) return node;
+        }
+        return null;
+    }
+
+    function _within(area, other) {
+        return {
+            left: Math.max(area.left, other.left),
+            top: Math.max(area.top, other.top),
+            right: Math.min(area.right, other.right),
+            bottom: Math.min(area.bottom, other.bottom)
+        };
+    }
+
+    /*{# The part of the page a floating element may use, in viewport pixels: #}*/
+    /*{# the scrolling container's visible box, never past the window. A board in #}*/
+    /*{# an iframe sized to it (the Playground's preview) is scrolled by the #}*/
+    /*{# page around the frame, so only the part of the frame that page shows #}*/
+    /*{# counts; a frame from another origin has no frameElement and is its own #}*/
+    /*{# window. #}*/
+    function visibleArea(scroller, view) {
+        view = view || window;
+        var root = view.document.documentElement;
+        var area = { left: 0, top: 0, right: root.clientWidth, bottom: root.clientHeight };
+        if (scroller) {
+            var rect = scroller.getBoundingClientRect();
+            var left = rect.left + scroller.clientLeft;
+            var top = rect.top + scroller.clientTop;
+            area = _within(area, { left: left, top: top, right: left + scroller.clientWidth, bottom: top + scroller.clientHeight });
+        }
+        var frame = view.frameElement;
+        if (!frame) return area;
+        var outer = visibleArea(scrollerOf(frame), frame.ownerDocument.defaultView);
+        var box = frame.getBoundingClientRect();
+        return _within(area, {
+            left: outer.left - box.left, top: outer.top - box.top,
+            right: outer.right - box.left, bottom: outer.bottom - box.top
+        });
+    }
+
+    function copyCustomProperties(from, to) {
+        for (var i = 0; i < from.style.length; i++) {
+            var name = from.style[i];
+            if (name.indexOf('--') === 0) to.style.setProperty(name, from.style.getPropertyValue(name));
+        }
+    }
+
+    /*{# Drop what belongs to a strip a re-render replaced: its lane and the #}*/
+    /*{# observers on it. Returns the strips still in the document. #}*/
+    function _dropOrphanedFilterParts() {
+        var kept = _filterStrips.filter(function(ctl) { return ctl.strip.isConnected; });
+        var keptUnits = _foldUnits.filter(function(unit) { return unit.start.isConnected; });
+        var dropped = _filterStrips.filter(function(ctl) { return kept.indexOf(ctl) < 0; });
+        dropped.forEach(function(ctl) {
+            clearTimeout(ctl.openTimer);
+            clearTimeout(ctl.closeTimer);
+            ctl.lane.remove();
+            _filterResize.unobserve(ctl.bar);
+        });
+        var droppedUnits = _foldUnits.filter(function(unit) { return keptUnits.indexOf(unit) < 0; });
+        droppedUnits.forEach(function(unit) {
+            unit.button.remove();
+            if (unit.reset) unit.reset.remove();
+        });
+        dropped.concat(droppedUnits).forEach(function(part) {
+            var shared = kept.concat(keptUnits).some(function(other) { return other.board === part.board; });
+            if (!shared) _filterResize.unobserve(part.board);
+        });
+        dropped.forEach(function(ctl) {
+            if (ctl.scroller && !kept.some(function(other) { return other.scroller === ctl.scroller; })) {
+                _filterResize.unobserve(ctl.scroller);
+            }
+        });
+        _filterStrips = kept;
+        _foldUnits = keptUnits;
+        return _filterStrips;
+    }
+
+    function _icon(path) {
+        var icon = document.createElementNS(SVG_NS, 'svg');
+        icon.setAttribute('viewBox', '0 0 24 24');
+        icon.setAttribute('aria-hidden', 'true');
+        var shape = document.createElementNS(SVG_NS, 'path');
+        shape.setAttribute('d', path);
+        icon.appendChild(shape);
+        return icon;
+    }
+
+    /*{# ── Folding ──
+       Every board with a filter and no float position draws both forms, the open
+       strip and the folded bar; the one not shown sits in a wrapper with display
+       none, its controls inert copies. One caret at the strip's right end swaps
+       them: it shows one form and hides the other, moves everything under the
+       filters by the difference of the two heights, and grows or shrinks the
+       board's svg (and the boards around it) to match. #}*/
+    function _numberAttr(el, name) { return parseFloat(el.getAttribute(name)); }
+
+    function _foldUnit(start) {
+        if (start.__dbtFold) return start.__dbtFold;
+        var svg = start.ownerSVGElement;
+        var wrapper = Array.prototype.find.call(svg.querySelectorAll('[data-dbt-fold-alt]'), function(group) {
+            return group.ownerSVGElement === svg;
+        });
+        var forms = {};
+        forms[start.getAttribute('data-dbt-fold-start')] = start;
+        forms[wrapper.getAttribute('data-dbt-fold-alt')] = wrapper;
+        var board = start.closest('[data-dbt-board]');
+        var folded = forms.folded.hasAttribute('data-dbt-strip-key') ? forms.folded : forms.folded.querySelector('[data-dbt-strip-key]');
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'dbt-filter-fold';
+        button.appendChild(_icon(CHEVRON_UP_PATH));
+        button.style.color = forms.open.querySelector('text').getAttribute('fill');
+        button.style.fontFamily = board.querySelector('[data-dbt-font-family]').getAttribute('data-dbt-font-family');
+        /*{# A `block` strip's toggle says "Filters" and how many are set: the engine #}*/
+        /*{# measured its room for those words, and draws the same ones in both forms. #}*/
+        var words = start.querySelector('[data-dbt-variables-box]').getAttribute('data-dbt-fold-slot-text');
+        if (words !== null) {
+            button.classList.add('dbt-filter-fold-labeled');
+            button.appendChild(document.createTextNode(words));
+            copyCustomProperties(folded, button);
+        }
+        board.appendChild(button);
+        /*{# "Reset all" is the chip lane's own text action, pinned left of the caret #}*/
+        /*{# on the open grid only; the engine marks it set when a filter differs. #}*/
+        var openStrip = forms.open.hasAttribute('data-dbt-variables') ? forms.open : forms.open.querySelector('[data-dbt-variables]');
+        var reset = null;
+        if (openStrip.hasAttribute('data-dbt-reset-all-text')) {
+            reset = document.createElement('button');
+            reset.type = 'button';
+            reset.className = 'dbt-filter-reset-all dbt-filter-fold-reset';
+            reset.textContent = openStrip.getAttribute('data-dbt-reset-all-text');
+            reset.style.color = button.style.color;
+            reset.style.fontFamily = button.style.fontFamily;
+            reset.addEventListener('click', function() { _clearAll(forms.open, board); });
+            board.appendChild(reset);
+        }
+        var unit = {
+            svg: svg, start: start, forms: forms, board: board, button: button, reset: reset,
+            resetSet: openStrip.hasAttribute('data-dbt-reset-all-set'),
+            fontSize: parseFloat(forms.open.querySelector('text').getAttribute('font-size')),
+            home: start.getAttribute('data-dbt-fold-start'),
+            shown: start.getAttribute('data-dbt-fold-start'),
+            words: { open: start.getAttribute('data-dbt-fold-text'), folded: start.getAttribute('data-dbt-unfold-text') },
+            heights: {
+                open: _numberAttr(start, 'data-dbt-fold-open-height'),
+                folded: _numberAttr(start, 'data-dbt-fold-folded-height')
+            },
+            /*{# Everything laid out under the filters: the layout, and under a #}*/
+            /*{# inline band the board's text too. #}*/
+            below: Array.prototype.filter.call(svg.querySelectorAll('[data-dbt-below-variables]'), function(group) {
+                return group.ownerSVGElement === svg;
+            }),
+            offset: 0,
+            storeKey: 'dbt-fold:' + location.pathname + ':' + folded.getAttribute('data-dbt-strip-key')
+        };
+        button.addEventListener('click', function() { _setFold(unit, unit.shown === 'open' ? 'folded' : 'open'); });
+        start.__dbtFold = unit;
+        _foldUnits.push(unit);
+        _wireFilters();
+        _filterResize.observe(board);
+        /*{# A redraw (a filter changed) starts every strip from its start form; #}*/
+        /*{# the reader's own choice is put back before anything is placed. #}*/
+        var chosen = _stored(unit.storeKey);
+        if (chosen !== null) _setFold(unit, chosen);
+        _paintFold(unit);
+        _placeFold(unit);
+        return unit;
+    }
+
+    /*{# The caret points the way the strip would go: up to fold an open one, #}*/
+    /*{# down to unfold a folded one. #}*/
+    function _paintFold(unit) {
+        unit.button.firstChild.firstChild.setAttribute('d', unit.shown === 'open' ? CHEVRON_UP_PATH : CHEVRON_DOWN_PATH);
+        unit.button.setAttribute('aria-label', unit.words[unit.shown]);
+        unit.button.setAttribute('title', unit.words[unit.shown]);
+        unit.button.setAttribute('aria-expanded', unit.shown === 'open' ? 'true' : 'false');
+        if (unit.reset) unit.reset.hidden = unit.shown !== 'open' || !unit.resetSet;
+    }
+
+    /*{# `dy` more (or less) room for the board a swap changed: its own svg, the #}*/
+    /*{# rects drawn under it, and the footer a live page lets ride its bottom edge #}*/
+    /*{# (as a growing table's does, so the two add up). The group the swap #}*/
+    /*{# translates carries its own rects. A nested board then hands the rest to the #}*/
+    /*{# table runtime's walk, which lays the layouts around it out again and grows #}*/
+    /*{# the boards it sits in. #}*/
+    function _growBoard(unit, dy) {
+        var svg = unit.svg;
+        svg.setAttribute('height', String(Number(svg.getAttribute('height')) + dy));
+        var view = svg.getAttribute('viewBox').split(/[\s,]+/).map(Number);
+        view[3] += dy;
+        svg.setAttribute('viewBox', view.join(' '));
+        function own(el) { return el.closest('[data-dbt-flow-box]') === svg; }
+        svg.querySelectorAll('[data-dbt-flow-bg]').forEach(function(rect) {
+            if (own(rect) && !unit.below.some(function(group) { return group.contains(rect); })) rect.setAttribute('height', String(Number(rect.getAttribute('height')) + dy));
+        });
+        svg.querySelectorAll('[data-dbt-flow-follow]').forEach(function(el) {
+            if (!own(el)) return;
+            el.__followDy = (el.__followDy || 0) + dy;
+            el.setAttribute('transform', 'translate(0, ' + el.__followDy + ')');
+        });
+        if (svg.ownerSVGElement) window.dbtTableRuntime.reflow(svg.parentElement, dy);
+    }
+
+    function _setFold(unit, to) {
+        if (unit.shown === to) return;
+        unit.forms[unit.shown].setAttribute('display', 'none');
+        unit.forms[to].removeAttribute('display');
+        unit.shown = to;
+        _store(unit.storeKey, to === unit.home ? null : to);
+        _bindIn(unit.forms[to]);
+        var offset = unit.heights[to] - unit.heights[unit.home];
+        unit.below.forEach(function(group) {
+            if (offset) group.setAttribute('transform', 'translate(0 ' + offset + ')');
+            else group.removeAttribute('transform');
+        });
+        _growBoard(unit, offset - unit.offset);
+        unit.offset = offset;
+        _paintFold(unit);
+        _placeAllFilters();
+    }
+
+    /*{# The caret sits in the square the engine kept free at the shown form's #}*/
+    /*{# right end (`data-dbt-fold-slot-*`, in the strip's own units); the board's #}*/
+    /*{# scale reaches it as the Filters button's does. "Reset all" ends at the #}*/
+    /*{# engine's `data-dbt-reset-all-x`, on the caret's row. #}*/
+    function _placeFold(unit) {
+        var origin = unit.board.getBoundingClientRect();
+        var slot = unit.forms[unit.shown].querySelector('[data-dbt-variables-box]');
+        var box = slot.getBoundingClientRect();
+        var scale = _boardScale(unit.start);
+        unit.button.style.setProperty('--dbt-filter-scale', String(scale));
+        unit.button.style.left = (box.left - origin.left + _numberAttr(slot, 'data-dbt-fold-slot-x') * scale) + 'px';
+        unit.button.style.top = (box.top - origin.top + _numberAttr(slot, 'data-dbt-fold-slot-y') * scale) + 'px';
+        unit.button.style.width = _numberAttr(slot, 'data-dbt-fold-slot-width') * scale + 'px';
+        unit.button.style.height = _numberAttr(slot, 'data-dbt-fold-slot-size') * scale + 'px';
+        if (unit.reset && unit.shown === 'open') {
+            unit.reset.style.left = (box.left - origin.left + _numberAttr(slot, 'data-dbt-reset-all-x') * scale) + 'px';
+            unit.reset.style.top = unit.button.style.top;
+            unit.reset.style.height = unit.button.style.height;
+            if (unit.fontSize) unit.reset.style.fontSize = unit.fontSize * scale + 'px';
+        }
+    }
+
+    /*{# Every control the strip holds back to its default (a folded strip's are #}*/
+    /*{# in its menu), and any chart view the viewer set. #}*/
+    function _clearAll(root, board) {
+        var changes = {};
+        root.querySelectorAll('[data-dbt-variable]').forEach(function(control) {
+            changes[control.getAttribute('data-dbt-variable')] = null;
+        });
+        Object.keys(activeLegendViews(board)).forEach(function(param) {
+            changes[param] = null;
+        });
+        updateVariables(changes);
+    }
+
+    /*{# One filter's reset cross. It sits inside the control it resets, whose #}*/
+    /*{# own click would open its menu, so the press stops here. #}*/
+    function bindVariableReset(el) {
+        if (el.hasAttribute('data-dbt-bound')) return;
+        el.setAttribute('data-dbt-bound', 'true');
+        el.setAttribute('tabindex', '0');
+        function reset(e) {
+            e.stopPropagation();
+            updateVariables({ [el.getAttribute('data-dbt-variable-reset')]: null });
+        }
+        el.addEventListener('click', reset);
+        el.addEventListener('pointerdown', function(e) { e.stopPropagation(); });
+        el.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); reset(e); }
+        });
+    }
+
+    /*{# The menu's columns for `room` pixels: the drawn count, fewer where it #}*/
+    /*{# does not fit, never below one. #}*/
+    function _menuColumns(ctl, room) {
+        var columns = ctl.columns;
+        while (columns > 1 && 2 * ctl.pad + columns * ctl.cellWidth + (columns - 1) * ctl.gapX > room) columns--;
+        return columns;
+    }
+
+    /*{# Cells flowed into `columns`; returns the menu's size in pixels. #}*/
+    function _flowMenu(ctl, columns) {
+        var rows = Math.ceil(ctl.cells.length / columns);
+        ctl.cells.forEach(function(cell, i) {
+            var x = (i % columns) * (ctl.cellWidth + ctl.gapX);
+            var y = Math.floor(i / columns) * (ctl.cellHeight + ctl.gapY);
+            cell.setAttribute('transform', 'translate(' + x + ' ' + y + ')');
+        });
+        var top = ctl.tabHeight + ctl.pad;
+        ctl.panel.querySelector('[data-dbt-panel-content]').setAttribute(
+            'transform', 'translate(' + ctl.pad + ' ' + top + ')');
+        return {
+            width: 2 * ctl.pad + columns * ctl.cellWidth + (columns - 1) * ctl.gapX,
+            height: top + ctl.pad + rows * ctl.cellHeight + (rows - 1) * ctl.gapY
+        };
+    }
+
+    /*{# The one outline: the tab is the button's own rectangle, pill-round at #}*/
+    /*{# the top, and the body grows out below it, wider to the left. The join #}*/
+    /*{# is a concave arc of the chip's own corner radius, so the chip's side #}*/
+    /*{# curves down into the drawer's top edge. The tab shares the body's right #}*/
+    /*{# edge; a tab too close to the body's left edge to curve spans it. The #}*/
+    /*{# path runs half its 1px stroke inside the box, where the closed button's #}*/
+    /*{# border is drawn, so opening never moves the tab's edge. #}*/
+    function _outlinePath(width, height, tabWidth, tabHeight, radius) {
+        var h = 0.5;
+        var tabR = tabHeight / 2 - h;
+        var r = Math.max(0, Math.min(radius, tabHeight / 2) - h);
+        var left = h, right = width - h, bottom = height - h, tabBottom = tabHeight - h;
+        var x = width - tabWidth + h;
+        if (x - left < r + tabR) x = left;
+        var arc = function(sweep, ax, ay, rr) { return 'A' + rr + ' ' + rr + ' 0 0 ' + sweep + ' ' + ax + ' ' + ay; };
+        var path = 'M' + (x + tabR) + ' ' + h + 'H' + (right - tabR) + arc(1, right, h + tabR, tabR)
+            + 'V' + (bottom - r) + arc(1, right - r, bottom, r)
+            + 'H' + (left + r) + arc(1, left, bottom - r, r);
+        if (x === left) return path + 'V' + (h + tabR) + arc(1, left + tabR, h, tabR) + 'Z';
+        return path + 'V' + (tabBottom + r) + arc(1, left + r, tabBottom, r)
+            + 'H' + (x - tabR) + arc(0, x, tabBottom - tabR, tabR)
+            + 'V' + (h + tabR) + arc(1, x + tabR, h, tabR) + 'Z';
+    }
+
+    /*{# The menu opens inside the button's own bar, so it is anchored to the #}*/
+    /*{# button, not the board: whatever carries the bar (the page, then CSS #}*/
+    /*{# sticky) carries the open menu too. #}*/
+    function _mountOverlay(ctl) {
+        var overlay = document.createElementNS(SVG_NS, 'svg');
+        overlay.setAttribute('class', 'dbt-interactive dbt-filter-overlay');
+        overlay.setAttribute('role', 'dialog');
+        overlay.setAttribute('aria-label', ctl.label);
+        /*{# The menu is a tab and a body, not the box around them: the empty #}*/
+        /*{# corner beside the tab lets clicks through to the board. #}*/
+        overlay.style.pointerEvents = 'none';
+        copyCustomProperties(ctl.strip, overlay);
+        /*{# The menu keeps the strip's identity, so what looks a control up #}*/
+        /*{# through its strip (words, Cloud's editor) finds it here too. #}*/
+        var holder = document.createElementNS(SVG_NS, 'g');
+        Array.prototype.forEach.call(ctl.strip.attributes, function(attribute) {
+            holder.setAttribute(attribute.name, attribute.value);
+        });
+        holder.__dbtSource = ctl.strip;
+        holder.appendChild(ctl.panel);
+        ctl.panel.setAttribute('visibility', 'visible');
+        overlay.appendChild(holder);
+        ctl.button.after(overlay);
+        ctl.overlay = overlay;
+    }
+
+    function _unmountOverlay(ctl) {
+        ctl.panel.setAttribute('visibility', 'hidden');
+        ctl.strip.appendChild(ctl.panel);
+        ctl.overlay.remove();
+        ctl.overlay = null;
+    }
+
+    /*{# Always full size: the room left of the button decides how many columns #}*/
+    /*{# the menu has, never how large it is drawn. #}*/
+    function _placeOverlay(ctl) {
+        var insets = floatInsets(ctl.board);
+        var area = visibleArea(ctl.scroller);
+        var bar = ctl.bar.getBoundingClientRect();
+        var size = _flowMenu(ctl, _menuColumns(ctl, bar.right - area.left - insets.left));
+        ctl.overlay.setAttribute('viewBox', '0 0 ' + size.width + ' ' + size.height);
+        /*{# Inline, so a host rule sizing the board's svg (width: 100%, or the #}*/
+        /*{# Playground's max-width: 100%, which caps it at the chip) never reaches it. #}*/
+        ctl.overlay.style.width = size.width + 'px';
+        ctl.overlay.style.maxWidth = 'none';
+        ctl.overlay.style.height = size.height + 'px';
+        ctl.panel.querySelector('[data-dbt-panel-outline]').setAttribute(
+            'd', _outlinePath(size.width, size.height, bar.width, ctl.tabHeight, ctl.radius));
+    }
+
+    /*{# The one place the state changes: closed or open. #}*/
+    function _setState(ctl, state, kept) {
+        clearTimeout(ctl.openTimer);
+        clearTimeout(ctl.closeTimer);
+        ctl.state = state;
+        ctl.kept = state === 'open' && !!kept;
+        if (state === 'closed' && ctl.overlay) _unmountOverlay(ctl);
+        if (state === 'open' && !ctl.overlay) _mountOverlay(ctl);
+        ctl.button.setAttribute('aria-expanded', state === 'open' ? 'true' : 'false');
+        ctl.lane.toggleAttribute('data-dbt-open', state === 'open');
+        _store(ctl.storeKey, ctl.kept ? 'open' : 'closed');
+        _placeAllFilters();
+    }
+
+    /*{# The chip: a lane fixed at the window's edge that never takes a click. #}*/
+    /*{# It holds Reset all (when something is set) as plain text, then the bar #}*/
+    /*{# holding the Filters button alone. #}*/
+    function _buildBar(ctl) {
+        var lane = document.createElement('div');
+        lane.className = 'dbt-filter-lane';
+        copyCustomProperties(ctl.strip, lane);
+        lane.style.fontFamily = ctl.board.querySelector('[data-dbt-font-family]').getAttribute('data-dbt-font-family');
+        var bar = document.createElement('div');
+        bar.className = 'dbt-filter-bar';
+        ctl.resetAll = null;
+        if (ctl.set) {
+            var text = ctl.strip.getAttribute('data-dbt-reset-all-text');
+            var resetAll = document.createElement('button');
+            resetAll.type = 'button';
+            resetAll.className = 'dbt-filter-reset-all';
+            resetAll.textContent = text;
+            resetAll.style.height = ctl.tabHeight + 'px';
+            resetAll.addEventListener('click', function() { _clearAll(ctl.panel, ctl.board); });
+            lane.appendChild(resetAll);
+            ctl.resetAll = resetAll;
+        }
+        var button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'dbt-filter-button';
+        button.setAttribute('aria-haspopup', 'dialog');
+        button.setAttribute('aria-expanded', 'false');
+        button.style.height = ctl.tabHeight + 'px';
+        button.textContent = ctl.set ? ctl.label + ' · ' + ctl.set : ctl.label;
+        button.insertBefore(_icon(FILTERS_ICON_PATH), button.firstChild);
+        bar.appendChild(button);
+        lane.appendChild(bar);
+        document.body.appendChild(lane);
+        ctl.lane = lane;
+        ctl.bar = bar;
+        ctl.button = button;
+    }
+
+    /*{# The board's own svg is the one whose size sets the scale. #}*/
+    function _boardScale(strip) {
+        var svg = strip.ownerSVGElement;
+        while (svg.ownerSVGElement) svg = svg.ownerSVGElement;
+        var box = (svg.getAttribute('viewBox') || '').split(/[\s,]+/);
+        var units = parseFloat(box[2]) || parseFloat(svg.getAttribute('width'));
+        var shown = svg.getBoundingClientRect().width;
+        return units && shown ? shown / units : 1;
+    }
+
+    /*{# A chip sits at its section's content right edge, its middle on the middle #}*/
+    /*{# of the section's title's first line (the engine's float anchor). It sticks #}*/
+    /*{# the inset below the top of what the reader sees (the window or scrolling #}*/
+    /*{# container, and below the host's pinned chrome) while its section scrolls #}*/
+    /*{# past, rides the section's bottom edge out, and is not drawn while the #}*/
+    /*{# section is off screen. Chips that would overlap stack down, an outer #}*/
+    /*{# section's above an inner one's. It is fixed and sized in the UI's own #}*/
+    /*{# pixels, so it never follows the board's scale. #}*/
+    function _pinFilters() {
+        var placed = [];
+        _filterStrips.slice().sort(function(a, b) {
+            return a.scope.contains(b.scope) ? -1 : b.scope.contains(a.scope) ? 1 : 0;
+        }).forEach(function(ctl) {
+            var insets = floatInsets(ctl.board);
+            var area = visibleArea(ctl.scroller);
+            var section = ctl.scope.getBoundingClientRect();
+            var anchor = ctl.anchor.getBoundingClientRect();
+            var floor = Math.max(area.top, chromeBottom(ctl.board));
+            var right = Math.min(anchor.right, area.right - insets.right);
+            var width = ctl.lane.offsetWidth;
+            var top = Math.max(floor + DEFAULT_INSET, (anchor.top + anchor.bottom - ctl.tabHeight) / 2);
+            placed.forEach(function(other) {
+                if (right - width < other.right && right > other.left && top < other.bottom + FLOAT_STACK_GAP) {
+                    top = Math.max(top, other.bottom + FLOAT_STACK_GAP);
+                }
+            });
+            top = Math.min(top, section.bottom - ctl.tabHeight - DEFAULT_INSET);
+            var hidden = section.bottom <= floor || section.top >= area.bottom;
+            ctl.lane.style.top = top + 'px';
+            ctl.lane.style.right = (document.documentElement.clientWidth - right) + 'px';
+            ctl.lane.style.visibility = hidden ? 'hidden' : '';
+            if (!hidden) placed.push({ left: right - width, right: right, bottom: top + ctl.tabHeight });
+        });
+    }
+
+    function _placeAllFilters() {
+        _dropOrphanedFilterParts().forEach(function(ctl) {
+            if (ctl.overlay) _placeOverlay(ctl);
+        });
+        _pinFilters();
+        _foldUnits.forEach(_placeFold);
+    }
+
+    /*{# Document-level listeners bind once per page, to the newest copy of this #}*/
+    /*{# script: an older copy's are canceled with its AbortController. #}*/
+    function _wireFilters() {
+        if (_filterWired) return;
+        _filterWired = true;
+        if (window.__dbtFilterAbort) window.__dbtFilterAbort.abort();
+        var wiring = window.__dbtFilterAbort = new AbortController();
+        var signal = wiring.signal;
+        document.addEventListener('click', function(event) {
+            var target = event.target;
+            if (!target.isConnected || target.closest('.dbt-popover, .dbt-variable-overlay')) return;
+            _filterStrips.forEach(function(ctl) {
+                if (ctl.state !== 'open' || ctl.lane.contains(target)) return;
+                _setState(ctl, 'closed');
+            });
+        }, { signal: signal });
+        /*{# An Escape a menu already spent (it closed that menu) is not ours. #}*/
+        document.addEventListener('keydown', function(event) {
+            if (event.key !== 'Escape' || event.defaultPrevented) return;
+            _filterStrips.forEach(function(ctl) {
+                if (ctl.state !== 'open') return;
+                _setState(ctl, 'closed');
+                ctl.button.focus({ preventScroll: true });
+            });
+        }, { signal: signal });
+        window.addEventListener('resize', _placeAllFilters, { signal: signal });
+        /*{# A scroller that moves with the page moves its corner. #}*/
+        window.addEventListener('scroll', _pinFilters, { signal: signal, capture: true, passive: true });
+        if (window.frameElement) {
+            var outer = window.frameElement.ownerDocument.defaultView;
+            outer.addEventListener('scroll', _pinFilters, { signal: signal, capture: true, passive: true });
+            outer.addEventListener('resize', _pinFilters, { signal: signal });
+        }
+        _filterResize = new ResizeObserver(_placeAllFilters);
+        signal.addEventListener('abort', function() { _filterResize.disconnect(); });
+    }
+
+    /*{# A strip is a Filters button the runtime adds beside its drawn values. #}*/
+    /*{# A click opens its menu and keeps it open (a click again closes). A #}*/
+    /*{# mouse or pen resting on the button opens it after a beat, and leaving #}*/
+    /*{# the button and the menu closes it unless a click kept it; a touch #}*/
+    /*{# never hovers. The state is kept in the tab, so the re-render a commit #}*/
+    /*{# causes comes back open. #}*/
+    function bindStrip(panel) {
+        var strip = panel.closest('[data-dbt-variables]');
+        if (strip.hasAttribute('data-dbt-bound')) return;
+        strip.setAttribute('data-dbt-bound', 'true');
+        var board = strip.closest('[data-dbt-board]');
+        var ctl = {
+            strip: strip, panel: panel, board: board, overlay: null, lane: null, bar: null, button: null,
+            state: 'closed', kept: false, openTimer: 0, closeTimer: 0,
+            scope: strip.closest('svg'),
+            anchor: strip.querySelector('[data-dbt-float-anchor]'),
+            startOpen: strip.getAttribute('data-dbt-float-start') === 'open',
+            cells: Array.prototype.slice.call(panel.querySelectorAll('[data-dbt-cell]')),
+            set: _numberAttr(strip, 'data-dbt-set-count'),
+            label: strip.getAttribute('data-dbt-section-name'),
+            pad: _numberAttr(panel, 'data-dbt-panel-pad'),
+            cellWidth: _numberAttr(panel, 'data-dbt-panel-cell-width'),
+            cellHeight: _numberAttr(panel, 'data-dbt-panel-cell-height'),
+            gapX: _numberAttr(panel, 'data-dbt-panel-gap-x'),
+            gapY: _numberAttr(panel, 'data-dbt-panel-gap-y'),
+            columns: _numberAttr(panel, 'data-dbt-panel-columns'),
+            tabHeight: _numberAttr(panel, 'data-dbt-panel-tab-height'),
+            radius: _numberAttr(panel, 'data-dbt-panel-radius'),
+            scroller: scrollerOf(board),
+            storeKey: 'dbt-filters:' + location.pathname + ':' + strip.getAttribute('data-dbt-strip-key')
+        };
+        strip.__dbtCtl = ctl;
+        _wireFilters();
+        _buildBar(ctl);
+        _filterStrips.push(ctl);
+        _filterResize.observe(board);
+        _filterResize.observe(ctl.bar);
+        if (ctl.scroller) _filterResize.observe(ctl.scroller);
+
+        ctl.button.addEventListener('click', function() {
+            if (ctl.state === 'open' && ctl.kept) _setState(ctl, 'closed');
+            else _setState(ctl, 'open', true);
+        });
+        function hovers(event) { return event.pointerType !== 'touch'; }
+        ctl.button.addEventListener('pointerenter', function(event) {
+            if (!hovers(event)) return;
+            clearTimeout(ctl.closeTimer);
+            if (ctl.state === 'closed') ctl.openTimer = setTimeout(function() { _setState(ctl, 'open', false); }, HOVER_OPEN_MS);
+        });
+        ctl.button.addEventListener('pointerleave', function() { clearTimeout(ctl.openTimer); });
+        ctl.bar.addEventListener('pointerenter', function(event) { if (hovers(event)) clearTimeout(ctl.closeTimer); });
+        ctl.bar.addEventListener('pointerleave', function(event) {
+            if (!hovers(event)) return;
+            clearTimeout(ctl.openTimer);
+            if (ctl.state === 'open' && !ctl.kept) ctl.closeTimer = setTimeout(function() { _setState(ctl, 'closed'); }, HOVER_CLOSE_MS);
+        });
+
+        _placeAllFilters();
+        /*{# What the reader last chose in this tab wins; a board that starts open #}*/
+        /*{# opens like a click-kept menu. #}*/
+        var stored = _stored(ctl.storeKey);
+        if (stored === 'open' || (stored === null && ctl.startOpen)) _setState(ctl, 'open', true);
+    }
+
+    /*{# Bind the controls under `root` that a reader can reach: a form a swap #}*/
+    /*{# has not shown holds inert copies, and binds when it is shown. #}*/
+    function _bindIn(root) {
+        var bound = 0;
+        function reachable(el) { return !el.closest(HIDDEN_FORM); }
+        Array.prototype.filter.call(root.querySelectorAll('[data-dbt-variable]'), reachable).forEach(function(el) {
+            if (bindControl(el)) bound++;
+        });
+        Array.prototype.filter.call(root.querySelectorAll('[data-dbt-reset]'), reachable).forEach(bindReset);
+        Array.prototype.filter.call(root.querySelectorAll('[data-dbt-variable-reset]'), reachable).forEach(bindVariableReset);
+        Array.prototype.filter.call(root.querySelectorAll('[data-dbt-panel]'), reachable).forEach(bindStrip);
+        return bound;
     }
 
     /*{# Bind every drawn control under `root` (default: the document). #}*/
@@ -2330,6 +2987,7 @@
     function mount(root) {
         var scope = root || document;
         var bound = 0;
+        _dropOrphanedFilterParts();
         _dropDetachedPopovers();
         _dropOrphanedOverlays();
         /*{# A host hands us the container it just swapped a board into, and that #}*/
@@ -2340,11 +2998,9 @@
         );
         if (scope.matches && scope.matches('[data-dbt-board]')) boards.unshift(scope);
         boards.forEach(function(board) {
-            board.querySelectorAll('[data-dbt-variable]').forEach(function(el) {
-                if (bindControl(el)) bound++;
-            });
-            board.querySelectorAll('[data-dbt-reset]').forEach(bindReset);
+            board.querySelectorAll('[data-dbt-fold-start]').forEach(_foldUnit);
             board.querySelectorAll('[data-dbt-dropped]').forEach(dropStaleParams);
+            bound += _bindIn(board);
             /*{# The affordance switch: a stylesheet rule under this class #}*/
             /*{# outranks the render's stroke="none" presentation attribute. #}*/
             /*{# Stroke takes no part in SVG layout, so drawing the borders #}*/

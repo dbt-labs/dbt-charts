@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Literal, TypeVar
+from typing import TYPE_CHECKING, Literal, TypeVar
 
 from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic_core import PydanticCustomError
 
+from dbt_charts import _engine
 from dbt_charts._docs_site import docs_site_url
+from dbt_charts.core.diagnostics import hints
+
+if TYPE_CHECKING:
+    from dbt_charts._engine import DiagnosticCodeRow
 
 # The conceptual guide page (what errors/warnings are, how suppression works).
 # Per-code documentation lives on the generated reference pages instead — see
@@ -151,6 +156,22 @@ class DiagnosticRegistry:
         """Return the code; raises KeyError if not registered."""
         return self._by_code[code]
 
+    def _get_as(self, code: str, kind: type[_DC]) -> _DC:
+        found = self.get(code)
+        if not isinstance(found, kind):
+            raise TypeError(
+                f"{code!r} is a {found.level}-level code, not a {kind.__name__}"
+            )
+        return found
+
+    def error(self, code: str) -> ErrorCode:
+        """Return the error code; raises KeyError if missing, TypeError if a warning."""
+        return self._get_as(code, ErrorCode)
+
+    def warning(self, code: str) -> WarningCode:
+        """Return the warning code; raises KeyError if missing, TypeError if an error."""
+        return self._get_as(code, WarningCode)
+
     def unregister(self, code: str) -> None:
         """Remove a registered code; raises KeyError if not registered.
 
@@ -178,4 +199,13 @@ class DiagnosticRegistry:
         return frozenset(dc.code for dc in self._by_code.values() if dc.level == level)
 
 
+def _code_from_row(row: DiagnosticCodeRow) -> ErrorCode | WarningCode:
+    hint = row["hint"]
+    fields = {**row, "hint_generator": None if hint is None else getattr(hints, hint)}
+    kind = ErrorCode if row["level"] == "error" else WarningCode
+    return kind.model_validate(fields)
+
+
 REGISTRY = DiagnosticRegistry()
+for _row in _engine.diagnostic_codes():
+    REGISTRY.register(_code_from_row(_row))

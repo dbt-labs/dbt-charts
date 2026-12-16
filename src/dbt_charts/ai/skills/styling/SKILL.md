@@ -78,7 +78,7 @@ Also exist: `code`, `blockquote`, `bold`.
 - `notation` (analytic|narrative): Notation style: 'analytic' for SI-prefix (1B, 1M) or 'narrative' for prose-style (1bn, 1m)
 Also exist: `sign_placement`, `repeat`.
 
-`style.variables`: `position`, `title_inline_band_bottom_pad`, `gap`, `label_position`, `title_inline_title_max_width`, `font`, `label`, `value`, `placeholder`, `container_height`, `compact_height`, `border`, `control_gap`, `input`, `presets`, `presets_display`, `overflow`.
+`style.variables`: `position`, `collapsed`, `title_inline_band_bottom_pad`, `gap`, `label_placement`, `title_inline_title_max_width`, `font`, `label`, `value`, `placeholder`, `container_height`, `compact_height`, `border`, `control_gap`, `input`, `presets`, `presets_display`, `overflow`.
 
 ## Charts
 
@@ -96,10 +96,10 @@ Also exist: `preferred_width`, `padding`, `background`, `aspect_ratio`, `min_hei
 - `background`: Chart-local background color override
 - `padding` ({left, right, top, bottom}): Padding as {top, right, bottom, left} in pixels, never one number
 - `aspect_ratio` (number): Chart aspect ratio (width/height)
-- `color` ({gradient: {palette, domain, nice, null_color, hinge, arm_mode}, categorical: {palette, single_series_palette}}): Chart color scales: categorical palette and/or gradient
+- `color` ({gradient: {palette, domain, nice, null_color, hinge, arm_mode}, categorical: {palette, single_series_palette, gray_series}}): Chart color scales: categorical palette and/or gradient
 - `axis_x` (mapping): The category or time axis, in either orientation (a horizontal bar's category axis is still `axis_x`). Takes the global axis_x
 - `axis_y` (mapping): The measure axis, in either orientation: its number format goes here, a horizontal bar's too. Takes the global axis_y
-- `key` ({visible, type, legend: {}, direct: {offset, font, height}}): How the chart names its series, a sparse override of `ChartsStyle.key`
+- `key` ({visible, type, legend: {}, direct: {offset, font, height, edge}}): How the chart names its series, a sparse override of `ChartsStyle.key`
 - `marks` ({bar: {}, text: {font, align}}): Bar-family mark overrides
 - `stack` (none|zero|normalize|center): Default stack mode for bar charts; none renders side-by-side columns
 - `orientation` (auto|horizontal|vertical): Preferred bar orientation
@@ -162,7 +162,7 @@ Also exist: `dx`, `dy`, `font`, `stacked`, `preferred`, `template`.
 - `stroke` ({color, width, cap, join, dasharray}): Line stroke style
 - `curve` (linear|monotone|natural|basis|cardinal|step|step-before|step-after, default linear): Line interpolation curve, one of a fixed set
 - `labels` ({visible, field, format, dx, dy, font, position}): Value label style for line marks
-Also exist: `connect`, `disconnected_cap`, `disconnected_width`, `halo_multiplier`.
+Also exist: `connect`, `disconnected_cap`, `disconnected_width`, `halo_pad`.
 
 `marks.point`: `size`, `color`, `shape`, `opacity`, `filled`, `fill`, `stroke_width`, `labels`.
 
@@ -180,7 +180,7 @@ With a `size:` column, `style.size` sizes the points and `marks.point.size` is i
 - `visible` (bool): Name the series at all; false hides the key
 - `type` (auto|legend|direct): Legend, direct labels, or `auto` to let the engine pick
 - `legend` (mapping): Legend style
-- `direct` ({offset, font, height}): Direct label style
+- `direct` ({offset, font, height, edge}): Direct label style
 
 `key.direct (line, area)`:
 - `position` (auto|end|overlay): Beside the lines' end, over the plot, or `auto` to pick
@@ -198,12 +198,13 @@ Also exist: `offset`, `font`.
 Also exist: `direction`, `columns`, `compact_columns`, `entry_gap`, `opacity`, `title`, `limit`.
 
 `color`:
-- `categorical` ({palette, single_series_palette}): Palettes used when color encodes distinct categories, or a lone series
+- `categorical` ({palette, single_series_palette, gray_series}): Palettes used when color encodes distinct categories, or a lone series
 - `gradient` ({palette, domain, nice, null_color, hinge, arm_mode}): Continuous gradient scale for the color encoding
 
 `color.categorical`:
 - `palette` (name|text|list of text, default category): Palette name, or a list of colors, even one: ['#2E6B4F']
 - `single_series_palette` (name|text|list of text): Ink without a color column: palette name, or colors list, even one: ['#2E6B4F']
+Also exist: `gray_series`.
 
 `color.gradient`: `palette`, `domain`, `nice`, `null_color`, `hinge`, `arm_mode`.
 
@@ -244,12 +245,12 @@ Also exist: `font`, `format`, `glyph`.
 `a table's style`:
 - `max_lines` (int|text|trim_outliers|square|all): Lines a text cell takes before an ellipsis
 - `header` ({visible, height, font, font_compact, background, max_lines, divider: {visible, color, width, dasharray, continuous}}): Table header row style
-- `row` ({height, stripe: {color}, divider: {visible, color, width, dasharray, continuous}, roles: {summary: {}, total: {}}, conditional}): Table body row style
+- `row` ({height, stripe: {color}, divider: {visible, color, width, dasharray, continuous}, roles: {summary: {}, total: {}}, level: {indent, top_weight}, conditional}): Table body row style
 - `pagination` ({enabled, page_rows, mode}): Client-side pagination defaults for table charts
 - `column_defaults` ({width, align, format, background, font}): Table-level column defaults applied to every column
 - `columns` (map of mapping): Per-column display configuration keyed by column name (label, format, width, etc.)
 - `row_numbers` ({visible, header, align, font}): Leading row-number column configuration
-Also exist: `title`, `preferred_width`, `padding`, `background`, `font`, `border`, `color`, `outer_padding`, `bottom_padding`, `column_layout`, `title_row`, `hide_underscore_columns`, `paginator`, `scrollbar`, `symbol_mode`, `more_rows`, `empty_state`, `spark`, `transpose`, `text_baseline_offset`, `title_subtitle_gap`.
+Also exist: `title`, `preferred_width`, `padding`, `background`, `font`, `border`, `color`, `outer_padding`, `bottom_padding`, `column_layout`, `title_row`, `hide_underscore_columns`, `paginator`, `scrollbar`, `scroll_shadow`, `symbol_mode`, `more_rows`, `empty_state`, `spark`, `transpose`, `text_baseline_offset`, `title_subtitle_gap`.
 
 `table style.header`: `visible`, `height`, `font`, `font_compact`, `background`, `max_lines`, `divider`.
 
@@ -264,7 +265,7 @@ Also exist: `format`.
 - `height` (number): Body row height in pixels
 - `stripe` ({color}): Alternating row stripe style
 - `conditional` (map of list of mapping): Rules that restyle a row by any column's value, hidden ones included
-Also exist: `divider`, `roles`.
+Also exist: `divider`, `roles`, `level`.
 
 `table style.pagination`: `enabled`, `page_rows`, `mode`.
 
@@ -281,7 +282,7 @@ Also exist: `divider`, `roles`.
 - `glyph`: Text shown before every cell value
 - `spark` (line|area|bar|bar_normalize|column|columns): Miniature chart drawn inside each cell
 - `conditional` (list of mapping): Rules that restyle this column's cells by the cell's own value
-Also exist: `type`, `swatch`, `list`, `max_width`, `header_max_lines`, `header_link`, `glyph_color`.
+Also exist: `type`, `swatch`, `list`, `max_width`, `header_max_lines`, `header_link`, `glyph_color`, `tooltip`.
 
 `style.columns.<column>.conditional[]`: `eq`, `ne`, `lt`, `lte`, `gt`, `gte`, `between`, `in`, `is_null`, `default`, `tone`, `background`, `font`, `glyph`, `glyph_color`.
 - A conditional rule requires exactly one condition operator.

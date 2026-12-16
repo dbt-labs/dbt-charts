@@ -21,7 +21,7 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.core.column_types import ColumnType, TypedRows
-from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_NUMERIC_OVERFLOW
+from dbt_charts.core.diagnostics.codes import ERR_RESULT_NUMERIC_OVERFLOW
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.query_result import RowFetchLimit
 from dbt_charts.core.execute.result import (

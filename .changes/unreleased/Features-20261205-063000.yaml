@@ -1,0 +1,3 @@
+kind: Features
+body: 'Tables can indent rows by hierarchy, such as a P&L: `row_level: <column>` names a query column holding each row''s level (0 for a top-level row), the first column steps in one indent per level, and top-level rows read in the heading weight.'
+time: 2026-12-05T06:30:00.000000000Z

@@ -661,22 +661,3 @@ def get_skill(
         listing = "Run `dct skills`" if surface == "cli" else "Call list_skills"
         raise SkillNotFound(f"Unknown skill: {name!r}. {listing} to list available.")
     return _render_for_surface(skill, surface, available_tools=available_tools)
-
-
-def skill_description(name: str, *, surface: SkillSurface = "tool") -> str:
-    """Return a skill's rendered frontmatter ``description`` without rendering
-    its body.
-
-    Cheaper than ``get_skill(name).description`` for callers that only need
-    the description — skips the per-call surface-macro render pass over the
-    (often multi-thousand-token) body, still rendering the much smaller
-    description. Unlike ``get_skill``, which raises ``SkillNotFound``, this
-    returns ``""`` (does not raise) if the skill does not exist or is not
-    exposed on ``surface`` — callers that need a loud failure on a missing
-    name must check the empty-string case themselves (e.g.
-    ``build_skills_index`` in ``dbt_charts.ai.prompts``).
-    """
-    skill = _load_all().get(name)
-    if skill is None or surface not in skill.surfaces:
-        return ""
-    return _rendered_description(skill, surface)

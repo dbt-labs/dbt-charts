@@ -5,6 +5,7 @@
 //! fields its author wrote, a failed chart as its error, and the variable values the rows were produced with.
 //! A host writes the string out; only the `text` document's per-chart words (`ChartText`) are read back, through a wire schema.
 
+use bind::context::Context;
 use board_model::board::layout::{Layout, LayoutItem};
 use board_model::board::{Board, BoardBody, Visible};
 use board_model::style::bar::StackMode;
@@ -23,10 +24,10 @@ use crate::host::{self, RunFacts};
 pub const VERSION: u32 = 1;
 
 /// The authored chart fields a document carries, in reading order (the accepted chart surface of `core/AGENTS.md`).
-const CHART_FIELDS: [&str; 40] = [
+const CHART_FIELDS: [&str; 41] = [
     "type", "title", "subtitle", "label", "notes", "message", "link", "x", "y", "y_start", "color", "size", "shape", "theta", "format",
     "height", "x_label", "y_label", "field_labels", "tooltip", "geo", "geo_source", "lookup", "value", "support", "good", "glyph", "rows",
-    "values", "row_role", "total", "projection", "latitude", "longitude", "collapse", "sort", "connect", "multiples",
+    "values", "row_role", "row_level", "total", "projection", "latitude", "longitude", "collapse", "sort", "connect", "multiples",
     "support_table", "spanners",
 ];
 
@@ -82,13 +83,24 @@ struct Built<'a> {
     run: bind::run::RunResult,
 }
 
+/// The rows and format settings a `y` column's range reads.
+struct YColumn<'a> {
+    y: &'a str,
+    rows: &'a [Map<String, Value>],
+    normalized: bool,
+    rungs: Option<&'a [f64]>,
+    declared: Option<&'a str>,
+    aliases: &'a IndexMap<String, bind::formats::Alias>,
+}
+
 /// A cartesian chart's `y` column as a range, `lo–hi`, in the axis's own format: none where the column is not all numbers; a value the
 /// format refuses is its error. A normalized stack's range is the shares its segments draw, the values its percent axis reads.
-fn y_range(chart: &bind::bound::Chart, y: &str, rows: &[Map<String, Value>], normalized: bool, rungs: Option<&[f64]>, declared: Option<&str>, aliases: &IndexMap<String, bind::formats::Alias>) -> Result<Option<String>, Diagnostic> {
+fn y_range(context: &Context, chart: &bind::bound::Chart, column: YColumn<'_>) -> Result<Option<String>, Diagnostic> {
+    let YColumn { y, rows, normalized, rungs, declared, aliases } = column;
     let plane = match &chart.family {
         Ok(bind::bound::Family::Cartesian(bind::bound::Cartesian::Plane(plane))) => plane,
         // A chart the engine does not draw yet (a query that declares its axis column's format) words its range in that format.
-        Err(_) => return declared_range(y, rows, declared, aliases),
+        Err(_) => return declared_range(context, y, rows, declared, aliases),
         _ => return Ok(None),
     };
     // A horizontal bar's value axis runs along x.
@@ -109,26 +121,26 @@ fn y_range(chart: &bind::bound::Chart, y: &str, rows: &[Map<String, Value>], nor
     }
     let lo = values.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let locale = bind::formats::locale::active_number_locale();
-    let formats = bind::formats::Formats::new(Some(aliases));
+    let locale = &context.number_locale;
+    let formats = bind::formats::Formats::new(&context.number_locale, Some(aliases));
     // A percent axis words its ticks at the precision the ladder's step needs, and the range follows it.
     let ticked = match rungs.filter(|_| axis.format.spec.ends_with('%')) {
         Some(rungs) => bind::families::cartesian::tick_label_spec(&axis.format, &axis.labeling, rungs)?.map(|(prefix, spec)| bind::formats::ResolvedFormat { prefix: format!("{prefix}{}", axis.format.prefix), raw: Some(spec.clone()), spec, ..axis.format.clone() }),
         None => None,
     };
     let format = ticked.as_ref().unwrap_or(&axis.format);
-    let paint = |value| bind::formats::paint_parts(value, format, formats, &locale);
+    let paint = |value| bind::formats::paint_parts(value, format, formats, locale);
     Ok(Some(format!("{}–{}", paint(lo)?, paint(hi)?)))
 }
 
 /// `rows`' `y` column as a range in the format the chart or its query declares for it, else the house one (the axis the engine does
 /// not draw yet is worded by what its author wrote); none where the column is not all numbers.
-fn declared_range(y: &str, rows: &[Map<String, Value>], declared: Option<&str>, aliases: &IndexMap<String, bind::formats::Alias>) -> Result<Option<String>, Diagnostic> {
+fn declared_range(context: &Context, y: &str, rows: &[Map<String, Value>], declared: Option<&str>, aliases: &IndexMap<String, bind::formats::Alias>) -> Result<Option<String>, Diagnostic> {
     let Some(values) = rows.iter().filter_map(|row| row.get(y)).filter(|v| !v.is_null()).map(Value::as_f64).collect::<Option<Vec<f64>>>() else { return Ok(None) };
     let (Some(lo), Some(hi)) = (values.iter().copied().reduce(f64::min), values.iter().copied().reduce(f64::max)) else { return Ok(None) };
     let format = declared.map(bind::formats::AuthoredFormat::named).unwrap_or_default();
-    let (locale, formats) = (bind::formats::locale::active_number_locale(), bind::formats::Formats::new(Some(aliases)));
-    Ok(Some(format!("{}–{}", bind::formats::format_value(lo, &format, formats, &locale)?, bind::formats::format_value(hi, &format, formats, &locale)?)))
+    let (locale, formats) = (&context.number_locale, bind::formats::Formats::new(&context.number_locale, Some(aliases)));
+    Ok(Some(format!("{}–{}", bind::formats::format_value(lo, &format, formats, locale)?, bind::formats::format_value(hi, &format, formats, locale)?)))
 }
 
 /// How much of a table the text document previews.
@@ -344,7 +356,7 @@ impl<'a> Built<'a> {
         facts.chart_errors = chart_errors
             .iter()
             .map(|(chart, error)| {
-                let usable = host::failure(error, chart).is_ok();
+                let usable = host::failure(error, Some(chart)).is_ok();
                 let stand_in = || json!({"code": "ERR-INTERNAL", "fields": {"message": error["message"].as_str().unwrap_or("the chart's query failed")}});
                 (chart.clone(), if usable { error.clone() } else { stand_in() })
             })
@@ -371,6 +383,7 @@ impl<'a> Built<'a> {
         }
         let mut host_facts = host::Facts::of(&board, styles, &resolved, nested, String::new());
         let styles = std::mem::take(&mut host_facts.styles);
+        let context = &styles.context;
         // A chart that names none of its channels reads them off its result's shape; the text names them as the bind bound them.
         let named = bind::positional::rewrite(&board, &styles, &run)?;
         let slotted = bind::positional::reslot(&named, &styles)?;
@@ -402,7 +415,7 @@ impl<'a> Built<'a> {
             // A chart the engine does not draw yet has no bound words, but its title is filled as any chart's is; a fill that fails is this chart's error.
             if shown.title.is_none() && !failed.contains_key(public) && chart.is_none_or(|chart| chart.family.is_err()) {
                 let title = authored.as_ref().and_then(|fields| fields.get("title")?.as_str());
-                match scope.within(|| bind::display_text::filled_chart_text(id, title, &styles, &run, &aliases)) {
+                match scope.within(|| bind::display_text::filled_chart_text(context, id, title, &styles, &run, &aliases)) {
                     Ok(filled) => shown.title = filled,
                     Err(error) => {
                         let message = error.message().map_err(|e| diag::err_internal(format!("{e:?}")))?;
@@ -447,7 +460,7 @@ impl<'a> Built<'a> {
                     Some(board_model::chart::Chart::Area(_)) => styles.at(&at)?.charts.area.stack == StackMode::Normalize,
                     _ => false,
                 };
-                match scope.within(|| y_range(chart, y, &rows.rows, normalized, rungs.map(Vec::as_slice), declared.as_deref(), &aliases)) {
+                match scope.within(|| y_range(context, chart, YColumn { y, rows: &rows.rows, normalized, rungs: rungs.map(Vec::as_slice), declared: declared.as_deref(), aliases: &aliases })) {
                     Ok(Some(range)) => {
                         shown.y_range = Some(range);
                     }

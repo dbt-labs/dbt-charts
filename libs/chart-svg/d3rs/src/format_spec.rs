@@ -1,9 +1,9 @@
-//! The authoring law of a format spec: where `d3_format.parse` refuses a number spec, and which
-//! strftime directives a spec names (`text/format_d3.py`). No formatting happens here.
+//! The authoring law of a format spec: where d3-format's parse refuses a number spec, and which
+//! strftime directives a spec names. No formatting happens here.
 
 use crate::invariant::at;
 
-/// Why `d3_format.parse` refuses a spec; `position` indexes the spec's characters.
+/// Why d3-format's parse refuses a spec; `position` indexes the spec's characters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
     /// A `.` with no digit after it.
@@ -41,7 +41,7 @@ impl ParseError {
     }
 }
 
-/// `d3_format.parse` over `[[fill]align][sign][symbol][0][width][,][.precision][~][type]`: the
+/// d3-format's parse over `[[fill]align][sign][symbol][0][width][,][.precision][~][type]`: the
 /// type letter the spec names, if any.
 pub fn parse(spec: &str) -> Result<Option<char>, ParseError> {
     let s: Vec<char> = spec.chars().collect();
@@ -106,7 +106,7 @@ pub fn is_time_format(spec: &str) -> bool {
 
 /// `GRAIN_NAMES`: the engine's own per-grain date axis labels, which a board must redefine into a
 /// strftime spec before a slot can ask for one.
-pub const GRAIN_NAMES: [&str; 4] = ["date_month", "date_quarter", "date_week", "date_year"];
+pub const GRAIN_NAMES: [&str; 4] = ["date_year", "date_quarter", "date_month", "date_week"];
 /// `PREDEFINED_TEXT_NAMES`: names with no spec, for text a surface may link.
 pub const TEXT_NAMES: [&str; 2] = ["email", "url"];
 
@@ -132,7 +132,7 @@ pub const UNPLACED_SLOT: &str = "a format";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GrainNotRedefined;
 
-/// `core/format.py::resolve_format`: a format name to its d3 spec ("" for none). `alias` is the
+/// A format name to its d3 spec ("" for none). `alias` is the
 /// board's `style.formats`: `None` for a name it does not define, else the spec its entry carries
 /// (`None` for a mapping with no `spec`). An entry wins: its preset's spec, else its literal
 /// target, so a board that redefines an engine name replaces the engine's spec. Then a predefined
@@ -207,14 +207,14 @@ pub fn grain_strftime(grain_name: &str) -> &'static str {
     }
 }
 
-/// `PYTHON_STRFTIME_DIRECTIVES`: the directives `portable_strftime` paints.
+/// The directives `py_strftime::portable_strftime` paints.
 pub const STRFTIME_DIRECTIVES: &str = "aAbBcCdDefFgGhHIjklLmMnpPqQrRsSTuUVwWxXyYzZ";
 
 /// `VEGA_SAFE_TIME_DIRECTIVES`: the directives a chart-painted slot measures as it paints.
 pub const VEGA_SAFE_DIRECTIVES: &str = "aAbBcdeGHIjLmMpqQSuUVwWxXyY";
 
 /// `find_unsupported_directive`: the first `%<letter>` (any character after the optional `-_0`
-/// modifier) that `portable_strftime` does not paint.
+/// modifier) that `py_strftime::portable_strftime` does not paint.
 pub fn find_unsupported_directive(spec: &str) -> Option<char> {
     let s: Vec<char> = spec.replace("%%", "").chars().collect();
     let mut i = 0;

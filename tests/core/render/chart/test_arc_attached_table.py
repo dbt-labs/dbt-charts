@@ -4,14 +4,14 @@ Three-mode decision rule (wheel-dominance; locked with RJ — see decision D-03
 of the wheel-first-pie-donut-labeling initiative):
 
 - Empty shares: "direct" (placeholder path handled elsewhere).
-- No slice clears ``WEDGE_LABEL_MIN_SHARE`` (8%): "full_table"
+- No slice clears the 8% wedge-label threshold: "full_table"
   (nothing would render a direct label anyway).
 - Dominance ratio below ``WHEEL_DOMINANCE_MIN_RATIO`` (0.6):
   "full_table" (labels would starve the wheel).
-- Otherwise (dominant): "hybrid" when any slice is below
-  ``INVISIBLE_SLICE_SHARE`` (2%) — the wheel keeps its direct
-  labels and a table lists every unlabeled (<= 8%) slice; else "direct" — wheel
-  labels only, no table.
+- Otherwise (dominant): "direct" when every slice is named on the wheel (a
+  small, <= 8% slice outside the rim); else "hybrid" — the wheel keeps the
+  other labels and a table lists every small slice, together with any slice
+  whose label has no seat.
 """
 
 from __future__ import annotations
@@ -21,17 +21,11 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from dbt_charts.core.constants.pie import (
-    ATTACHED_TABLE_GAP_PX,
-    INVISIBLE_SLICE_SHARE,
-    WEDGE_LABEL_MIN_SHARE,
-)
 from dbt_charts.core.engine.style_facts import theme_style
 
 from ..._engine_render import render_chart_svg
 
 _SVG_NS = "{http://www.w3.org/2000/svg}"
-_PIE_GAP = ATTACHED_TABLE_GAP_PX
 
 
 _PIE: dict[str, str] = {"type": "pie", "theta": "value", "color": "series"}
@@ -165,17 +159,6 @@ def test_a_hybrid_wheel_squeezed_beside_its_table_still_goes_to_the_table():
     assert _mode([40, 30, 20, 8, 1.5, 0.5], names, 300.0) == "full_table"
 
 
-def test_wedge_threshold_config_is_eight_percent() -> None:
-    """Pin the config default so accidental edits to the threshold show up
-    here. The number is a design call, not a theme value."""
-    assert WEDGE_LABEL_MIN_SHARE == 0.08
-
-
-def test_invisible_slice_threshold_config_is_two_percent() -> None:
-    """Pin the physical-visibility fallback separately from label suppression."""
-    assert INVISIBLE_SLICE_SHARE == 0.02
-
-
 def test_threshold_boundary_is_strictly_greater():
     """Slices at exactly 8% are suppressed (count as NOT visible). The
     rule is "share > 8%", not "share >= 8%"."""
@@ -208,11 +191,11 @@ def test_worked_case_six_and_one_percent_slices_is_hybrid():
 
 
 # --------------------------------------------------------------------------
-# Wedge-suppression: per-wedge label filter (share > 8%)
+# Small slices: named outside their wedges when every one seats
 # --------------------------------------------------------------------------
 
 
-def test_arc_resolution_suppresses_label_rows_below_threshold() -> None:
+def test_small_slices_that_all_seat_are_named_on_the_wheel() -> None:
     data = [
         {"series": "Big", "value": 50},
         {"series": "Med", "value": 30},
@@ -229,7 +212,7 @@ def test_arc_resolution_suppresses_label_rows_below_threshold() -> None:
         r'aria-roledescription="text mark"[^>]*><tspan[^>]*>([^<]*)</tspan>',
         svg,
     )
-    assert painted == ["Big", "Med", "Small1"]
+    assert painted == ["Big", "Med", "Small1", "Small2", "Small3"]
 
 
 # --------------------------------------------------------------------------

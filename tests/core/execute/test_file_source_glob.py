@@ -869,7 +869,7 @@ class TestExecutorGlobErrorCodes:
 
     def test_empty_glob_propagates_err_glob_empty_code(self, tmp_path: Path) -> None:
         """Executor.execute_query forwards ERR-GLOB-EMPTY when glob matches nothing."""
-        from dbt_charts.core.diagnostics.codes_execute import ERR_GLOB_EMPTY
+        from dbt_charts.core.diagnostics.codes import ERR_GLOB_EMPTY
 
         project, board, registry = self._setup(tmp_path, {})
         ex = Run(
@@ -887,7 +887,7 @@ class TestExecutorGlobErrorCodes:
     ) -> None:
         """Executor.execute_query forwards ERR-GLOB-TOO-MANY when cap is exceeded."""
         from dbt_charts.core.config import get_execution_config
-        from dbt_charts.core.diagnostics.codes_execute import ERR_GLOB_TOO_MANY
+        from dbt_charts.core.diagnostics.codes import ERR_GLOB_TOO_MANY
 
         cap = get_execution_config().max_glob_file_count
         files = {
@@ -910,7 +910,7 @@ class TestExecutorGlobErrorCodes:
         """from_code() no longer puts detail in .fields, so templates that embed
         {detail} must not KeyError.
         """
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_GLOB_SCHEMA_MISMATCH,
         )
 

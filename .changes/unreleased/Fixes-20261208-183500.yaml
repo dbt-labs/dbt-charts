@@ -1,0 +1,3 @@
+kind: Fixes
+body: Every cut label follows one rule. A support-table row label no longer keeps a space before its ellipsis, and text with no room for even one character draws a bare ellipsis instead of its first letter.
+time: 2026-12-08T18:35:00.000000Z

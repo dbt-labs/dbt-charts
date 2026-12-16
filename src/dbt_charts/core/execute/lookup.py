@@ -27,7 +27,7 @@ from typing import Any
 
 from dbt_charts.core.column_types import TruncatedReason
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_WAREHOUSE_RUNTIME,
 )

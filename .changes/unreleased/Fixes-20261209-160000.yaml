@@ -1,0 +1,3 @@
+kind: Fixes
+body: Scatter and faceted charts now show × CLEAR with their legend after a click filters them, as line and bar charts do.
+time: 2026-12-09T16:00:00.000000-08:00

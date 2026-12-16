@@ -32,7 +32,7 @@ from dbt_charts.core.column_types import (
     map_to_json,
 )
 from dbt_charts.core.constants.fetch import FETCH_CHUNK_ROWS
-from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_NO_TYPE_READER
+from dbt_charts.core.diagnostics.codes import ERR_RESULT_NO_TYPE_READER
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects import SQLDialect
 from dbt_charts.core.execute.duckdb_types import duckdb_column_type, typed_rows

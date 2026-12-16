@@ -4,7 +4,7 @@ ERR_FILE_NOT_FOUND is not covered here: the execute-domain variant of this
 constant (zero raise sites, pre-rename name dropped along with the domain
 segment) was deleted outright in the domain-drop cleanup. The surviving
 ``ERR_FILE_NOT_FOUND`` is a
-compile-domain code (``codes_compile.py``) with an unrelated
+compile-domain code with an unrelated
 ``message_template`` shape (``path``/``hint``, not ``file_path``).
 
 ERR_SOURCE_NOT_FOUND's dbt_charts.yml/sources: wording is not asserted here
@@ -19,8 +19,8 @@ from __future__ import annotations
 class TestCodesExecute:
     def test_codes_registered(self) -> None:
         from dbt_charts.core.diagnostics import REGISTRY
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
+            ERR_SOURCE_NOT_FOUND,
             ERR_SOURCE_NOT_FOUND_EMPTY,
             ERR_SOURCE_NOT_NAMED,
         )
@@ -30,8 +30,8 @@ class TestCodesExecute:
         assert REGISTRY.get("ERR-SOURCE-NOT-NAMED") is ERR_SOURCE_NOT_NAMED
 
     def test_doc_url_and_topic_present(self) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
+            ERR_SOURCE_NOT_FOUND,
             ERR_SOURCE_NOT_FOUND_EMPTY,
             ERR_SOURCE_NOT_NAMED,
         )
@@ -45,7 +45,7 @@ class TestCodesExecute:
             assert code.docs_topic, f"{code.code} missing docs_topic"
 
     def test_source_not_found_message_mentions_query_and_source(self) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_FOUND
 
         msg = ERR_SOURCE_NOT_FOUND.message_template.format(
             query_name="revenue_by_month",
@@ -58,7 +58,7 @@ class TestCodesExecute:
         assert "sources:" in msg
 
     def test_source_not_found_empty_message_mentions_dbt_charts_yml(self) -> None:
-        from dbt_charts.core.diagnostics.codes_execute import (
+        from dbt_charts.core.diagnostics.codes import (
             ERR_SOURCE_NOT_FOUND_EMPTY,
         )
 
@@ -72,7 +72,7 @@ class TestCodesExecute:
         """Raised on both local and Cloud sourceless queries, so the message must
         not assume a local ``dbt_charts.yml`` / ``sources:`` block or a DuckDB adapter.
         """
-        from dbt_charts.core.diagnostics.codes_execute import ERR_SOURCE_NOT_NAMED
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_NAMED
 
         msg = ERR_SOURCE_NOT_NAMED.message_template.format(available="none configured")
         assert "names no source" in msg
@@ -83,7 +83,7 @@ class TestCodesExecute:
         assert "DuckDB" not in msg
 
     def test_source_not_found_hint_fires_on_close_match(self) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_FOUND
 
         assert ERR_SOURCE_NOT_FOUND.hint_generator is not None
         hint = ERR_SOURCE_NOT_FOUND.hint_generator(
@@ -93,7 +93,7 @@ class TestCodesExecute:
         assert "fivetran" in hint
 
     def test_source_not_found_hint_absent_on_no_match(self) -> None:
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_FOUND
 
         assert ERR_SOURCE_NOT_FOUND.hint_generator is not None
         hint = ERR_SOURCE_NOT_FOUND.hint_generator(

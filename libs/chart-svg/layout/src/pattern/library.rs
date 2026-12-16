@@ -137,6 +137,11 @@ pub const KEY_SCALE: f64 = 0.75;
 /// The prefix of a legend key's paint id: the legend sizes a fill with this prefix as a key.
 pub const KEY_PREFIX: &str = "dbt-key-";
 
+/// Whether `fill` paints a legend key, which draws at `KEY_W` x `KEY_H` with square corners.
+pub fn is_key(fill: &str) -> bool {
+    fill.strip_prefix("url(#").is_some_and(|id| id.starts_with(KEY_PREFIX))
+}
+
 /// The `<defs>` of a legend key `key_id`: a `KEY_W` x `KEY_H` pattern holding the key's fill
 /// and a 1 px outline in `ink`. The key's fill is the `tile_id` pattern drawn at [`KEY_SCALE`]
 /// with its `key_window` at the key's top-left: a rect filled with the tile, inside a group

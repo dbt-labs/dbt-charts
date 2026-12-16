@@ -1,5 +1,4 @@
-// Ported from the retired Python `nice_tick_values`.
-// Same nice-step selection and inclusive-bounds behavior as the Python original.
+// Nice tick values: nice-step selection with inclusive bounds.
 
 use crate::js_math::{js_max, js_round, pow};
 

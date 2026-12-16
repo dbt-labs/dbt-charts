@@ -39,7 +39,7 @@ from typing import TYPE_CHECKING, Annotated, Any, TypeVar
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_EXTENDS_UNRESOLVED,
 )
 from dbt_charts.core.errors import CompilationError

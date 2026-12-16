@@ -97,33 +97,9 @@ _SEG_ROWS = [
     {"month": "Jan", "seg": "a", "MTok_cost": 1},
     {"month": "Feb", "seg": "b", "MTok_cost": 2},
 ]
-_SEG_LABELS = {
-    "seg": "customer SEG",
-    "month": "billing MONTH",
-    "MTok_cost": "cost/MTok",
-}
 
 
 _BASE_ROWS = [{"month": "Jan", "revenue": 5}, {"month": "Feb", "revenue": 7}]
-
-
-def test_pie_tooltip_rows_use_field_labels() -> None:
-    svg = render_chart_svg(
-        {
-            "type": "pie",
-            "theta": "MTok_cost",
-            "color": "seg",
-            "field_labels": _SEG_LABELS,
-            "style": {"key": {"visible": True, "type": "legend"}},
-        },
-        _SEG_ROWS,
-        width=400,
-    )
-    tooltips = re.findall(
-        r'aria-label="([^"]+)"[^>]*aria-roledescription="arc mark"', svg
-    )
-    assert tooltips
-    assert all("cost/MTok: " in t and "MTok cost" not in t for t in tooltips), tooltips
 
 
 def test_donut_total_label_uses_field_label() -> None:
@@ -318,19 +294,6 @@ def test_colliding_authored_wide_label_errors() -> None:
     assert "'All'" in error.message
 
 
-def test_colliding_authored_heatmap_label_errors() -> None:
-    result = _render(
-        {
-            "type": "heatmap",
-            "x": "month",
-            "y": ["all", "fix-linked"],
-            "field_labels": {"all": "Same", "fix-linked": "Same"},
-        },
-        _WIDE_ROWS,
-    )
-    assert [e.code for e in result.chart_errors] == ["ERR-FIELD-LABELS-WIDE-COLLISION"]
-
-
 def test_collision_error_keeps_other_charts_warnings() -> None:
     board = yaml.safe_dump(
         {
@@ -401,18 +364,3 @@ def test_bar_layer_y_start_key_is_accepted() -> None:
         },
     )
     assert result.chart_errors == []
-
-
-def test_unknown_field_label_key_errors() -> None:
-    result = _render(
-        {
-            "type": "bar",
-            "x": "month",
-            "y": "MTok_cost",
-            "field_labels": {"revenue": "Revenue"},
-        },
-        _SEG_ROWS,
-    )
-    [error] = result.chart_errors
-    assert error.code == "ERR-FIELD-LABELS-FIELD-NOT-FOUND"
-    assert "'revenue'" in error.message

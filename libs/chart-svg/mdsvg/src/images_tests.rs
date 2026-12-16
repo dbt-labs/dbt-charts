@@ -1,5 +1,5 @@
-// Every expectation below is `images.py::get_image_size` on the same URI
-// (Python 3.13), success or raised message alike.
+// Every expectation below is the recorded answer for its URI (CPython 3.13's
+// error wording), success or refusal alike.
 
 fn b64(media_type: &str, data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

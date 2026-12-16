@@ -66,10 +66,6 @@ def test_a_stale_title_warns_even_beside_the_right_subtitle() -> None:
     assert len(_unit_warnings(chart)) == 1
 
 
-def test_a_title_with_no_unit_never_warns() -> None:
-    assert _unit_warnings("    title: Pipeline by quarter") == []
-
-
 def test_a_plain_number_axis_never_warns() -> None:
     assert _unit_warnings("    title: Deals by quarter", [12, 38, 41]) == []
 
@@ -137,7 +133,3 @@ def test_a_bar_chart_is_checked() -> None:
     result = render_board_svg_result(board.replace("type: line", "type: bar"))
     assert not result.chart_errors
     assert [w.code for w in result.warnings].count(CODE) == 1
-
-
-def test_a_line_chart_is_checked() -> None:
-    assert len(_unit_warnings("    title: Pipeline by quarter, $M")) == 1

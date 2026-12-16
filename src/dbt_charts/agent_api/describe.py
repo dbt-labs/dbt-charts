@@ -16,7 +16,7 @@ from dbt_charts.core.diagnostics import (
     ERR_NO_BOARD_FILES,
     Diagnostic,
 )
-from dbt_charts.core.diagnostics.codes_compile import ERR_CUSTOM_TEMPLATE
+from dbt_charts.core.diagnostics.codes import ERR_CUSTOM_TEMPLATE
 from dbt_charts.core.engine.compile import engine_compile
 from dbt_charts.core.engine.document import (
     DocumentChart,

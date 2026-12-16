@@ -262,7 +262,7 @@ style:
     def test_svg_timestamp_footer_left_uses_footer_baseline(
         self, local_project: Callable[..., FilesystemProject]
     ):
-        """Footer-left timestamp shares the footer baseline and starts at page padding."""
+        """Footer-left timestamp shares the footer baseline and starts at the content edge."""
         yaml = """\
 title: Test
 queries:
@@ -291,7 +291,10 @@ style:
         footer = _footer_text_element(rendered.output)
 
         assert timestamp.attrib["y"] == footer.attrib["y"]
-        assert timestamp.attrib["x"] == str(int(theme_style(None)["frame"]["margin"]))
+        frame = theme_style(None)["frame"]
+        assert timestamp.attrib["x"] == str(
+            int(frame["margin"] + frame["card_padding"])
+        )
         assert timestamp.attrib["text-anchor"] == "start"
 
     def test_svg_timestamp_footer_right_avoids_visible_footer(
@@ -349,7 +352,7 @@ style:
     def test_svg_timestamp_footer_right_flushes_when_footer_hidden(
         self, local_project: Callable[..., FilesystemProject]
     ):
-        """Footer-right timestamp uses the right page edge when attribution is hidden."""
+        """Footer-right timestamp ends at the right content edge when attribution is hidden."""
         yaml = """\
 title: Test
 queries:
@@ -377,7 +380,8 @@ style:
         timestamp = _render_timestamp_element(rendered.output)
         root = ElementTree.fromstring(rendered.output)
         view_box = root.attrib["viewBox"].split()
-        right_edge = float(view_box[2]) - theme_style(None)["frame"]["margin"]
+        frame = theme_style(None)["frame"]
+        right_edge = float(view_box[2]) - frame["margin"] - frame["card_padding"]
 
         assert timestamp.attrib["text-anchor"] == "end"
         assert float(timestamp.attrib["x"]) == right_edge

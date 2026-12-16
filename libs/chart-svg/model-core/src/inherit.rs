@@ -197,11 +197,17 @@ pub type Resolve<'a> = dyn FnMut(&str) -> Result<Option<String>, ColorRefusal> +
 /// [`ColorRefusal::below`].
 pub trait TokenBlock {
     fn resolve_block(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>;
+    /// Whether [`TokenBlock::resolve_block`] may change it or refuse: a site borrows its slot mutably
+    /// (copying each shared patch on the way) only when it may.
+    fn changes(&self, f: &mut Resolve<'_>) -> bool;
 }
 
 impl<T: TokenBlock> TokenBlock for Option<T> {
     fn resolve_block(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         self.as_mut().map_or(Ok(()), |t| t.resolve_block(f))
+    }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        self.as_ref().is_some_and(|t| t.changes(f))
     }
 }
 
@@ -212,18 +218,26 @@ impl<T: TokenBlock> TokenBlock for Tri<T> {
             Tri::Unset | Tri::Null => Ok(()),
         }
     }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        matches!(self, Tri::Value(t) if t.changes(f))
+    }
 }
 
 /// A list of colors; a different trait from [`TokenSlot`] only because `Option<Vec<C>>` overlaps
 /// `Option<C>` for the compiler.
 pub trait TokenListSlot {
     fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>;
+    /// As [`TokenSlot::changes`].
+    fn changes(&self, f: &mut Resolve<'_>) -> bool;
 }
 
 /// A color slot whose tokens (`dbt-grays.8`, `chrome[11]`) become the colors they name. The
 /// resolver answers `None` for a string that is not a token, which stays as written.
 pub trait TokenSlot {
     fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>;
+    /// Whether [`TokenSlot::resolve_tokens`] would change it or refuse: a site borrows its slot
+    /// mutably (copying each shared patch on the way) only when it would.
+    fn changes(&self, f: &mut Resolve<'_>) -> bool;
 }
 
 /// A color or family slot's value built from the text its resolver returned: owned, so a type that already holds the text
@@ -250,6 +264,11 @@ impl ResolvedFrom for String {
     }
 }
 
+/// Whether [`resolve_one`] would write `c` or refuse it.
+fn changes_one<C: AsRef<str>>(c: &C, f: &mut Resolve<'_>) -> bool {
+    !matches!(f(c.as_ref()), Ok(None))
+}
+
 fn resolve_one<C>(c: &mut C, f: &mut Resolve<'_>) -> Result<(), ColorRefusal>
 where
     C: AsRef<str> + ResolvedFrom,
@@ -266,6 +285,9 @@ where
     fn resolve_tokens(&mut self, f: &mut Resolve<'_>) -> Result<(), ColorRefusal> {
         self.as_mut().map_or(Ok(()), |c| resolve_one(c, f))
     }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        self.as_ref().is_some_and(|c| changes_one(c, f))
+    }
 }
 
 /// A map of color leaves (a category's value-to-color assignments): each value is a token slot.
@@ -279,6 +301,9 @@ where
                 .map_err(|e| e.under(key))
         })
     }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        self.values().flatten().any(|c| changes_one(c, f))
+    }
 }
 
 impl<C: AsRef<str> + ResolvedFrom> TokenSlot for Tri<C>
@@ -289,6 +314,9 @@ where
             Tri::Value(c) => resolve_one(c, f),
             _ => Ok(()),
         }
+    }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        matches!(self, Tri::Value(c) if changes_one(c, f))
     }
 }
 
@@ -301,6 +329,9 @@ where
             _ => Ok(()),
         }
     }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        matches!(self, Some(Engine::Value(c)) if changes_one(c, f))
+    }
 }
 
 impl<C: AsRef<str> + ResolvedFrom, R> TokenSlot for Tri<Engine<C, R>>
@@ -312,6 +343,9 @@ where
             _ => Ok(()),
         }
     }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        matches!(self, Tri::Value(Engine::Value(c)) if changes_one(c, f))
+    }
 }
 
 impl<C: AsRef<str> + ResolvedFrom> TokenListSlot for Option<Vec<C>>
@@ -322,6 +356,9 @@ where
             resolve_one(c, f).map_err(|e| e.under(i))?;
         }
         Ok(())
+    }
+    fn changes(&self, f: &mut Resolve<'_>) -> bool {
+        self.iter().flatten().any(|c| changes_one(c, f))
     }
 }
 
@@ -1591,7 +1628,15 @@ pub fn emit(
                     format!("{hook}::resolve(&ctx, s)")
                 };
                 let run = format!("if let Err(why) = ::model_core::{tr}::{method}(&mut {at}, &mut |s| {call}) {{ refused.push(::model_core::Refused::color({path}, why)); }}");
-                let _ = writeln!(body, "{}", site_line(&p, &opens, &run));
+                // Read first: a mutable path copies every shared patch it passes, which a slot the resolver leaves as it is never needs.
+                let mut reads = Vec::new();
+                let read = access("style", &site.access, true, false, "r", &mut reads);
+                let holds = format!(
+                    "'changes: {{ {}if ::model_core::{tr}::changes(&{read}, &mut |s| {call}) {{ break 'changes true; }}{} false }}",
+                    reads.iter().map(|o| format!("{o} ")).collect::<String>(),
+                    " }".repeat(reads.len())
+                );
+                let _ = writeln!(body, "{}", site_line(&p, &[format!("if {holds} {{")], &site_line_inner(&opens, &run)));
             }
             for site in &plan.palette_sites {
                 let mut opens = Vec::new();
@@ -1602,7 +1647,29 @@ pub fn emit(
                 } else {
                     "palette_leaf"
                 };
-                let run = format!("if let Err(why) = {hook}::{leaf}(&ctx, &mut {at}) {{ refused.push(::model_core::Refused::other(\"{p}\", why)); }}");
+                // A palette of colors reads its owner's `gray_series` beside it, then the same field of the style it resolves
+                // over: a chart family may set its own, and a chart's own palette answers to its family's.
+                let call = match at.rsplit_once('.') {
+                    Some((owner, _)) if !site.name_only => {
+                        let steps = site.access.split_last().map_or(&[][..], |(_, steps)| steps);
+                        let reach = if steps.iter().any(|s| s.map || s.list) {
+                            "None".to_string()
+                        } else {
+                            let mut walk = String::from("(|| { let x = with?;");
+                            for s in steps {
+                                let _ = write!(walk, " let x = &x.{};", ident(&s.field));
+                                if s.tri {
+                                    walk.push_str(" let ::model_core::Tri::Value(x) = x else { return None };");
+                                }
+                            }
+                            walk.push_str(" x.gray_series.clone() })()");
+                            walk
+                        };
+                        format!("{hook}::{leaf}(&ctx, &{owner}.gray_series, {reach}, &mut {at})")
+                    }
+                    _ => format!("{hook}::{leaf}(&ctx, &mut {at})"),
+                };
+                let run = format!("if let Err(why) = {call} {{ refused.push(::model_core::Refused::other(\"{p}\", why)); }}");
                 let _ = writeln!(body, "{}", site_line(&p, &opens, &run));
             }
             // One line per site; a function holds a run of them, so no one frame grows with the model
@@ -1611,11 +1678,12 @@ pub fn emit(
             let mut calls = String::new();
             for (i, run) in sites.chunks(COLOR_SITES_PER_FN).enumerate() {
                 let run: String = run.concat();
+                let with = if run.contains("with?") { "with" } else { "_with" };
                 let _ = writeln!(
                     out,
-                    "#[rustfmt::skip]\nfn resolve_colors_{i}(style: &mut {patch_ty}, ctx: &{hook}::Ctx, under: &str, refused: &mut Vec<::model_core::Refused>) {{\n{run}}}\n"
+                    "#[rustfmt::skip]\nfn resolve_colors_{i}(style: &mut {patch_ty}, {with}: Option<&{patch_ty}>, ctx: &{hook}::Ctx, under: &str, refused: &mut Vec<::model_core::Refused>) {{\n{run}}}\n"
                 );
-                let _ = writeln!(calls, "    resolve_colors_{i}(style, ctx, under, &mut refused);");
+                let _ = writeln!(calls, "    resolve_colors_{i}(style, with, ctx, under, &mut refused);");
             }
             let _ = writeln!(
                 out,
@@ -1741,13 +1809,18 @@ pub fn emit(
 
 /// A color site on one line: the path test, the `if let` / `for` lines that reach the slot, `run`.
 fn site_line(path: &str, opens: &[String], run: &str) -> String {
-    let mut line = format!("    if under.is_empty() || {path:?}.starts_with(under) {{ ");
+    format!("    if under.is_empty() || {path:?}.starts_with(under) {{ {} }}", site_line_inner(opens, run))
+}
+
+/// `run` under the `if let` / `for` lines that reach its slot.
+fn site_line_inner(opens: &[String], run: &str) -> String {
+    let mut line = String::new();
     for o in opens {
         line.push_str(o);
         line.push(' ');
     }
     line.push_str(run);
-    line.push_str(&" }".repeat(opens.len() + 1));
+    line.push_str(&" }".repeat(opens.len()));
     line
 }
 

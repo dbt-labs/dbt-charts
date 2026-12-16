@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Never
 from unittest.mock import MagicMock
 
 import nanoarrow as na
@@ -45,6 +45,9 @@ class _CapturingBackend:
     def execute(self, source: ResolvedSourceConfig, query: ResolvedQuery) -> na.Array:
         self.received.append(source)
         return na.Array(pa.table({"x": [1]}))
+
+    def schema_source(self, source: object, project: object) -> Never:
+        raise NotImplementedError
 
     def interrupt(self) -> None:
         pass
@@ -154,7 +157,7 @@ class TestAdapterReceivesTypedSourceConfig:
     ):
         """DbtChartsError from resolver becomes QueryResult(error=...) — never propagates."""
         from dbt_charts.core.diagnostics.base import DbtChartsError
-        from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_FOUND
 
         mock_resolver = MagicMock(spec=SourceResolver)
         mock_resolver.resolve.side_effect = DbtChartsError.from_code(

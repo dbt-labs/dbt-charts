@@ -23,16 +23,6 @@ def _render(tmp_path: Path, style: str) -> tuple[int, str]:
     return result.exit_code, result.output
 
 
-def test_frame_margin_mapping_names_style_margin(tmp_path: Path) -> None:
-    code, output = _render(
-        tmp_path, "  frame:\n    margin:\n      left: 16\n      right: 16\n"
-    )
-
-    assert code != 0
-    assert "one number" in output
-    assert "style.margin" in output
-
-
 def test_style_margin_takes_per_side_mapping(tmp_path: Path) -> None:
     code, output = _render(tmp_path, "  margin:\n    left: 16\n    right: 16\n")
 

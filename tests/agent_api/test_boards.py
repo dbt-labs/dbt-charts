@@ -1935,7 +1935,7 @@ class TestRaiseOnDashboardFailure:
             BoardRenderResult,
             raise_on_dashboard_failure,
         )
-        from dbt_charts.core.diagnostics.codes_execute import ERR_SOURCE_NOT_FOUND_EMPTY
+        from dbt_charts.core.diagnostics.codes import ERR_SOURCE_NOT_FOUND_EMPTY
         from dbt_charts.core.diagnostics.registry import REGISTRY
         from dbt_charts.core.render import RenderError
 

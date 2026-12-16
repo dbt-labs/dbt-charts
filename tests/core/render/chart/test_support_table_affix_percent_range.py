@@ -1,7 +1,7 @@
 """Regression: an affixed support_table percent entry must still fail fast on
-0-100-shaped data. the engine's affixed support-table numerals formats through ``format_d3``, which composes the affix
-around the SIGNED value but does not run ``_check_percent_range``; it must check the
-range itself, or a forgotten ``÷100`` in SQL feeding a percent spec with an affix
+0-100-shaped data. the engine's affixed support-table numerals compose the affix
+around the SIGNED value and must check the
+percent range themselves, or a forgotten ``÷100`` in SQL feeding a percent spec with an affix
 paints a 100x-wrong number instead of raising.
 """
 
@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_render import ERR_PERCENT_RANGE
+from dbt_charts.core.diagnostics.codes import ERR_PERCENT_RANGE
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.render import render
 

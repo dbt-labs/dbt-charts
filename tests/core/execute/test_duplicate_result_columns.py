@@ -10,7 +10,7 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.core.column_types import reject_duplicate_columns
-from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_DUPLICATE_COLUMN
+from dbt_charts.core.diagnostics.codes import ERR_RESULT_DUPLICATE_COLUMN
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.cache_composition import rows_from_result
 from dbt_charts.core.execute.query_result import RowFetchLimit

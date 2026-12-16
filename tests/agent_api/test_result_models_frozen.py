@@ -35,7 +35,6 @@ from dbt_charts.agent_api.diagnostics import (
     DiagnosticCodeSummary,
 )
 from dbt_charts.agent_api.doctor import DoctorCheck, DoctorReport
-from dbt_charts.agent_api.file_refs import ExpandedPrompt, FileRef
 from dbt_charts.agent_api.files import (
     PatchResult,
     ReadFileResult,
@@ -44,7 +43,6 @@ from dbt_charts.agent_api.files import (
 from dbt_charts.agent_api.init import InitResult
 from dbt_charts.agent_api.inspect import InspectTemplate, ValidateTemplatesResult
 from dbt_charts.agent_api.mcp_install import InstallResult
-from dbt_charts.agent_api.pack import ScaffoldResult
 from dbt_charts.agent_api.query import (
     BoardQueryLookupResult,
     ExecuteQueryResult,
@@ -83,7 +81,6 @@ FROZEN_RESULT_INSTANCES: list[tuple[BaseModel, str]] = [
     ),
     (DiagnosticCodeDetailResult(success=True, mode="diagnostic_detail"), "success"),
     (ValidateResult(success=True, path="x"), "success"),
-    (ScaffoldResult(), "created_files"),
     (DoctorReport(success=True, checks=[]), "success"),
     (DoctorCheck(code="install", status="pass", message="x"), "status"),
     (InitResult(project_dir=Path("x"), dbt_detected=False), "dbt_detected"),
@@ -147,8 +144,6 @@ FROZEN_RESULT_INSTANCES: list[tuple[BaseModel, str]] = [
         ),
         "chart_types",
     ),
-    (FileRef(token="@x", path=Path("x")), "token"),
-    (ExpandedPrompt(text="t", references=[]), "text"),
     (SkillExample(path=Path("x"), name="n"), "name"),
     (SkillMetadata(), "author"),
     (
@@ -181,18 +176,6 @@ def test_result_model_declares_frozen_config(cls: type[BaseModel]) -> None:
         f"{cls.__name__} must declare model_config frozen=True "
         "(agent_api result models are constructed once and never mutated)."
     )
-
-
-def test_scaffold_result_list_append_bypasses_frozen() -> None:
-    """In-place list mutation (append) on a frozen model's field is legal.
-
-    ``apply_proposal`` builds one ``ScaffoldResult()`` and appends to its list
-    fields as it walks the proposal; frozen=True only blocks reassigning the
-    attribute itself, not mutating the mutable object it points to.
-    """
-    result = ScaffoldResult()
-    result.created_files.append(Path("charts/a.yaml"))
-    assert result.created_files == [Path("charts/a.yaml")]
 
 
 # BoardSummary/SkippedFile carry a ProjectPath field, which requires a real

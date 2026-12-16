@@ -83,8 +83,8 @@ def _print_examples_table(result: _api.ExampleList) -> None:
     typer.echo("")
     typer.echo('Find a specimen: dct examples -s "<query>"')
     typer.echo(
-        "Specimens carry inline data and no `source:` — point the queries at "
-        "your own source."
+        "Specimens carry inline data; recipes read the nps_visits.parquet "
+        "shipped beside them — point the queries at your own source."
     )
 
 

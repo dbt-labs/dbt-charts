@@ -97,7 +97,7 @@ style:
     heading:
       family: *font_sans
       features: []
-      weight: 500
+      weight: &weight_heading 500
       # Tight headline leading. Convention: larger type wants tighter line-height.
       # At ~24px the body 1.25 multiplier reads loose between wrapped title lines;
       # 1.1 sits in the standard display-headline range.
@@ -158,7 +158,7 @@ style:
     numeral:
       family: *font_sans
       features: [tnum]
-    # No size: mdsvg's code_font_scale keeps code proportional to the text it sits in.
+    # No size: the markdown renderer's code_font_scale keeps code proportional to the text it sits in.
     code:
       family: '''Source Code Pro'', ''ui-monospace'', ''SFMono-Regular'', Menlo, Consolas, monospace'
       features: []
@@ -183,7 +183,7 @@ style:
     compact_weight: 600
     # Additive level offsets by card pixel width. Added to the base heading
     # level before indexing the heading ramp. The canonical tier classifier and
-    # grid-derived boundaries live in typography.py.
+    # grid-derived boundaries live in libs/chart-svg/layout/src/tier.rs.
     # Board headers (level=1) are intentionally larger than chart titles (level=2)
     # at medium/wide — H1 > H2 is semantically correct for a hierarchy of headings.
     width_offsets:
@@ -552,6 +552,7 @@ style:
       type: auto
       direct:
         position: auto
+        edge: top
         offset: 6.0
         height: 20.0
         font:
@@ -620,8 +621,8 @@ style:
       transpose: false
       text_baseline_offset: 4.0
       # No title_baseline_offset: the title baseline derives from the
-      # resolved title font size (_TITLE_ASCENT_RATIO in
-      # render/title_band.py), not a fixed pixel constant.
+      # resolved title font size (TITLE_ASCENT_RATIO in
+      # libs/chart-svg/layout/src/title.rs), not a fixed pixel constant.
       #
       # title_subtitle_gap is the one residual quantity Vega-Lite's title
       # layout doesn't expose a themeable equivalent for: it's whitespace
@@ -629,7 +630,7 @@ style:
       # both font sizes in the engine's table title band.
       # 3.3 is the midpoint of the range that reproduces Vega-Lite's emitted
       # title->subtitle baseline gap at all three width-tiered title sizes
-      # typography.py can produce (11px, 14px, 18px) — not fitted to one size.
+      # the width tiers can produce (11px, 14px, 18px) — not fitted to one size.
       title_subtitle_gap: 3.3
       column_layout:
         default_width: 100.0
@@ -673,6 +674,8 @@ style:
         # The hairline at the frozen-column edge: light, so it never reads as
         # one of the table's black structural rules.
         edge_color: chrome[4]
+      scroll_shadow:
+        visible: true
       empty_state:
         font:
           extends: secondary
@@ -758,6 +761,12 @@ style:
             divider:
               visible: true
               width: 1
+        # A `row_level` table steps its first column in one `label` size (the
+        # size its cells use) per level; a top-level row's first cell reads in
+        # the heading weight.
+        level:
+          indent: *size_label
+          top_weight: *weight_heading
 
     color:
       categorical:
@@ -801,7 +810,7 @@ style:
           visible: false
           labels:
             visible: false
-            template: "{{ percent_of_previous | format('.0%') }}"
+            template: "{{ change_of_previous | format('.0%') }}"
       line:
         stroke:
           color: auto
@@ -817,12 +826,16 @@ style:
         disconnected_width: 0.9
         curve: "linear"
         connect: auto
-        halo_multiplier: 2.0
+        # Pixels the canvas-colored halo adds to a line's width, half on each side.
+        halo_pad: 3.0
         labels:
           visible: false
           position: auto
           dx: auto
           dy: auto
+          # Values read in the point labels' gray; the line carries the color.
+          font:
+            color: chrome[7]
       area:
         color: auto
         # Soft tinted fill on a cream-knockout undercoat -- the overlap recipe
@@ -837,8 +850,8 @@ style:
         opacity: 0.16
         curve: auto
         # Opaque background-color backdrop behind the fill, independent of
-        # marks.line.halo_multiplier (which only sizes the edge line's own
-        # halo) — a fill has no "width" to scale, so this is a plain on/off.
+        # marks.line.halo_pad (which only sizes the edge line's own halo) — a
+        # fill has no "width" to pad, so this is a plain on/off.
         backdrop: true
         # Stacked recipe, used by stacked / streamgraph charts and by a single
         # unstacked series: solid fill + a background-color separator stroke
@@ -846,7 +859,7 @@ style:
         # translucent-halo recipe above. Stacked bands don't cross, so there's
         # no halo undercoat to knock out — the perimeter stroke itself is the
         # separator between adjacent bands (same idiom as bar.border above).
-        # stroke/halo_multiplier here override marks.line (the edge is a line
+        # stroke/halo_pad here override marks.line (the edge is a line
         # mark), not marks.area — see AreaMarkStyle/AreaLineStyle docstrings.
         stacked:
           opacity: 1.0
@@ -861,7 +874,7 @@ style:
             width: 1.0
             cap: "round"
             join: "round"
-          halo_multiplier: 0.0
+          halo_pad: 0.0
       point:
         size: auto
         color: auto
@@ -970,6 +983,10 @@ style:
           visible: false
         ticks:
           visible: false
+        # Row labels of a horizontal bar stand flush against the card's
+        # outer edge; a vertical bar's x has no left or right edge to align to.
+        labels:
+          align: inward
 
     # `type: funnel` is a bar drawn by this recipe, layered over `bar` the way
     # `donut` layers over `pie`: centered horizontal bars joined by ribbons, each
@@ -1220,17 +1237,19 @@ style:
         type: legend
       marks:
         point:
-          # Global marks.point.size is unset (a line's points are density-
-          # driven, see bake_point_companions). Scatter needs visible dots —
-          # 60 sq px, diameter = sqrt(size) ≈ 7.75px (≈3.9px radius), a clean
-          # unobtrusive dot.
-          size: 60
+          # `auto` sizes the dots by the distinct positions per plot area (9 to 60 sq px);
+          # a number is every dot's area.
+          size: auto
           # Matches STROKE_FALLBACK_WIDTH (constants/marks.py): hollow rings
           # should read with the same weight as a line's fallback stroke.
           # Family-tier, not global: the global slot must stay unset so
           # bake_point_companions can detect an authored ring on the families
           # that do track a line.
           stroke_width: 2.5
+          # A canvas-colored ring under each solid dot keeps overlapping dots
+          # apart. A translucent dot (`opacity` under 1) draws none: its
+          # translucency does the separating.
+          halo: 1
 
     donut:
       inner_radius: 0.6
@@ -1289,6 +1308,10 @@ style:
           # bake_point_companions can detect an authored ring on the families
           # that do track a line.
           stroke_width: 2.5
+          # A thin canvas-color ring keeps overlapping bubbles apart on any
+          # theme background; the engine paints the largest first so small
+          # bubbles sit on top.
+          halo: 1
           # No opacity override: point maps inherit the global point mark's
           # opacity: 1, the same as scatter. A translucent default would make
           # every map pay for an overlap that most maps do not have, and
@@ -1313,6 +1336,8 @@ style:
       axis_y:
         grid:
           visible: false
+        labels:
+          align: inward
       # Heatmap's color channel carries the whole measure — a reader can't
       # decode dark-vs-light without a key: a board-wide
       # `key.type: direct` does not reach it.
@@ -1375,7 +1400,7 @@ style:
       margin_top: 2.0
       margin_bottom: 0.0
     # Prose bold (inline **bold** runs, bold table cells) shares the theme's
-    # bold token rather than mdsvg's own default (CSS bold / 700, heavier
+    # bold token rather than the markdown renderer's own default (CSS bold / 700, heavier
     # than the rest of the type system).
     bold:
       weight: *weight_bold
@@ -1385,8 +1410,8 @@ style:
       font:
         extends: code
         color: chrome[10]
-        # No size: code is sized as a fraction of the text it sits in (mdsvg's
-        # code_font_scale), so it tracks prose and headings instead of pinning a
+        # No size: code is sized as a fraction of the text it sits in (the markdown
+        # renderer's code_font_scale), so it tracks prose and headings instead of pinning a
         # px value that silently desyncs the next time body prose is retuned.
       background: chrome[2]
       border:
@@ -1467,16 +1492,14 @@ style:
       - year_to_date
     presets_display: menu
     overflow: menu
-    # title_inline is the structural default: board title left, variable controls
-    # right, baselines aligned on one horizontal band. Untitled boards fall back
-    # to a standalone variables band packed to the same right edge (render path
-    # in boards.py guards on `_board_uses_title_inline_band`, which requires both
-    # title and variables).
-    position: title_inline
+    # inline is the structural default: board title left, variable controls
+    # right, on one horizontal band. A board with no title, or whose controls do
+    # not fit beside it, draws a standalone variables band instead.
+    position: inline
     title_inline_title_max_width: 0.0
     title_inline_band_bottom_pad: 24.0
     gap: 10.0
-    label_position: inline
+    label_placement: above
     container_height: 36.0
     compact_height: 24.0
     control_gap: 8.0

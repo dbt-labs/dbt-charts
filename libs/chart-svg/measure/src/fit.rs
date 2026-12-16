@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use d3rs::py_str::is_py_space;
 
 use crate::fonts::{
-    measure_text_precise, FontMeasurer, pieces_to_text, split_token_precise, truncate_by, wrap_measured_pieces, WrapPiece,
+    measure_text_precise, FontMeasurer, pieces_to_text, split_token_precise, wrap_measured_pieces, WrapPiece,
 };
 
 /// Text fitted to a width: the lines to draw and what the fit cost.
@@ -24,8 +24,8 @@ pub struct FittedText {
 /// Whitespace collapses to single spaces. A word wider than the line breaks after its last
 /// seam character that fits, else after its longest fitting prefix. A line's width is the sum
 /// of its pieces' measured widths and the spaces between them, never a re-measure of the joined
-/// text. Past `max_lines`, the last line holds the rest of the text cut to `prefix + "…"`, or to
-/// its first character when not even that fits. The first error `measure` returns is the error.
+/// text. Past `max_lines`, the last line holds the rest of the text cut by [`truncate`]. The first
+/// error `measure` returns is the error.
 ///
 /// # Panics
 /// When `max_lines` is `Some(0)`: a line limit is at least one line.
@@ -108,8 +108,7 @@ fn fit_infallible(text: &str, width: f64, measure: &dyn Fn(&str) -> f64, max_lin
             let tail: Vec<WrapPiece> = lines[cap - 1..].iter().flatten().cloned().collect();
             let mut drawn: Vec<String> = lines[..cap - 1].iter().map(|l| pieces_to_text(l)).collect();
             drawn.push(
-                truncate_by(&pieces_to_text(&tail), width, true, |t| Ok::<_, std::convert::Infallible>(measure(t)))
-                    .unwrap_or_else(|never| match never {}),
+                truncate(&pieces_to_text(&tail), width, |t| Ok::<_, std::convert::Infallible>(measure(t))).unwrap_or_else(|never| match never {}),
             );
             FittedText { lines: drawn, natural_lines, cut: true }
         }
@@ -117,19 +116,12 @@ fn fit_infallible(text: &str, width: f64, measure: &dyn Fn(&str) -> f64, max_lin
     }
 }
 
-/// Vega's `labelLimit` truncation (vega-scenegraph's `truncate`): `text` whole when it measures
-/// within `limit`, else its longest character prefix whose right-trimmed text plus `…` fits, the
-/// bare `…` when none does.
-///
-/// Not [`fit_lines`] at one line: a label's characters stay as authored (a no-break space is not
-/// collapsed to a space) and a label too narrow for a character reads `…`, where wrapped text
-/// keeps its first character.
-pub fn truncate_label_by<E>(
-    text: &str,
-    limit: f64,
-    measure: impl Fn(&str) -> Result<f64, E>,
-) -> Result<String, E> {
-    if measure(text)? <= limit {
+/// The engine's one truncation law: `text` whole when it measures within `limit`, else its longest
+/// character prefix whose right-trimmed text plus `…` fits, else the bare `…`. A cut always ends in
+/// the ellipsis, so a reader can tell the text was cut; a lone first character would read as a whole
+/// label. Characters stay as authored: a caller that collapses whitespace does so before the call.
+pub fn truncate<E>(text: &str, limit: f64, measure: impl Fn(&str) -> Result<f64, E>) -> Result<String, E> {
+    if text.is_empty() || measure(text)? <= limit {
         return Ok(text.to_string());
     }
     let chars: Vec<char> = text.chars().collect();
@@ -137,7 +129,7 @@ pub fn truncate_label_by<E>(
     while lo <= hi {
         let mid = (lo + hi) / 2;
         let prefix: String = chars[..mid].iter().collect();
-        let candidate = format!("{}\u{2026}", prefix.trim_end());
+        let candidate = format!("{}\u{2026}", prefix.trim_end_matches(is_py_space));
         if measure(&candidate)? <= limit {
             best = Some(candidate);
             lo = mid + 1;
@@ -230,7 +222,7 @@ mod tests {
 
     fn label(text: &str, limit: f64) -> String {
         let measure = |t: &str| Ok::<_, Infallible>(t.chars().count() as f64 * 10.0);
-        truncate_label_by(text, limit, measure).unwrap()
+        truncate(text, limit, measure).unwrap()
     }
 
     #[test]
@@ -240,8 +232,23 @@ mod tests {
     }
 
     #[test]
-    fn a_label_with_no_room_for_a_character_is_the_bare_ellipsis() {
+    fn text_with_no_room_for_a_character_is_the_bare_ellipsis_however_it_is_cut() {
         assert_eq!(label("alpha", 5.0), "\u{2026}");
-        assert_eq!(fit("alpha", 5.0, Some(1)).lines, ["a"]);
+        assert_eq!(fit("alpha", 5.0, Some(1)).lines, ["\u{2026}"]);
+    }
+
+    #[test]
+    fn a_cut_after_a_space_drops_the_space_before_the_ellipsis() {
+        assert_eq!(label("Net Sales", 50.0), "Net\u{2026}");
+    }
+
+    #[test]
+    fn the_trim_before_the_ellipsis_is_pythons_whitespace() {
+        assert_eq!(label("ab\x1c\x1ccdefgh", 40.0), "ab\u{2026}");
+    }
+
+    #[test]
+    fn empty_text_stays_empty_under_any_limit() {
+        assert_eq!(label("", -1.0), "");
     }
 }

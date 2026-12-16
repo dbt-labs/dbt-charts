@@ -104,10 +104,11 @@ pub struct LineChartStyleConditional {
     pub marks: Option<LineChartMarksStyleConditional>,
 }
 
-/// Required wrapper for line-layer mark overrides.
+/// A line layer's own style: its color treatment and mark overrides.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(complete)]
 pub struct LineLayerStyle {
+    /// Palette override for this layer's color series.
+    pub color: crate::primitives::LayerColorStyle,
     /// Mark overrides for this line layer.
     pub marks: LineChartMarksStyle,
 }

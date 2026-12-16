@@ -1,6 +1,7 @@
 //! The color-scale law a KPI's `{column, scale}` background reads: domain, nice widening, diverging hinge and arms,
 //! and the stop interpolation. Error wording is included, since the engine's card prints it.
 
+use crate::context::Context;
 use board_model::primitives::{ScalePalette, ScaleTargetConfig, ScaleTargetRest};
 use d3rs::color::{byte, format_hex, format_rgb, interpolate_hcl_color, interpolate_rgb, piecewise, rgb_text, Color, Rgb};
 use d3rs::scale::linear_range;
@@ -408,23 +409,23 @@ pub fn heatmap_ladder<'a>(
 /// The gradient legend's labels, each tick through the tooltip format's `spec` (comma-integer without
 /// one). Vega labels a diverging `pivot` that is no tick at the ladder's tick precision, whatever the
 /// format; `pivot` is `(pivot, lo, hi)` of a pivoted scale.
-pub fn legend_labels(ticks: &[f64], spec: Option<&str>, pivot: Option<(f64, f64, f64)>) -> Result<Vec<String>, String> {
+pub fn legend_labels(context: &Context, ticks: &[f64], spec: Option<&str>, pivot: Option<(f64, f64, f64)>) -> Result<Vec<String>, String> {
     ticks
         .iter()
         .map(|&v| match pivot {
             Some((at, lo, hi)) if at == v && !d3rs::ticks::d3_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT).contains(&v) => {
                 let step = d3rs::ticks::d3_tick_step(lo, hi, GRADIENT_NICE_TICK_COUNT);
-                crate::formats::locale::d3_format(&crate::formats::locale::vega_tick_spec(step), v)
+                crate::formats::locale::d3_format(&context.number_locale, &crate::formats::locale::vega_tick_spec(step), v)
             }
-            _ => format_legend_value(v, spec),
+            _ => format_legend_value(context, v, spec),
         })
         .collect()
 }
 
 /// A legend value through the tooltip format's d3 `spec`, or comma-integer without one.
-pub fn format_legend_value(v: f64, spec: Option<&str>) -> Result<String, String> {
+pub fn format_legend_value(context: &Context, v: f64, spec: Option<&str>) -> Result<String, String> {
     let spec = spec.unwrap_or(",d");
-    crate::formats::locale::d3_format(spec, v).map_err(|e| format!("heatmap legend format {spec:?}: {e}"))
+    crate::formats::locale::d3_format(&context.number_locale, spec, v).map_err(|e| format!("heatmap legend format {spec:?}: {e}"))
 }
 
 /// A color scale over the data extent `[lo, hi]`.
@@ -590,14 +591,14 @@ pub fn symbol_ticks(lo: f64, hi: f64) -> (Vec<f64>, String) {
 impl ContinuousColor {
     /// A symbol legend's entries over this scale: each tick's text and color. A column's declared format prints each tick as a plain
     /// axis tick (`legend_ladder`'s `paint_tick`).
-    pub fn symbol_ladder(&self, format: Option<&crate::formats::ResolvedFormat>) -> Result<Vec<(String, String)>, String> {
+    pub fn symbol_ladder(&self, context: &Context, format: Option<&crate::formats::ResolvedFormat>) -> Result<Vec<(String, String)>, String> {
         let (ticks, spec) = symbol_ticks(self.lo, self.hi);
         ticks
             .into_iter()
             .map(|v| {
                 let text = match format {
-                    Some(format) => format.paint_tick(&crate::formats::locale::active_number_locale(), v).map_err(|diagnostic| diagnostic.to_string())?,
-                    None => crate::formats::locale::d3_format(&spec, v)?,
+                    Some(format) => format.paint_tick(&context.number_locale, v).map_err(|diagnostic| diagnostic.to_string())?,
+                    None => crate::formats::locale::d3_format(&context.number_locale, &spec, v)?,
                 };
                 Ok((text, self.fill(v)))
             })

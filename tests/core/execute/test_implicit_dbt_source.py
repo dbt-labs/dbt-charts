@@ -23,7 +23,7 @@ from dbt_charts.core.diagnostics import (
     ERR_SOURCE_NOT_NAMED,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_CONFIG_INVALID
+from dbt_charts.core.diagnostics.codes import ERR_SOURCE_CONFIG_INVALID
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.plan_sources import (

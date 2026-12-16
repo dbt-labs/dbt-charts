@@ -4,7 +4,7 @@
 //! axis; a family supplies only what Vega reads: the rendered title, the
 //! scale's type and final domain, and the axis's `format`.
 
-use ::bind::formats::locale::active_number_locale;
+use ::bind::context::Context;
 use ::bind::formats::ResolvedFormat;
 use ::bind::table_dates::{strftime, Moment};
 use d3rs::calendar::MS_PER_DAY;
@@ -113,18 +113,18 @@ impl AxisCaption {
     }
 
     /// Vega's caption for the axis on `channel`.
-    pub fn describe(&self, channel: AxisChannel) -> Result<String, String> {
+    pub fn describe(&self, context: &bind::context::Context, channel: AxisChannel) -> Result<String, String> {
         let xy = match channel {
             AxisChannel::X => "X",
             AxisChannel::Y => "Y",
         };
         let (kind, domain) = match &self.scale {
-            CaptionScale::Discrete { values, format } => ("discrete", discrete_caption(values, format.as_deref())?),
+            CaptionScale::Discrete { values, format } => ("discrete", discrete_caption(context, values, format.as_deref())?),
             CaptionScale::Numeric { kind, domain, format } => {
-                (kind.name(), span_caption(domain, |v| numeric_text(*kind, *domain, format.as_deref(), v))?)
+                (kind.name(), span_caption(domain, |v| numeric_text(context, *kind, *domain, format.as_deref(), v))?)
             }
             CaptionScale::Time { utc, aware, domain, format } => {
-                (if *utc { "utc" } else { "time" }, span_caption(domain, |v| time_text(*utc, *aware, format.as_deref(), v))?)
+                (if *utc { "utc" } else { "time" }, span_caption(domain, |v| time_text(context, *utc, *aware, format.as_deref(), v))?)
             }
         };
         Ok(axis_description(xy, self.title.as_deref(), kind, &domain))
@@ -176,7 +176,7 @@ fn span_caption(domain: &(f64, f64), text: impl Fn(&f64) -> Result<String, Strin
     Ok(span_description(&text(&domain.0)?, &text(&domain.1)?))
 }
 
-fn discrete_caption(values: &[String], format: Option<&str>) -> Result<String, String> {
+fn discrete_caption(context: &bind::context::Context, values: &[String], format: Option<&str>) -> Result<String, String> {
     // Vega holds a midnight datetime as the date-only text its data carries.
     let values: Vec<String> =
         values.iter().map(|v| v.strip_suffix("T00:00:00").unwrap_or(v).to_string()).collect();
@@ -184,7 +184,7 @@ fn discrete_caption(values: &[String], format: Option<&str>) -> Result<String, S
     // Vega applies to dates the scale does not hold: the values print as given.
     let text = |value: &str| match format.filter(|spec| !d3rs::format_spec::is_time_format(spec)) {
         None => Ok(value.to_string()),
-        Some(spec) => format_js_number(spec, value),
+        Some(spec) => format_js_number(context, spec, value),
     };
     let listed = if values.len() > MAX_LISTED_VALUES {
         let head = values[..MAX_LISTED_VALUES - 2].iter().map(|v| text(v)).collect::<Result<Vec<_>, _>>()?;
@@ -198,20 +198,20 @@ fn discrete_caption(values: &[String], format: Option<&str>) -> Result<String, S
 
 /// `locale.format(spec)(value)` on a domain value Vega holds as a string: d3
 /// reads it as a number (`+value`), so a non-numeric string prints NaN.
-fn format_js_number(spec: &str, value: &str) -> Result<String, String> {
+fn format_js_number(context: &bind::context::Context, spec: &str, value: &str) -> Result<String, String> {
     let number = value.trim().parse::<f64>().unwrap_or(f64::NAN);
-    format(&active_number_locale().locale, spec, number)
+    format(&context.number_locale.locale, spec, number)
 }
 
-fn numeric_text(kind: NumericScale, domain: (f64, f64), spec: Option<&str>, value: &f64) -> Result<String, String> {
-    let locale = &active_number_locale().locale;
+fn numeric_text(context: &bind::context::Context, kind: NumericScale, domain: (f64, f64), spec: Option<&str>, value: &f64) -> Result<String, String> {
+    let locale = &context.number_locale.locale;
     if kind == NumericScale::Log {
         return format_float(locale, spec, *value);
     }
     linear_value_text(locale, spec, domain, *value)
 }
 
-fn time_text(utc: bool, aware: bool, spec: Option<&str>, value: &f64) -> Result<String, String> {
+fn time_text(context: &bind::context::Context, utc: bool, aware: bool, spec: Option<&str>, value: &f64) -> Result<String, String> {
     if !value.is_finite() {
         return Ok("NaN".to_string());
     }
@@ -223,13 +223,13 @@ fn time_text(utc: bool, aware: bool, spec: Option<&str>, value: &f64) -> Result<
     let ms = value.round() as i64;
     let moment = Moment::from_epoch_millis(ms)?;
     // d3-time-format pads `%Y` to four digits; strftime does not below 1000. The year is the printed clock's.
-    let year = if aware { Moment::from_epoch_millis(::bind::time_zone::wall_ms(ms)?)?.year() } else { moment.year() };
-    let text = || strftime(moment, &spec.replace("%Y", &format!("{year:04}")));
+    let year = if aware { Moment::from_epoch_millis(::bind::time_zone::wall_ms(&context.zone, ms)?)?.year() } else { moment.year() };
+    let text = |context: &Context| strftime(context, moment, &spec.replace("%Y", &format!("{year:04}")));
     if aware {
-        return text();
+        return text(context);
     }
     // A naive axis holds wall clocks on the UTC reckoning: they print as written.
-    ::bind::time_zone::with_time_zone(&::bind::time_zone::utc(), text)
+    text(&Context { zone: ::bind::time_zone::utc(), ..context.clone() })
 }
 
 /// The `format` Vega's axis carries for `axis.labels.format`
@@ -275,13 +275,13 @@ pub fn slot_format(slot: &ResolvedFormat, composed: bool, quantitative: bool) ->
 /// translate: the frame origin is the real axis origin and no item moves.
 ///
 /// A bare axis (Vega-Lite drops it) is `children` alone.
-pub fn axis_group(
+pub fn axis_group(context: &bind::context::Context, 
     channel: AxisChannel,
     caption: &AxisCaption,
     origin: (f64, f64),
     children: Vec<Node>,
 ) -> Result<Vec<Node>, String> {
-    let label = caption.describe(channel)?;
+    let label = caption.describe(context, channel)?;
     if caption.bare {
         return Ok(children);
     }
@@ -295,14 +295,10 @@ pub fn axis_group(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::bind::formats::locale::{with_number_locale, NumberLocale};
-    use ::bind::time_locale::{en_us, with_time_locale};
 
     fn describe(scale: CaptionScale, title: Option<&str>) -> String {
         let caption = AxisCaption { title: title.map(String::from), scale, bare: false };
-        with_number_locale(&NumberLocale::en_us(), || {
-            with_time_locale(&en_us(), || caption.describe(AxisChannel::X).unwrap())
-        })
+        caption.describe(&Context::default(), AxisChannel::X).unwrap()
     }
 
     fn numeric(kind: NumericScale, lo: f64, hi: f64, format: Option<&str>) -> CaptionScale {

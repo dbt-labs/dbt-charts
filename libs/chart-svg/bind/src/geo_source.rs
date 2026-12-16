@@ -32,8 +32,8 @@ pub type Geometries = HashMap<String, Arc<str>>;
 pub const CACHE_CAP_BYTES: usize = 32 * 1024 * 1024;
 
 /// One geo source as the host hands it over: the descriptor Python's resolve bakes for a
-/// source (a registry entry, or a raw URL with its fallback spelled out) without any chart's `feature` or `key`
-/// override, which the engine applies, and the document's unparsed text. The registry lives in the host until the Rust compile takes it.
+/// source (`normalize::geo_registry::geo_descriptor`'s answer for a registry entry or a raw URL) without any chart's `feature` or `key`
+/// override, which the engine applies, and the document's unparsed text.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeoInput {

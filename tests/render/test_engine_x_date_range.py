@@ -12,6 +12,7 @@ from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.execute.env import build_exec_env
 
 from .._run import Run
+from ..core._svg_render import without_fold_alt
 
 _BOARD = """
 source: data.csv
@@ -64,11 +65,14 @@ def _labels(tmp_path: Path) -> list[str]:
         base_dir=project.directory(),
         clock=lambda: datetime(2026, 11, 11, tzinfo=UTC),
     )
-    rendered = run.render(format="svg")
+    rendered = run.render(format="svg", controls=True)
     assert rendered.board_error is None, rendered.board_error
     assert isinstance(rendered.output, str)
     assert "ERR-ENGINE-REFUSED" not in rendered.output, rendered.output[:400]
-    return re.findall(r'<text[^>]*fill="#626366"[^>]*>([^<]*)</text>', rendered.output)
+    return re.findall(
+        r'<text[^>]*fill="#626366"[^>]*>([^<]*)</text>',
+        without_fold_alt(rendered.output),
+    )
 
 
 @pytest.mark.parametrize("month", ["Oct", "Sep"])

@@ -15,6 +15,7 @@ from dbt_charts.core.sources.models import (
     RedshiftSourceConfig,
     SnowflakeSourceConfig,
     TrinoSourceConfig,
+    parse_source_config,
 )
 
 
@@ -379,83 +380,49 @@ class TestNonDbSourceConfigForbid:
             config_cls(**required_kwargs, typo_field=1)
 
 
-class TestEnvVarResolution:
-    """BaseSourceConfig resolves {{ env_var('VAR') }} across all string fields."""
+class TestConstructionDoesNotRender:
+    """Parsing validates only; rendering belongs to whoever read the YAML."""
 
-    def test_postgres_env_var_in_password(
+    TEMPLATE = "{{ env_var('SOURCE_CONFIG_SENTINEL') }}"
+
+    def test_postgres_keeps_template_literal(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setenv("DB_PASSWORD", "super_secret")
+        monkeypatch.setenv("SOURCE_CONFIG_SENTINEL", "s3cr3t")
         config = PostgresSourceConfig(
             type="postgres",
-            host="localhost",
-            port=5432,
-            dbname="mydb",
-            user="u",
-            password="{{ env_var('DB_PASSWORD') }}",
-        )
-        assert config.password == "super_secret"
-
-    def test_postgres_env_var_in_documented_field(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """Env var resolution applies to every documented connector field."""
-        monkeypatch.setenv("APPLICATION_NAME", "dbt-charts")
-        config = PostgresSourceConfig(
-            type="postgres",
-            host="localhost",
-            port=5432,
+            host=self.TEMPLATE,
             dbname="mydb",
             user="u",
             password="p",
-            application_name="{{ env_var('APPLICATION_NAME') }}",
+            application_name=self.TEMPLATE,
         )
-        assert config.application_name == "dbt-charts"
+        assert config.host == self.TEMPLATE
+        assert config.application_name == self.TEMPLATE
 
-    def test_env_var_missing_raises(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Missing required env var raises ValueError at parse time (non-credential field)."""
-        monkeypatch.delenv("MISSING_VAR_DEFINITELY", raising=False)
-        with pytest.raises(ValueError, match="MISSING_VAR_DEFINITELY"):
-            PostgresSourceConfig(
-                type="postgres",
-                host="{{ env_var('MISSING_VAR_DEFINITELY') }}",
-                port=5432,
-                dbname="mydb",
-                user="u",
-                password="p",
-            )
-
-    def test_missing_password_env_var_defers(
+    def test_file_source_keeps_template_literal(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """dbt's SecretRenderer defers `password` rendering: a missing password
-        env_var is left as a literal (it fails at connect, not parse) rather than
-        raising. We match dbt — passwords legitimately contain `{{`/`%`."""
-        monkeypatch.delenv("MISSING_PG_PASSWORD", raising=False)
-        config = PostgresSourceConfig(
-            type="postgres",
-            host="localhost",
-            port=5432,
-            dbname="mydb",
-            user="u",
-            password="{{ env_var('MISSING_PG_PASSWORD') }}",
-        )
-        assert config.password == "{{ env_var('MISSING_PG_PASSWORD') }}"
+        monkeypatch.setenv("SOURCE_CONFIG_SENTINEL", "s3cr3t")
+        path = f"{self.TEMPLATE}/sales.csv"
+        config = CsvSourceConfig(type="csv", files={"sales": path})
+        assert config.files == {"sales": path}
 
-    def test_file_source_resolves_env_var(
+    def test_parse_source_config_keeps_template_literal(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """M5 regression: file sources also resolve env_var() syntax.
-
-        Before M5, _resolve_all_env_vars lived only on _DbSourceShim (the DB
-        passthrough base). BaseSourceConfig (file) had no resolution —
-        consistent behavior now requires all source configs to resolve env_var().
-        """
-        monkeypatch.setenv("DATA_FILE", "data/sales.csv")
-        config = CsvSourceConfig(
-            type="csv", files={"sales": "{{ env_var('DATA_FILE') }}"}
+        monkeypatch.setenv("SOURCE_CONFIG_SENTINEL", "s3cr3t")
+        config = parse_source_config(
+            {
+                "type": "postgres",
+                "host": self.TEMPLATE,
+                "dbname": "mydb",
+                "user": "u",
+                "password": "p",
+            }
         )
-        assert config.files == {"sales": "data/sales.csv"}
+        assert isinstance(config, PostgresSourceConfig)
+        assert config.host == self.TEMPLATE
 
 
 class TestConnectBudgetDefaults:

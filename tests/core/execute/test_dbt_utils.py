@@ -17,9 +17,10 @@ import pytest
 
 from dbt_charts.core.dbt_manifest import LoadedManifest, ref_index
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DBT_CALL_UNSUPPORTED,
     ERR_DBT_MANIFEST_MISSING,
+    ERR_DBT_MANIFEST_UNAVAILABLE,
     ERR_DBT_REF_UNKNOWN_NODE,
     ERR_DBT_SOURCE_UNKNOWN_TABLE,
 )
@@ -177,6 +178,31 @@ class TestMissingManifest:
         assert exc_info.value.code.code == "ERR-DBT-MANIFEST-MISSING"
         assert kind in str(exc_info.value)
         assert "target/manifest.json" in str(exc_info.value)
+
+    def test_a_host_that_builds_the_manifest_says_why_it_is_missing(
+        self,
+        tmp_path: Path,
+        in_memory_project: Callable[[Path, dict[str, str]], Project],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        project = in_memory_project(tmp_path, {})
+        asked: list[str] = []
+
+        def reason(relpath: str) -> str:
+            asked.append(relpath)
+            return "The default branch has no dbt_project.yml."
+
+        monkeypatch.setattr(project, "missing_manifest_reason", reason)
+
+        with pytest.raises(DbtChartsError) as exc_info:
+            DbtRefResolver(project).resolve(_REF_SQL)
+
+        assert exc_info.value.code is ERR_DBT_MANIFEST_UNAVAILABLE
+        assert str(exc_info.value) == (
+            "SQL uses ref() but it cannot be resolved: "
+            "The default branch has no dbt_project.yml."
+        )
+        assert asked == ["target/manifest.json"]
 
     def test_raises_without_a_project_to_read(self) -> None:
         """A host that passes no project cannot resolve a ref either — say so."""

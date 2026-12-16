@@ -22,6 +22,11 @@ string_enum!(
     DirectPosition { End = "end", Overlay = "overlay" }
 );
 
+string_enum!(
+    /// The edge of a horizontal stacked bar its series names stand on.
+    DirectEdge { Top = "top", Bottom = "bottom" }
+);
+
 /// The direct-key leaves every family that names series on the chart reads.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct DirectKeyStyleBase {
@@ -49,8 +54,10 @@ pub struct LineAreaDirectKeyStyle {
 pub struct BarDirectKeyStyle {
     #[flatten]
     pub base: DirectKeyStyleBase,
-    /// Height in pixels of the label strip above a horizontal stacked bar.
+    /// Height in pixels of a horizontal stacked bar's label strip.
     pub height: f64,
+    /// Names a horizontal stacked bar's series above its first row or below its last.
+    pub edge: DirectEdge,
 }
 
 /// Every direct-key leaf: the board-wide style each family reads its own from.
@@ -58,8 +65,10 @@ pub struct BarDirectKeyStyle {
 pub struct DirectKeyStyle {
     #[flatten]
     pub base: LineAreaDirectKeyStyle,
-    /// Height in pixels of the label strip above a horizontal stacked bar.
+    /// Height in pixels of a horizontal stacked bar's label strip.
     pub height: f64,
+    /// Names a horizontal stacked bar's series above its first row or below its last.
+    pub edge: DirectEdge,
 }
 
 /// The board-wide key every family inherits.

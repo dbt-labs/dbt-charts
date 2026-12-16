@@ -265,6 +265,9 @@ fn position(text: &str, at: usize) -> (usize, usize) {
 pub struct WireDiagnostic<'a> {
     pub code: &'static str,
     pub params: &'a BTreeMap<&'static str, Value>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fix: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -390,13 +393,26 @@ pub fn canonical_order(diagnostics: &mut [Diagnostic]) {
     });
 }
 
-/// The diagnostic in Python's wire shape: `code`, `params`, `level`, and when known `path`,
-/// `range`, `hint` and `related`. Message and fix are the host's to render from `code` and
-/// `params`.
+/// An error's fix as its code authored it, braces and all; a warning's with its params filled in.
+fn fix(d: &Diagnostic) -> Option<String> {
+    let code = d.registered();
+    if code.is_some_and(|code| matches!(code.level, diagnostic::Level::Error)) {
+        return code.and_then(|code| code.fix).map(str::to_string);
+    }
+    d.fix_text()
+        .unwrap_or_else(|e| unreachable!("a compile warning words its own fix: {e}"))
+}
+
+/// The diagnostic in Python's wire shape: `code`, `params`, the finished `message` and `fix`,
+/// `level`, and when known `path`, `range`, `hint` and `related`.
 pub fn wire(d: &Diagnostic, source: &Source) -> Value {
     let wire = WireDiagnostic {
         code: d.code,
         params: &d.params,
+        message: d
+            .message()
+            .unwrap_or_else(|e| unreachable!("a compile diagnostic words its own message: {e}")),
+        fix: fix(d),
         level: d.registered().map(|code| code.level.as_str()),
         path: d.path.as_ref().map(ToString::to_string),
         range: source

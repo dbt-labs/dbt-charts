@@ -123,7 +123,7 @@ pub struct LayerBase {
     /// Name for this layer's measure wherever the layer is identified. Defaults to its y column name.
     #[model(absent = "the y column name")]
     pub label: Option<String>,
-    /// Column whose values split this layer into colored series; bare column name only. Paint belongs under the layer's `style.marks`.
+    /// Column whose values split this layer into colored series; bare column name only. Paint belongs under the layer's `style.marks`; a palette for its series under `style.color.categorical.palette`.
     #[model(absent = "the layer is one series", arm_pattern)]
     pub color: Option<ColorColumn>,
     /// This layer's own y axis: which side it sits on, its title, scale, ticks, grid.
@@ -145,7 +145,7 @@ pub struct LayerBase {
 pub struct BarLayer {
     #[flatten]
     pub base: LayerBase,
-    /// Only `marks`: a bar layer's color is `marks: {bar: {fill: {color: '#hex'}}}`.
+    /// `marks` overrides the bar marks (a bar layer's color is `marks: {bar: {fill: {color: '#hex'}}}`); `color.categorical.palette` is the palette its series paint from.
     #[model(absent = "the theme's bar layer style", local)]
     pub style: Option<Patch<BarLayerStyle>>,
     /// Column each bar starts from instead of zero (waterfall, range, Gantt, lollipop). Same kind as y: both numeric, or both dates.
@@ -158,7 +158,7 @@ pub struct BarLayer {
 pub struct LineLayer {
     #[flatten]
     pub base: LayerBase,
-    /// Only `marks`: a line layer's color is `marks: {line: {stroke: {color: '#hex'}}}`.
+    /// `marks` overrides the line marks (a line layer's color is `marks: {line: {stroke: {color: '#hex'}}}`); `color.categorical.palette` is the palette its series paint from.
     #[model(absent = "the theme's line layer style", local)]
     pub style: Option<Patch<LineLayerStyle>>,
 }
@@ -168,7 +168,7 @@ pub struct LineLayer {
 pub struct AreaLayer {
     #[flatten]
     pub base: LayerBase,
-    /// Only `marks`.
+    /// `marks` overrides the area marks; `color.categorical.palette` is the palette its series paint from.
     #[model(absent = "the theme's area layer style", local)]
     pub style: Option<Patch<AreaLayerStyle>>,
 }
@@ -178,7 +178,7 @@ pub struct AreaLayer {
 pub struct ScatterLayer {
     #[flatten]
     pub base: LayerBase,
-    /// Only `marks`: a scatter's color is `marks: {point: {color: '#hex'}}`.
+    /// `marks` overrides the point marks (a scatter's color is `marks: {point: {color: '#hex'}}`); `color.categorical.palette` is the palette its series paint from.
     #[model(absent = "the theme's scatter layer style", local)]
     pub style: Option<Patch<ScatterLayerStyle>>,
 }

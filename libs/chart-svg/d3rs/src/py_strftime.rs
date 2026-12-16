@@ -1,4 +1,5 @@
-//! The Python `portable_strftime` (`core/text/format_d3.py`) on its hosts, the one copy of the law.
+//! Python's `strftime` as the board's `portable_strftime` painted it on every host, the one copy of the law;
+//! `tests/fixtures/py_strftime.json` is the frozen recording of that Python.
 //!
 //! Python takes four passes over the format, each ported here in its order:
 //!

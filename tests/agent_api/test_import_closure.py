@@ -190,6 +190,41 @@ class TestCrossFileRefs:
         assert "charts/_base.yml" in [p.relpath for p in result]
 
 
+class TestMetaCascade:
+    def test_board_brings_its_meta_chain(self, project: FilesystemProject) -> None:
+        write_board(project, "charts/meta.yml", "source: warehouse\n")
+        write_board(project, "charts/sales/meta.yml", "title: Sales\n")
+        write_board(project, "charts/sales/a.yml", "title: A\n")
+        result = board_import_closure(project.path("charts/sales/a.yml"))
+        assert sorted(p.relpath for p in result) == [
+            "charts/meta.yml",
+            "charts/sales/a.yml",
+            "charts/sales/meta.yml",
+        ]
+
+    def test_imported_file_brings_its_meta_chain(
+        self, project: FilesystemProject
+    ) -> None:
+        write_board(project, "charts/parts/meta.yml", "source: warehouse\n")
+        write_board(project, "charts/parts/_b.yml", "title: B\n")
+        write_board(project, "charts/a.yml", "rows:\n  - parts/_b.yml\n")
+        result = board_import_closure(project.path("charts/a.yml"))
+        assert "charts/parts/meta.yml" in [p.relpath for p in result]
+
+    def test_a_file_a_meta_extends_is_in_the_closure(
+        self, project: FilesystemProject
+    ) -> None:
+        write_board(project, "charts/_theme.yml", "title: Theme\n")
+        write_board(project, "charts/meta.yml", "extends: _theme.yml\n")
+        write_board(project, "charts/a.yml", "title: A\n")
+        result = board_import_closure(project.path("charts/a.yml"))
+        assert sorted(p.relpath for p in result) == [
+            "charts/_theme.yml",
+            "charts/a.yml",
+            "charts/meta.yml",
+        ]
+
+
 class TestMarkdownBoards:
     def test_markdown_board_does_not_raise(self, project: FilesystemProject) -> None:
         """A .md board with YAML frontmatter must not raise — it returns [root]."""

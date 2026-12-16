@@ -30,6 +30,7 @@ CATALOG_SLUGS = frozenset(
         "dbt-grays",
         "editorial-10",
         "hero-6",
+        "ink-12",
         "vivid-10",
         # Code themes
         "github-dark",

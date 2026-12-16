@@ -1,0 +1,3 @@
+kind: Fixes
+body: Charts side by side in a `cols` row share one title size and face, the narrowest chart's, so a pair of unequal widths no longer mixes a serif title with a smaller sans one; an authored title font still wins. The board footer now ends at the content edge the title uses, not 16px past it.
+time: 2026-12-07T16:35:00.000000-08:00

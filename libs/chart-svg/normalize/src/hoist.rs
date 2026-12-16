@@ -718,8 +718,7 @@ fn resolve_names(
     imports: &Imports,
     scopes: &Scopes,
 ) -> Result<Elsewhere, HoistError> {
-    // Python's structure check runs first and reports every unknown query, so they win over any
-    // later refusal.
+    // Every unknown query is reported, and wins over any other refusal.
     let mut unknowns = Vec::new();
     let gathered = resolve_each(patch, file, external, imports, scopes, &mut unknowns);
     unknowns.extend(unknown_variable_queries(patch));
@@ -785,140 +784,149 @@ fn resolve_each(
     let mut owners = BTreeMap::new();
     let mut text_queries = BTreeMap::new();
     let mut query_refs = BTreeMap::new();
+    let mut refusal = None;
     for (chart_name, chart) in patch.body.charts.iter_mut() {
         let Some(chart) = chart else { continue };
-        let owner = scopes
-            .board_of
-            .get(chart_name)
-            .cloned()
-            .unwrap_or_else(ItemId::root);
-        let origin = imports.charts.get(chart_name);
-        if let Some(origin) = origin {
-            let read = external.imported_text_queries(origin, &mut imported, &mut uses)?;
-            own_gathered(&mut owners, &imported, &owner);
-            if !read.is_empty() {
-                text_queries.insert(chart_name.clone(), read);
+        // Every chart is swept: an unknown query is collected and any other refusal waits, so
+        // one chart's refusal never hides the unknown queries of the charts after it.
+        let swept = (|| -> Result<(), HoistError> {
+            let owner = scopes
+                .board_of
+                .get(chart_name)
+                .cloned()
+                .unwrap_or_else(ItemId::root);
+            let origin = imports.charts.get(chart_name);
+            if let Some(origin) = origin {
+                let read = external.imported_text_queries(origin, &mut imported, &mut uses)?;
+                own_gathered(&mut owners, &imported, &owner);
+                if !read.is_empty() {
+                    text_queries.insert(chart_name.clone(), read);
+                }
             }
-        }
-        if let Some(slot) = chart.query_mut() {
-            // Python resolves no chart-level `{ref: ..}`: it looks the ref up as a query name.
-            if let Tri::Value(ChartQuery::Ref(r)) = &*slot {
-                let context = format!(" in chart '{chart_name}'");
-                return Err(HoistError::UnresolvedReference(Box::new(
-                    diag::err_unresolved_reference(
-                        r.r#ref.as_ref().map_or("", |p| AsRef::<str>::as_ref(p)),
-                        context,
-                    )
-                    .at_path(diagnostic::ModelPath(
-                        chart_path(chart_name.as_str())
-                            .into_iter()
-                            .chain(["query".to_string(), "ref".to_string()])
-                            .collect(),
-                    )),
-                )));
+            if let Some(slot) = chart.query_mut() {
+                // Python resolves no chart-level `{ref: ..}`: it looks the ref up as a query name.
+                if let Tri::Value(ChartQuery::Ref(r)) = &*slot {
+                    let context = format!(" in chart '{chart_name}'");
+                    return Err(HoistError::UnresolvedReference(Box::new(
+                        diag::err_unresolved_reference(
+                            r.r#ref.as_ref().map_or("", |p| AsRef::<str>::as_ref(p)),
+                            context,
+                        )
+                        .at_path(diagnostic::ModelPath(
+                            chart_path(chart_name.as_str())
+                                .into_iter()
+                                .chain(["query".to_string(), "ref".to_string()])
+                                .collect(),
+                        )),
+                    )));
+                }
+                if let Tri::Value(ChartQuery::Name(text)) = &*slot {
+                    let steps = [
+                        Step::Key("charts"),
+                        Step::Key(chart_name),
+                        Step::Key("query"),
+                    ];
+                    let id = match origin.filter(|_| is_lexical(text)) {
+                        Some(origin) => {
+                            let id = external.imported_query(text, origin, &mut imported, &mut uses)?;
+                            own_gathered(&mut owners, &imported, &owner);
+                            id
+                        }
+                        None => {
+                            // A chart's name may carry the `queries.` prefix; a layer's may not.
+                            let name = text.strip_prefix("queries.").unwrap_or(text).to_string();
+                            if name.contains('#') {
+                                let id = external
+                                    .query(&name, chart_name, file, &known, &mut ext, &mut uses)?;
+                                query_refs.entry(id.to_string()).or_insert(name.clone());
+                                own_gathered(&mut owners, &ext, &owner);
+                                id
+                            } else {
+                                let unknown = || {
+                                    HoistError::UnknownQuery(vec![diag::err_unknown_query(
+                                        chart_name.as_str(),
+                                        name.as_str(),
+                                        known.iter().cloned().collect::<Vec<String>>(),
+                                    )
+                                    .at_path(diagnostic::ModelPath(
+                                        chart_path(chart_name.as_str())
+                                            .into_iter()
+                                            .chain(["query".to_string()])
+                                            .collect(),
+                                    ))])
+                                };
+                                let source = scopes.query_if_sql(chart_name, &name)?;
+                                let id = resolve(
+                                    &name, &steps, &known, file, &mut sql, source, unknown,
+                                )?;
+                                if id.name().is_inline() {
+                                    owners
+                                        .entry(id.name().as_str().to_string())
+                                        .or_insert_with(|| owner.clone());
+                                    if !scopes.inline.contains_key(chart_name) {
+                                        declared_sql.push(id.name().as_str().to_string());
+                                    }
+                                }
+                                id
+                            }
+                        }
+                    };
+                    *slot = Tri::Value(ChartQuery::Hoisted(id));
+                }
             }
-            if let Tri::Value(ChartQuery::Name(text)) = &*slot {
-                let steps = [
-                    Step::Key("charts"),
-                    Step::Key(chart_name),
-                    Step::Key("query"),
-                ];
-                let id = match origin.filter(|_| is_lexical(text)) {
+            for (i, slot) in chart.layer_queries_mut().into_iter().enumerate() {
+                let Tri::Value(LayerQuery::Name(name)) = &*slot else {
+                    continue;
+                };
+                let id = match origin.filter(|_| is_lexical(name)) {
                     Some(origin) => {
-                        let id = external.imported_query(text, origin, &mut imported, &mut uses)?;
+                        let id = external.imported_query(name, origin, &mut imported, &mut uses)?;
                         own_gathered(&mut owners, &imported, &owner);
                         id
                     }
                     None => {
-                        // A chart's name may carry the `queries.` prefix; a layer's may not.
-                        let name = text.strip_prefix("queries.").unwrap_or(text).to_string();
-                        if name.contains('#') {
-                            let id = external
-                                .query(&name, chart_name, file, &known, &mut ext, &mut uses)?;
-                            query_refs.entry(id.to_string()).or_insert(name.clone());
-                            own_gathered(&mut owners, &ext, &owner);
-                            id
-                        } else {
-                            let unknown = || {
-                                HoistError::UnknownQuery(vec![diag::err_unknown_query(
-                                    chart_name.as_str(),
-                                    name.as_str(),
-                                    known.iter().cloned().collect::<Vec<String>>(),
-                                )
-                                .at_path(diagnostic::ModelPath(
-                                    chart_path(chart_name.as_str())
-                                        .into_iter()
-                                        .chain(["query".to_string()])
-                                        .collect(),
-                                ))])
-                            };
-                            let source = scopes.query_if_sql(chart_name, &name)?;
-                            let id = match resolve(
-                                &name, &steps, &known, file, &mut sql, source, unknown,
-                            ) {
-                                Ok(id) => id,
-                                Err(HoistError::UnknownQuery(d)) => {
-                                    unknowns.extend(d);
-                                    continue;
-                                }
-                                Err(e) => return Err(e),
-                            };
-                            if id.name().is_inline() {
-                                owners
-                                    .entry(id.name().as_str().to_string())
-                                    .or_insert_with(|| owner.clone());
-                                if !scopes.inline.contains_key(chart_name) {
-                                    declared_sql.push(id.name().as_str().to_string());
-                                }
+                        let steps = [
+                            Step::Key("charts"),
+                            Step::Key(chart_name),
+                            Step::Key("layers"),
+                            Step::Index(i),
+                            Step::Key("query"),
+                        ];
+                        let unknown = || {
+                            HoistError::UnresolvedReference(Box::new(diag::err_unresolved_reference(
+                                name.as_str(),
+                                format!(" in chart '{chart_name}', layer {i}"),
+                            )))
+                        };
+                        let source = scopes.layer(chart_name);
+                        let id = resolve(name, &steps, &known, file, &mut sql, source, unknown)?;
+                        // Python normalizes a layer's SQL text with no project location.
+                        if id.name().is_inline() {
+                            owners
+                                .entry(id.name().as_str().to_string())
+                                .or_insert_with(|| owner.clone());
+                            layers.insert(id.name().as_str().to_string());
+                            if origin.is_some() {
+                                imported_layers.push(id.name().as_str().to_string());
                             }
-                            id
                         }
+                        id
                     }
                 };
-                *slot = Tri::Value(ChartQuery::Hoisted(id));
+                *slot = Tri::Value(LayerQuery::Hoisted(id));
             }
+            Ok(())
+        })();
+        match swept {
+            Err(HoistError::UnknownQuery(found)) => unknowns.extend(found),
+            Err(e) => {
+                refusal.get_or_insert(e);
+            }
+            Ok(()) => {}
         }
-        for (i, slot) in chart.layer_queries_mut().into_iter().enumerate() {
-            let Tri::Value(LayerQuery::Name(name)) = &*slot else {
-                continue;
-            };
-            let id = match origin.filter(|_| is_lexical(name)) {
-                Some(origin) => {
-                    let id = external.imported_query(name, origin, &mut imported, &mut uses)?;
-                    own_gathered(&mut owners, &imported, &owner);
-                    id
-                }
-                None => {
-                    let steps = [
-                        Step::Key("charts"),
-                        Step::Key(chart_name),
-                        Step::Key("layers"),
-                        Step::Index(i),
-                        Step::Key("query"),
-                    ];
-                    let unknown = || {
-                        HoistError::UnresolvedReference(Box::new(diag::err_unresolved_reference(
-                            name.as_str(),
-                            format!(" in chart '{chart_name}', layer {i}"),
-                        )))
-                    };
-                    let source = scopes.layer(chart_name);
-                    let id = resolve(name, &steps, &known, file, &mut sql, source, unknown)?;
-                    // Python normalizes a layer's SQL text with no project location.
-                    if id.name().is_inline() {
-                        owners
-                            .entry(id.name().as_str().to_string())
-                            .or_insert_with(|| owner.clone());
-                        layers.insert(id.name().as_str().to_string());
-                        if origin.is_some() {
-                            imported_layers.push(id.name().as_str().to_string());
-                        }
-                    }
-                    id
-                }
-            };
-            *slot = Tri::Value(LayerQuery::Hoisted(id));
-        }
+    }
+    if let Some(e) = refusal {
+        return Err(e);
     }
     for (name, query) in sql {
         if patch.body.queries.insert(name.clone(), query).is_some() {
@@ -1317,7 +1325,7 @@ fn default_rows<'k>(names: impl Iterator<Item = &'k String>) -> Result<LayoutPat
 
 /// Where a chart is authored: under `charts:` by its name, or, for an inline chart (named by its
 /// position, `@grid.items[0].item`), at that position.
-fn chart_path(id: &str) -> Vec<String> {
+pub(crate) fn chart_path(id: &str) -> Vec<String> {
     match id.strip_prefix('@') {
         Some(position) => position
             .split(['.', '[', ']'])

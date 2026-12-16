@@ -13,7 +13,7 @@ import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DBT_PROJECT_NO_LOCAL_WAREHOUSE,
 )
 from dbt_charts.core.execute.env import ExecEnv, close_env, make_exec_env

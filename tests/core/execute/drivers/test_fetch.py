@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DRIVER_CHECKSUM_MISMATCH,
     ERR_DRIVER_PLATFORM_UNSUPPORTED,
     ERR_DRIVER_TOO_LARGE,

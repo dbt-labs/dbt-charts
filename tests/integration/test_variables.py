@@ -3,7 +3,6 @@
 Tests variable substitution in queries, titles, and filters.
 """
 
-import re
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,26 +13,11 @@ from dbt_charts.core.render import render
 from .._run import Run
 
 
-def _control_tag(svg: str) -> str:
-    """The opening tag of the drawn `region` control — where its state lives."""
-    match = re.search(r'<g data-dbt-variable="region"[^>]*>', svg)
-    assert match, "no drawn control for `region`"
-    return match.group(0)
-
-
-def _options_attr(svg: str) -> str:
-    match = re.search(r' data-dbt-options="[^"]*"', svg)
-    assert match, "no option payload"
-    return match.group(0)
-
-
 class TestVariableControlsRendering:
-    """The server draws every control into the board; a host only binds them.
+    """The server draws the controls into the board; a host only binds them.
 
-    So the picture is the same whoever asks for it — `controls=True` changes no
-    geometry and no drawing. What it changes is the behavior payload hung off
-    the drawn control: the option list a runtime opens, which an artifact has
-    nothing to open with.
+    A host that binds them (`controls=True`) gets the fields and the option list a
+    runtime opens. An artifact has nothing to open with, so it reads the filters out.
     """
 
     def test_root_level_variables_render_controls(
@@ -69,32 +53,25 @@ rows:
         svg_output = render(executor.ctx, executor.ledger, format="svg").output
         assert isinstance(svg_output, str)
 
-        # The server draws the control into the board, so it is in the SVG —
-        # no foreignObject, no injected layer, nothing measured in page pixels.
+        # An export has no runtime to overlay a field, so the filter is read out
+        # in one line: its label and its no-filter state, and no control to open.
         assert "<foreignObject" not in svg_output
-        assert "data-dbt-variables-box" in svg_output
-        assert 'data-dbt-variable="region"' in svg_output
-        # Unset, the control draws the no-filter state.
-        assert "All" in svg_output
-        # But not the domain behind it: nothing here can open a menu, and every
-        # region in the column is data this picture does not show.
+        assert 'data-dbt-variable="region"' not in svg_output
         assert "data-dbt-options" not in svg_output
+        assert 'data-dbt-variable-name="region"' in svg_output
+        assert "All" in svg_output
 
-        # Asking for controls draws nothing new — the control was already there.
-        # It attaches the options a runtime needs to open the menu over it.
+        # A host that can act on the control draws the field itself, with the
+        # options a runtime needs to open the menu over it.
         with_controls = render(
             executor.ctx, executor.ledger, format="svg", controls=True
         )
         assert isinstance(with_controls.output, str)
+        assert "data-dbt-variables-box" in with_controls.output
         assert 'data-dbt-variable="region"' in with_controls.output
         assert "North" in with_controls.output
         assert "All" in with_controls.output
-        # The drawn control's own tag is identical apart from that payload —
-        # same box, same geometry, same committed value. (Whole-SVG equality
-        # would not hold; the options payload differs.)
-        assert _control_tag(with_controls.output).replace(
-            _options_attr(with_controls.output), ""
-        ) == _control_tag(svg_output)
+        assert "data-dbt-options" in with_controls.output
 
     def test_nested_row_variables_render_controls(
         self, local_project: Callable[..., FilesystemProject]
@@ -132,7 +109,9 @@ rows:
             yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg_output = render(executor.ctx, executor.ledger, format="svg").output
+        svg_output = render(
+            executor.ctx, executor.ledger, format="svg", controls=True
+        ).output
         assert isinstance(svg_output, str)
 
         # The nested board renders its own strip, so its anchor box is the one
@@ -182,7 +161,7 @@ rows:
             yaml_content,
             env=build_exec_env(local_project(Path.cwd())),
         )
-        svg = render(executor.ctx, executor.ledger, format="svg").output
+        svg = render(executor.ctx, executor.ledger, format="svg", controls=True).output
         assert isinstance(svg, str)
 
         assert 'data-dbt-variables-static="true"' in svg

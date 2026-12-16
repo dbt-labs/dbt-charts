@@ -12,7 +12,8 @@ import re
 import pytest
 import yaml
 
-from dbt_charts.core.text.format_d3 import VEGA_SAFE_TIME_DIRECTIVES, format_d3
+from dbt_charts import _engine
+from dbt_charts.core.text.board_text import VEGA_SAFE_TIME_DIRECTIVES
 
 from .._svg_render import render_board_to_svg
 from ._compile_board import compile_board
@@ -475,7 +476,7 @@ def test_affix_on_axis_x_format_rejected() -> None:
 
 
 def test_time_affix_error_never_sends_notation_to_a_kpi_or_table() -> None:
-    from dbt_charts.core.diagnostics.codes_compile import (
+    from dbt_charts.core.diagnostics.codes import (
         ERR_FORMAT_AFFIX_TIME_UNSUPPORTED,
     )
 
@@ -648,18 +649,18 @@ def test_full_d3_type_compiles_in_a_d3_evaluated_slot() -> None:
 
 
 def test_full_d3_type_compiles_and_renders_in_a_port_evaluated_slot() -> None:
-    """A KPI value is formatted by our Python port, not by d3 inside vl-convert.
+    """A KPI value is formatted by the engine's d3 port.
 
     Accepting a spec at compile that the port then refuses at render is the
     exact ERR-INTERNAL failure this validation exists to remove, so the two
     grammars have to be the same one. Compiling is only half the claim --
-    assert the port actually formats the spec.
+    assert the engine actually formats the spec.
     """
     result = compile_board(
         '\ntitle: T\nqueries:\n  q:\n    source: db\n    sql: SELECT 0.1234 AS rate\ncharts:\n  rate:\n    query: q\n    type: kpi\n    value: rate\n    style:\n      value:\n        format: ".1p"\nrows:\n  - rate\n'
     )
     assert result.success, f"Compile failed: {result.errors}"
-    assert format_d3(0.1234, ".1p") == "10%"
+    assert _engine.format_number(_engine.number_locale("en-US"), ".1p", 0.1234) == "10%"
 
 
 def test_genuinely_invalid_spec_still_fails() -> None:

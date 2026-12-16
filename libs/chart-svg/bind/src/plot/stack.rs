@@ -1,6 +1,7 @@
 //! Stacked totals and the stacked ladder. Stacking itself (offsets, series order) is
 //! `crate::stack`.
 
+use crate::context::Context;
 use std::collections::HashMap;
 use std::hash::Hash;
 
@@ -30,8 +31,8 @@ pub fn max_total<'a, K: Hash + Eq>(rows: impl IntoIterator<Item = (K, &'a [Optio
 /// `stack: normalize` forces `.0%` labels unconditionally, bypassing any ruler, baked `tick_label`, or authored
 /// `labels.format` (`pin_normalize_axis_format`, which pops the composed `labelExpr`
 /// too): neither a ruler's compaction nor an unauthored SI `tick_label` default ever reaches a normalized axis.
-pub fn normalized_label(value: f64) -> Result<String, String> {
-    crate::formats::locale::d3_format(".0%", value).map_err(|e| format!("normalize tick label: {e}"))
+pub fn normalized_label(context: &Context, value: f64) -> Result<String, String> {
+    crate::formats::locale::d3_format(&context.number_locale, ".0%", value).map_err(|e| format!("normalize tick label: {e}"))
 }
 
 /// A normalized bar stack's rungs: the quartiles the bar emitter bakes; an

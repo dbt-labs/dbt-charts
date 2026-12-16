@@ -13,6 +13,8 @@ import pytest
 from dbt_charts.ai.agent import AgentProfile, run_agent
 from dbt_charts.ai.context import DbtChartsAIContext
 from dbt_charts.ai.events import (
+    AGENT_ERROR_MESSAGE,
+    INVALID_FILE_MESSAGE,
     AgentError,
     ContentDelta,
     ReasoningItemsEvent,
@@ -493,6 +495,47 @@ class TestAgentErrorCarriesATypedReason:
         errors = [e for e in events if isinstance(e, AgentError)]
         assert len(errors) == 1
         assert errors[0].reason is AITurnFailure.USAGE_LIMIT_EXCEEDED
+
+    def _run_with_provider_400(self, code: str) -> list[AgentError]:
+        cause = openai.BadRequestError(
+            "rejected",
+            response=httpx.Response(
+                400, request=httpx.Request("POST", "http://provider.test")
+            ),
+            body={"code": code},
+        )
+        wrapped = LLMClientError(str(cause))
+        wrapped.__cause__ = cause
+        client = MagicMock()
+        client.stream_with_tools.side_effect = wrapped
+        events = run_agent(
+            "hi", client=client, context=self._context(), profile=self._profile()
+        )
+        return [e for e in events if isinstance(e, AgentError)]
+
+    def test_a_rejected_attachment_names_the_file_and_logs_a_warning(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING", logger="dbt_charts.ai.agent"):
+            errors = self._run_with_provider_400("invalid_file")
+
+        assert errors[0].reason is AITurnFailure.INVALID_FILE
+        assert errors[0].message == INVALID_FILE_MESSAGE
+        [record] = [r for r in caplog.records if "agent_llm_error" in r.message]
+        assert record.levelname == "WARNING"
+        assert record.exc_info is None
+
+    def test_any_other_provider_400_keeps_the_generic_message_and_traceback(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level("WARNING", logger="dbt_charts.ai.agent"):
+            errors = self._run_with_provider_400("invalid_request_error")
+
+        assert errors[0].reason is AITurnFailure.PROVIDER_ERROR
+        assert errors[0].message == AGENT_ERROR_MESSAGE
+        [record] = [r for r in caplog.records if "agent_llm_error" in r.message]
+        assert record.levelname == "ERROR"
+        assert record.exc_info is not None
 
     def test_the_loop_detector_reports_loop_detected(self) -> None:
         """No exception is raised here at all — the loop yields and returns."""

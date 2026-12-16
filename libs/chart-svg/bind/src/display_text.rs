@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 
 use column_types::{ColumnType, Dataset};
 
-use crate::formats::locale::active_number_locale;
+use crate::context::Context;
 use crate::formats::{
     column_format, format_value, is_predefined_name, is_time_format, resolve_format, Alias, AuthoredFormat, Formats, Kind as FormatKind, Notation, Tiers,
     TEXT_NAMES,
@@ -71,42 +71,45 @@ pub fn text_datasets(text: &str, chart: Option<&board_model::ids::ChartId>, styl
             None => styles.root_queries.get(name),
         };
         let query = query.ok_or_else(|| Diagnostic::refused(refuse!("display text that reads a query the board does not define is not supported")))?;
-        let needs = || match chart {
-            Some(id) => diag::err_engine_needs_data(query.to_string()).with_sink_param("chart_id", serde_json::json!(id.as_str())),
-            None => diag::err_engine_needs_data(query.to_string()),
+        let missing = || {
+            let error = run.query_errors.get(query).cloned().unwrap_or_else(|| diag::err_engine_needs_data(query.to_string()));
+            match chart {
+                Some(id) => error.with_sink_param("chart_id", serde_json::json!(id.as_str())),
+                None => error,
+            }
         };
-        queries.insert(name.clone(), run.datasets.get(query).ok_or_else(needs)?.clone());
+        queries.insert(name.clone(), run.datasets.get(query).ok_or_else(missing)?.clone());
     }
     Ok(queries)
 }
 
 /// A chart text as drawn (a KPI's label or support label, a table's title or subtitle); an empty one is no text. Template syntax is
 /// filled from the run's variables and the results of the queries it reads (`text_datasets`).
-pub fn filled_chart_text(id: &board_model::ids::ChartId, text: Option<&str>, styles: &crate::board::ChartStyles, run: &crate::run::RunResult, aliases: &IndexMap<String, Alias>) -> Result<Option<String>, Diagnostic> {
+pub fn filled_chart_text(context: &crate::context::Context, id: &board_model::ids::ChartId, text: Option<&str>, styles: &crate::board::ChartStyles, run: &crate::run::RunResult, aliases: &IndexMap<String, Alias>) -> Result<Option<String>, Diagnostic> {
     let Some(text) = text else { return Ok(None) };
     if !(text.contains("{{") || text.contains("{%")) {
         return Ok(Some(text.to_string()).filter(|text| !text.is_empty()));
     }
     let queries = crate::display_text::text_datasets(text, Some(id), styles, run)?;
-    let words = crate::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?;
-    run.env.record(crate::run::Ledger::Chart(id.clone(), text.to_string()), text_chunks(text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?);
+    let words = crate::display_text::render_text_in(context, text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?;
+    run.env.record(crate::run::Ledger::Chart(id.clone(), text.to_string()), text_chunks(context, text, &run.variables, &run.builtins, &queries, &TextListings::default(), aliases)?);
     Ok(Some(words).filter(|words| !words.is_empty()))
 }
 
 /// Renders `text` against the board's `variables` and the results of the queries it
 /// references, keyed by the name the text reads them under.
-pub fn render_text(
+pub fn render_text(context: &crate::context::Context, 
     text: &str,
     variables: &IndexMap<String, VariableValue>,
     queries: &IndexMap<String, Dataset>,
     formats: &IndexMap<String, Alias>,
 ) -> Result<String, Diagnostic> {
-    render_text_in(text, variables, &serde_json::Map::new(), queries, &TextListings::default(), formats)
+    render_text_in(context, text, variables, &serde_json::Map::new(), queries, &TextListings::default(), formats)
 }
 
 /// [`render_text`] where the host's `builtins` (the directory variables) stand under the board's own: a board
 /// variable of the same name shadows one. `listings` answers the text's `glob_boards` and `glob_folders` calls.
-pub fn render_text_in(
+pub fn render_text_in(context: &crate::context::Context, 
     text: &str,
     variables: &IndexMap<String, VariableValue>,
     builtins: &serde_json::Map<String, Json>,
@@ -114,7 +117,7 @@ pub fn render_text_in(
     listings: &TextListings,
     formats: &IndexMap<String, Alias>,
 ) -> Result<String, Diagnostic> {
-    template::mask::resolve_outside_fences(text, |masked| render_masked(masked, variables, builtins, queries, listings, formats, None))
+    template::mask::resolve_outside_fences(text, |masked| render_masked(context, masked, variables, builtins, queries, listings, formats, None))
 }
 
 /// The byte length of each piece the engine draws against the template output budget when it resolves `text`
@@ -127,7 +130,7 @@ pub fn render_text_in(
 /// The chunks are read off one render of the text: a call to [`CHUNK_CUT`] stands at each boundary and the render's own
 /// top-level writes are summed between the cuts, so a loop's iterations and an `if`'s branches are chunked as the template runs
 /// and a value a block captures is one chunk where it is printed. The call prints nothing, so no value sees it.
-pub fn text_chunks(
+pub fn text_chunks(context: &crate::context::Context, 
     text: &str,
     variables: &IndexMap<String, VariableValue>,
     builtins: &serde_json::Map<String, Json>,
@@ -141,7 +144,7 @@ pub fn text_chunks(
             return Ok(String::new());
         }
         probe.cut();
-        render_masked(&with_chunk_cuts(masked)?, variables, builtins, queries, listings, formats, Some(&probe))
+        render_masked(context, &with_chunk_cuts(masked)?, variables, builtins, queries, listings, formats, Some(&probe))
     })?;
     let lengths = probe.lengths();
     Ok(lengths.iter().copied().filter(|len| *len > 0).collect())
@@ -249,7 +252,9 @@ fn with_chunk_cuts(source: &str) -> Result<String, Diagnostic> {
     Ok(out)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_masked(
+    context: &Context,
     masked: &str,
     variables: &IndexMap<String, VariableValue>,
     builtins: &serde_json::Map<String, Json>,
@@ -271,24 +276,24 @@ fn render_masked(
     let source = with_python_operators(masked, &info)?;
     let source = with_attribute_reads(&source, masked, &info)?;
     let source = with_typed_sequences(&source)?;
-    let mut context = IndexMap::new();
+    let mut scope = IndexMap::new();
     for (name, value) in builtins {
         if info.variables.contains(name) && !variables.contains_key(name) {
-            context.insert(name.clone(), Value::from_serialize(value));
+            scope.insert(name.clone(), Value::from_serialize(value));
         }
     }
     for (name, value) in variables {
         if !info.variables.contains(name) {
             continue;
         }
-        context.insert(name.clone(), variable(value));
+        scope.insert(name.clone(), variable(value));
     }
     let raised = Arc::new(Raised::default());
     let mut results = IndexMap::new();
     for (name, dataset) in queries {
         results.insert(name.clone(), Arc::new(QueryResult::new(name, dataset, &raised)?));
     }
-    context.insert("queries".to_string(), Value::from_object(QueryResults { results, raised: raised.clone() }));
+    scope.insert("queries".to_string(), Value::from_object(QueryResults { results, raised: raised.clone() }));
 
     let mut env = environment(Kind::Text).map_err(engine)?;
     env.set_undefined_behavior(UndefinedBehavior::Chainable);
@@ -510,8 +515,9 @@ fn render_masked(
     });
     let sink = raised.clone();
     let aliases = Arc::new(formats.clone());
+    let context = context.clone();
     env.add_filter("format", move |value: Value, args: minijinja::value::Rest<Value>| {
-        match format_filter(&value, &args, Formats::new(Some(&aliases))) {
+        match format_filter(&context, &value, &args, Formats::new(&context.number_locale, Some(&aliases))) {
             Ok(text) => Value::from(text),
             Err(diagnostic) => {
                 sink.raise(diagnostic);
@@ -577,14 +583,14 @@ fn render_masked(
     });
 
     let rendered = match probe {
-        None => env.render_str(&source, Value::from_iter(context)),
+        None => env.render_str(&source, Value::from_iter(scope)),
         Some(probe) => {
             let cutter = probe.clone();
             env.add_function(CHUNK_CUT, move || {
                 cutter.cut();
                 ""
             });
-            env.template_from_str(&source).and_then(|template| template.render_captured_to(Value::from_iter(context), &mut &**probe).map(|_| String::new()))
+            env.template_from_str(&source).and_then(|template| template.render_captured_to(Value::from_iter(scope), &mut &**probe).map(|_| String::new()))
         }
     };
     if let Some(error) = raised.take() {
@@ -1712,7 +1718,7 @@ fn order(left: &Value, op: &str, right: &Value) -> Result<bool, Diagnostic> {
 /// The `format` filter: a number or date through
 /// one spec, as a table cell prints it, in the narrative register unless an alias
 /// names its own notation. Anything else is `ERR-TEXT-FORMAT-USAGE`.
-fn format_filter(value: &Value, args: &[Value], formats: Formats<'_>) -> Result<String, Diagnostic> {
+fn format_filter(context: &crate::context::Context, value: &Value, args: &[Value], formats: Formats<'_>) -> Result<String, Diagnostic> {
     let usage = |problem: String| Err(diag::err_text_format_usage(problem));
     let [spec, extra @ ..] = args else {
         return usage("no spec".to_string());
@@ -1748,7 +1754,7 @@ fn format_filter(value: &Value, args: &[Value], formats: Formats<'_>) -> Result<
     } else {
         AuthoredFormat { notation: Some(Notation::Narrative), ..AuthoredFormat::named(spec) }
     };
-    cell_text(&cell, &narrative, formats)
+    cell_text(context, &cell, &narrative, formats)
 }
 
 /// A value as `format_table_cell_value` reads it; `None` for one `format` refuses.
@@ -1881,7 +1887,7 @@ fn decimal_digit(c: char) -> Option<u8> {
 const NULL_DISPLAY: &str = "\u{2014}";
 
 /// `format_table_cell_value` for the values text can hand it.
-fn cell_text(cell: &CellText, format: &AuthoredFormat, formats: Formats<'_>) -> Result<String, Diagnostic> {
+fn cell_text(context: &crate::context::Context, cell: &CellText, format: &AuthoredFormat, formats: Formats<'_>) -> Result<String, Diagnostic> {
     let temporal = match cell {
         CellText::Null => return Ok(NULL_DISPLAY.to_string()),
         CellText::Text(text) if text.trim().is_empty() => return Ok(NULL_DISPLAY.to_string()),
@@ -1890,7 +1896,7 @@ fn cell_text(cell: &CellText, format: &AuthoredFormat, formats: Formats<'_>) -> 
         _ => None,
     };
     if let Some((wire, declared)) = temporal {
-        return temporal_text(wire, &declared, Tiers { own: Some(format), ..Tiers::default() }, formats);
+        return temporal_text(context, wire, &declared, Tiers { own: Some(format), ..Tiers::default() }, formats);
     }
     let resolved = resolve_format(format, formats)?;
     let number = match cell {
@@ -1911,17 +1917,17 @@ fn cell_text(cell: &CellText, format: &AuthoredFormat, formats: Formats<'_>) -> 
             table_dates::NUMERIC_REMEDY,
         ));
     }
-    format_value(number, format, formats, &active_number_locale())
+    format_value(number, format, formats, &context.number_locale)
 }
 
 /// A temporal cell as `format_table_cell_value` prints it: through the time format `tiers` name, `date_short` by default.
-pub(crate) fn temporal_text(wire: &str, declared: &ColumnType, tiers: Tiers<'_>, formats: Formats<'_>) -> Result<String, Diagnostic> {
+pub(crate) fn temporal_text(context: &crate::context::Context, wire: &str, declared: &ColumnType, tiers: Tiers<'_>, formats: Formats<'_>) -> Result<String, Diagnostic> {
     let dated = column_format(FormatKind::Time, tiers, formats, None, None, &[])?;
     if !is_time_format(&dated.spec) {
         return Err(diag::err_table_format_kind_mismatch(dated.spec, table_dates::STRFTIME_REMEDY));
     }
     let parsed = table_dates::parse_temporal(wire.trim(), declared);
-    match table_dates::paint_cell(parsed, &dated.spec, &dated.prefix, &dated.suffix) {
+    match table_dates::paint_cell(context, parsed, &dated.spec, &dated.prefix, &dated.suffix) {
         Ok(Some(text)) => Ok(text),
         Ok(None) => Err(diag::err_internal(format!("temporal cell {wire:?} holds no date"))),
         Err(table_dates::TemporalError::Invalid(reason) | table_dates::TemporalError::Unported(reason)) => {

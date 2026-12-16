@@ -361,9 +361,8 @@ impl FontBook {
     /// the other side of a half pixel.
     ///
     /// A face with no `fvar` table returns `Err` rather than silently
-    /// measuring at its default instance: Python raises there
-    /// (`mdsvg/fonts.py`), and a silent default would put the preceding run
-    /// on top of the brand.
+    /// measuring at its default instance: a silent default would put
+    /// the preceding run on top of the brand.
     pub fn measure_at_weight(
         &self,
         text: &str,

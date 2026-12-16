@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator
 from pathlib import Path
+from typing import Never
 from unittest.mock import patch
 
 import nanoarrow as na
@@ -11,7 +12,7 @@ import pyarrow as pa
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_UNAVAILABLE,
     ERR_BINDER_UNKNOWN_RELATION,
 )
@@ -52,6 +53,9 @@ class _StubBackend:
 
     def execute(self, source: object, query: ResolvedQuery) -> na.Array:
         return na.Array(_TABLE)
+
+    def schema_source(self, source: object, project: object) -> Never:
+        raise NotImplementedError
 
     def interrupt(self) -> None:
         self.interrupted = True

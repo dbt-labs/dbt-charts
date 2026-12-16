@@ -5,8 +5,7 @@
 //! `chart_svg_dev/gen_diagnostic_codes.py` generates from it `src/codes.rs`
 //! (every domain's `Code`s), `src/diag.rs` (a typed constructor per code,
 //! `diag::err_unknown_chart(chart, available)`, so a placeholder mismatch does
-//! not compile), the Python `codes_<domain>.py` (hint callables stay in
-//! `hints.py`, named by hint id), `compile/src/codes.rs` and
+//! not compile) and
 //! `tests/it/messages.json` (the text Python renders per code, which
 //! `Diagnostic::message` must reproduce). `tests/test_diagnostic_codes.py`
 //! fails on drift.
@@ -61,7 +60,9 @@ impl Level {
 /// `hint` names the Python generator that writes the diagnostic's hint from its fields;
 /// Rust cannot run it, so a surface that shows hints refuses a code that has one.
 /// `docs_topic` names the docs reference page the code is documented on
-/// (`reference/<errors|warnings>/<docs_topic>/`).
+/// (`reference/<errors|warnings>/<docs_topic>/`). `domain`, `doc`, `summary` and `redundant` are the
+/// authored reference text and the `domain:` file the code sits in; `summary` is `None` where the
+/// first sentence of `doc` reads as one.
 pub struct Code {
     pub id: &'static str,
     pub level: Level,
@@ -71,6 +72,10 @@ pub struct Code {
     pub fix: Option<&'static str>,
     pub hint: Option<&'static str>,
     pub docs_topic: &'static str,
+    pub domain: &'static str,
+    pub doc: &'static str,
+    pub summary: Option<&'static str>,
+    pub redundant: bool,
 }
 
 /// A byte range into the source text of the file a diagnostic is about.

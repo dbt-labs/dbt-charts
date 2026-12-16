@@ -33,12 +33,10 @@ from dbt_charts.core.execute.rows_wire import JsonDict
 from dbt_charts.core.file_refs import is_local_image
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.image_assets import image_anchor, resolve_image_ref
-from dbt_charts.core.parse.markdown_blocks import image_urls
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.board_variables import current_dropped_variables
 from dbt_charts.core.render.controls import ships_page_runtime
 from dbt_charts.core.render.errors import RenderError
-from mdsvg import parse as parse_markdown
 
 
 def failed_query(queries: ChartQueries, failed: Collection[str]) -> str | None:
@@ -146,6 +144,21 @@ def bind_failure_wire(query_name: str | None, error: DbtChartsError) -> JsonDict
     return wire
 
 
+def query_error_wires(errors: Mapping[str, Exception]) -> dict[str, JsonDict]:
+    """Each failed query's error as the engine takes it, by plan key: `bind_failure_wire`, so an
+    error the wire cannot take as it is (a failure-cache replay that lost its warehouse text)
+    still reaches a text or a variable that reads the query under its own code."""
+    return {key: bind_failure_wire(key, _coded(error)) for key, error in errors.items()}
+
+
+def _coded(error: Exception) -> DbtChartsError:
+    return (
+        error
+        if isinstance(error, DbtChartsError)
+        else RenderError.from_unexpected(error)
+    )
+
+
 @cache
 def shaped_fonts() -> _engine.ShapedFonts:
     return _engine.load_shaped_fonts(str(get_fonts_dir()))
@@ -222,12 +235,7 @@ class EngineBoard:
         self, wire: Callable[[str | None, DbtChartsError], JsonDict]
     ) -> dict[str, JsonDict]:
         return {
-            chart: wire(
-                key,
-                error
-                if isinstance(error, DbtChartsError)
-                else RenderError.from_unexpected(error),
-            )
+            chart: wire(key, _coded(error))
             for chart, (key, error) in self.chart_failures.items()
         }
 
@@ -363,7 +371,7 @@ def board_text_images(
     cannot draw each its own, and refuses the board by name."""
     read: dict[str, set[tuple[str, str]]] = {}
     for markdown, base_dir in texts:
-        for ref in image_urls(list(parse_markdown(markdown))):
+        for ref in _engine.markdown_image_urls(markdown):
             if not is_local_image(ref) or "{{" in ref or "{%" in ref:
                 continue
             try:

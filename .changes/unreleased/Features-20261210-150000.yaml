@@ -1,0 +1,5 @@
+kind: Features
+body: Pinning a chart's tooltip card with a click now holds the clicked mark's series in focus until the card is let go, so the other series step back as they do when you hover a legend entry.
+time: 2026-12-10T15:00:00.000000000Z
+custom:
+    Feature: none

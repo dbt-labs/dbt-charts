@@ -455,8 +455,13 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// `queries.NAME` / `queries['NAME']` read by literal name.
+    /// `queries.NAME` / `queries['NAME']` read by literal name. minijinja parses `-queries.NAME…` with the minus on
+    /// `queries`, where jinja2, which renders it, negates the whole chain: still a read of NAME.
     fn query_read(&mut self, base: &ast::Expr<'a>, name: &str) {
+        let base = match base {
+            ast::Expr::UnaryOp(o) if matches!(o.op, ast::UnaryOpKind::Neg) => &o.expr,
+            _ => base,
+        };
         if matches!(base, ast::Expr::Var(v) if v.id == "queries") {
             self.queries.insert(name.to_string());
             self.queries_literal += 1;

@@ -28,7 +28,7 @@ from collections.abc import Mapping
 from typing import Literal
 
 from dbt_charts import _engine
-from dbt_charts.core.text.format_d3 import active_language
+from dbt_charts.core.text.board_text import active_language
 from dbt_charts.core.text.humanize import sentence_case, slug_to_text
 
 CaseValue = Literal["none", "sentence", "title", "upper", "lower", "slug", "camel"]

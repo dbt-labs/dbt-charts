@@ -1,6 +1,7 @@
 //! The one law that decides a cartesian x axis's scale type, pinned by
 //! `tests/it/x_type_recording.json`.
 
+use crate::context::Context;
 use std::collections::{BTreeSet, HashSet};
 
 use column_types::ColumnTypes;
@@ -113,7 +114,7 @@ pub struct FilledX {
 }
 
 /// `complete_ordinal_time_series`'s buckets, one row per bucket and panel.
-pub fn scaffold_rows(rows: &[Row], x_field: &str, panel_fields: &[&str], tu: TimeUnit, fiscal_start: u8) -> Vec<Row> {
+pub fn scaffold_rows(context: &Context, rows: &[Row], x_field: &str, panel_fields: &[&str], tu: TimeUnit, fiscal_start: u8) -> Vec<Row> {
     let mut panels: Vec<(Vec<PyKey>, Vec<Value>, Vec<String>)> = Vec::new();
     for row in rows {
         let Some(text) = row.get(x_field).and_then(Value::as_str) else { continue };
@@ -132,7 +133,7 @@ pub fn scaffold_rows(rows: &[Row], x_field: &str, panel_fields: &[&str], tu: Tim
     }
     let mut scaffold: Vec<Row> = Vec::new();
     for (_, cells, domain) in &panels {
-        for bucket in complete_buckets(&Dates::read(domain), tu, fiscal_start).text {
+        for bucket in complete_buckets(&Dates::read(context, domain), tu, fiscal_start).text {
             let mut row = Row::from_iter([(x_field.to_string(), Value::String(bucket))]);
             for (f, cell) in panel_fields.iter().zip(cells) {
                 row.insert((*f).to_string(), cell.clone());
@@ -143,7 +144,8 @@ pub fn scaffold_rows(rows: &[Row], x_field: &str, panel_fields: &[&str], tu: Tim
     scaffold
 }
 
-pub fn resolve_filled_x(
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_filled_x(context: &Context, 
     types: &ColumnTypes,
     rows: &[Row],
     x_field: &str,
@@ -152,13 +154,13 @@ pub fn resolve_filled_x(
     band_step: bool,
     panel_fields: &[&str],
 ) -> Result<FilledX, String> {
-    let routed = resolve_cartesian_x_type(types, rows, x_field, axis, mark, band_step, panel_fields)?;
+    let routed = resolve_cartesian_x_type(context, types, rows, x_field, axis, mark, band_step, panel_fields)?;
     let Grain::Calendar(tu) = routed.fill_grain else { return Ok(FilledX { resolution: routed, filled: None, scaffold: Vec::new() }) };
     if !axis.fills_gaps(&routed) {
         return Ok(FilledX { resolution: routed, filled: None, scaffold: Vec::new() });
     }
-    let scaffold = scaffold_rows(rows, x_field, panel_fields, tu, axis.fiscal_year_start_month);
-    let resolution = resolve_cartesian_x_type(types, &scaffold, x_field, axis, mark, band_step, panel_fields)?;
+    let scaffold = scaffold_rows(context, rows, x_field, panel_fields, tu, axis.fiscal_year_start_month);
+    let resolution = resolve_cartesian_x_type(context, types, &scaffold, x_field, axis, mark, band_step, panel_fields)?;
     Ok(FilledX { resolution, filled: Some(tu), scaffold })
 }
 
@@ -167,7 +169,7 @@ pub fn resolve_filled_x(
 /// year is neither. A naive datetime keeps its wall clock; one carrying `Z` or an
 /// offset is an instant, read on the board zone's wall clock. The flag says that
 /// clock's hour, minute or second is nonzero.
-pub fn parse_date(s: &str) -> Option<((i32, u8, u8), bool)> {
+pub fn parse_date(context: &Context, s: &str) -> Option<((i32, u8, u8), bool)> {
     let b = s.as_bytes();
     let digits = |r: std::ops::Range<usize>| b.get(r).is_some_and(|d| d.iter().all(u8::is_ascii_digit));
     let iso = digits(0..4) && b.get(4) == Some(&b'-') && digits(5..7) && b.get(7) == Some(&b'-') && digits(8..10);
@@ -179,7 +181,7 @@ pub fn parse_date(s: &str) -> Option<((i32, u8, u8), bool)> {
         let sub_daily = if b.len() == 10 { false } else { iso_clock(&s[11..])? };
         if crate::time_zone::is_aware(s) {
             const DAY_MS: i64 = 86_400_000;
-            let wall = crate::time_zone::wall_day(date_text_day(s)?).ok()?;
+            let wall = crate::time_zone::wall_day(&context.zone, date_text_day(s)?).ok()?;
             let ms = (wall * DAY_MS as f64).round() as i64;
             return Some((civil_from_days(ms.div_euclid(DAY_MS)), ms.rem_euclid(DAY_MS) >= 1000));
         }
@@ -218,7 +220,7 @@ pub fn x_law_error(message: String) -> Diagnostic {
 }
 
 /// `detect_time_unit` over the distinct non-null cells: raises at 10% or more unparseable ones, naming up to five.
-pub fn detect(cells: &[&Value]) -> Result<Option<TimeUnit>, String> {
+pub fn detect(context: &Context, cells: &[&Value]) -> Result<Option<TimeUnit>, String> {
     let mut seen = HashSet::new();
     let distinct: Vec<&str> = cells.iter().filter_map(|c| c.as_str()).filter(|cell| seen.insert(*cell)).collect();
     let mut seen_other = HashSet::new();
@@ -227,7 +229,7 @@ pub fn detect(cells: &[&Value]) -> Result<Option<TimeUnit>, String> {
     if total < 2 {
         return Ok(None);
     }
-    let parsed: Vec<_> = distinct.iter().map(|s| parse_date(s)).collect();
+    let parsed: Vec<_> = distinct.iter().map(|s| parse_date(context, s)).collect();
     let bad: Vec<String> = distinct.iter().zip(&parsed).filter(|(_, p)| p.is_none()).map(|(s, _)| py_str_repr(s)).chain(others.iter().map(|c| c.to_string())).collect();
     if !bad.is_empty() && bad.len() * 10 >= total {
         let examples = bad.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
@@ -262,14 +264,14 @@ fn bucket_index(start: (i32, u8, u8), tu: TimeUnit) -> i64 {
 /// `ordinal_scaffold_within_budget`: banding the panels at `tu` stays legible
 /// while the synthesized empty buckets do not outnumber
 /// `max(occupied, max_ordinal_buckets)`.
-fn scaffold_within_budget(panels: &[Vec<&Value>], tu: TimeUnit, max_ordinal_buckets: usize) -> bool {
+fn scaffold_within_budget(context: &Context, panels: &[Vec<&Value>], tu: TimeUnit, max_ordinal_buckets: usize) -> bool {
     let mut spans: Vec<(i64, i64)> = Vec::new();
     let mut occupied: BTreeSet<(i32, u8, u8)> = BTreeSet::new();
     for cells in panels {
         let distinct: BTreeSet<(i32, u8, u8)> = cells
             .iter()
             .filter_map(|c| c.as_str())
-            .filter_map(|c| parse_date(c).map(|(date, _)| date))
+            .filter_map(|c| parse_date(context, c).map(|(date, _)| date))
             .map(|date| floor_to_bucket_start(date, tu, 1))
             .collect();
         let (Some(&first), Some(&last)) = (distinct.first(), distinct.last()) else { continue };
@@ -298,7 +300,8 @@ pub fn py_cell_key(value: Option<&Value>) -> PyKey {
 /// `resolve_cartesian_x_type`: the emitted VL type, the type the data alone
 /// implies, and the calendar grain. `rows` carry the x column as the emitter
 /// sees it (labeled buckets already rewritten to ISO dates).
-pub fn resolve_cartesian_x_type(
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_cartesian_x_type(context: &Context, 
     types: &ColumnTypes,
     rows: &[Row],
     x_field: &str,
@@ -314,8 +317,8 @@ pub fn resolve_cartesian_x_type(
     let cells: Vec<&Value> = rows.iter().filter_map(|row| row.get(x_field)).collect();
     let grain = match axis.time_unit {
         None => match from_data {
-            VegaType::Temporal => detect(&cells)?.map_or(Grain::None, Grain::Calendar),
-            VegaType::Ordinal => detect(&cells).ok().flatten().map_or(Grain::None, Grain::Calendar),
+            VegaType::Temporal => detect(context, &cells)?.map_or(Grain::None, Grain::Calendar),
+            VegaType::Ordinal => detect(context, &cells).ok().flatten().map_or(Grain::None, Grain::Calendar),
             _ => Grain::None,
         },
         Some(name) => match parse_authored_time_unit(name) {
@@ -338,7 +341,7 @@ pub fn resolve_cartesian_x_type(
                 }
             }
             let panels: Vec<Vec<&Value>> = groups.into_iter().map(|(_, cells)| cells).collect();
-            scaffold_within_budget(&panels, tu, axis.max_ordinal_buckets)
+            scaffold_within_budget(context, &panels, tu, axis.max_ordinal_buckets)
         }
         _ => true,
     };
@@ -382,9 +385,10 @@ mod tests {
 
     #[test]
     fn scaffold_budget_counts_synthesized_slots_against_the_larger_of_distinct_and_the_cap() {
+    let context = &Context::default();
         let within = |dates: &[String], tu| {
             let cells: Vec<Value> = dates.iter().map(|d| Value::from(d.as_str())).collect();
-            scaffold_within_budget(&[cells.iter().collect()], tu, 60)
+            scaffold_within_budget(context, &[cells.iter().collect()], tu, 60)
         };
         let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         // Four weeks present over a 20-week span: 16 empty are within max(4, 60).
@@ -407,17 +411,19 @@ mod tests {
 
     #[test]
     fn irregular_iso_dates_are_continuous_time_with_no_bands() {
+    let context = &Context::default();
         let rows: Vec<Row> = ["2024-01-03", "2024-03-19", "2024-07-30"]
             .iter()
             .map(|d| Row::from_iter([("x".to_string(), Value::from(*d))]))
             .collect();
         let axis = XAxis { time_unit: None, authored_type: None, raw_type: None, fill: Some("null"), fiscal_year_start_month: 1, max_ordinal_buckets: 60 };
-        let bar = resolve_cartesian_x_type(&ColumnTypes::default().with("x", column_types::ColumnType::String), &rows, "x", &axis, "bar", false, &[]).unwrap();
+        let bar = resolve_cartesian_x_type(context, &ColumnTypes::default().with("x", column_types::ColumnType::String), &rows, "x", &axis, "bar", false, &[]).unwrap();
         assert_eq!((bar.vl_type, bar.grain), (VegaType::Temporal, Grain::None));
     }
 
     #[test]
     fn a_nominal_axis_reads_month_names_verbatim_as_categories() {
+    let context = &Context::default();
         let rows: Vec<Row> = ["Oct 2025", "Nov", "Dec", "Jan 2026"]
             .iter()
             .map(|d| Row::from_iter([("x".to_string(), Value::from(*d))]))
@@ -429,7 +435,7 @@ mod tests {
         let law_rows = nominal.law_rows(&types, &rows, "x").unwrap();
         assert_eq!(&*law_rows, rows.as_slice());
         for mark in ["bar", "line", "area", "scatter"] {
-            let law = resolve_cartesian_x_type(&types, &law_rows, "x", &nominal, mark, false, &[]).unwrap();
+            let law = resolve_cartesian_x_type(context, &types, &law_rows, "x", &nominal, mark, false, &[]).unwrap();
             assert_eq!((law.vl_type, law.grain, law.fill_grain), (VegaType::Nominal, Grain::None, Grain::None), "{mark}");
         }
     }
@@ -438,13 +444,14 @@ mod tests {
     /// itself, the law resolves the same type and grain as for any other year.
     #[test]
     fn a_year_below_100_resolves_like_any_other_year() {
+    let context = &Context::default();
         let rows = |dates: &[&str]| -> Vec<Row> {
             dates.iter().map(|d| Row::from_iter([("x".to_string(), Value::from(*d))])).collect()
         };
         let axis = XAxis { time_unit: None, authored_type: Some("temporal"), raw_type: None, fill: Some("null"), fiscal_year_start_month: 1, max_ordinal_buckets: 60 };
         for mark in ["line", "area", "scatter", "bar"] {
-            let low = resolve_cartesian_x_type(&ColumnTypes::default().with("x", column_types::ColumnType::String), &rows(&["0099-01-01", "0100-01-01"]), "x", &axis, mark, false, &[]).unwrap();
-            let high = resolve_cartesian_x_type(&ColumnTypes::default().with("x", column_types::ColumnType::String), &rows(&["2099-01-01", "2100-01-01"]), "x", &axis, mark, false, &[]).unwrap();
+            let low = resolve_cartesian_x_type(context, &ColumnTypes::default().with("x", column_types::ColumnType::String), &rows(&["0099-01-01", "0100-01-01"]), "x", &axis, mark, false, &[]).unwrap();
+            let high = resolve_cartesian_x_type(context, &ColumnTypes::default().with("x", column_types::ColumnType::String), &rows(&["2099-01-01", "2100-01-01"]), "x", &axis, mark, false, &[]).unwrap();
             assert_eq!((low.vl_type, low.grain), (high.vl_type, high.grain), "{mark}");
         }
     }
@@ -453,6 +460,7 @@ mod tests {
     /// scale type, data type and grain the law gave (`null` where it refuses the column).
     #[test]
     fn the_battery_is_the_laws_answer() {
+    let context = &Context::default();
         crate::recording::replay("tests/it/x_type_recording.json", "cases", |case| {
             let panels = case["panels"].as_array();
             let rows: Vec<Row> = case["cells"]
@@ -484,7 +492,7 @@ mod tests {
                 "p": {"kind": "string", "element": null, "fields": null},
             }))
             .unwrap();
-            let got = resolve_cartesian_x_type(
+            let got = resolve_cartesian_x_type(context, 
                 &types,
                 &rows,
                 "x",

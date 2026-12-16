@@ -7,6 +7,7 @@
 //! the fixed point of `plot = area − gutters(plot)`, with no rounding of a gutter
 //! (quirk class Q2a: no bounded pass count, no ceil'd overhangs).
 
+use bind::context::Context;
 use diagnostic::Diagnostic;
 
 use crate::geom::{Insets, Rect, Size};
@@ -189,7 +190,7 @@ pub const RUNG_REFITS: usize = 4;
 /// Where the ladder never repeats, the ladder its last fit measured is drawn, chosen at the plot
 /// height before: that axis
 /// comes back beside the fit, and the drawn axis is that one, not the axis chosen at the plot it draws.
-pub fn refit_rungs<'a>(
+pub fn refit_rungs<'a>(context: &Context, 
     axis: &ValueAxis<'a>,
     (area, start): (Rect, Size),
     mut gutters: impl FnMut(&ValueAxis<'a>, Size) -> Result<Insets, Diagnostic>,
@@ -199,7 +200,7 @@ pub fn refit_rungs<'a>(
     loop {
         let pinned = axis.pinned_at(length);
         let fit = negotiate_from(area, Passes::Bounded { start }, |size| gutters(&pinned, size))?;
-        if axis.rungs(length)? == axis.rungs(fit.plot.height)? {
+        if axis.rungs(context, length)? == axis.rungs(context, fit.plot.height)? {
             return Ok((fit, None));
         }
         if refits == RUNG_REFITS {

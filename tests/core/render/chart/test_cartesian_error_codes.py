@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import yaml
 
-from dbt_charts.core.diagnostics import codes_render
+from dbt_charts.core.diagnostics import REGISTRY
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.render import render
 
@@ -23,34 +23,34 @@ _LAYER_X = {
 }
 
 CASES: list[tuple[str, dict[str, Any], str]] = [
-    ("ERR_STEP_BAND_MULTI_SERIES", {"chart_id": "c"}, "chart 'c'"),
+    ("ERR-STEP-BAND-MULTI-SERIES", {"chart_id": "c"}, "chart 'c'"),
     (
-        "ERR_BAND_STEP_MULTI_METRIC",
+        "ERR-BAND-STEP-MULTI-METRIC",
         {"chart_type": "Line", "chart_id": "c"},
         "Line chart 'c': band-aware step curve",
     ),
     (
-        "ERR_BAR_OVERLAP_CONTINUOUS_AXIS",
+        "ERR-BAR-OVERLAP-CONTINUOUS-AXIS",
         {"chart_id": "c", "axis": "x"},
         "continuous x-axis",
     ),
     (
-        "ERR_BAR_OVERLAP_SERIES_COUNT",
+        "ERR-BAR-OVERLAP-SERIES-COUNT",
         {"chart_id": "c", "n_series": 3},
         "(got 3)",
     ),
     (
-        "ERR_TICKS_TIME_UNIT_NO_CADENCE",
+        "ERR-TICKS-TIME-UNIT-NO-CADENCE",
         {"time_unit": "hour", "grains": "day, month"},
         "'hour' has no step-anchored cadence",
     ),
-    ("ERR_LAYERED_NO_PALETTE", {"chart_id": "c"}, "no color palette"),
-    ("ERR_LAYER_X_NOT_QUANTITATIVE", _LAYER_X, "must itself resolve"),
-    ("ERR_LAYER_X_DOMAIN_MISMATCH", _LAYER_X, "same discrete-label domain"),
-    ("ERR_LAYER_LABEL_COLLISION", {"label": "L", "chart_id": "c"}, "label 'L'"),
-    ("ERR_HEATMAP_COLOR_NO_VALUES", {"field": "x"}, "color field 'x' holds no numeric"),
+    ("ERR-LAYERED-NO-PALETTE", {"chart_id": "c"}, "no color palette"),
+    ("ERR-LAYER-X-NOT-QUANTITATIVE", _LAYER_X, "must itself resolve"),
+    ("ERR-LAYER-X-DOMAIN-MISMATCH", _LAYER_X, "same discrete-label domain"),
+    ("ERR-LAYER-LABEL-COLLISION", {"label": "L", "chart_id": "c"}, "label 'L'"),
+    ("ERR-HEATMAP-COLOR-NO-VALUES", {"field": "x"}, "color field 'x' holds no numeric"),
     (
-        "ERR_SUPPORT_TABLE_FORMAT_NOT_NUMERIC",
+        "ERR-SUPPORT-TABLE-FORMAT-NOT-NUMERIC",
         {"source": "grp", "format_spec": ",d", "value": "store"},
         "non-numeric value 'store'",
     ),
@@ -61,9 +61,8 @@ CASES: list[tuple[str, dict[str, Any], str]] = [
 def test_code_registered_and_renders(
     name: str, params: dict[str, Any], expected: str
 ) -> None:
-    error_code = getattr(codes_render, name)
-    error = ChartDataError.from_code(error_code, **params)
-    assert error.code.code == name.replace("_", "-")
+    error = ChartDataError.from_code(REGISTRY.error(name), **params)
+    assert error.code.code == name
     assert expected in str(error)
 
 

@@ -16,14 +16,12 @@ from dbt_charts.agent_api._paths import (
 )
 from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_compile import (
-    ERR_FILE_NOT_FOUND,
-)
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BOARD_FILE_UNREADABLE,
     ERR_BOARD_QUERY_NOT_FOUND,
+    ERR_FILE_NOT_FOUND,
+    ERR_INTERNAL,
 )
-from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
 from dbt_charts.core.diagnostics.diagnostic import Diagnostic
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.engine.compile import (
@@ -457,11 +455,9 @@ def lookup_board_query_sql(
                 warehouse=spelling,
                 identifier_options=identifier_options(plan, {}),
             )
-            # Same second resolve pass execution's own `compose` runs:
-            # `resolve_query_references`'s dependency-graph short-circuit only
-            # recognizes the spaced `{{ queries.` spelling, so a `{{queries.X}}`
-            # reference reaches `render_parameterized_with_queries` unexpanded and
-            # is inlined there instead — carrying any `ref()` call X's own SQL had.
+            # Same second resolve pass execution's own `compose` runs: SQL that
+            # `render_parameterized_with_queries` inlines itself (a
+            # `{{queries.X}}` reference) carries any `ref()` call X's own SQL had.
             # Do not remove this as redundant with the first resolve above.
             composed_sql, _inlined_relations = dbt_refs.resolve(
                 rendered.sql, target_path

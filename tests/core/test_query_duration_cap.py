@@ -24,7 +24,7 @@ from dbt_charts.core.config import (
     get_execution_config,
     resolve_max_query_duration_seconds,
 )
-from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_DURATION_EXCEEDED
+from dbt_charts.core.diagnostics.codes import ERR_QUERY_DURATION_EXCEEDED
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
 from dbt_charts.core.query.normalized import SqlQuery
@@ -474,6 +474,7 @@ class TestLivePostgresStatementTimeout:
         assert elapsed < 3
 
 
+@pytest.mark.warehouse
 class TestLiveBigQueryJobTimeout:
     """Proves BigQuery itself stops a job at the cap. Runs on Application Default
     Credentials locally."""
@@ -481,13 +482,10 @@ class TestLiveBigQueryJobTimeout:
     def test_a_job_past_the_cap_is_stopped_by_bigquery(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        project = os.environ.get("DCT_TEST_BIGQUERY_PROJECT")
-        if not project:
-            pytest.skip("DCT_TEST_BIGQUERY_PROJECT not set")
         source_config = {
             "type": "bigquery",
             "method": "oauth",
-            "project": project,
+            "project": os.environ["DCT_TEST_BIGQUERY_PROJECT"],
             "dataset": "dundersign",
             "max_query_duration_seconds": 1,
         }

@@ -1,9 +1,9 @@
 //! How a value axis spells its ticks: the ruler and non-compacting `tick_label` a resolved axis
 //! carries, the ladder that is labeled with them, and the ghost axis `mirror` asks for.
 
+use bind::context::Context;
 use serde::Deserialize;
 
-use ::bind::formats::locale::active_number_locale;
 use ::bind::formats::{suffix_at_register, Notation, Repeat, ResolvedFormat};
 use measure::FontBook;
 
@@ -52,25 +52,25 @@ impl MirrorGhost {
     /// primary's: the ghost's `format` paints as a plain value-axis tick
     /// ([`ResolvedFormat::paint_tick`], `compose_axis_format`), its own ruler as
     /// `compose_axis_label_expr` does.
-    pub fn labels(&self, ticks: &[f64], primary: &[String]) -> Result<Option<Vec<String>>, String> {
-        self.spoken_labels(ticks, primary)?
+    pub fn labels(&self, context: &Context, ticks: &[f64], primary: &[String]) -> Result<Option<Vec<String>>, String> {
+        self.spoken_labels(context, ticks, primary)?
             .map(|labels| labels.iter().map(|label| label_case(self.case.as_deref(), label)).collect())
             .transpose()
     }
 
-    fn spoken_labels(&self, ticks: &[f64], primary: &[String]) -> Result<Option<Vec<String>>, String> {
-        let own = self.own_labels(ticks)?;
+    fn spoken_labels(&self, context: &Context, ticks: &[f64], primary: &[String]) -> Result<Option<Vec<String>>, String> {
+        let own = self.own_labels(context, ticks)?;
         let Some(src) = &self.expr else { return Ok(own) };
         let base = match own {
             Some(own) => own,
-            None => self.uncased_primary(ticks, primary)?,
+            None => self.uncased_primary(context, ticks, primary)?,
         };
         ticks
             .iter()
             .zip(&base)
             .enumerate()
             .map(|(i, (&tv, label))| {
-                crate::labels_expr::speak_value("y", src, tv, label, i, ticks.len(), &crate::labels_expr::env()).map_err(|e| format!("axis_y.mirror.expr: {e}"))
+                crate::labels_expr::speak_value(context, "y", src, tv, label, i, ticks.len(), &crate::labels_expr::env()).map_err(|e| format!("axis_y.mirror.expr: {e}"))
             })
             .collect::<Result<_, _>>()
             .map(Some)
@@ -79,7 +79,7 @@ impl MirrorGhost {
     /// The primary's labels before `labels.font.case`, which `primary` (painted, cased) no longer shows.
     /// A label the primary's own formatter does not reproduce (a normalized percent, a hidden log
     /// mantissa) is carried as painted: those hold no letters for the case to change.
-    fn uncased_primary(&self, ticks: &[f64], primary: &[String]) -> Result<Vec<String>, String> {
+    fn uncased_primary(&self, context: &Context, ticks: &[f64], primary: &[String]) -> Result<Vec<String>, String> {
         let axis = &*self.primary;
         let case = self.case.as_deref();
         if !matches!(case, Some("upper" | "lower")) {
@@ -90,23 +90,23 @@ impl MirrorGhost {
             .zip(primary)
             .enumerate()
             .map(|(i, (&tv, painted))| {
-                let label = format_y_label(tv, axis.ruler.as_ref(), axis.tick_label.as_ref(), axis.labels.format.as_ref(), i, ticks.len())?;
-                let raw = axis.labels.apply_expr_uncased("y", tv, label, i, ticks.len())?;
+                let label = format_y_label(context, tv, axis.ruler.as_ref(), axis.tick_label.as_ref(), axis.labels.format.as_ref(), i, ticks.len())?;
+                let raw = axis.labels.apply_expr_uncased(context, "y", tv, label, i, ticks.len())?;
                 Ok(if label_case(case, &raw)? == *painted { raw } else { painted.clone() })
             })
             .collect()
     }
 
     /// The labels the ghost's own `format` or ruler bake; `None` when it repeats the primary's.
-    fn own_labels(&self, ticks: &[f64]) -> Result<Option<Vec<String>>, String> {
+    fn own_labels(&self, context: &Context, ticks: &[f64]) -> Result<Option<Vec<String>>, String> {
         if let Some(slot) = &self.format {
             return ticks
                 .iter()
                 .enumerate()
                 .map(|(i, &tv)| {
                     match &self.tick_label {
-                        Some(tl) => format_y_label(tv, None, Some(tl), Some(slot), i, ticks.len()),
-                        None => slot.paint_tick(&active_number_locale(), tv).map_err(|e| e.to_string()),
+                        Some(tl) => format_y_label(context, tv, None, Some(tl), Some(slot), i, ticks.len()),
+                        None => slot.paint_tick(&context.number_locale, tv).map_err(|e| e.to_string()),
                     }
                     .map_err(|e| format!("axis_y.mirror.format: {e}"))
                 })
@@ -117,14 +117,14 @@ impl MirrorGhost {
         ticks
             .iter()
             .enumerate()
-            .map(|(i, &tv)| format_y_label(tv, Some(ruler), None, None, i, ticks.len()))
+            .map(|(i, &tv)| format_y_label(context, tv, Some(ruler), None, None, i, ticks.len()))
             .collect::<Result<_, _>>()
             .map(Some)
     }
 
     /// [`Self::labels`], falling back to the `primary` labels it repeats.
-    pub fn texts(&self, ticks: &[f64], primary: &[String]) -> Result<Vec<String>, String> {
-        match self.labels(ticks, primary)? {
+    pub fn texts(&self, context: &Context, ticks: &[f64], primary: &[String]) -> Result<Vec<String>, String> {
+        match self.labels(context, ticks, primary)? {
             Some(labels) => Ok(labels),
             None => primary.iter().map(|label| label_case(self.case.as_deref(), label)).collect(),
         }
@@ -132,13 +132,13 @@ impl MirrorGhost {
 
     /// The width of each ghost label, `primary_ws` when it repeats the primary's.
     pub fn widths(
-        &self,
+        &self, context: &Context,
         ticks: &[f64],
         primary: &[String],
         primary_ws: &[f64],
         measure: impl Fn(&str) -> Result<f64, String>,
     ) -> Result<Vec<f64>, String> {
-        match self.labels(ticks, primary)? {
+        match self.labels(context, ticks, primary)? {
             Some(labels) => labels.iter().map(|label| measure(label)).collect(),
             None => Ok(primary_ws.to_vec()),
         }
@@ -205,7 +205,7 @@ impl AxisStyle {
     /// drawn, by the functions resolve decides with (`d3rs::numeral_scale::decide_ruler` and
     /// `decide_tick_label`) over the same inputs. Resolve baked nothing for a format the author wrote
     /// themselves, and that stays as written.
-    pub fn labeling(&self, ticks: &[f64], fonts: &FontBook) -> Result<Labeling, String> {
+    pub fn labeling(&self, context: &Context, ticks: &[f64], fonts: &FontBook) -> Result<Labeling, String> {
         let baked = Labeling { ruler: self.ruler.clone(), tick_label: self.tick_label.clone() };
         // A ladder-less axis (its ticks are drawn at render time) is labeled as a baked one: one
         // shared tier for the whole ladder.
@@ -261,7 +261,7 @@ impl AxisStyle {
             if choice.reserve {
                 rescaled.reservation = measure::reservation::compose_suffix_reservation(
                     &*fonts.measurer(family)?,
-                    &suffix_at_register(choice.exponent, rescaled.analytic()?)?,
+                    &suffix_at_register(&context.number_locale, choice.exponent, rescaled.analytic()?)?,
                     family,
                     &self.labels.font.features,
                 )?;
@@ -277,7 +277,7 @@ impl AxisStyle {
             return Ok(Labeling { ruler: None, tick_label: self.tick_label.clone() });
         };
         let pad_table = match choice.precision {
-            Some(precision) if choice.pad_decimals => decimal_pad_table(&choice.digit_spec, precision, ticks, (family, &self.labels.font.features), fonts)?,
+            Some(precision) if choice.pad_decimals => decimal_pad_table(context, &choice.digit_spec, precision, ticks, (family, &self.labels.font.features), fonts)?,
             _ => Vec::new(),
         };
         Ok(Labeling {
@@ -297,8 +297,8 @@ impl AxisStyle {
 
 /// The pad table that aligns the decimals of `values` printed with `digit_spec`; empty when every
 /// value carries the same number of decimals.
-fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], (family, features): (&str, &[String]), fonts: &FontBook) -> Result<Vec<String>, String> {
-    if !::bind::formats::locale::mixed_fraction_depths(digit_spec, values)? {
+fn decimal_pad_table(context: &Context, digit_spec: &str, precision: usize, values: &[f64], (family, features): (&str, &[String]), fonts: &FontBook) -> Result<Vec<String>, String> {
+    if !::bind::formats::locale::mixed_fraction_depths(&context.number_locale, digit_spec, values)? {
         return Ok(Vec::new());
     }
     let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&*fonts.measurer(family)?, family, features)?;
@@ -324,7 +324,7 @@ fn decimal_pad_table(digit_spec: &str, precision: usize, values: &[f64], (family
 /// `affix` is `Some(anchored)` to wear the authored `labels.format` prefix and suffix on a
 /// nonzero tick (`anchored`: the ladder baked an anchor, which fixes the sign placement), and
 /// `None` for the bare digits.
-pub fn sub_unit_guarded_format(
+pub fn sub_unit_guarded_format(context: &Context, 
     value: f64,
     format_spec: &str,
     si_format: &str,
@@ -337,7 +337,7 @@ pub fn sub_unit_guarded_format(
     if let (Some(anchored), Some(slot)) = (affix, labels_format.filter(|s| s.has_affix_text())) {
         if value != 0.0 {
             return slot
-                .paint_anchored(&active_number_locale(), band_spec, value, anchored)
+                .paint_anchored(&context.number_locale, band_spec, value, anchored)
                 .map_err(|e| format!("tick_label affixed spec {band_spec:?}: {e}"));
         }
     }
@@ -345,16 +345,16 @@ pub fn sub_unit_guarded_format(
         // Only the SI arm takes the format's notation (`numeral_vega_expr(..,
         // tick_label.si_format, fmt.notation)`).
         return match labels_format {
-            Some(slot) => slot.bare_digits(&active_number_locale(), si_format, value).map_err(|e| e.to_string()),
-            None => ::bind::formats::locale::d3_format(si_format, value),
+            Some(slot) => slot.bare_digits(&context.number_locale, si_format, value).map_err(|e| e.to_string()),
+            None => ::bind::formats::locale::d3_format(&context.number_locale, si_format, value),
         }
         .map_err(|e| format!("tick_label si_format {si_format:?}: {e}"));
     }
-    ::bind::formats::locale::d3_format(band_spec, value).map_err(|e| format!("tick_label format {band_spec:?}: {e}"))
+    ::bind::formats::locale::d3_format(&context.number_locale, band_spec, value).map_err(|e| format!("tick_label format {band_spec:?}: {e}"))
 }
 
 
-pub fn format_y_label(
+pub fn format_y_label(context: &Context, 
     value: f64,
     ruler: Option<&RulerConfig>,
     tick_label: Option<&TickLabelConfig>,
@@ -387,7 +387,7 @@ pub fn format_y_label(
             // spec from, so magnitude alone (not a baked tick position)
             // picks the register.
             if let Some(si) = tl.si_format.as_deref() {
-                let guarded = |affix| sub_unit_guarded_format(value, &tl.format, si, tl.scientific_format.as_deref(), labels_format, affix);
+                let guarded = |affix| sub_unit_guarded_format(context, value, &tl.format, si, tl.scientific_format.as_deref(), labels_format, affix);
                 let bare = guarded(None)?;
                 // The authored affix wraps the band's digits
                 // on every tick, or on the anchor alone once resolve bakes one;
@@ -421,14 +421,14 @@ pub fn format_y_label(
                 };
             let text = match affixed_slot {
                 Some(slot) if on_anchor => slot
-                    .paint_anchored(&active_number_locale(), &anchor_spec, value, anchored)
+                    .paint_anchored(&context.number_locale, &anchor_spec, value, anchored)
                     .map_err(|e| format!("tick_label affixed spec {anchor_spec:?}: {e}"))?,
                 Some(slot) => slot
-                    .bare_digits(&active_number_locale(), &tl.format, value)
+                    .bare_digits(&context.number_locale, &tl.format, value)
                     .map_err(|e| format!("tick_label format {:?}: {e}", tl.format))?,
-                None if on_anchor && !tl.prefix.is_empty() => ::bind::formats::locale::d3_format(&anchor_spec, value)
+                None if on_anchor && !tl.prefix.is_empty() => ::bind::formats::locale::d3_format(&context.number_locale, &anchor_spec, value)
                     .map_err(|e| format!("tick_label anchor spec {anchor_spec:?}: {e}"))?,
-                None => ::bind::formats::locale::d3_format(&tl.format, value)
+                None => ::bind::formats::locale::d3_format(&context.number_locale, &tl.format, value)
                     .map_err(|e| format!("tick_label format {:?}: {e}", tl.format))?,
             };
             if tl.decimal_pad_table.is_empty() {
@@ -439,18 +439,18 @@ pub fn format_y_label(
             // symbol and an authored affix included, then the ternary chain
             // selects table[i] on an exact match for i in 0..len-1 and the
             // LAST entry for everything else.
-            return Ok(format!("{text}{}", axis_decimal_pad(&tl.decimal_pad_table, &text)));
+            return Ok(format!("{text}{}", axis_decimal_pad(context, &tl.decimal_pad_table, &text)));
         }
         if let Some(slot) = labels_format {
-            return slot.paint_tick(&active_number_locale(), value).map_err(|e| format!("labels.format: {e}"));
+            return slot.paint_tick(&context.number_locale, value).map_err(|e| format!("labels.format: {e}"));
         }
         // The default (no ruler, no explicit format) axis emits
         // labelExpr `format(datum.value, ",.0~f")` — render exactly that
         // spec (U+2212 minus and all), not a hand-rolled approximation.
-        return ::bind::formats::locale::d3_format(",.0~f", value)
+        return ::bind::formats::locale::d3_format(&context.number_locale, ",.0~f", value)
             .map_err(|e| format!("default axis format ,.0~f: {e}"));
     };
-    let (text, pad_at) = ruler.paint(value, idx, total, labels_format)?;
+    let (text, pad_at) = ruler.paint(&context.number_locale, value, idx, total, labels_format)?;
     Ok(match pad_at {
         Some(at) => format!("{}{}{}", &text[..at], ruler.reservation, &text[at..]),
         None => text,
@@ -460,9 +460,9 @@ pub fn format_y_label(
 /// The entry of a baked pad table an axis label wears: the slot follows the painted text's own
 /// fractional digits, an affix included, and the ternary chain takes `table[i]` on an exact match for `i` below the last index and
 /// the LAST entry for everything else, a text deeper than the table was built for among them.
-pub fn axis_decimal_pad<'a>(table: &'a [String], text: &str) -> &'a str {
+pub fn axis_decimal_pad<'a>(context: &Context, table: &'a [String], text: &str) -> &'a str {
     let precision = table.len() as i64 - 2;
-    let frac = count_decimals(text) as i64;
+    let frac = count_decimals(context, text) as i64;
     let missing = if frac == 0 { precision + 1 } else { precision - frac };
     let last = table.len() - 1;
     usize::try_from(missing).ok().filter(|missing| *missing < last).map_or(table[last].as_str(), |missing| table[missing].as_str())
@@ -471,6 +471,6 @@ pub fn axis_decimal_pad<'a>(table: &'a [String], text: &str) -> &'a str {
 /// The digits after the
 /// active locale's decimal mark. Only digits count, so a trailing non-digit
 /// (an accounting `)`) does not corrupt the depth.
-pub fn count_decimals(s: &str) -> usize {
-    d3rs::numeral_pad::fractional_digit_count(s, &active_number_locale().locale.decimal)
+pub fn count_decimals(context: &Context, s: &str) -> usize {
+    d3rs::numeral_pad::fractional_digit_count(s, &context.number_locale.locale.decimal)
 }

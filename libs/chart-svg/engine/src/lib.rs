@@ -47,7 +47,7 @@ mod charges;
 mod texts;
 
 pub use facts::{Background, Chrome, EngineFacts};
-pub use plan::{plan, plan_on};
+pub use plan::{plan, plan_on, PlanOptions};
 pub use styles::chart_styles;
 
 use std::collections::BTreeMap;
@@ -248,7 +248,7 @@ fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Bo
     // the painted render's alone, never what the slot plan or the sizing measured at another width.
     let ((painted, sunk), text_lines) = diagnostic::collect_text_lines(|| {
         diagnostic::collect(|| {
-            compose::board(board, bound, &slots, &laid, run, pictures, facts, book)
+            compose::board(compose::Painted { board, bound, slots: &slots, laid: &laid, run }, pictures, facts, book)
         })
     });
     let (nodes, drawn, pie_heights, plot_heights) = painted?;

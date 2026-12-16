@@ -2,11 +2,9 @@
 
 from __future__ import annotations
 
-import pytest
+import re
 
-from dbt_charts.core.format_value import format_kpi_parts, format_value
-from dbt_charts.core.models.primitives import FormatTable
-from dbt_charts.core.text.format_d3 import format_d3
+import pytest
 
 from .._svg_render import render_board_svg_result, render_board_to_svg
 
@@ -26,7 +24,6 @@ _CELLS = [
     ("duration", 273600, "3d 4h"),
     ("duration", -5025, "−1h 23m"),
     ("duration", -0.2, "0s"),
-    ("duration", None, "—"),
     ("bytes", 0, "0 B"),
     ("bytes", 950, "950 B"),
     ("bytes", 1000, "1 kB"),
@@ -35,7 +32,6 @@ _CELLS = [
     ("bytes", -1534000, "−1.53 MB"),
     ("bytes", 2.5e12, "2.5 TB"),
     ("bytes", 0.5, "0.5 B"),
-    ("bytes", None, "—"),
     ("latitude", 37.7749, "37.7749°"),
     ("latitude", -33, "−33°"),
     ("longitude", -122.41942, "−122.4194°"),
@@ -45,9 +41,44 @@ _CELLS = [
 ]
 
 
+def _table_board(name: str, cells: list[str]) -> str:
+    rows = "\n".join(f"      - [{cell}]" for cell in cells)
+    return f"""
+title: T
+queries:
+  q:
+    columns: [v]
+    values:
+{rows}
+charts:
+  t:
+    query: q
+    type: table
+    style:
+      columns:
+        v:
+          format: {name}
+rows:
+  - t
+"""
+
+
+def _tspans(svg: str) -> list[str]:
+    return re.findall(r"<tspan[^>]*>([^<]*)</tspan>", svg)
+
+
 @pytest.mark.parametrize(("name", "value", "text"), _CELLS)
-def test_name_formats_cell(name: str, value: float | None, text: str) -> None:
-    assert format_value(value, name) == text
+def test_name_formats_cell(name: str, value: float, text: str) -> None:
+    """A table paints a cell as one run, or the number then its unit run."""
+    _title, *runs = _tspans(render_board_to_svg(_table_board(name, [str(value)])))
+    assert "".join(runs) == text
+
+
+@pytest.mark.parametrize("name", ["duration", "bytes"])
+def test_a_missing_cell_prints_a_dash(name: str) -> None:
+    """A column needs one typed cell; a null beside it prints as a dash."""
+    svg = render_board_to_svg(_table_board(name, ["null", "60"]))
+    assert "—" in _tspans(svg)
 
 
 def test_id_passes_a_string_cell_through_unchanged() -> None:
@@ -75,24 +106,6 @@ rows:
     )
     assert "A-1204331" in svg
     assert "1204331" in svg
-
-
-def test_kpi_parts_split_the_unit_from_the_number() -> None:
-    assert format_kpi_parts(1534000, "bytes") == ("", "1.53", " MB")
-    assert format_kpi_parts(37.7749, "latitude") == ("", "37.7749", "°")
-
-
-def test_an_authored_suffix_replaces_the_engine_one() -> None:
-    assert format_value(37.7749, {"spec": "latitude", "suffix": " N"}) == "37.7749 N"
-
-
-def test_a_board_redefinition_drops_the_engine_suffix() -> None:
-    assert (
-        format_value(
-            37.7749, "latitude", FormatTable(aliases={"latitude": ".1f"}, currency=None)
-        )
-        == "37.8"
-    )
 
 
 _BOARD = """
@@ -261,7 +274,10 @@ style:
 """
 
 
-@pytest.mark.parametrize("name", ["duration", "bytes"])
+_TOTALS = {"duration": "3h", "bytes": "10.8 kB"}
+
+
+@pytest.mark.parametrize("name", _TOTALS)
 def test_a_pie_total_paints_the_native_text(name: str) -> None:
     """The engine-drawn pie's center total prints the native's own text."""
     board = (
@@ -269,7 +285,7 @@ def test_a_pie_total_paints_the_native_text(name: str) -> None:
         + "\n".join("    " + line for line in _PIE_BOARD.splitlines())
         + "\nrows:\n  - c\n"
     ).replace("NAME", name)
-    assert f">{format_value(10800, name)}</text>" in render_board_to_svg(board)
+    assert f">{_TOTALS[name]}</text>" in render_board_to_svg(board)
 
 
 @pytest.mark.parametrize(
@@ -361,18 +377,3 @@ def test_a_native_is_rejected_in_a_slot_with_no_d3_spec_form(
     ).replace("NAME", name)
     [error] = render_board_svg_result(board).chart_errors
     assert "is a native formatter with no d3 spec form" in error.message
-
-
-@pytest.mark.parametrize("name", ["duration", "bytes"])
-@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
-def test_a_non_finite_cell_prints_as_missing(name: str, value: float) -> None:
-    assert format_value(value, name) == "—"
-
-
-@pytest.mark.parametrize(
-    ("name", "value", "text"), [("duration", 3600, "1h"), ("bytes", 1534000, "1.53 MB")]
-)
-def test_format_d3_paints_a_native_through_its_python_formatter(
-    name: str, value: float, text: str
-) -> None:
-    assert format_d3(value, name) == text

@@ -11,7 +11,7 @@ import pytest
 
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.ai.context import DbtChartsAIContext
-from dbt_charts.ai.tools import TOOL_HANDLERS, dispatch_tool_call, handle_tool_call
+from dbt_charts.ai.tools import TOOL_HANDLERS, dispatch_tool_call
 from dbt_charts.core.attribution import current_attribution
 
 from ..._paths import DBT_CHARTS_DIR
@@ -26,26 +26,6 @@ _INLINE_BOARD_YAML = (
 
 class TestDispatchToolCall:
     """dispatch_tool_call routes to the correct agent_api handler."""
-
-    def test_handle_tool_call_passes_context(
-        self, monkeypatch, context: DbtChartsAIContext
-    ) -> None:
-        captured: dict[str, object] = {}
-
-        def fake_dispatch(function_name, function_args, *, context=None, **kwargs):
-            captured["function_name"] = function_name
-            captured["function_args"] = function_args
-            captured["context"] = context
-            return {"success": True}
-
-        monkeypatch.setattr("dbt_charts.ai.tools.dispatch_tool_call", fake_dispatch)
-
-        result = json.loads(handle_tool_call("list_skills", {}, context=context))
-
-        assert result == {"success": True}
-        assert captured["function_name"] == "list_skills"
-        assert captured["function_args"] == {}
-        assert captured["context"] is context
 
     def test_dispatch_uses_context_project_for_search(
         self,
@@ -266,7 +246,7 @@ class TestDispatchToolCall:
         self, context: DbtChartsAIContext
     ) -> None:
         from dbt_charts.core.diagnostics.base import DbtChartsError
-        from dbt_charts.core.diagnostics.codes_compile import ERR_FILE_NOT_FOUND
+        from dbt_charts.core.diagnostics.codes import ERR_FILE_NOT_FOUND
 
         def raises_registered(
             args: dict[str, Any], ctx: DbtChartsAIContext
@@ -408,7 +388,6 @@ class TestDispatchToolCall:
         """The label/comment payload built mid-dispatch, under an outer
         actor/client scope, names the tool next to the actor and client, in
         BigQuery's charset."""
-        import json
         import re
 
         from dbt_charts.core.attribution import attribute

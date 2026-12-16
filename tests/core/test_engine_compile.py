@@ -66,6 +66,13 @@ def test_an_invalid_board_carries_wire_diagnostics() -> None:
     assert codes and all(c.startswith("ERR-") for c in codes)
 
 
+def test_a_wire_diagnostic_arrives_worded() -> None:
+    with pytest.raises(_engine.CompileError) as raised:
+        _engine.compile(Files({"a.yml": "bogus_key: 1\n"}), "a.yml", **HOST)
+    for wire in raised.value.diagnostics:
+        assert wire["message"].strip()
+
+
 def test_the_handle_exposes_documents_and_no_board_model() -> None:
     board = _engine.compile(Files({"a.yml": "title: A\n"}), "a.yml", **HOST)
     assert sorted(n for n in dir(board) if not n.startswith("_")) == [
@@ -237,3 +244,16 @@ def test_a_query_of_an_unknown_source_is_refused() -> None:
     with pytest.raises(_engine.CompileError) as raised:
         _engine.compile(Files({"a.yml": board}), "a.yml", **HOST, sql=Sqlglot())
     assert [d["code"] for d in raised.value.diagnostics] == ["ERR-SOURCE-NOT-FOUND"]
+
+
+def test_style_dump_resolves_a_role_palette_to_the_boards_ink() -> None:
+    board = _engine.compile(
+        Files(
+            {
+                "a.yml": "extends: inkwell\ntitle: A\nstyle:\n  roles:\n    ink: '#123456'\n"
+            }
+        ),
+        "a.yml",
+        **HOST,
+    )
+    assert json.loads(board.style_json())["palettes"]["category"] == ["#123456"] * 12

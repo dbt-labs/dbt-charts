@@ -1,0 +1,5 @@
+kind: Features
+body: 'A table column''s tooltip: lists the query columns shown when hovering one of its cells.'
+time: 2026-11-12T20:18:39.131249-08:00
+custom:
+    DbtChartsIssue: "96"

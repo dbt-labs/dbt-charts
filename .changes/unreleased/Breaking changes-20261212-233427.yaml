@@ -1,0 +1,3 @@
+kind: Breaking changes
+body: The built-in `chicago-neighborhoods` and `la-neighborhoods` geo sources are removed. Point `geo_source` at your own GeoJSON URL instead; a URL loads in `dct` and a local Playground, not on Platform or the hosted Playground.
+time: 2026-12-12T23:34:27.788386-05:00

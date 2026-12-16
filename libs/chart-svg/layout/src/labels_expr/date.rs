@@ -41,7 +41,7 @@ pub fn to_local_wall(ms: f64) -> Res<f64> {
 
 /// The instant a local wall clock names: the inverse of [`to_local_wall`].
 pub fn from_local_wall(wall: f64) -> Res<f64> {
-    ::bind::time_zone::expression_local_instant_ms(wall).map_err(EvalError::Unmodeled)
+    super::val::with_context(|context| ::bind::time_zone::expression_local_instant_ms(&context.zone, wall).map_err(EvalError::Unmodeled))
 }
 
 /// Vega's multi-scale `timeFormat(date)` (no format string): the coarsest unit the instant sits on, by
@@ -76,7 +76,7 @@ pub fn multi_format(raw: f64, utc: bool, overrides: &[(String, String)], locale:
 
 /// JavaScript's local offset at `ms` (`bind::time_zone::expression_local_offset_ms`).
 pub fn local_offset_ms(ms: f64) -> Res<f64> {
-    ::bind::time_zone::expression_local_offset_ms(ms).map_err(EvalError::Unmodeled)
+    super::val::with_context(|context| ::bind::time_zone::expression_local_offset_ms(&context.zone, ms).map_err(EvalError::Unmodeled))
 }
 
 /// `timeFormat(spec)(date)` / `utcFormat(spec)(date)`: local time reads the
@@ -321,11 +321,14 @@ mod tests {
 #[cfg(test)]
 mod parse_corpus {
     use super::*;
+    use ::bind::context::Context;
 
     /// `new Date(s).getTime()` in V8 for every shape in `corpus/datestr.json` (`corpus/datestr.mjs`, under `TZ=UTC`).
     #[test]
     fn date_strings_parse_exactly_as_v8_parses_them() {
         let rows: Vec<(String, serde_json::Value)> = serde_json::from_str(include_str!("corpus/datestr.json")).unwrap();
+        let (context, env) = (Context::default(), super::super::EvalEnv::new(0.0));
+        let _evaluation = super::super::val::Evaluation::begin(&env, &context);
         let bad: Vec<String> = rows
             .iter()
             .filter_map(|(s, want)| {

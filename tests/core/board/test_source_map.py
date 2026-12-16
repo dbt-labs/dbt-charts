@@ -351,7 +351,7 @@ class TestStampDiagnosticsNarrowsSqlPosition:
     }
 
     def _diagnostic(self, **fields: object) -> Diagnostic:
-        from dbt_charts.core.diagnostics.codes_execute import ERR_UNPARSEABLE_SQL
+        from dbt_charts.core.diagnostics.codes import ERR_UNPARSEABLE_SQL
 
         return Diagnostic.from_code(
             ERR_UNPARSEABLE_SQL,

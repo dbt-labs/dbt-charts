@@ -9,6 +9,7 @@
 //! `json` column whose every cell is a number, which decodes as the numbers it holds. An integer column holding a value
 //! past `i64` decodes as floats, as production's chart read it.
 
+use crate::context::Context;
 use std::collections::HashMap;
 
 use column_types::{CellMismatch, ColumnType, Dataset};
@@ -46,9 +47,9 @@ impl Decoded {
 
 /// Decodes every declared scalar column of `dataset`. A cell its declaration does not hold
 /// is `ERR-CHART-CELL-TYPE-MISMATCH`; a missing cell is [`Key::Null`].
-pub fn decode(dataset: &Dataset) -> Result<Decoded, Diagnostic> {
+pub fn decode(context: &Context, dataset: &Dataset) -> Result<Decoded, Diagnostic> {
     dataset.schema.check_rows(&dataset.rows).map_err(CellMismatch::into_diagnostic)?;
-    let mut axis = TimeAxis::new(Grain::default(), HashMap::new());
+    let mut axis = TimeAxis::new(context.clone(), Grain::default(), HashMap::new());
     let (mut columns, mut nested) = (HashMap::new(), HashMap::new());
     for (column, declared) in &dataset.schema.0 {
         let json_numbers = *declared == ColumnType::Json
@@ -121,11 +122,12 @@ mod tests {
 
     #[test]
     fn the_declared_type_picks_one_variant_per_column_and_a_number_keeps_its_text() {
+    let context = &Context::default();
         let data = dataset(
             json!({"d": scalar("decimal"), "n": scalar("integer"), "b": scalar("boolean"), "s": scalar("string")}),
             json!([{"d": 2, "n": 2, "b": true, "s": "2"}, {"d": 2.0, "n": null, "b": false}]),
         );
-        let decoded = decode(&data).unwrap();
+        let decoded = decode(context, &data).unwrap();
         let d = decoded.keys("d").unwrap();
         assert!(matches!(d, [Key::Num { value: 2.0, .. }, Key::Num { value: 2.0, .. }]) && d[0] != d[1], "{d:?}");
         assert!(matches!(decoded.keys("n").unwrap(), [Key::Int(2), Key::Null]));
@@ -135,12 +137,12 @@ mod tests {
 
     #[test]
     fn an_aware_timestamp_reads_its_date_in_the_board_zone_and_orders_by_instant() {
-        let _zone = crate::time_zone::zone_scope("America/New_York");
+        let context = &Context::in_zone("America/New_York");
         let data = dataset(
             json!({"at": scalar("datetime_tz")}),
             json!([{"at": "2024-03-01T02:00:00Z"}, {"at": "2024-02-29T23:00:00-05:00"}]),
         );
-        let decoded = decode(&data).unwrap();
+        let decoded = decode(context, &data).unwrap();
         let [Key::Date { instant: first, .. }, Key::Date { instant: second, .. }] = decoded.keys("at").unwrap() else {
             panic!("two dates")
         };
@@ -150,13 +152,14 @@ mod tests {
 
     #[test]
     fn a_mismatched_cell_and_a_nested_column_are_refused_by_name() {
+    let context = &Context::default();
         let bad = dataset(json!({"n": scalar("integer")}), json!([{"n": "3"}]));
         assert_eq!(
-            decode(&bad).unwrap_err(),
+            decode(context, &bad).unwrap_err(),
             CellMismatch { column: "n".into(), declared: "integer".into(), value: "\"3\"".into() }.into_diagnostic()
         );
         let list = json!({"kind": "list", "element": scalar("integer"), "fields": null});
-        let decoded = decode(&dataset(json!({"xs": list}), json!([{"xs": [1, 2]}]))).unwrap();
+        let decoded = decode(context, &dataset(json!({"xs": list}), json!([{"xs": [1, 2]}]))).unwrap();
         assert!(decoded.keys("xs").unwrap_err().to_string().contains("list<integer>"));
         assert!(decoded.keys("ghost").is_err());
     }
@@ -164,14 +167,16 @@ mod tests {
     /// An integer past `i64` (a `HUGEINT`) draws as the float production's chart read it, and so does every cell of its column.
     #[test]
     fn an_integer_column_past_64_bits_decodes_as_floats() {
+    let context = &Context::default();
         let huge = dataset(json!({"n": scalar("integer")}), json!([{"n": 18446744073709551615u64}, {"n": 2}, {"n": null}]));
-        let decoded = decode(&huge).unwrap();
+        let decoded = decode(context, &huge).unwrap();
         let n = decoded.keys("n").unwrap();
         assert!(matches!(n, [Key::Num { value, text }, Key::Num { value: 2.0, .. }, Key::Null] if *value == 18446744073709551615u64 as f64 && text == "18446744073709551615"), "{n:?}");
     }
 
     #[test]
     fn two_spellings_of_one_instant_are_two_keys_ordered_by_instant() {
+    let context = &Context::default();
         let data = dataset(
             json!({"at": scalar("datetime_tz"), "day": scalar("date")}),
             json!([
@@ -180,7 +185,7 @@ mod tests {
                 {"at": "2023-12-31T23:00:00Z"},
             ]),
         );
-        let decoded = decode(&data).unwrap();
+        let decoded = decode(context, &data).unwrap();
         let at = decoded.keys("at").unwrap();
         assert!(at[0] != at[1] && at[2] < at[0] && at[2] < at[1], "{at:?}");
         let day = decoded.keys("day").unwrap();

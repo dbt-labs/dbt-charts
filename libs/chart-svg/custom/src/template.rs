@@ -1,5 +1,5 @@
 //! A custom chart's template render: the minijinja environment, the `format` filter, the helpers a
-//! template's context names (`text_width`, `color_for`, `label_ink`, `variant`, `href`,
+//! template's context names (`text_width`, `color_for`, `pattern_for`, `label_ink`, `variant`, `href`,
 //! `raise_error`, `math`, `d3`), the instruction fuel and the output budget. The caller checks the
 //! output against the allowlist and draws the frame around it.
 //!
@@ -9,9 +9,11 @@
 //! helpers and the `format` filter. Every name is a reviewed decision; the `custom-chart` product
 //! skill and `apps/docs/docs/charts/custom.md` document the contract.
 
+use bind::context::Context;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use bind::formats::locale::NumberLocale;
 use bind::formats::{format_kpi_parts, PartsOptions, ResolvedFormat};
 use bind::links::LinkContext;
 use minijinja::value::{Kwargs, Rest, Value, ValueKind};
@@ -21,6 +23,7 @@ use serde_json::{Map, Value as Json};
 
 use crate::allowlist::NULL_MARK;
 use crate::helper::{invalid, number};
+use layout::pattern::PatternPlan;
 
 /// The resolved chart a template renders from.
 pub struct Chart<'a> {
@@ -34,7 +37,11 @@ pub struct Chart<'a> {
     /// Every returned column's resolved format, for `format(column=...)`.
     pub column_formats: &'a BTreeMap<String, ResolvedFormat>,
     pub category_pins: &'a BTreeMap<String, BTreeMap<String, String>>,
+    /// The color the board's shared category scale paints each value of each column it colors by.
+    pub board_colors: &'a BTreeMap<String, BTreeMap<String, String>>,
     pub palette: &'a [String],
+    /// The pattern the theme tells series apart by; none where hue does.
+    pub pattern: Option<&'a bind::pattern::ResolvedPattern>,
     /// The chart's opaque composited canvas, which `label_ink` reads against.
     pub canvas: &'a str,
     /// The board's merged style tree as plain data — the template's `style`.
@@ -43,6 +50,8 @@ pub struct Chart<'a> {
 
 /// Everything one template render reads beyond the resolved chart.
 pub struct Job<'a> {
+    /// The board's zone, locales and week start, which `format` and the `d3` namespace print in.
+    pub context: &'a Context,
     pub rows: &'a [Map<String, Json>],
     pub variables: &'a Map<String, Json>,
     pub link_context: Option<&'a LinkContext>,
@@ -58,6 +67,8 @@ pub struct Job<'a> {
     pub sub_unit_specs: &'a BTreeMap<String, String>,
     /// The board's hex `style.roles.ink`, which `label_ink()` returns as set.
     pub board_ink: Option<&'a str>,
+    /// This placement's scope, which the ids of the patterns `pattern_for` hands out are unique in.
+    pub scope: &'a str,
 }
 
 
@@ -68,6 +79,15 @@ pub const LINK_CHANNELS: &[&str] = &["x", "y", "color", "size", "shape", "theta"
 /// chart instead of holding a render worker.
 const FUEL: u64 = 20_000_000;
 
+
+/// A helper's optional `column` argument: a string, or none.
+fn column_arg(helper: &str, column: Option<&Value>) -> Result<Option<String>, Error> {
+    match column {
+        None => Ok(None),
+        Some(c) if c.is_none() => Ok(None),
+        Some(c) => c.as_str().map(|c| Some(c.to_string())).ok_or_else(|| invalid(format!("{helper}(): column must be a string or none, got {c:?}"))),
+    }
+}
 
 /// A helper's color argument: a string, which the color math then parses.
 fn color_arg<'a>(helper: &str, color: &'a Value) -> Result<&'a str, Error> {
@@ -174,12 +194,13 @@ fn math_namespace() -> Value {
     Value::from(m)
 }
 
-/// `labels_env.format_filter`: `{{ value | format('$,.0f') }}` through
+/// The template `format` filter: `{{ value | format('$,.0f') }}` through
 /// d3-format, or `{{ value | format(column='revenue') }}` through the format
 /// the board resolved for that column (`Resolved::column_formats`), natives
 /// and affixes included. `None` prints the null marker; a string passes
 /// through.
 fn format_filter(
+    locale: &NumberLocale,
     column_formats: &BTreeMap<String, ResolvedFormat>,
     sub_unit_specs: &BTreeMap<String, String>,
     value: Value,
@@ -220,13 +241,13 @@ fn format_filter(
         ValueKind::Number => {
             let n = number(&value).expect("number kind");
             if let Some(slot) = slot {
-                return paint_column(slot, sub_unit_specs, n);
+                return paint_column(locale, slot, sub_unit_specs, n);
             }
             let spec = spec.expect("a spec or a column was checked above");
             if spec.is_empty() {
                 return Ok(value.to_string());
             }
-            bind::formats::locale::d3_format(&spec, n)
+            bind::formats::locale::d3_format(locale, &spec, n)
                 .map_err(invalid)
         }
         kind => Err(invalid(format!(
@@ -242,6 +263,7 @@ fn format_filter(
 /// `n` printed the way a KPI prints it through `slot`: the sign leads the
 /// affixes, and the magnitude word keeps its gap.
 fn paint_column(
+    locale: &NumberLocale,
     slot: &ResolvedFormat,
     sub_unit_specs: &BTreeMap<String, String>,
     n: f64,
@@ -252,12 +274,13 @@ fn paint_column(
         sub_unit_specs: Some(sub_unit_specs),
         ..PartsOptions::default()
     };
-    let lanes = format_kpi_parts(n, &slot.parts(), &options)
+    let lanes = format_kpi_parts(locale, n, &slot.parts(), &options)
         .map_err(|e| invalid(format!("format: {e}")))?;
     Ok(format!("{}{}{}", lanes.prefix, lanes.number, lanes.measured_suffix))
 }
 
 fn environment(
+    number_locale: Arc<NumberLocale>,
     column_formats: Arc<BTreeMap<String, ResolvedFormat>>,
     sub_unit_specs: Arc<BTreeMap<String, String>>,
 ) -> Environment<'static> {
@@ -276,7 +299,7 @@ fn environment(
     env.add_filter(
         "format",
         move |value: Value, spec: Option<String>, kwargs: Kwargs| {
-            format_filter(&column_formats, &sub_unit_specs, value, spec, kwargs)
+            format_filter(&number_locale, &column_formats, &sub_unit_specs, value, spec, kwargs)
         },
     );
     env
@@ -294,6 +317,8 @@ pub struct ColorFor {
 pub struct Rendered {
     pub svg: String,
     pub color_for: Vec<ColorFor>,
+    /// The `<defs>` of every pattern `pattern_for` handed out.
+    pub defs: Option<scene::Node>,
 }
 
 /// Why a template render failed: its output outgrew the budget left to it (whose accounting belongs to the
@@ -312,7 +337,8 @@ impl From<String> for RenderError {
 
 /// Compile-time syntax gate, in the engine that renders the template.
 pub fn check_template(source: &str) -> Result<(), String> {
-    environment(Arc::default(), Arc::default())
+    // Only the syntax is read: no number is printed, so the locale is no one's.
+    environment(Arc::new(NumberLocale::en_us()), Arc::default(), Arc::default())
         .template_from_str(source)
         .map(drop)
         .map_err(|e| {
@@ -494,51 +520,98 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
     );
 
     let calls: Arc<Mutex<Vec<ColorFor>>> = Arc::default();
-    let color_for = {
+    // Each distinct `(column, value)` a helper colored, with its color, first call first.
+    let note = {
+        let calls = calls.clone();
+        Arc::new(move |column: &Option<String>, value: &str, color: &str| {
+            let mut calls = calls.lock().expect("color_for mutex poisoned");
+            if !calls.iter().any(|c| c.column == *column && c.value == value) {
+                calls.push(ColorFor { column: column.clone(), value: value.to_string(), color: color.to_string() });
+            }
+        })
+    };
+    // `color_for` and `pattern_for` share one slot assignment, so a value keeps its slot in both.
+    let color_of = {
         let pins = r.category_pins.clone();
+        let board = r.board_colors.clone();
+        // An unseated value never takes a color a pinned or board-scaled value of a column the chart's rows hold owns,
+        // whichever the template asks first; a column the chart does not return costs no palette color.
+        let owned: Vec<String> = job.rows.first().into_iter().flat_map(|row| row.keys()).flat_map(|column| [&pins, &board].into_iter().filter_map(move |scale| scale.get(column))).flat_map(|colors| colors.values().map(|hex| hex.to_ascii_lowercase())).collect();
         let palette = r.palette.to_vec();
         let assigned: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
-        let calls = calls.clone();
-        let color_of = move |key: String, column: Option<&String>| -> Result<String, Error> {
-            if let Some(hex) = column.and_then(|c| pins.get(c)).and_then(|p| p.get(&key)) {
-                return Ok(hex.clone());
+        // `patterned`: the pattern tells the series apart, so a slot past the palette's free colors reuses its hues.
+        let color_of = move |key: String, column: Option<&String>, patterned: bool| -> Result<(String, Option<usize>), Error> {
+            for scale in [&pins, &board] {
+                if let Some(hex) = column.and_then(|c| scale.get(c)).and_then(|s| s.get(&key)) {
+                    return Ok((hex.clone(), None));
+                }
             }
             let mut assigned = assigned.lock().expect("color_for mutex poisoned");
-            if let Some((_, hex)) = assigned.iter().find(|(k, _)| *k == key) {
-                return Ok(hex.clone());
+            if let Some(slot) = assigned.iter().position(|(k, _)| *k == key) {
+                return Ok((assigned[slot].1.clone(), Some(slot)));
             }
-            if assigned.len() == palette.len() {
+            let slot = assigned.len();
+            let taken = |hex: &String| owned.contains(&hex.to_ascii_lowercase()) || assigned.iter().any(|(_, a)| a == hex);
+            let free = palette.iter().find(|hex| !taken(hex)).cloned();
+            let Some(hex) = free.or_else(|| (patterned && !palette.is_empty()).then(|| palette[slot % palette.len()].clone())) else {
                 return Err(invalid(format!(
                     "color_for ran out of palette colors ({}) at value {key:?}; pin the extra \
                  values under style.charts.category_colors",
                     palette.len()
                 )));
-            }
-            let hex = palette[assigned.len()].clone();
+            };
             assigned.push((key, hex.clone()));
-            Ok(hex)
+            Ok((hex, Some(slot)))
         };
+        Arc::new(color_of)
+    };
+    let color_for = {
+        let color_of = color_of.clone();
+        let note = note.clone();
         Value::from_function(
             move |value: Value, rest: Rest<Value>| -> Result<Value, Error> {
                 if rest.len() > 1 {
                     return Err(invalid("color_for() takes a value and an optional column"));
                 }
-                let column = match rest.first() {
-                    None => None,
-                    Some(c) if c.is_none() => None,
-                    Some(c) => Some(c.as_str().map(str::to_string).ok_or_else(|| {
-                        invalid(format!(
-                            "color_for(): column must be a string or none, got {c:?}"
-                        ))
-                    })?),
-                };
+                let column = column_arg("color_for", rest.first())?;
                 let value = py_str(&value);
-                let color = color_of(value.clone(), column.as_ref())?;
-                let mut calls = calls.lock().expect("color_for mutex poisoned");
-                if !calls.iter().any(|c| c.column == column && c.value == value) {
-                    calls.push(ColorFor { column, value, color: color.clone() });
-                }
+                let (color, _) = color_of(value.clone(), column.as_ref(), false)?;
+                note(&column, &value, &color);
                 Ok(Value::from(color))
+            },
+        )
+    };
+
+    // A plan is not `Send`, so each call paints with a plan of its own (a tile's id depends only on its inputs) and records
+    // what it asked for; one plan replays the requests after the render to define every tile once.
+    let plan_of = {
+        let (id, pattern, canvas) = (job.scope.to_string(), r.pattern.cloned(), r.canvas.to_string());
+        move || PatternPlan::new(&id, pattern.clone(), &canvas).map_err(|e| format!("pattern_for(): {e}"))
+    };
+    let requests: Arc<Mutex<Vec<(usize, usize, String)>>> = Arc::default();
+    let pattern_for = {
+        let (plan_of, requests, note) = (plan_of.clone(), requests.clone(), note.clone());
+        let patterned = r.pattern.is_some();
+        Value::from_function(
+            move |value: Value, rest: Rest<Value>, kwargs: Kwargs| -> Result<Value, Error> {
+                if rest.len() > 1 {
+                    return Err(invalid("pattern_for() takes a value, an optional column and of="));
+                }
+                let column = column_arg("pattern_for", rest.first())?;
+                let of: Option<usize> = kwargs.get("of")?;
+                kwargs.assert_all_used()?;
+                let value = py_str(&value);
+                let (color, slot) = color_of(value.clone(), column.as_ref(), patterned)?;
+                note(&column, &value, &color);
+                // A pinned value keeps its pinned color, as `color_for` paints it.
+                let (true, Some(slot)) = (patterned, slot) else { return Ok(Value::from(color)) };
+                let of = of.ok_or_else(|| invalid("pattern_for(): this theme tells series apart by pattern; pass of=<the number of series>"))?;
+                if slot >= of {
+                    return Err(invalid(format!("pattern_for(): {value:?} is series {} of of={of}", slot + 1)));
+                }
+                let paint = plan_of().map_err(invalid)?.category(slot, slot, of, &color).map_err(invalid)?;
+                requests.lock().expect("pattern_for mutex poisoned").push((slot, of, color));
+                Ok(Value::from(paint.for_mark(f64::INFINITY, "none", 0.0).fill))
             },
         )
     };
@@ -590,15 +663,17 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
         style => Value::from_serialize(r.style),
         variables => Value::from_serialize(job.variables),
         math => math_namespace(),
-        d3 => crate::d3::d3_namespace(),
+        d3 => crate::d3::d3_namespace(job.context),
         text_width => text_width,
         color_for => color_for,
+        pattern_for => pattern_for,
         label_ink => label_ink,
         variant => variant,
         href => href_fn,
         raise_error => raise_error,
     };
     let env = environment(
+        job.context.number_locale.clone(),
         Arc::new(r.column_formats.clone()),
         Arc::new(job.sub_unit_specs.clone()),
     );
@@ -624,7 +699,12 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
         Ok(_) => {
             let svg = String::from_utf8(out.buf).map_err(|e| format!("template output is not UTF-8: {e}"))?;
             let color_for = calls.lock().expect("color_for mutex poisoned").clone();
-            Ok(Rendered { svg, color_for })
+            let plan = plan_of()?;
+            for (slot, of, color) in requests.lock().expect("pattern_for mutex poisoned").iter() {
+                plan.category(*slot, *slot, *of, color)?;
+            }
+            let defs = plan.finish(true).map_err(|e| e.message().unwrap_or_else(|_| e.code.to_string()))?;
+            Ok(Rendered { svg, color_for, defs })
         }
         Err(_) if out.exceeded => Err(RenderError::Budget(format!(
             "template output exceeded the {budget} bytes left of the board's \

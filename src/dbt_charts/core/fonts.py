@@ -1,6 +1,6 @@
 """The vendored font registry: one home for every family we measure or paint.
 
-Text width is decided twice — once here, when fontTools reads advance widths to pick
+Text width is decided twice — once in the engine, which reads advance widths to pick
 wrap points, and once in the browser, when it paints from the ``@font-face`` files this
 module also names. Those two answers must come from the same glyph bytes. When they did
 not, wide prose wrapped against widths narrower than it was drawn at and ran past the
@@ -35,7 +35,7 @@ def get_fonts_dir() -> Path:
     backport — stdlib ``as_file`` gains directory support only in 3.12+) and
     caches the persistent real directory in a never-closed ``ExitStack``: a
     no-op on the normal unpacked install, a single extraction on a zip
-    install. Every consumer (PIL, fontTools, mdsvg, Starlette
+    install. Every consumer (PIL, Starlette
     ``StaticFiles``, the engine) keeps getting a real directory/path.
     """
     global _fonts_dir
@@ -58,8 +58,8 @@ class VendoredFace:
     ``measure_file`` and ``web_file`` must carry identical advance widths for every
     codepoint they share — that equality is what keeps wrap points honest, and
     ``tests/core/render/test_font_metric_parity.py`` enforces it. They are two files
-    rather than one only because browsers want woff2 compression and fontTools and
-    the engine want an uncompressed table.
+    rather than one only because browsers want woff2 compression and the engine wants
+    an uncompressed table.
     """
 
     family: str
@@ -71,7 +71,7 @@ class VendoredFace:
 
     @property
     def measure_path(self) -> Path:
-        """Absolute path to the file fontTools and the engine read."""
+        """Absolute path to the file the engine reads."""
         return get_fonts_dir() / self.measure_file
 
 
@@ -169,6 +169,7 @@ TEXT_SUBSET_RANGES: tuple[tuple[int, int], ...] = (
     (0x20A0, 0x20BF),  # Currency Symbols
     (0x2190, 0x21FF),  # Arrows
     (0x2200, 0x22FF),  # Mathematical Operators
+    (0x25A0, 0x25FF),  # Geometric Shapes
 )
 
 INTER_VARIABLE_FONT_FAMILY = "Inter Variable"

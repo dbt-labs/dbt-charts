@@ -76,6 +76,7 @@
 //! Also its pure helpers: how far a probed axis reaches, the single-pass height correction of an
 //! overshooting facet, and what the composer asks of a panel's x axis ([`FacetXAxis`]).
 
+use bind::context::Context;
 use ::bind::multiples::Panel;
 use diagnostic::Diagnostic;
 use scene::{Attrs, Node, Role};
@@ -92,6 +93,7 @@ use crate::facet::frame::{header_node, Frame, PanelInk as GridInk, Placed, Track
 use crate::facet::panel::{facet_value_label, ghost_rows, FacetLegend, LeftEdges, RowAxisSpec, ValueAxisInk};
 use crate::facet::solve::solve_to_box;
 use crate::geom::Insets;
+use crate::legend_view::Inset;
 use crate::vega_bounds::Bounds;
 
 /// A panel's x axis as the composer reads it, whichever family and arm drew the panel: each
@@ -276,8 +278,8 @@ pub struct GhostCaption {
 
 impl GhostCaption {
     /// `caption`'s two descriptions on the y channel; `None` for a caption Vega-Lite drops (`bare`).
-    pub fn of(caption: &AxisCaption) -> Result<Option<Self>, String> {
-        let (titled, untitled) = (caption.describe(AxisChannel::Y)?, caption.untitled().describe(AxisChannel::Y)?);
+    pub fn of(context: &Context, caption: &AxisCaption) -> Result<Option<Self>, String> {
+        let (titled, untitled) = (caption.describe(context, AxisChannel::Y)?, caption.untitled().describe(context, AxisChannel::Y)?);
         Ok((!caption.bare).then_some(GhostCaption { titled, untitled }))
     }
 }
@@ -594,7 +596,7 @@ pub type RenderPass<'a, A> = dyn Fn(f64, f64, f64) -> Result<Vec<PanelGeometry<A
 /// Composes the facet against `at.height` as the box the chart must fill (see
 /// [`solve_to_box`]), with a title and/or legends around the grid and an optional shared `row_header`
 /// category axis.
-pub fn compose_facet_full<A: FacetXAxis>(
+pub fn compose_facet_full<A: FacetXAxis>(context: &Context,
     at: &FacetBox,
     fonts: &A::Fonts,
     spec: &FacetSpec<A>,
@@ -603,13 +605,13 @@ pub fn compose_facet_full<A: FacetXAxis>(
     render_pass: &RenderPass<A>,
 ) -> Result<Node, Diagnostic> {
     solve_to_box(spec.family, at.height, at.measuring, |height| {
-        compose_facet_at(&FacetBox { height, ..*at }, fonts, spec, chrome, row_axis, render_pass)
+        compose_facet_at(context, &FacetBox { height, ..*at }, fonts, spec, chrome, row_axis, render_pass)
     })
 }
 
 /// One probe-correct-render pass against `at.height`; returns the
 /// composite and its canvas height.
-fn compose_facet_at<A: FacetXAxis>(
+fn compose_facet_at<A: FacetXAxis>(context: &Context,
     at: &FacetBox,
     fonts: &A::Fonts,
     spec: &FacetSpec<A>,
@@ -812,7 +814,7 @@ fn compose_facet_at<A: FacetXAxis>(
     let left_starts = above && (!spec.left_primary || spec.axis_facts.y_labels_start_outer);
     let slides = |style: &GhostStyle, labels: &[&String]| -> Result<Vec<f64>, String> {
         let texts: Vec<&str> = labels.iter().map(|label| label.as_str()).collect();
-        crate::text_ink::decimal_shifts(&texts, &::bind::formats::locale::active_number_locale().locale, |part| fonts.shaped_width(part, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size))
+        crate::text_ink::decimal_shifts(&texts, &context.number_locale.locale, |part| fonts.shaped_width(part, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size))
     };
     // The widest of a ghost column's labels, each past its slide where the column starts at its x.
     let reach = |style: &GhostStyle, labels: &[&String], starts: bool| -> Result<f64, String> {
@@ -1484,6 +1486,11 @@ fn compose_facet_at<A: FacetXAxis>(
 
     if let Some(chrome) = chrome {
         let origin_y = pad_t + margin_top;
+        let inset = Inset {
+            top: chrome.title.as_ref().map_or(pad_t, |title| origin_y + chrome_stack.title_y + title.ink.ink_h),
+            right: canvas_w - pad_r,
+            bottom: canvas_h - pad_b,
+        };
         let mut stacks: Vec<(LegendOrient, std::vec::IntoIter<f64>, (f64, f64))> = [
             LegendOrient::Top,
             LegendOrient::Bottom,
@@ -1517,7 +1524,7 @@ fn compose_facet_at<A: FacetXAxis>(
                     origin_y - chrome_stack.frame_top + along,
                 ),
             };
-            body.extend((legend.paint)(x, y, panel_w, child_height));
+            body.extend((legend.paint)(x, y, panel_w, child_height, inset)?);
         }
         if let Some(title) = &chrome.title {
             body.extend((title.paint)(left.get().frame_origin_x - left.get().view_left, pad_t + margin_top + chrome_stack.title_y));

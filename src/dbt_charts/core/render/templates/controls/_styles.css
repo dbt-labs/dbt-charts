@@ -21,14 +21,19 @@
    These comments use the templating engine's own comment syntax rather than
    plain CSS comments, so they're stripped before the stylesheet is served. #}
 
-{# The popover card. Background uses a dedicated --dbt-popover-bg token rather
-   than --dbt-system-input-background: the variables-bar input background is
-   intentionally `transparent` in the `_base` cascade root so it inherits the
-   page canvas, and a popover needs an OPAQUE surface. #}
+{# The popover card. Its surface is the host's --dbt-system-menu-background
+   rather than --dbt-system-input-background: the variables-bar input
+   background is intentionally `transparent` in the `_base` cascade root so it
+   inherits the page canvas, and a popover needs an OPAQUE surface. A host that
+   defines no system tokens (the MCP widget, the playground) gets the light
+   fallbacks its text tokens already assume. The rail is that surface nudged
+   toward the text color, so it reads as a step on a light and a dark theme. #}
 .dbt-popover {
+  --dbt-popover-bg: var(--dbt-system-menu-background, #ffffff);
+  --dbt-popover-rail-bg: color-mix(in oklch, var(--dbt-popover-bg) 96%, var(--dbt-system-text, #222222));
   display: none;
   position: absolute;
-  background: var(--dbt-popover-bg, #ffffff);
+  background: var(--dbt-popover-bg);
   border: 1px var(--dbt-system-input-border-style, solid) var(--dbt-system-input-border, #ced4da);
   border-radius: 8px;
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.10);
@@ -333,7 +338,7 @@
   padding: 8px 14px;
   border: 0;
   border-top: 1px solid var(--dbt-system-input-border, #ced4da);
-  background: var(--dbt-popover-rail-bg, #fafafa);
+  background: var(--dbt-popover-rail-bg);
   text-align: left;
   font: inherit;
   font-size: 12px;
@@ -436,12 +441,12 @@
   transform: translateY(-50%);
   border: 1px solid var(--dbt-system-input-border, #ced4da);
   border-radius: 3px;
-  background: var(--dbt-popover-bg, #ffffff);
+  background: var(--dbt-popover-bg);
 }
 
 [aria-multiselectable="true"] .dbt-select-option:not(.dbt-select-unset)[aria-selected="true"] {
   background: none;
-  color: inherit;
+  color: var(--dbt-system-text, #333333);
 }
 
 [aria-multiselectable="true"] .dbt-select-option:not(.dbt-select-unset)[aria-selected="true"]::before {
@@ -496,7 +501,7 @@
   border-right: 1px solid var(--dbt-system-input-border, #ced4da);
   padding: 10px 0;
   flex-shrink: 0;
-  background: var(--dbt-popover-rail-bg, #fafafa);
+  background: var(--dbt-popover-rail-bg);
 }
 
 .dbt-preset-rail button {
@@ -1185,4 +1190,194 @@
 {# SVG draws no focus outline, so the frame thickens instead. #}
 .dbt-chart-button:focus-visible > rect {
   stroke-width: 2px;
+}
+
+{# ── The float chip ──
+   The board draws only the menu's data. The Filters button and Reset all are
+   HTML in a lane the runtime fixes at the content right edge of the chip's own
+   section (the board, or a nested board), level with its title's first line,
+   which takes no click itself: the chip
+   sticks below the top of the visible area while its section scrolls past and
+   is the UI's own size whatever the board's scale. The open menu is a child of
+   the bar, so it travels with the button. Neutral ink only: the strip's own
+   custom properties. #}
+[data-dbt-board] {
+    position: relative;
+}
+.dbt-filter-lane {
+    position: fixed;
+    z-index: 21;
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    width: max-content;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--dbt-panel-ink);
+    pointer-events: none;
+}
+@media print {
+    .dbt-filter-lane {
+        display: none;
+    }
+}
+.dbt-filter-lane[data-dbt-open] {
+    z-index: 22;
+}
+.dbt-filter-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    font-size: 13px;
+    line-height: 1;
+    color: var(--dbt-panel-ink);
+}
+.dbt-filter-button,
+.dbt-filter-reset-all,
+.dbt-filter-fold {
+    position: relative;
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    margin: 0;
+    font: inherit;
+    color: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+}
+.dbt-filter-button {
+    gap: 0.4615em;
+    padding: 0 0.923em;
+    font-size: calc(13px * var(--dbt-filter-scale, 1));
+    border: 1px solid var(--dbt-variable-field-border);
+    border-radius: 999px;
+    background: var(--dbt-panel-bg);
+}
+.dbt-filter-reset-all {
+    padding: 0;
+    border: 0;
+    background: none;
+    line-height: 1;
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+    text-underline-offset: 0.25em;
+}
+.dbt-filter-reset-all:is(:hover, :focus-visible) {
+    text-decoration-color: currentColor;
+}
+.dbt-filter-button svg {
+    display: block;
+    flex: none;
+    width: 1.077em;
+    height: 1.077em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+{# The fold caret: icon only, at the right end of an open or a folded strip,
+   the height of the control beside it. #}
+.dbt-filter-fold {
+    position: absolute;
+    z-index: 21;
+    justify-content: center;
+    padding: 0;
+    font-size: calc(13px * var(--dbt-filter-scale, 1));
+    border: 0;
+    background: none;
+}
+{# An `inline` or `block` strip's toggle: a chevron and the words, borderless, at
+   the strip's right end in both forms. Only the tint on hover and focus shows
+   its pill shape; the float chip, over charts, keeps its outline. #}
+.dbt-filter-fold-labeled {
+    gap: 0.4615em;
+    padding: 0 0.923em;
+    line-height: 1;
+    border-radius: 999px;
+}
+{# "Reset all" on an open grid: the lane's text, pinned left of the caret, its
+   right edge at the engine's x. Hidden while every filter is at its default. #}
+.dbt-filter-fold-reset {
+    position: absolute;
+    z-index: 21;
+    transform: translateX(-100%);
+}
+.dbt-filter-fold-reset[hidden] {
+    display: none;
+}
+.dbt-filter-fold svg {
+    display: block;
+    flex: none;
+    width: 1.077em;
+    height: 1.077em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.dbt-filter-fold:is(:hover, :focus-visible) {
+    background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.dbt-filter-fold:focus-visible {
+    outline: 2px solid color-mix(in srgb, currentColor 55%, transparent);
+    outline-offset: 2px;
+}
+{# Open, the button is part of the menu's outline: no border or fill of its
+   own, and the size it had at rest. #}
+.dbt-filter-lane .dbt-filter-button[aria-expanded="true"] {
+    border-color: transparent;
+    background: none;
+}
+.dbt-filter-button:hover:not([aria-expanded="true"]) {
+    background: color-mix(in srgb, var(--dbt-panel-ink) 6%, var(--dbt-panel-bg));
+}
+{# The ring is for the keyboard: a click leaves the button focused, and the
+   host's own button:focus rule would draw a second one. #}
+.dbt-filter-fold:focus:not(:focus-visible),
+.dbt-filter-lane :is(.dbt-filter-button, .dbt-filter-reset-all):focus:not(:focus-visible) {
+    outline: none;
+    box-shadow: none;
+}
+.dbt-filter-button:focus-visible,
+.dbt-filter-reset-all:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--dbt-panel-ink) 55%, transparent);
+    outline-offset: 2px;
+}
+
+{# Anchored to the bar's top-right corner: the menu's tab is the bar's own
+   rectangle, and the body grows left and down from it. #}
+.dbt-filter-overlay {
+    position: absolute;
+    top: 0;
+    right: 0;
+    display: block;
+    overflow: visible;
+    z-index: 1;
+    filter: drop-shadow(0 6px 20px rgba(0, 0, 0, 0.12));
+}
+
+.dbt-filter-overlay [data-dbt-panel] {
+    pointer-events: auto;
+}
+
+{# A set field: its border one step darker than an unset one's, and the
+   reset cross inside it, just left of the chevron. #}
+.dbt-interactive [data-dbt-set] [data-dbt-field] {
+    stroke: color-mix(in srgb, var(--dbt-variable-field-border), var(--dbt-panel-ink) 35%);
+}
+.dbt-interactive [data-dbt-variable-reset] {
+    cursor: pointer;
+    outline: none;
+    opacity: 0.7;
+}
+.dbt-interactive [data-dbt-variable-reset]:is(:hover, :focus-visible) {
+    opacity: 1;
+}
+.dbt-interactive [data-dbt-variable-reset]:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--dbt-panel-ink) 55%, transparent);
+    outline-offset: 1px;
 }

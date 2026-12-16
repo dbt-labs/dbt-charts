@@ -189,6 +189,7 @@ def test_import_closure_includes_listed_files(
         "charts/other/deep/x.yml",
         "charts/sales/index.yml",
         "charts/sales/q1.yml",
+        "charts/meta.yml",
     ]
 
 

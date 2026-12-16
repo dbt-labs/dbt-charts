@@ -1845,6 +1845,30 @@ class TestValidateChecksTheNavOrderServeWouldRefuse:
         assert [e.code for e in failed[0].errors] == ["ERR-NAV-ORDER-INVALID"]
         assert "gone" in failed[0].errors[0].message
 
+    def test_validating_the_charts_folder_by_name_reports_it_too(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate_paths
+
+        self._project(tmp_path)
+        results = validate_paths([Path("charts")], project=local_project(tmp_path))
+
+        failed = [r for r in results if not r.success]
+        assert [r.path for r in failed] == ["dbt_charts.yml"]
+
+    def test_naming_the_config_beside_the_charts_folder_reports_it_once(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        from dbt_charts.agent_api.validate import validate_paths
+
+        self._project(tmp_path)
+        results = validate_paths(
+            [Path("charts"), Path("dbt_charts.yml")], project=local_project(tmp_path)
+        )
+
+        failed = [r for r in results if not r.success]
+        assert [r.path for r in failed] == ["dbt_charts.yml"]
+
     def test_validating_the_config_file_reports_it_too(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:

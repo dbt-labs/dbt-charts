@@ -16,7 +16,7 @@ import sqlglot
 import sqlglot.expressions as exp
 from sqlglot.tokens import TokenType
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_SQL_DIALECT_UNSUPPORTED
+from dbt_charts.core.diagnostics.codes import ERR_SQL_DIALECT_UNSUPPORTED
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS

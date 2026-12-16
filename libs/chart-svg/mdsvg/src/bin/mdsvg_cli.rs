@@ -108,8 +108,7 @@ struct HighlightRequest {
 /// from stdin and prints one result per request: `{"lines": [[[text,
 /// color], ...], ...]}` (`highlight_code`'s segments), `{"plain": true}` for
 /// an alias Pygments does not know, or `{"error": msg}` for a refusal.
-/// `libs/chart-svg/tests/test_mdsvg_highlight.py` diffs the segments against
-/// Python's `highlight_code` over a corpus of YAML documents.
+/// `libs/chart-svg/tests/test_mdsvg_highlight.py` drives it.
 fn highlight_batch() -> ! {
     let mut input = String::new();
     std::io::stdin()
@@ -139,9 +138,7 @@ fn highlight_batch() -> ! {
 /// `mdsvg-cli css` — reads a JSON array of strings from stdin and prints, for
 /// each, `{"stack": css_font_family_stack(s), "style_error": <detail or null>}`:
 /// the string as a font-family stack, and as `Style.text_color`
-/// (`Style::validate_css`'s refusal text). `libs/chart-svg/tests/
-/// test_mdsvg_css.py` diffs both against `mdsvg.css` and `mdsvg.Style` over
-/// every Unicode scalar value.
+/// (`Style::validate_css`'s refusal text).
 fn css_batch() -> ! {
     let mut input = String::new();
     std::io::stdin()

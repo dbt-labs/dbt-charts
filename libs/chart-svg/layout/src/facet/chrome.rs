@@ -1,7 +1,10 @@
 //! What a family paints above a facet grid, and where the composite stacks it: the title and legends
 //! of Vega's `layoutGroup`/`legendParams`/`title.js` for a zero-sized root group.
 
+use diagnostic::Diagnostic;
 use scene::Node;
+
+use crate::legend_view::Inset;
 
 use crate::plot::legend::{stack_legends, OFFSET};
 use crate::title::TitleInk;
@@ -87,8 +90,9 @@ pub struct LegendChrome<'a> {
     /// gradient legend depends on it.
     pub height: Box<dyn Fn(f64) -> f64 + 'a>,
     /// Paints at the absolute `(x, y)` of the legend group, beside a unit
-    /// `panel_w` wide and `panel_h` tall.
-    pub paint: Box<dyn Fn(f64, f64, f64, f64) -> Vec<Node> + 'a>,
+    /// `panel_w` wide and `panel_h` tall, any chrome it adds (a clear control)
+    /// inside `inset`.
+    pub paint: Box<dyn Fn(f64, f64, f64, f64, Inset) -> Result<Vec<Node>, Diagnostic> + 'a>,
 }
 
 impl FacetChrome<'_> {

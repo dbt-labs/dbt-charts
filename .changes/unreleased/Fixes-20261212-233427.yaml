@@ -1,0 +1,3 @@
+kind: Fixes
+body: The built-in `world-50m` geo source draws again, and it and `sf-neighborhoods` no longer need network access.
+time: 2026-12-12T23:34:27.833012-05:00

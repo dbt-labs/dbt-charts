@@ -16,6 +16,12 @@ fix and pass on every platform after it — no Windows-only gating needed.
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 import typer
@@ -79,3 +85,61 @@ def test_main_callback_reconfigures_through_real_entrypoint(
 
     assert stdout.encoding is not None and stdout.encoding.lower() == "utf-8"
     assert stderr.encoding is not None and stderr.encoding.lower() == "utf-8"
+
+
+_MAP_BOARD = """\
+queries:
+  pts:
+    columns: [lat, lon]
+    values:
+      - [42.0, -71.0]
+charts:
+  m:
+    query: pts
+    type: point_map
+    latitude: lat
+    longitude: lon
+    projection: mercator
+    geo_source: {url}
+rows:
+  - m
+"""
+
+_EMPTY_TOPOLOGY = (
+    b'{"type": "Topology", "arcs": [], "objects":'
+    b' {"features": {"type": "GeometryCollection", "geometries": []}}}'
+)
+
+
+def test_dct_render_fetches_a_url_geo_source(tmp_path: Path) -> None:
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(_EMPTY_TOPOLOGY)))
+            self.end_headers()
+            self.wfile.write(_EMPTY_TOPOLOGY)
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    (tmp_path / "dbt_charts.yml").write_text("")
+    url = f"http://127.0.0.1:{server.server_port}/geo.json"
+    (tmp_path / "board.yml").write_text(_MAP_BOARD.format(url=url))
+    try:
+        result = subprocess.run(
+            [sys.executable, "-m", "dbt_charts.cli.main", "render", "board.yml"]
+            + ["-o", "out.svg"],
+            cwd=tmp_path,
+            env={**os.environ, "DO_NOT_TRACK": "1", "DCT_NO_WORKSPACE_GUARD": "1"},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    finally:
+        server.shutdown()
+
+    assert result.returncode == 0, result.stderr
+    assert "ERR-GEO-SOURCE-UNAVAILABLE" not in result.stderr
+    assert hits == ["/geo.json"]

@@ -361,6 +361,13 @@ _NEVER_A_LIST = {
 # GATED — the render sweep.
 _PIVOT_ARITY = {"TableChart": (("rows", "values"), ("columns",))}
 
+# A table's `row_level` indents a flat table's stub, and a pivot nests its own
+# row dimensions: `TableChart`'s constraint refuses the two together, so while
+# any pivot channel holds a column `row_level` is no control, and while
+# `row_level` stands no pivot channel is.
+# GATED — the parse sweep (`table-pivot`).
+_LEVEL_OR_PIVOT = {"TableChart": ("row_level", ("rows", "columns", "values"))}
+
 # Groups that mean something only while a sibling holds a particular value.
 # `ScaleContinuousStyle`'s constraints reject a per-type
 # parameter block whose `type` does not name that type, and they fire on the
@@ -834,6 +841,13 @@ def _suppressed(
     # rather than falsiness for the reason that predicate exists: `default: false`
     # on a checkbox is a value, and a guard keyed on truthiness would withhold a
     # control that works.
+    level_or_pivot = _LEVEL_OR_PIVOT.get(rules)
+    if level_or_pivot is not None:
+        level, pivot = level_or_pivot
+        if node.get(level) is not None:
+            withheld = (*withheld, *pivot)
+        if any(node.get(channel) for channel in pivot):
+            withheld = (*withheld, level)
     if model == grammar.VARIABLE_MODEL:
         if variable_value_is_absent(node.get("default")):
             withheld = (*withheld, "required")

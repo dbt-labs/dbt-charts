@@ -12,8 +12,11 @@ import pytest
 
 from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.core.diagnostics import ERR_BINDER_UNKNOWN_RELATION
+from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.engine.compile import engine_compile
 from dbt_charts.core.fonts import get_fonts_dir
+from dbt_charts.core.render.engine_cell import query_error_wires
 
 BOARD = """\
 source: wh
@@ -58,6 +61,7 @@ def run_facts(
     chart_errors: dict[str, dict[str, object]] | None = None,
     presets: dict[str, str] | None = None,
     data_as_of: str | None = None,
+    query_errors: dict[str, dict[str, object]] | None = None,
 ) -> _engine.RunFacts:
     return _engine.RunFacts(
         datasets=datasets,
@@ -88,6 +92,7 @@ def run_facts(
         geo="{}",
         default_view=_engine.DefaultView.SameAsRun(),
         linked_legends={},
+        query_errors=query_errors,
     )
 
 
@@ -97,8 +102,11 @@ def render(
     chart_errors: dict[str, dict[str, object]] | None = None,
     presets: dict[str, str] | None = None,
     data_as_of: str | None = None,
+    query_errors: dict[str, dict[str, object]] | None = None,
 ) -> _engine.RenderedBoard:
-    run = run_facts(datasets_of(datasets), chart_errors, presets, data_as_of)
+    run = run_facts(
+        datasets_of(datasets), chart_errors, presets, data_as_of, query_errors
+    )
     return _engine.render_board(
         _engine.BoardRequest(
             board,
@@ -170,6 +178,27 @@ def test_a_query_with_no_results_is_refused_by_name(tmp_path: Path) -> None:
     with pytest.raises(_engine.RenderDiagnosticError) as raised:
         render(compiled(tmp_path), {})
     assert raised.value.code == "ERR-ENGINE-NEEDS-DATA"
+
+
+def test_a_text_that_reads_a_query_that_failed_is_that_querys_error(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  wh:\n    type: duckdb\n    path: wh.duckdb\n", encoding="utf-8"
+    )
+    (tmp_path / "a.yml").write_text(
+        BOARD.replace("rows:", "text: 'Total {{ queries.q.one.x }}'\nrows:"),
+        encoding="utf-8",
+    )
+    board = engine_compile(FilesystemProject(tmp_path).path("a.yml"))
+    # A failure-cache replay whose stored text is not its template's keeps no `detail`.
+    replayed = QueryError(
+        "Table orders does not exist", code=ERR_BINDER_UNKNOWN_RELATION
+    )
+    with pytest.raises(_engine.RenderDiagnosticError) as raised:
+        render(board, {}, query_errors=query_error_wires({"q": replayed}))
+    assert raised.value.code == "ERR-BINDER-UNKNOWN-RELATION"
+    assert "Table orders does not exist" in str(raised.value)
 
 
 def execute_error(**fields: str) -> dict[str, object]:

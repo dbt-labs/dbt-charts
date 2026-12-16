@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     WARN_SESSION_TIME_ZONE_UNSUPPORTED,
     WARN_SOURCE_TIME_ZONE_OVERRIDDEN,
 )

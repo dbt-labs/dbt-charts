@@ -186,10 +186,11 @@ pub struct BarOutliersStyle {
     pub cap: BarOutliersCapStyle,
 }
 
-/// Required wrapper for bar-layer mark overrides.
+/// A bar layer's own style: its color treatment and mark overrides.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(complete)]
 pub struct BarLayerStyle {
+    /// Palette override for this layer's color series.
+    pub color: crate::primitives::LayerColorStyle,
     /// Mark overrides for this bar layer.
     pub marks: BarChartMarksStyle,
 }

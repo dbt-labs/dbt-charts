@@ -42,12 +42,14 @@ from urllib.parse import urlparse
 if TYPE_CHECKING:
     import duckdb
 
+    from dbt_charts.core.execute.backends.base import LiveSchemaSource
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 from dbt_charts.core.column_types import TypedRows
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_DUCKDB_CONFIG_APPLY_FAILED,
     ERR_ADAPTER_DUCKDB_CONFIG_INVALID,
     ERR_ADAPTER_DUCKDB_QUACK_READ_ONLY,
@@ -747,6 +749,33 @@ class DuckDBBackend:
             if ephemeral:
                 conn.close()
         return TypedRows(list(types), rows, list(types.values()), reason)
+
+    def schema_source(
+        self, source: ResolvedSourceConfig, project: Project
+    ) -> LiveSchemaSource:
+        """The schema source on a read-only dbt adapter. DuckDB rejects a second
+        connection to one file opened with a different config, so a backend that
+        opts into external access in read-only mode introspects with its config."""
+        from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
+        from dbt_charts.core.inspect.sources.dbt import DbtSchemaSource
+
+        cfg = source.model_dump(by_alias=True)
+        if (
+            self.read_only
+            and self.allow_external_access_in_readonly
+            and self._duckdb_config
+        ):
+            authored = cfg["duckdb_config"]
+            cfg["duckdb_config"] = (
+                self._duckdb_config
+                if authored is None
+                else {**authored, **self._duckdb_config}
+            )
+        return DbtSchemaSource(
+            adapter=build_adapter(cfg, read_only=True),
+            project=project,
+            db_path=cfg.get("path"),
+        )
 
     def reads_only_its_file(self, source: DuckDBSourceConfig) -> bool:
         """Whether a connection for *source* reads nothing but its file.

@@ -70,7 +70,7 @@
     /*{# Marks a (category, series) slot a sparse stack imputes: identity only, #}*/
     /*{# no datum (contract.rs's ROLE_IMPUTED). #}*/
     const ROLE_IMPUTED = '\u034F';
-    /*{# Stands for a `;` inside an authored value (contract.rs's #}*/
+    /*{# Stands for a `;` inside a row's value (contract.rs's #}*/
     /*{# SEMICOLON_ESCAPE), since rows are split on `;`. #}*/
     const SEMICOLON_ESCAPE = '\uE000';
     /*{# Brackets a value row's own swatch color (SWATCH): #}*/
@@ -185,7 +185,7 @@
             if (colonIndex === -1) continue;
 
             const key = rest.substring(0, colonIndex).trim();
-            const value = rest.substring(colonIndex + 1).trim();
+            const value = rest.substring(colonIndex + 1).trim().split(SEMICOLON_ESCAPE).join(';');
             /*{# A muted value may go unlabeled: a gray second line under the row above. #}*/
             if (!key && !muted) continue;
 
@@ -913,6 +913,9 @@
     function isPatternUrl(paint) {
         return patternPaint(paint) !== null;
     }
+    /*{# A ladder's flat fill (solid or open) under its pattern's ink outline, #}*/
+    /*{# as markSeriesColor() reports it: "fill ink". #}*/
+    const KEYED_FLAT = /^(#[0-9A-Fa-f]{3,8})\s+(#[0-9A-Fa-f]{3,8})$/;
 
     /*{# A receded pattern is a clone of the referenced <pattern> with every #}*/
     /*{# child paint mixed toward the background by the same rule as a flat #}*/
@@ -1294,9 +1297,21 @@
         }) || null;
     }
 
+    function focusableChart(el) {
+        const chartEl = el.closest('.dbt-chart');
+        return chartEl && active.hoverEmphasis.visible && !isMagnitudeColored(chartEl) && chartBackground(chartEl) ? chartEl : null;
+    }
+
+    /*{# The series a pinned mark belongs to, when the chart can hold one in focus. #}*/
+    function markSeriesHandle(mark) {
+        const chartEl = focusableChart(mark);
+        const series = chartEl && markSeriesEntry(parseAriaLabel(mark.getAttribute('aria-label')));
+        return series ? { chartEl: chartEl, key: series.value } : null;
+    }
+
     function seriesHandleAt(target, x, y) {
-        const chartEl = target.closest('.dbt-chart');
-        if (!chartEl || !active.hoverEmphasis.visible || isMagnitudeColored(chartEl) || !chartBackground(chartEl)) return null;
+        const chartEl = focusableChart(target);
+        if (!chartEl) return null;
         const direct = target.closest('text[data-dbt-series]:not([data-dbt-category])');
         const entry = direct && !direct.closest('.role-legend') ? null : legendEntryAt(chartEl, x, y);
         const key = entry ? entry.key : direct && direct.getAttribute('data-dbt-series');
@@ -1335,17 +1350,60 @@
             return true;
         }
         hideTooltip(state);
+        paintSeriesFocus(state, handle, ink);
+        return true;
+    }
+
+    /*{# A pinned card holds its mark's series in focus, the look a preview of #}*/
+    /*{# it gives, until hideTooltip lets the pin go. The hover markers stay, so #}*/
+    /*{# the card's values keep pointing at their marks. A mark with no series #}*/
+    /*{# pins as it is. #}*/
+    function focusPinnedSeries(state) {
+        const handle = markSeriesHandle(state.activeMark);
+        if (!handle) return;
+        /*{# The card's own hover marker is not a series' ink. #}*/
+        const ink = seriesInk(handle.chartEl).filter(function (item) {
+            return !state.emphasis.drawn.some(function (node) { return node.contains(item.el); });
+        });
+        if (!ink.some(function (item) { return item.key === handle.key; })) return;
+        if (lightInkOf(handle.chartEl) && isPointOnly(ink)) return;
+        paintSeriesFocus(state, handle, ink);
+    }
+
+    /*{# A chart whose theme draws gray series in light ink (data-dbt-light-ink, #}*/
+    /*{# the engine's own numbers for that form) takes it for the series out of #}*/
+    /*{# focus, in place of the tone recede. A chart of points alone shows no #}*/
+    /*{# focus there. #}*/
+    function lightInkOf(chartEl) {
+        const form = chartEl.getAttribute('data-dbt-light-ink');
+        return form === null ? null : JSON.parse(form);
+    }
+
+    function isPointOnly(ink) {
+        return ink.every(function (item) {
+            return item.el.tagName.toLowerCase() === 'text' || isSymbolMark(item.el);
+        });
+    }
+
+    function paintSeriesFocus(state, handle, ink) {
+        const background = chartBackground(handle.chartEl);
+        const form = lightInkOf(handle.chartEl);
+        state.emphasis.preview = handle;
+        if (form && isPointOnly(ink)) return;
+        const light = form && { form: form, canvas: background };
+        const next = new Map();
         const drawn = {};
         ink.forEach(function (item) {
             drawn[item.key] = true;
-            emphasize(next, item.el, background, item.key === handle.key);
+            emphasizeSeries(next, item.el, background, item.key === handle.key, light);
         });
-        legendEntries(handle.chartEl).forEach(function (entry) {
+        /*{# A light-ink legend stays at rest: it names every series, focused or not. #}*/
+        if (!light) legendEntries(handle.chartEl).forEach(function (entry) {
             if (!drawn[entry.key]) return;
             [entry.label, entry.symbol].forEach(function (group) {
                 if (!group) return;
                 group.querySelectorAll('*').forEach(function (el) {
-                    emphasize(next, el, background, entry.key === handle.key);
+                    emphasizeSeries(next, el, background, entry.key === handle.key, light);
                 });
             });
         });
@@ -1354,12 +1412,49 @@
             if (item.key === handle.key && item.el.hasAttribute('aria-label') && isRecedableMark(item.el)) litCategories[markOwner(item.el).category] = true;
         });
         markIndex(handle.chartEl).labels.forEach(function (label) {
-            if (!label.hasAttribute('data-dbt-series')) emphasize(next, label, background, !!litCategories[label.getAttribute('data-dbt-category')]);
+            if (!label.hasAttribute('data-dbt-series')) emphasizeSeries(next, label, background, !!litCategories[label.getAttribute('data-dbt-category')], light);
         });
         repaint(state, next);
-        state.emphasis.preview = handle;
         raiseSeries(state, handle, ink);
-        return true;
+    }
+
+    function emphasizeSeries(next, el, background, kept, light) {
+        if (kept || !light) emphasize(next, el, background, kept);
+        else planLightInk(next, el, light);
+    }
+
+    /*{# Plans `el` in the light-ink form of its kind. Light ink has no gray: #}*/
+    /*{# an unfocused label (with its plate) or point is hidden, a bar is a #}*/
+    /*{# dotted outline in its own ink on the canvas, a line the same dotted dash. #}*/
+    function planLightInk(next, el, light) {
+        const form = light.form;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'text' || isSymbolMark(el)) {
+            const plate = el.previousElementSibling;
+            if (tag === 'text' && plate && plate.tagName.toLowerCase() === 'rect' && plate.getAttribute('pointer-events') === 'none') next.set(plate, { visibility: 'hidden' });
+            next.set(el, { visibility: 'hidden' });
+            return;
+        }
+        const own = function (prop) { return isBakedReceded(el) ? restPaint(el, prop) : el.getAttribute(prop); };
+        const fill = own('fill');
+        const stroke = own('stroke');
+        if (isPatternUrl(fill) || isColor(fill)) {
+            const ink = isPatternUrl(fill) ? patternInk(el, fill, stroke)
+                : fill.toLowerCase() === light.canvas.toLowerCase() ? stroke : fill;
+            if (!isColor(ink)) return;
+            next.set(el, { fill: light.canvas, stroke: ink, 'stroke-width': form.outline + 'px', 'stroke-dasharray': form.dash.join(','), 'shape-rendering': 'crispEdges' });
+            return;
+        }
+        if (!isColor(stroke)) return;
+        next.set(el, { 'stroke-width': form.lineWidth + 'px', 'stroke-dasharray': form.dash.join(','), 'stroke-linecap': 'butt' });
+    }
+
+    /*{# A patterned mark's ink: its own stroke, or the outline its pattern draws inside. #}*/
+    function patternInk(el, fill, stroke) {
+        if (isColor(stroke)) return stroke;
+        const source = el.ownerDocument.getElementById(patternPaint(fill).id);
+        const edge = source && source.querySelector('[stroke]');
+        return edge && edge.getAttribute('stroke');
     }
 
     /*{# Lifts the series' marks (a line or area, dots, bars, wedges) and the #}*/
@@ -1680,6 +1775,104 @@
         return line;
     }
 
+    /*{# A drop line that crosses filled areas or bars takes one neutral along #}*/
+    /*{# its whole length: of the theme's drop line color and the steps from #}*/
+    /*{# its text ink to the canvas itself, the one whose weakest contrast #}*/
+    /*{# against every surface under the line (the canvas, where it shows) is #}*/
+    /*{# highest. A line that never crosses the canvas may take its color. #}*/
+    /*{# A flat fill is one color, a pattern its ink and the canvas between its #}*/
+    /*{# strokes. A line over the canvas alone keeps the theme's color. #}*/
+    const DROP_RAMP_STEPS = 10;
+    const DROP_SAMPLE_STEP = 2;
+    /*{# One hover's drop lines (`segments`, each [x1, y1, x2, y2]) share it. #}*/
+    function appendDropLines(overlay, chartEl, segments, stroke) {
+        const ink = dropLineInk(overlay, chartEl, segments, stroke);
+        segments.forEach(function (seg) { overlay.appendChild(dropLine(seg[0], seg[1], seg[2], seg[3], ink)); });
+    }
+
+    function dropLineInk(overlay, chartEl, segments, stroke) {
+        const canvas = chartEl.getAttribute('data-dbt-chart-canvas');
+        if (!isColor(canvas)) return stroke;
+        const fills = Array.prototype.filter.call(
+            chartEl.querySelectorAll('.mark-area path, .mark-rect path, .mark-rect rect'),
+            function (el) { return paintUnder(el, canvas) !== null; },
+        );
+        const toOverlay = overlay.getScreenCTM();
+        const toFill = fills.map(function (el) { return el.getScreenCTM().inverse().multiply(toOverlay); });
+        const under = new Map();
+        let overCanvas = false;
+        segments.forEach(function (seg) {
+            const [x1, y1, x2, y2] = seg;
+            const length = Math.hypot(x2 - x1, y2 - y1);
+            /*{# Step midpoints: an end sits on the edge of the fill its dot marks. #}*/
+            for (let along = DROP_SAMPLE_STEP / 2; along < length; along += DROP_SAMPLE_STEP) {
+                const point = new DOMPoint(x1 + (x2 - x1) * along / length, y1 + (y2 - y1) * along / length);
+                let top = null;
+                fills.forEach(function (el, i) {
+                    const local = point.matrixTransform(toFill[i]);
+                    if (el.isPointInFill({ x: local.x, y: local.y })) top = el;
+                });
+                if (top) paintUnder(top, canvas).forEach(function (rgb) { under.set(rgb.join(','), rgb); });
+                else overCanvas = true;
+            }
+        });
+        if (!under.size) return stroke;
+        const ground = rgbOf(canvas);
+        if (overCanvas) under.set(ground.join(','), ground);
+        const ink = rgbOf(active.hoverEmphasis.textInk);
+        const ramp = [stroke];
+        for (let k = 0; k <= DROP_RAMP_STEPS; k++) {
+            const rgb = mixRgb(ink, ground, k / DROP_RAMP_STEPS).map(Math.round);
+            ramp.push('rgb(' + rgb.join(', ') + ')');
+        }
+        return readableInk(ramp, Array.from(under.values()));
+    }
+
+    /*{# The colors a filled mark shows: its paint as drawn now (a recede's #}*/
+    /*{# mix included), laid over the canvas at its fill opacity; a pattern's #}*/
+    /*{# ink and the canvas. Null for a mark that paints no fill. #}*/
+    function paintUnder(el, canvas) {
+        const paint = el.style.getPropertyValue('fill') || el.getAttribute('fill');
+        const pattern = patternPaint(paint);
+        if (pattern) return pattern.ink ? [rgbOf(pattern.ink), rgbOf(canvas)] : null;
+        if (!isColor(paint)) return null;
+        const alpha = parseFloat(el.getAttribute('fill-opacity') || '1');
+        return [mixRgb(paintRgb(paint), rgbOf(canvas), alpha)];
+    }
+
+    /*{# A recede writes color-mix(in srgb, <paint> <share>%, <canvas>); a style #}*/
+    /*{# engine may read it back with the canvas's share spelled out too. #}*/
+    const RECEDE_MIX = /^color-mix\(in srgb, (.+) ([\d.]+)%, (.+?)(?: [\d.]+%)?\)$/;
+    function paintRgb(paint) {
+        const mix = RECEDE_MIX.exec(paint);
+        return mix ? mixRgb(rgbOf(mix[1]), rgbOf(mix[3]), parseFloat(mix[2]) / 100) : rgbOf(paint);
+    }
+
+    function mixRgb(a, b, share) {
+        return a.map(function (v, i) { return share * v + (1 - share) * b[i]; });
+    }
+
+    function contrastOf(a, b) {
+        const la = luminanceOf(a);
+        const lb = luminanceOf(b);
+        return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+    }
+
+    /*{# The first of `inks` whose weakest contrast against `under` is highest. #}*/
+    function readableInk(inks, under) {
+        let best = inks[0];
+        let bestScore = -1;
+        inks.forEach(function (ink) {
+            const rgb = rgbOf(ink);
+            const score = Math.min.apply(null, under.map(function (color) { return contrastOf(rgb, color); }));
+            if (score > bestScore) {
+                best = ink;
+                bestScore = score;
+            }
+        });
+        return best;
+    }
+
     /*{# Where a drop line meets the floor at overlay x. A torn baseline is #}*/
     /*{# paper whose edge wanders, and a gridline at this x stops on it, so a #}*/
     /*{# drop does too. The path's x only grows along it, which lets a bisection #}*/
@@ -1808,24 +2001,34 @@
         } else if (bands.length === 1) {
             baselineY = overlayYFromScreen(bandFootAt(bands, datumScreenY), overlay);
         }
+        const drops = [];
         if (withDropLine && baselineY !== null) {
             let top = spots[0].y;
             spots.forEach(function (spot) { if (spot.y < top) top = spot.y; });
             const floorY = floorAt(panelScope(hovered, chartEl), overlay, anchor.x, baselineY);
-            overlay.appendChild(dropLine(anchor.x, top, anchor.x, floorY, dropLineColor));
+            drops.push([anchor.x, top, anchor.x, floorY]);
         }
         /*{# A lone series is measured against its y-axis as a scatter point is. #}*/
         if (withDropLine && !chartEl.querySelector('.role-scope.cell') && isSingleSeries(chartEl)) {
             const edge = yAxisEdge(chartEl, overlay);
-            if (edge) overlay.appendChild(dropLine(spots[0].x, spots[0].y, edge.x, spots[0].y, dropLineColor));
+            if (edge) drops.push([spots[0].x, spots[0].y, edge.x, spots[0].y]);
         }
+        appendDropLines(overlay, chartEl, drops, dropLineColor);
 
-        spots.forEach(function (spot) {
-            overlay.appendChild(svgNode('circle', {
-                cx: spot.x, cy: spot.y, r: MARKER_DOT_RADIUS,
-                fill: spot.color, stroke: background || 'none', 'stroke-width': MARKER_STROKE_WIDTH,
-            }));
-        });
+        spots.forEach(function (spot) { drawDatumDot(overlay, spot, spot.color, background); });
+    }
+
+    function drawDatumDot(overlay, at, color, background) {
+        overlay.appendChild(svgNode('circle', {
+            cx: at.x, cy: at.y, r: MARKER_DOT_RADIUS,
+            fill: color, stroke: background || 'none', 'stroke-width': MARKER_STROKE_WIDTH,
+        }));
+    }
+
+    /*{# A line or area layer draws no point of its own: each datum is an #}*/
+    /*{# invisible symbol, wider than a drawn point, laid over it to be hoverable. #}*/
+    function isHoverTarget(point) {
+        return point.getAttribute('opacity') === '0';
     }
 
     /*{# Scatter: the point is already drawn, so emphasis is a ring around it. #}*/
@@ -1850,20 +2053,21 @@
     /*{# the dot's radius plus 2 px is drawn over them and the dot again on #}*/
     /*{# top, so no line shows inside a hollow circle, triangle, plus or #}*/
     /*{# cross. An axis the chart does not draw (or draws once per panel) gets #}*/
-    /*{# no line rather than a guessed one. #}*/
+    /*{# no line rather than a guessed one. A line layer's datum has no drawn #}*/
+    /*{# point to stop at, so it gets the lines alone. #}*/
     const DROP_KNOCKOUT_GAP = 2;
     function drawDropLines(overlay, chartEl, point) {
         const at = localOriginIn(point, overlay);
         const background = chartBackground(point);
         if (!at || !background) return;
-        const line = function (x2, y2) {
-            overlay.appendChild(dropLine(at.x, at.y, x2, y2, active.hoverEmphasis.dropLineColor));
-        };
+        const drops = [];
         const xAxis = panelXAxis(point, chartEl);
         const base = xAxis && localOriginIn(xAxis, overlay);
-        if (base) line(at.x, floorAt(panelScope(point, chartEl), overlay, at.x, base.y));
+        if (base) drops.push([at.x, at.y, at.x, floorAt(panelScope(point, chartEl), overlay, at.x, base.y)]);
         const edge = yAxisEdge(chartEl, overlay);
-        if (edge) line(edge.x, at.y);
+        if (edge) drops.push([at.x, at.y, edge.x, at.y]);
+        appendDropLines(overlay, chartEl, drops, active.hoverEmphasis.dropLineColor);
+        if (isHoverTarget(point)) return;
         const box = point.getBBox();
         overlay.appendChild(svgNode('circle', {
             cx: at.x, cy: at.y, r: Math.max(box.width, box.height) / 2 + DROP_KNOCKOUT_GAP, fill: background,
@@ -1940,7 +2144,14 @@
             drawDatumMarkers(overlay, chartEl, points, hoveredPoint || points[0], isSymbolMark(mark) || !isRecedableMark(mark));
         } else if (hoveredPoint) {
             drawDropLines(overlay, chartEl, hoveredPoint);
-            drawPointRing(overlay, hoveredPoint);
+            if (isHoverTarget(hoveredPoint)) {
+                /*{# A line layered on a scatter marks its datum as a line does. #}*/
+                const at = localOriginIn(hoveredPoint, overlay);
+                const background = chartBackground(hoveredPoint);
+                if (at) drawDatumDot(overlay, at, datumColor(hoveredPoint, chartEl, background), background);
+            } else {
+                drawPointRing(overlay, hoveredPoint);
+            }
         }
     }
 
@@ -1962,19 +2173,22 @@
         };
         const fill = own('fill');
         const stroke = own('stroke');
+        const ink = mark.getAttribute('data-dbt-ink');
         if (isPatternUrl(fill)) {
-            const ink = mark.getAttribute('data-dbt-ink');
             return isColor(ink) ? fill + ' ' + ink : fill;
         }
+        if (isColor(ink) && KEYED_FLAT.test(fill + ' ' + ink)) return fill + ' ' + ink;
         return fill && fill !== 'none' ? fill : stroke && stroke !== 'none' ? stroke : null;
     }
 
-    /*{# The color a hover marker or ring takes from a mark: its series color, #}*/
-    /*{# or for a pattern mark the outline, which is the pattern's ink. #}*/
+    /*{# The color a hover marker or ring takes from a mark: the ink it states #}*/
+    /*{# (`data-dbt-ink`: a pattern's, or an outline-only series' whose fill is #}*/
+    /*{# the canvas), else its series color. #}*/
     function markInkColor(mark) {
+        const ink = mark.getAttribute('data-dbt-ink');
+        if (isColor(ink)) return ink;
         const paint = markSeriesColor(mark);
-        const pattern = patternPaint(paint);
-        return pattern ? pattern.ink : paint;
+        return isPatternUrl(paint) ? null : paint;
     }
 
     /*{# A line is keyed with a line, not a filled square that reads as a bar; #}*/
@@ -1987,7 +2201,7 @@
         if ((!fill || fill === 'none') && markSeriesColor(mark)) return true;
         /*{# Stored renders without data-dct-role are English. #}*/
         const role = mark.getAttribute('data-dct-role') ?? mark.getAttribute('aria-roledescription');
-        return role === 'point' && mark.getAttribute('opacity') === '0';
+        return role === 'point' && isHoverTarget(mark);
     }
 
     /*{# A mark's paint value is authored markup; only a color-shaped one may #}*/
@@ -2004,14 +2218,21 @@
         const tile = document.getElementById(pattern.id);
         /*{# Stored renders without data-dbt-key draw the tile itself. #}*/
         const paint = tile && tile.hasAttribute('data-dbt-key') ? 'url(#' + tile.getAttribute('data-dbt-key') + ')' : pattern.url;
+        return keySwatch(paint, pattern.ink);
+    }
+
+    /*{# The legend key's 16 x 12 box in `paint`, under the mark's `ink` outline. #}*/
+    function keySwatch(paint, ink) {
         return '<svg data-dbt-tooltip-key width="16" height="12" viewBox="0 0 16 12" style="display:inline-block;' +
             'margin-right:6px;flex-shrink:0;"><rect x="0.5" y="0.5" width="15" height="11" fill="' +
-            paint + '" stroke="' + swatchColor(pattern.ink) + '" stroke-width="1"/></svg>';
+            paint + '" stroke="' + swatchColor(ink) + '" stroke-width="1"/></svg>';
     }
 
     function seriesSwatch(color, asLine) {
         const pattern = patternPaint(color);
         if (pattern) return patternSwatch(pattern);
+        const flat = KEYED_FLAT.exec(color || '');
+        if (flat) return keySwatch(flat[1], flat[2]);
         const sw = active.tooltipStyle.swatch;
         const height = asLine ? 2 : sw.size;
         return '<span style="display:inline-block;width:' + sw.size + 'px;height:' + height +
@@ -2166,7 +2387,10 @@
         const marker = useTriangle ? triangleMarker(ts, isActive) : '';
 
         const swatchCell = xUnifiedCell(marker + swatch, 'position:relative;', activeBg, true, false);
-        const nameCell = xUnifiedCell(label, 'color:' + ts.label.font.color + ';', activeBg, false, false);
+        /*{# The name column is minmax(0,1fr): a name with no break in it (an #}*/
+        /*{# email) would overflow under the value, so it breaks before an @ or #}*/
+        /*{# a dot first, and anywhere only when a piece still won't fit. #}*/
+        const nameCell = xUnifiedCell(label.replace(/[@.]/g, '<wbr>$&'), 'color:' + ts.label.font.color + ';overflow-wrap:anywhere;', activeBg, false, false);
 
         /*{# Weight is uniform across every numeric cell (matching the total row); #}*/
         /*{# lead-vs-companion contrast is carried by COLOR, not weight. #}*/
@@ -2326,7 +2550,9 @@
             }).join('');
         }
 
-        let html = '<div style="display:grid;grid-template-columns:' + columns + ';column-gap:0;align-items:center;">';
+        /*{# Cells stretch to their row, so a wrapped name's row tints whole and #}*/
+        /*{# its swatch and value sit on the name's first line. #}*/
+        let html = '<div style="display:grid;grid-template-columns:' + columns + ';column-gap:0;align-items:stretch;">';
         html += xUnifiedHeaderCell(headerEntries(hoveredEntries), ts);
         if (totalEntry) {
             const baseShown = plan.shown.filter(carriesGroupTotal);
@@ -2523,7 +2749,7 @@
             if (s.value !== null) entries.push({ role: 'value', label: '', value: s.value });
             return xUnifiedRow(entries, s.ink, false, ts, false, false, false);
         });
-        return '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:0;align-items:center;">' +
+        return '<div style="display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:0;align-items:stretch;">' +
             rows.join('') + '</div>';
     }
 
@@ -2566,10 +2792,13 @@
     /*{# its card's top edge, and carries its true length in chart pixels #}*/
     /*{# (`data-dbt-off-chart`). Hovering that chart draws each such bar at #}*/
     /*{# true length over the board and fades everything but the chart. A bar #}*/
-    /*{# that fits straight up to near the board's top edge stays straight; #}*/
+    /*{# that fits straight up to near the top of the board on screen stays #}*/
+    /*{# straight; #}*/
     /*{# otherwise it climbs past its card's top edge to a turn and winds #}*/
     /*{# into an inward circular spiral, whose length grows with the square #}*/
-    /*{# of its radius. Turning above the card covers the card's tear and #}*/
+    /*{# of its radius. It curls as little as it can: the widest spiral that #}*/
+    /*{# fits, outside its card if one fits there, winding tighter only as #}*/
+    /*{# its length needs. Turning above the card covers the card's tear and #}*/
     /*{# passes its value label, which stays where it rests. A spiral sits as #}*/
     /*{# high as it can, so it leaves its card when there is room; it may #}*/
     /*{# cross the card's header but never its plot #}*/
@@ -2582,10 +2811,13 @@
     /*{# off the top of the board, which cuts it as its card did: a shorter #}*/
     /*{# spiral would state a smaller value. A chart never mixes metaphors: #}*/
     /*{# if any bar has no spiral, every bar in the chart draws straight #}*/
-    /*{# from its base at true length, and none curls. #}*/
+    /*{# from its base at true length, and none curls. A horizontal bar runs #}*/
+    /*{# right and curls up or down past its card's right edge, by the same rules. #}*/
     /*{# The paths exist from mount, hidden, so hover only sets attributes. #}*/
     /*{# Geometry is read at hover time, in the board root's own units: only #}*/
-    /*{# the page knows where the card sits on the board, and at what scale. #}*/
+    /*{# the page knows where the card sits on the board, at what scale, and #}*/
+    /*{# what is on screen. A curl nobody can see says nothing, so one is #}*/
+    /*{# drawn only inside the window, and only while enough of its card shows. #}*/
     const OFF_CHART = '[data-dbt-off-chart]';
     const OFF_CHART_LABEL = '[data-dbt-off-chart-label]';
     const OFF_CHART_LAYER = 'dbt-off-chart-hover';
@@ -2593,9 +2825,12 @@
     const OFF_CHART_CEILING = 8;
     const OFF_CHART_LANE_GAP = 3;
     const OFF_CHART_HALO = 2;
-    /*{# Below this outer radius, in bar widths, the lane overlaps itself and #}*/
-    /*{# the spiral reads as a blob. #}*/
-    const OFF_CHART_MIN_RADIUS = 1.5;
+    const OFF_CHART_CARD_SHOWN = 0.25;
+    /*{# The tightest outer radius a curl may take, in bar widths, when the #}*/
+    /*{# room allows nothing wider. Several curls may go down to the packed #}*/
+    /*{# radius, below which the lane overlaps itself and reads as a blob. #}*/
+    const OFF_CHART_MIN_RADIUS = 2.5;
+    const OFF_CHART_PACKED_RADIUS = 1.5;
     const offChartStates = new WeakMap();
 
     /*{# Header content of a chart with torn bars (`data-dbt-lifted`: one #}*/
@@ -2678,6 +2913,28 @@
         };
     }
 
+    /*{# The part of the board inside the window, in the root's units. #}*/
+    function boardOnScreen(svg, view) {
+        const root = svg.getBoundingClientRect();
+        const scale = root.width / view.width;
+        const x = view.x + Math.max(-root.left, 0) / scale;
+        const y = view.y + Math.max(-root.top, 0) / scale;
+        return {
+            x: x,
+            y: y,
+            width: view.x + (Math.min(root.right, window.innerWidth) - root.left) / scale - x,
+            height: view.y + (Math.min(root.bottom, window.innerHeight) - root.top) / scale - y,
+        };
+    }
+
+    /*{# The share of an element's box inside the window. #}*/
+    function shownShare(el) {
+        const box = el.getBoundingClientRect();
+        const width = Math.min(box.right, window.innerWidth) - Math.max(box.left, 0);
+        const height = Math.min(box.bottom, window.innerHeight) - Math.max(box.top, 0);
+        return Math.max(width, 0) * Math.max(height, 0) / (box.width * box.height);
+    }
+
     /*{# Straight up from (cx, base) to y0, then an inward spiral of outer #}*/
     /*{# radius r0 curling right (turn 1) or left (turn -1), until the path is #}*/
     /*{# `length` long. Null when the spiral runs out of turns first. #}*/
@@ -2710,24 +2967,75 @@
         return points;
     }
 
-    /*{# The smallest spiral whose circle's top is `top` that holds `length`, #}*/
-    /*{# turns at or above the bar's card top, stays on the board and keeps #}*/
-    /*{# its circle above `floor`, or null. #}*/
-    function fitSpiral(bar, length, top, turn, bounds, floor) {
+    /*{# The least curl whose circle's top is `top` that holds `length`: the #}*/
+    /*{# widest spiral, of outer radius from `widest` down to `narrowest`, that #}*/
+    /*{# turns at or above the bar's card top, stays on the board and keeps its #}*/
+    /*{# circle above `floor`, so it winds no tighter than its length needs; #}*/
+    /*{# or null. #}*/
+    function fitSpiral(bar, length, top, turn, bounds, floor, widest, narrowest) {
         const w = bar.width;
-        for (let r0 = OFF_CHART_MIN_RADIUS * w; r0 <= (bounds.right - bounds.left) / 2; r0 += 1) {
+        for (let r0 = widest; r0 >= narrowest; r0 -= 1) {
             const y0 = top + w / 2 + r0;
-            if (y0 > bar.cardTop) return null;
-            if (y0 + r0 + w / 2 + OFF_CHART_HALO > floor) return null;
+            if (y0 > bar.cardTop) continue;
+            if (y0 + r0 + w / 2 + OFF_CHART_HALO > floor) continue;
             const lo = turn === 1 ? bar.cx - w / 2 : bar.cx - 2 * r0 - w / 2;
             const hi = turn === 1 ? bar.cx + 2 * r0 + w / 2 : bar.cx + w / 2;
-            if (lo < bounds.left || hi > bounds.right) return null;
+            if (lo < bounds.left || hi > bounds.right) continue;
             const capacity = Math.PI * (r0 * r0 - w * w / 4) / (w + OFF_CHART_LANE_GAP);
-            if (capacity < length - (bar.base - y0)) continue;
+            if (capacity < length - (bar.base - y0)) return null;
             const points = spiralPoints(bar.cx, bar.base, y0, r0, turn, w, length);
             if (points) return { circle: { cx: bar.cx + turn * r0, cy: y0, r: r0 + w / 2 }, lane: lane(bar, y0), points: points };
         }
         return null;
+    }
+
+    /*{# Where a curl may reach: outside its card, then over its header too. #}*/
+    /*{# Each is tried in turn, so a wider curl never buys its way into the #}*/
+    /*{# card while one fits above it. #}*/
+    const CURL_FLOORS = [
+        function (bar) { return Math.min(bar.plotTop, bar.cardTop); },
+        function (bar) { return bar.plotTop; },
+    ];
+
+    /*{# A bar's least curl turning at `top` above `floor`, in its own #}*/
+    /*{# direction or the other. #}*/
+    function fitCurl(bar, top, bounds, floor, widest, narrowest) {
+        return fitSpiral(bar, bar.length, top, bar.turn, bounds, floor(bar), widest, narrowest)
+            || fitSpiral(bar, bar.length, top, -bar.turn, bounds, floor(bar), widest, narrowest);
+    }
+
+    /*{# Every curl at one shared radius, the widest at which each of them #}*/
+    /*{# fits without crossing another or a straight bar, so curls compare by #}*/
+    /*{# eye: equal bars match, a longer one winds further. Each turns as high #}*/
+    /*{# as it can, longest first. False, with no bar planned, when no shared #}*/
+    /*{# radius fits them all. #}*/
+    function planShared(bars, curling, bounds, ceiling) {
+        const w = curling[0].width;
+        return CURL_FLOORS.some(function (floor) {
+            for (let r = (bounds.right - bounds.left) / 2; r >= OFF_CHART_PACKED_RADIUS * w; r -= 2) {
+                if (planSharedAt(bars, curling, bounds, ceiling, floor, r)) return true;
+            }
+            return false;
+        });
+    }
+
+    function planSharedAt(bars, curling, bounds, ceiling, floor, r) {
+        const placed = bars.filter(function (bar) { return curling.indexOf(bar) < 0; })
+            .map(function (bar) { return { lane: lane(bar, bar.base - bar.length) }; });
+        const spirals = new Map();
+        const fits = curling.every(function (bar) {
+            for (let top = ceiling; top < bar.plotTop; top += 4) {
+                const spiral = fitCurl(bar, top, bounds, floor, r, r);
+                if (spiral && placed.every(function (other) { return clearOf(spiral, other); })) {
+                    placed.push(spiral);
+                    spirals.set(bar, spiral);
+                    return true;
+                }
+            }
+            return false;
+        });
+        if (fits) spirals.forEach(function (spiral, bar) { bar.points = spiral.points; });
+        return fits;
     }
 
     /*{# The straight climb from a bar's base up to `y`, as a box. #}*/
@@ -2750,53 +3058,111 @@
         return true;
     }
 
+    /*{# A rightward bar (`data-dbt-off-chart-run="right"`) plans as an #}*/
+    /*{# upright one in a frame turned a quarter turn, (x, y) -> (y, -x): its #}*/
+    /*{# run climbs, its card's right edge is the top it turns past, its plot's #}*/
+    /*{# right edge the floor its curl keeps clear of, and its rows alternate #}*/
+    /*{# up and down as columns alternate left and right. #}*/
     function offChartPlan(svg, chartEl, only) {
-        const bars = (only ? [only] : Array.prototype.slice.call(chartEl.querySelectorAll(OFF_CHART))).map(function (el) {
+        const els = only ? [only] : Array.prototype.slice.call(chartEl.querySelectorAll(OFF_CHART));
+        const right = els.length > 0 && els[0].getAttribute('data-dbt-off-chart-run') === 'right';
+        const bars = els.map(function (el) {
             const box = rootBox(svg, el);
             const ctm = el.getScreenCTM();
-            const toRoot = ctm.d / box.scale;
+            const toRoot = (right ? ctm.a : ctm.d) / box.scale;
             /*{# The canvas outline knocked out of the bar's edges: the bar shows #}*/
             /*{# half of it narrower on each side, and its tear half of it deeper. #}*/
             const edge = parseFloat(el.getAttribute('data-dbt-off-chart-edge')) * toRoot;
             const length = parseFloat(el.getAttribute('data-dbt-off-chart')) * toRoot;
-            return {
+            const plot = parseFloat(el.getAttribute('data-dbt-off-chart-plot')) * toRoot;
+            return right ? {
+                el: el,
+                cx: (box.top + box.bottom) / 2,
+                width: box.bottom - box.top - edge,
+                base: -box.left,
+                cardTop: -box.right,
+                plotTop: -box.left - plot,
+                length: length,
+                view: box.view,
+            } : {
                 el: el,
                 cx: (box.left + box.right) / 2,
                 width: box.right - box.left - edge,
                 base: box.bottom,
                 cardTop: box.top,
-                plotTop: box.bottom - parseFloat(el.getAttribute('data-dbt-off-chart-plot')) * toRoot,
+                plotTop: box.bottom - plot,
                 length: length,
                 view: box.view,
             };
         }).sort(function (a, b) { return a.cx - b.cx; });
         if (!bars.length) return [];
-        const view = bars[0].view;
-        const bounds = { left: view.x + OFF_CHART_CEILING, right: view.x + view.width - OFF_CHART_CEILING };
-        const ceiling = view.y + OFF_CHART_CEILING;
+        const view = boardOnScreen(svg, bars[0].view);
+        const bounds = right
+            ? { left: view.y + OFF_CHART_CEILING, right: view.y + view.height - OFF_CHART_CEILING }
+            : { left: view.x + OFF_CHART_CEILING, right: view.x + view.width - OFF_CHART_CEILING };
+        let ceiling = right ? OFF_CHART_CEILING - view.x - view.width : view.y + OFF_CHART_CEILING;
+        /*{# No ceiling at all: every bar runs straight. #}*/
+        if (shownShare(chartEl) < OFF_CHART_CARD_SHOWN) ceiling = -Infinity;
+        planCurls(bars, bounds, ceiling);
+        if (right) {
+            bars.forEach(function (bar) {
+                bar.horizontal = true;
+                bar.cy = bar.cx;
+                bar.points = bar.points && bar.points.map(function (p) { return [-p[1], p[0]]; });
+            });
+        }
+        return bars;
+    }
+
+    /*{# Sets each bar's `points`: straight where it fits under `ceiling`. #}*/
+    /*{# Several curls share one radius where one fits them all, down to the #}*/
+    /*{# packed radius. Otherwise each takes its own least curl. They pack #}*/
+    /*{# tighter only if that curls bars the usual radius runs off the board, #}*/
+    /*{# or keeps clear curls it would cross. #}*/
+    function planCurls(bars, bounds, ceiling) {
         bars.forEach(function (bar, i) {
             bar.turn = bars.length === 1
                 ? (bar.cx - bounds.left > bounds.right - bar.cx ? -1 : 1)
                 : (i < bars.length / 2 ? -1 : 1);
         });
+        const straight = function (bar) { return bar.length <= bar.base - ceiling; };
+        bars.filter(straight).forEach(function (bar) {
+            bar.points = [[bar.cx, bar.base], [bar.cx, bar.base - bar.length]];
+        });
+        const curling = bars.filter(function (bar) { return !straight(bar); })
+            .sort(function (a, b) { return b.length - a.length; });
+        if (curling.length > 1 && planShared(bars, curling, bounds, ceiling)) return;
+        const each = function (narrowest) {
+            return planEach(bars, straight, bounds, ceiling, narrowest);
+        };
+        const wide = each(OFF_CHART_MIN_RADIUS);
+        if (curling.length < 2 || !(wide.offBoard || wide.crossed)) return;
+        const packed = each(OFF_CHART_PACKED_RADIUS);
+        if (packed.offBoard || (packed.crossed && !wide.offBoard)) each(OFF_CHART_MIN_RADIUS);
+    }
+
+    /*{# Each curl takes its own least curl, none tighter than `narrowest` #}*/
+    /*{# bar widths. Says whether any had to cross another, or had no curl. #}*/
+    function planEach(bars, straight, bounds, ceiling, narrowest) {
+        const widest = (bounds.right - bounds.left) / 2;
         const placed = [];
         let offBoard = false;
+        let crossed = false;
         /*{# Straight bars first, since they cannot move; then spirals, largest first. #}*/
-        const straight = function (bar) { return bar.length <= bar.base - ceiling; };
         bars.slice().sort(function (a, b) {
             return (straight(b) - straight(a)) || (b.length - a.length);
         }).forEach(function (bar) {
             if (straight(bar)) {
-                bar.points = [[bar.cx, bar.base], [bar.cx, bar.base - bar.length]];
                 placed.push({ lane: lane(bar, bar.base - bar.length) });
                 return;
             }
-            const fit = function (top, floor) {
-                return fitSpiral(bar, bar.length, top, bar.turn, bounds, floor)
-                    || fitSpiral(bar, bar.length, top, -bar.turn, bounds, floor);
+            const fit = function (top) {
+                return CURL_FLOORS.reduce(function (found, floor) {
+                    return found || fitCurl(bar, top, bounds, floor, widest, narrowest * bar.width);
+                }, null);
             };
             for (let top = ceiling; top < bar.plotTop; top += 4) {
-                const spiral = fit(top, bar.plotTop);
+                const spiral = fit(top);
                 if (!spiral) continue;
                 const clear = placed.every(function (other) { return clearOf(spiral, other); });
                 if (!clear) continue;
@@ -2804,11 +3170,12 @@
                 bar.points = spiral.points;
                 return;
             }
-            const spiral = fit(ceiling, bar.plotTop);
+            const spiral = fit(ceiling);
             if (!spiral) {
                 offBoard = true;
                 return;
             }
+            crossed = true;
             placed.push(spiral);
             bar.points = spiral.points;
         });
@@ -2817,7 +3184,7 @@
                 bar.points = [[bar.cx, bar.base], [bar.cx, bar.base - bar.length]];
             });
         }
-        return bars;
+        return { offBoard: offBoard, crossed: crossed };
     }
 
     /*{# Fades every sibling of the chart and of each of its ancestors up to #}*/
@@ -2891,7 +3258,9 @@
         });
         const label = Array.prototype.find.call(chartEl.querySelectorAll(OFF_CHART_LABEL), function (el) {
             const box = rootBox(svg, el);
-            return Math.abs((box.left + box.right) / 2 - bar.cx) <= bar.width / 2;
+            return bar.horizontal
+                ? Math.abs((box.top + box.bottom) / 2 - bar.cy) <= bar.width / 2
+                : Math.abs((box.left + box.right) / 2 - bar.cx) <= bar.width / 2;
         });
         if (label) {
             use.setAttribute('href', '#' + label.id);
@@ -3139,7 +3508,10 @@
                 hideTooltip(state);
                 if (event.defaultPrevented || control || selecting) return;
                 track(event);
-                if (state.activeMark && state.tooltip.style.display !== 'none') pinTooltip(state);
+                if (state.activeMark && state.tooltip.style.display !== 'none') {
+                    pinTooltip(state);
+                    focusPinnedSeries(state);
+                }
             }, 0);
         });
 

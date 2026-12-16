@@ -1,13 +1,10 @@
-//! `images.py`'s size read for a `data:` URI (`get_image_size` :42 →
-//! `_get_data_uri_image_size` :91): the one source Python measures with
+//! The size read for a `data:` URI: the one source measured with
 //! `fetch_image_sizes` off, because the bytes are already in hand. A local
 //! file or remote read is not ported; the renderer refuses it by name.
 //!
-//! Raster headers (`_parse_image_dimensions` and its JPEG/WebP helpers) are
-//! transliterated byte for byte. An SVG's size is read from its root
-//! element's `width`/`height`, else its `viewBox`, as `_parse_svg_dimensions`
-//! does; Python parses with expat (`ElementTree.fromstring`), this crate
-//! with roxmltree, so where the two parsers could disagree — a payload that is
+//! Raster headers (PNG, GIF, JPEG, WebP) are read byte for byte. An SVG's size is read from its root
+//! element's `width`/`height`, else its `viewBox`. The crate parses with
+//! roxmltree, not expat, so where the two parsers could disagree — a payload that is
 //! not UTF-8, a DTD attribute default, expat's error text — it refuses by name.
 
 use d3rs::invariant::Invariant;
@@ -15,7 +12,7 @@ use d3rs::invariant::Invariant;
 use crate::expat::{self, Scan};
 use d3rs::py_str::is_py_space;
 
-/// `images.py::ImageSize`: integer pixel dimensions, both at least 1. Held as
+/// Integer pixel dimensions, both at least 1. Held as
 /// `f64` because an SVG size is `round()` of a float and can exceed `u64`;
 /// every value is integral.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -39,14 +36,14 @@ impl ImageSize {
     }
 }
 
-/// `renderer.py::_get_image_size`'s scheme test (`:2437`): a URL measured
+/// Scheme test: a URL measured
 /// from its own payload whether or not sizes are fetched.
 pub fn is_data_uri(url: &str) -> bool {
     url.get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
-/// `images.py::_get_data_uri_image_size`. `Ok(None)` is an intact payload with
+/// `Ok(None)` is an intact payload with
 /// no measurable size; `Err` is Python's `ValueError` (or the `struct` /
 /// `OverflowError` it lets through) message, or a by-name refusal.
 pub fn data_uri_image_size(url: &str) -> Result<Option<ImageSize>, String> {
@@ -176,7 +173,7 @@ fn unquote_to_bytes(text: &str) -> Vec<u8> {
     out
 }
 
-/// `images.py::_parse_svg_dimensions`.
+/// The size an SVG data URI declares.
 fn parse_svg_dimensions(data: &[u8]) -> Result<Option<ImageSize>, String> {
     if contains(data, b"<!ENTITY") {
         return Ok(None);
@@ -227,7 +224,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// `images.py::_svg_image_size`: Python's `round()` (ties to even) of each
+/// Python's `round()` (ties to even) of each
 /// length; a length that rounds below 1 is unsized, not corrupt.
 fn svg_image_size(width: f64, height: f64) -> Result<Option<ImageSize>, String> {
     let round = |v: f64| -> Result<f64, String> {
@@ -243,7 +240,7 @@ fn svg_image_size(width: f64, height: f64) -> Result<Option<ImageSize>, String> 
     ImageSize::new(width, height).map(Some)
 }
 
-/// `images.py::_parse_svg_length` with `_SVG_PIXEL_LENGTH`
+/// With `_SVG_PIXEL_LENGTH`
 /// (`\s*([0-9]*\.?[0-9]+)(px)?\s*\Z`): unitless or `px`, else no pixel size.
 fn parse_svg_length(value: Option<&str>) -> Option<f64> {
     let trimmed = value?.trim_matches(is_py_space);
@@ -260,7 +257,7 @@ fn parse_svg_length(value: Option<&str>) -> Option<f64> {
     number.parse().ok()
 }
 
-/// `images.py::_parse_svg_view_box`: the third and fourth of exactly four
+/// The third and fourth of exactly four
 /// comma- or space-separated numbers.
 fn parse_svg_view_box(value: Option<&str>) -> Result<Option<ImageSize>, String> {
     let Some(value) = value else {
@@ -298,7 +295,7 @@ fn le_u16(d: &[u8], pos: usize) -> Result<f64, String> {
     Ok(f64::from(u16::from_le_bytes(read(d, pos)?)))
 }
 
-/// `images.py::_parse_image_dimensions`: PNG, JPEG, GIF, WebP, BMP, sniffed
+/// PNG, JPEG, GIF, WebP, BMP, sniffed
 /// from the bytes whatever media type the URI declared.
 fn parse_image_dimensions(d: &[u8]) -> Result<Option<ImageSize>, String> {
     if d.len() < 24 {
@@ -326,7 +323,7 @@ fn parse_image_dimensions(d: &[u8]) -> Result<Option<ImageSize>, String> {
     Ok(None)
 }
 
-/// `images.py::_parse_jpeg_dimensions`: walk the segments to SOF0/1/2.
+/// Walk the segments to SOF0/1/2.
 fn parse_jpeg_dimensions(d: &[u8]) -> Result<Option<ImageSize>, String> {
     let mut i = 2;
     while i + 9 < d.len() {
@@ -350,7 +347,7 @@ fn parse_jpeg_dimensions(d: &[u8]) -> Result<Option<ImageSize>, String> {
     Ok(None)
 }
 
-/// `images.py::_parse_webp_dimensions`: the VP8, VP8L, or VP8X chunk.
+/// The VP8, VP8L, or VP8X chunk.
 fn parse_webp_dimensions(d: &[u8]) -> Result<Option<ImageSize>, String> {
     if d.len() < 30 {
         return Ok(None);

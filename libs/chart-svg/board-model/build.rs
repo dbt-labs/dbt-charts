@@ -47,6 +47,7 @@ const WARNED_RECOMMENDATIONS: &[(&str, &str)] = &[
 ];
 /// `codes_retired.RETIRED_WARNING_CODES`.
 const RETIRED_WARNING_CODES: &[&str] = &[
+    "WARN-CUSTOM-COLOR-MISMATCH",
     "WARN-FANOUT-RISK",
     "WARN-H1-BODY-NO-TITLE",
     "WARN-LIKELY-CURRENCY-OR-PERCENT-MISSING-FORMATTER",
@@ -55,6 +56,7 @@ const RETIRED_WARNING_CODES: &[&str] = &[
     "WARN-REDUNDANT-AUTHORED-LABEL",
     "WARN-STATIC-PAGINATION-CAPPED",
     "WARN-TABLE-CRAMPED",
+    "WARN-VALUE-LABELS-CROWD-WIDTH",
     "WARN-VALUE-LABELS-THINNED",
 ];
 /// `schema_names.VEGA_SCHEME_NAMES`.
@@ -179,9 +181,11 @@ fn main() {
     for name in &categorical {
         palette_names.extend(VARIANT_WORDS.iter().map(|t| format!("{name}.{t}")));
     }
+    let role_stops = role_stop_palettes(&defaults.join("palettes"));
+    let is_role_stops = |n: &str| role_stops.iter().any(|r| n == r || n.strip_prefix(r.as_str()).is_some_and(|v| v.starts_with('.')));
     let stops: BTreeSet<String> = palette_names
         .iter()
-        .filter(|n| !tones.contains(*n) && !patterns.contains(*n) && !lines.contains(*n))
+        .filter(|n| !tones.contains(*n) && !patterns.contains(*n) && !lines.contains(*n) && !is_role_stops(n))
         .cloned()
         .collect();
     let pattern: BTreeSet<String> = patterns
@@ -358,6 +362,21 @@ fn palette_index(dir: &Path) -> BTreeMap<String, String> {
         }
     }
     idx
+}
+
+/// The categorical palettes with a stop that is no `#` hex: theme roles, which only a role binding can resolve.
+fn role_stop_palettes(dir: &Path) -> BTreeSet<String> {
+    let fam = dir.join("categorical");
+    files(&fam, "yml")
+        .iter()
+        .map(|yml| load(yml))
+        .filter(|data| {
+            data.get("colors")
+                .and_then(Value::as_array)
+                .is_some_and(|colors| colors.iter().any(|c| !c.as_str().is_some_and(|s| s.starts_with('#'))))
+        })
+        .filter_map(|data| data.get("name").and_then(Value::as_str).map(str::to_string))
+        .collect()
 }
 
 /// The widest palette any built-in theme binds to `category`, through `extends:`.

@@ -1,4 +1,4 @@
-// Ported from libs/d3-format/src/d3_format/format.py and spec.py.
+// A port of d3-format (`tests/oracle/format_reference/` and `tests/oracle/d3/format.json` are its ground truth).
 // Implements the subset of the d3-format grammar required by dbt charts
 // theme/resolved payloads. Unsupported features (`#`, b/o/x/X/n types) return
 // Err — never a silently wrong string.
@@ -297,7 +297,7 @@ fn js_number_to_string(v: f64) -> String {
 /// exact expansion (a double's fraction always terminates within 1074
 /// digits), so the remainder comparison below is exact. Ties (an exact .5
 /// remainder, only possible for dyadic values) round up on the absolute
-/// value — the reference python d3_format's tie rule (`-2.25` → `−2.3`),
+/// value — the reference d3-format's tie rule (`-2.25` → `−2.3`),
 /// which the goldens' own painter (vl-convert's d3.js) only leaves at
 /// negative dyadic ties and extreme magnitudes the corpus never reaches.
 fn round_exact_abs(abs_val: f64, decimals: usize) -> String {
@@ -571,8 +571,7 @@ pub fn parse_parts(spec: &str) -> Result<SpecParts, String> {
     })
 }
 
-/// Reinsert a currency symbol into a digit-only d3 spec (`with_symbol`
-/// in `numeral_scale.py`). The symbol flag sits AFTER the sign in
+/// Reinsert a currency symbol into a digit-only d3 spec (`with_symbol`). The symbol flag sits AFTER the sign in
 /// d3's spec grammar ([[fill]align][sign][symbol]…), so a signed spec keeps
 /// its sign char first — "+,.1~f" becomes "+$,.1~f", not the unparseable
 /// "$+,.1~f" — and d3's own sign-before-symbol placement then applies
@@ -586,7 +585,7 @@ pub fn with_symbol(digit_spec: &str, symbol: &str) -> String {
     }
 }
 
-/// `spec` without its `$` currency flag (`numeral_scale.without_symbol`):
+/// `spec` without its `$` currency flag (`without_symbol`):
 /// the digits a bare zero tick paints.
 pub fn without_symbol(spec: &str) -> Result<String, String> {
     let mut out = spec.to_string();
@@ -596,7 +595,7 @@ pub fn without_symbol(spec: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// `numeral_scale.py`'s `sub_unit_digit_format` and
+/// `sub_unit_digit_format` and
 /// `sub_unit_scientific_format`: the two specs a sub-1 value paints
 /// with where an SI spec would print milli/micro prefixes — a ladder-less
 /// axis's ticks and a house-register value label, both picking between them
@@ -640,7 +639,7 @@ pub fn sub_unit_engine_spec(fallback: &str) -> &'static str {
     predefined_spec(fallback).held("a fallback is a spec-bearing member").d3
 }
 
-/// `SUB_UNIT_NUMBER_SPEC` (`predefined_formats.py`): what `number` and `compact`
+/// `SUB_UNIT_NUMBER_SPEC`: what `number` and `compact`
 /// print below 1 when the board did not redefine `number_full`.
 pub const SUB_UNIT_NUMBER_SPEC: &str = ",.2~f";
 
@@ -662,23 +661,34 @@ pub fn predefined_time_spec(name: &str) -> Option<&'static str> {
     PREDEFINED_TIME_SPECS.iter().find(|(n, _)| *n == name).map(|(_, spec)| *spec)
 }
 
-/// `SUB_UNIT_FLOOR` (`predefined_formats.py`): the smallest amount the
+/// `SUB_UNIT_FLOOR`: the smallest amount the
 /// two-decimal `_full` sibling renders as a nonzero string.
 pub const SUB_UNIT_FLOOR: f64 = 0.005;
 
-/// `numeral_scale.py`'s `SUB_UNIT_SCIENTIFIC_FLOOR`: one unit of the finest
+/// `SUB_UNIT_SCIENTIFIC_FLOOR`: one unit of the finest
 /// grid `_MAX_STEP_PRECISION` (10 places) can write.
 pub const SUB_UNIT_SCIENTIFIC_FLOOR: f64 = 1e-10;
 
-/// `core/format.py::sub_unit_spec_for_value`: the spec a per-value surface
+/// Whether a money `value` prints in cents: below 100 three significant figures can stop at
+/// tenths (`$12.3`), and money prints whole units or two decimals.
+pub fn money_prints_cents(value: f64) -> bool {
+    let magnitude = value.abs();
+    (SUB_UNIT_FLOOR..100.0).contains(&magnitude) && (magnitude < 1.0 || !fmt_fixed(magnitude, 2).ends_with("00"))
+}
+
+/// The spec a per-value surface
 /// paints `value` with when `si_spec` has a plain-digit sibling (`full_spec`).
-/// Zero and `|v| >= 1` keep `si_spec`.
+/// A money value with cents takes it too ([`money_prints_cents`]); otherwise
+/// zero and `|v| >= 1` keep `si_spec`.
 pub fn sub_unit_spec_for_value(
     si_spec: &str,
     full_spec: &str,
     value: f64,
 ) -> Result<String, String> {
     let magnitude = value.abs();
+    if si_spec.contains('$') && money_prints_cents(value) {
+        return Ok(full_spec.to_string());
+    }
     if magnitude == 0.0 || magnitude >= 1.0 {
         return Ok(si_spec.to_string());
     }
@@ -1084,8 +1094,7 @@ mod tests {
         assert_eq!(without_symbol(",.2f").unwrap(), ",.2f");
     }
 
-    // All expected strings verified against:
-    //   uv run python -c "from d3_format import format as d3fmt; print(d3fmt(spec, val))"
+    // All expected strings are d3-format's own output (`tests/oracle/format_reference/`).
 
     fn fmt(spec: &str, val: f64) -> String {
         format(&Locale::en_us(), spec, val).expect(spec)
@@ -1299,35 +1308,35 @@ mod tests {
         assert_eq!(fmt("d", -1234.56),  "\u{2212}1235");
     }
 
-    // --- Sign specs (real engine specs from predefined_formats.py) ---
+    // --- Sign specs (real engine specs from `predefined_formats.rs`) ---
 
     #[test]
     fn test_sign_plus() {
-        // uv run python -c "from d3_format import format as f; print(f('+.1%')(0.25))"
+        // d3-format: f('+.1%')(0.25)
         assert_eq!(fmt("+.1%", 0.25), "+25.0%");
-        // uv run python -c "from d3_format import format as f; print(f('+.1%')(-0.25))"
+        // d3-format: f('+.1%')(-0.25)
         assert_eq!(fmt("+.1%", -0.25), "\u{2212}25.0%");
-        // uv run python -c "from d3_format import format as f; print(f('+,d')(1234))"
+        // d3-format: f('+,d')(1234)
         assert_eq!(fmt("+,d", 1234.0), "+1,234");
-        // uv run python -c "from d3_format import format as f; print(f('+,d')(-1234))"
+        // d3-format: f('+,d')(-1234)
         assert_eq!(fmt("+,d", -1234.0), "\u{2212}1,234");
-        // uv run python -c "from d3_format import format as f; print(f('+.0f')(0.0))"
+        // d3-format: f('+.0f')(0.0)
         assert_eq!(fmt("+.0f", 0.0), "+0");
     }
 
     #[test]
     fn test_sign_space() {
-        // uv run python -c "from d3_format import format as f; print(repr(f(' .1f')(1.0)))"
+        // d3-format: f(' .1f')(1.0)
         assert_eq!(fmt(" .1f", 1.0), " 1.0");
-        // uv run python -c "from d3_format import format as f; print(repr(f(' .1f')(-1.0)))"
+        // d3-format: f(' .1f')(-1.0)
         assert_eq!(fmt(" .1f", -1.0), "\u{2212}1.0");
     }
 
     #[test]
     fn test_sign_paren() {
-        // uv run python -c "from d3_format import format as f; print(f('(.1f')(1.0))"
+        // d3-format: f('(.1f')(1.0))
         assert_eq!(fmt("(.1f", 1.0), "1.0");
-        // uv run python -c "from d3_format import format as f; print(f('(.1f')(-1.0))"
+        // d3-format: f('(.1f')(-1.0))
         assert_eq!(fmt("(.1f", -1.0), "(1.0)");
     }
 
@@ -1335,7 +1344,7 @@ mod tests {
 
     #[test]
     fn test_sign_plus_rounds_to_zero() {
-        // uv run python -c "from d3_format import format as f; print(repr(f('+.1%')(-0.0004)))"
+        // d3-format: f('+.1%')(-0.0004)
         // → '−0.0%'  (minus preserved because sign='+')
         assert_eq!(fmt("+.1%", -0.0004), "\u{2212}0.0%");
         // Without explicit sign, a negative that rounds to zero drops the minus.
@@ -1346,7 +1355,7 @@ mod tests {
 
     #[test]
     fn test_infinity() {
-        // uv run python -c "from d3_format import format as f; print(f('.2f')(float('inf')))"
+        // d3-format: f('.2f')(float('inf'))
         assert_eq!(fmt(".2f", f64::INFINITY), "Infinity");
         assert_eq!(fmt(".2f", f64::NEG_INFINITY), "\u{2212}Infinity");
         assert_eq!(fmt("+.2f", f64::INFINITY), "+Infinity");
@@ -1356,28 +1365,28 @@ mod tests {
 
     #[test]
     fn test_nan() {
-        // uv run python -c "from d3_format import format as f; print(f('.2f')(float('nan')))"
+        // d3-format: f('.2f')(float('nan'))
         assert_eq!(fmt(".2f", f64::NAN), "NaN");
         // sign applies to NaN
-        // uv run python -c "from d3_format import format as f; print(f('+.2f')(float('nan')))"
+        // d3-format: f('+.2f')(float('nan'))
         assert_eq!(fmt("+.2f", f64::NAN), "+NaN");
     }
 
     #[test]
     fn test_d_type_infinity() {
         // d type uses ∞/−∞ symbol, not "Infinity"
-        // uv run python -c "from d3_format import format as f; print(f(',d')(float('inf')))"
+        // d3-format: f(',d')(float('inf'))
         assert_eq!(fmt(",d", f64::INFINITY), "∞");
-        // uv run python -c "from d3_format import format as f; print(f(',d')(float('-inf')))"
+        // d3-format: f(',d')(float('-inf'))
         assert_eq!(fmt(",d", f64::NEG_INFINITY), "\u{2212}∞");
-        // uv run python -c "from d3_format import format as f; print(f('+d')(float('inf')))"
+        // d3-format: f('+d')(float('inf'))
         assert_eq!(fmt("+d", f64::INFINITY), "+∞");
     }
 
     #[test]
     fn test_d_type_u64_boundary() {
         // Values at/above u64::MAX must not overflow the cast (1.84e19 ≤ 2^64).
-        // uv run python -c "from d3_format import format as f; print(f('.0f')(2.0**64))"
+        // d3-format: f('.0f')(2.0**64)
         // Python gives '18446744073709551616' (exact bigint arithmetic).
         // Rust cannot represent that exactly in f64; the nearest f64 = 2^64 = 1.8446744e19.
         // We fall through to js_number_to_string which produces "1.8446744073709552e+19".
@@ -1389,7 +1398,7 @@ mod tests {
 
     #[test]
     fn test_large_magnitude_f() {
-        // uv run python -c "from d3_format import format as f; print(f('.2f')(1e25))"
+        // d3-format: f('.2f')(1e25)
         assert_eq!(fmt(".2f", 1e25), "1e+25");
     }
 
@@ -1406,7 +1415,7 @@ mod tests {
     #[allow(clippy::approx_constant, reason = "3.14159 is the reference sample the format is checked against, not pi")]
     #[test]
     fn fill_align_width_and_zero_pad_like_the_reference() {
-        // uv run python -c "from d3_format import format as f; print(repr(f(SPEC, VALUE)))"
+        // d3-format: f(SPEC, VALUE)
         for (spec, value, want) in [
             ("'>8,.0f", 1234.0, "'''1,234"),
             ("'>8,.0f", -1234.0, "''\u{2212}1,234"),
@@ -1445,38 +1454,38 @@ mod tests {
 
     #[test]
     fn test_rounded_type() {
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(1234.5)))"
+        // d3-format: f('.3~r')(1234.5)
         assert_eq!(fmt(".3~r", 1234.5), "1230");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(0.001234)))"
+        // d3-format: f('.3~r')(0.001234)
         assert_eq!(fmt(".3~r", 0.001234), "0.00123");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(123)))"
+        // d3-format: f('.3~r')(123)
         assert_eq!(fmt(".3~r", 123.0), "123");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(0)))"
+        // d3-format: f('.3~r')(0)
         assert_eq!(fmt(".3~r", 0.0), "0");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(-45.6)))"
+        // d3-format: f('.3~r')(-45.6)
         assert_eq!(fmt(".3~r", -45.6), "\u{2212}45.6");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(999.5)))"
+        // d3-format: f('.3~r')(999.5)
         assert_eq!(fmt(".3~r", 999.5), "1000");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(0.00012345)))"
+        // d3-format: f('.3~r')(0.00012345)
         assert_eq!(fmt(".3~r", 0.00012345), "0.000123");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(1500000)))"
+        // d3-format: f('.3~r')(1500000)
         assert_eq!(fmt(".3~r", 1_500_000.0), "1500000");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(1.0005)))"
+        // d3-format: f('.3~r')(1.0005)
         assert_eq!(fmt(".3~r", 1.0005), "1");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3~r')(-0.0004)))"
+        // d3-format: f('.3~r')(-0.0004)
         assert_eq!(fmt(".3~r", -0.0004), "\u{2212}0.0004");
         // Without trim, trailing zeros stay.
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3r')(123)))"
+        // d3-format: f('.3r')(123)
         assert_eq!(fmt(".3r", 123.0), "123");
-        // uv run python -c "from d3_format import format as f; print(repr(f('.3r')(1.2)))"
+        // d3-format: f('.3r')(1.2)
         assert_eq!(fmt(".3r", 1.2), "1.20");
         // Comma grouping on the integer part.
-        // uv run python -c "from d3_format import format as f; print(repr(f(',.3~r')(1500000)))"
+        // d3-format: f(',.3~r')(1500000)
         assert_eq!(fmt(",.3~r", 1_500_000.0), "1,500,000");
     }
 
     // --- exponential type ---
-    // uv run python -c "from d3_format import format as f; print(f('.3~e', 2.3e-6))"
+    // d3-format: f('.3~e', 2.3e-6)
 
     #[test]
     fn the_e_type_prints_toexponential() {

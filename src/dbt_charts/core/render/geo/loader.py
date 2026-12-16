@@ -2,8 +2,9 @@
 
 A source is either `bundled:<file>` (a document shipped in this package) or an
 http(s) URL. Python loads the geometry as raw text for the engine
-(`load_geometry_text`), so the draw step does no I/O. A host with its own egress policy
-installs a fetcher with `geometry_fetcher_scope`.
+(`load_geometry_text`), so the draw step does no I/O. A URL is refused unless the
+process opts in with `allow_remote_geometry` (`dct` does); a host with its own fetch
+policy installs a fetcher with `geometry_fetcher_scope`.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ from typing import IO, Final
 
 from dbt_charts.core.config import get_config
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_render import ERR_GEO_SOURCE_UNAVAILABLE
+from dbt_charts.core.diagnostics.codes import ERR_GEO_SOURCE_UNAVAILABLE
+from dbt_charts.core.remote_geometry import remote_geometry_allowed
 
 # Returns the raw document bytes, or raises OSError (unreachable, timed out,
 # refused by policy), http.client.HTTPException (a malformed response) or
@@ -34,8 +36,7 @@ FETCH_TIMEOUT_SECONDS: Final = 15.0
 # would hold a render for as long as it likes, so the whole fetch has a deadline.
 FETCH_DEADLINE_SECONDS: Final = 30.0
 _READ_CHUNK_BYTES: Final = 64 * 1024
-# The largest bundled map is ~640 KB; an authored city or country source is
-# well under this.
+# Well above any bundled map or authored city or country source.
 MAX_GEOMETRY_BYTES: Final = 20 * 1024 * 1024
 
 
@@ -48,7 +49,7 @@ def _author_name(source: str) -> str:
     names = [
         str(name)
         for name, info in get_config().geo_sources.items()
-        if info["url"] == source
+        if info.get("url") == source
     ]
     return " / ".join(names) or source
 
@@ -100,8 +101,12 @@ def fetch_url(url: str) -> bytes:
     return b"".join(chunks)
 
 
-_fetcher: ContextVar[GeometryFetcher] = ContextVar(
-    "_geometry_fetcher", default=fetch_url
+def _refuse(url: str) -> bytes:
+    raise _unavailable(url, "only bundled maps load here; name a built-in geo_source")
+
+
+_fetcher: ContextVar[GeometryFetcher | None] = ContextVar(
+    "_geometry_fetcher", default=None
 )
 
 
@@ -141,7 +146,10 @@ def load_geometry_text(source: str) -> str:
     if source.startswith(BUNDLED_PREFIX):
         return _bundled_text(source.removeprefix(BUNDLED_PREFIX))
     try:
-        body = _fetcher.get()(source)
+        scoped = _fetcher.get()
+        process_fetcher = fetch_url if remote_geometry_allowed() else _refuse
+        fetch = process_fetcher if scoped is None else scoped
+        body = fetch(source)
     except (OSError, http.client.HTTPException) as exc:
         raise _unavailable(source, str(exc) or repr(exc)) from exc
     try:

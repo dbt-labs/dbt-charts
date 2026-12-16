@@ -1,6 +1,7 @@
 //! JavaScript values and the language's own coercions (ECMAScript 2024 abstract operations), as Vega's
 //! generated expression code runs them.
 
+use ::bind::context::Context;
 use std::cell::Cell;
 
 use super::date;
@@ -119,14 +120,17 @@ thread_local! {
     static NOW: Cell<Option<f64>> = const { Cell::new(None) };
     /// The running evaluation's `random()` state, which it hands back to its env when it drops.
     static RANDOM: Cell<u64> = const { Cell::new(0) };
+    /// The running evaluation's board context (zone, locales), or `None` outside one.
+    static CONTEXT: std::cell::RefCell<Option<Context>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Holds an evaluation open: the budget counts from zero and the clock and stream are the env's until it drops.
 pub struct Evaluation<'a>(&'a EvalEnv);
 
 impl<'a> Evaluation<'a> {
-    pub fn begin(env: &'a EvalEnv) -> Self {
+    pub fn begin(env: &'a EvalEnv, context: &Context) -> Self {
         USED.set(Some(0));
+        CONTEXT.replace(Some(context.clone()));
         NOW.set(Some(env.now_ms));
         RANDOM.set(env.random.get());
         Evaluation(env)
@@ -138,12 +142,22 @@ impl Drop for Evaluation<'_> {
         self.0.random.set(RANDOM.get());
         USED.set(None);
         NOW.set(None);
+        CONTEXT.replace(None);
     }
 }
 
 /// The milliseconds `now()` reads; an evaluation always holds a clock, so a read outside one is a bug here.
 pub fn now() -> Res<f64> {
     NOW.get().ok_or_else(|| EvalError::Throws("the render clock was read outside an evaluation".to_string()))
+}
+
+/// `read` over the board context the running evaluation prints and reads dates in; an evaluation always holds one, so a
+/// read outside one is a bug here.
+pub fn with_context<T>(read: impl FnOnce(&Context) -> Res<T>) -> Res<T> {
+    CONTEXT.with_borrow(|context| match context {
+        Some(context) => read(context),
+        None => Err(EvalError::Throws("the board context was read outside an evaluation".to_string())),
+    })
 }
 
 /// The next draw of `random()`, in `[0, 1)` (xorshift64).

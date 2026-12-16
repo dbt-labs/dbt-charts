@@ -1,0 +1,3 @@
+kind: Features
+body: An off-the-chart bar curls as little as it can on hover. It bends at the widest radius the room allows, outside its card when one fits there, and winds tighter only as its length needs, instead of tightening into a knot. Several curls on one chart share one radius when it fits them all, so equal bars curl alike. A lone curl never bends tighter than 2.5 bar widths; several bend tighter only to fit.
+time: 2026-12-07T19:30:00.000000000Z

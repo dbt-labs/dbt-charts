@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_FILE_SOURCE_AMBIGUOUS,
     ERR_UNRESOLVED_REFERENCE,
 )

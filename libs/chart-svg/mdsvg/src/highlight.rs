@@ -1,14 +1,13 @@
-//! Transliterated from `libs/markdown-svg/src/mdsvg/highlight.py`: fenced code
-//! colored per Pygments token.
+//! Fenced code colored per Pygments token.
 //!
-//! Python asks Pygments for a lexer by the fence's alias and for a style by
-//! the theme name. Here the alias table and the corpus styles are data
+//! Pygments picks a lexer by the fence's alias and a style by the theme name.
+//! Here the alias table and the corpus styles are data
 //! (`pygments_data.rs`, generated from Pygments 2.21.0), and the lexers are
 //! ports: YAML (`pygments_yaml.rs`), JSON (`pygments_json.rs`), the `RegexLexer`s SQL, Python,
 //! Bash and diff (`pygments_lexer.rs`), and plain `text`. An alias Pygments resolves to a lexer that is
 //! not ported, and a theme that is not ported, refuse by name, since
-//! Python would have colored the block; an alias Pygments does not know
-//! is `Ok(None)`, the plain block, as in Python.
+//! Pygments would have colored the block; an alias Pygments does not know
+//! is `Ok(None)`, the plain block.
 
 use d3rs::invariant::{broken, Invariant};
 use std::collections::HashSet;
@@ -19,7 +18,7 @@ use crate::pygments_json;
 use crate::pygments_yaml;
 
 /// One `(text, color)` token; `color` is `"#rrggbb"`, or `""` for the
-/// block's default fill (`highlight.py::CodeSegment`).
+/// block's default fill.
 pub type CodeSegment = (String, String);
 
 /// `#rrggbb` -> `rrggbb`, `#rgb` -> `rrggbb` (`StyleMeta.colorformat`,
@@ -70,7 +69,7 @@ fn style_color(defs: &[(&str, &str)], token: &str) -> String {
     color
 }
 
-/// `highlight.py::_token_color`: the style's color for `token`, walking to
+/// The style's color for `token`, walking to
 /// the parent type on a miss. A style holds a token type when it is
 /// `Token`, a `STANDARD_TYPES` key, one of its own keys, or an ancestor of
 /// those (`_styles` is filled through `ttype.split()`).
@@ -118,8 +117,8 @@ enum Port {
     Text,
 }
 
-/// Tokenize `code` and return per-source-line colored segments
-/// (`highlight.py::highlight_code`). `Ok(None)` when Pygments knows no
+/// Tokenize `code` and return per-source-line colored segments.
+/// `Ok(None)` when Pygments knows no
 /// lexer by `language`: render the plain block.
 pub fn highlight_code(
     code: &str,
@@ -216,7 +215,7 @@ mod tests {
     }
 
     /// Pygments' `TextLexer` yields the whole block as one `Token.Text`: each line is plain text in
-    /// the theme's text color (Python's `highlight_code("a: 1\n  b  \n\nc\n", "text", theme)`).
+    /// the theme's text color (`"a: 1\n  b  \n\nc\n"` as `text`).
     #[test]
     fn a_text_fence_is_one_text_token_per_line() {
         let seg = |text: &str, color: &str| (text.to_string(), color.to_string());

@@ -1,0 +1,3 @@
+kind: Fixes
+body: In the stark theme, a horizontal bar chart's category labels and a heatmap's row labels stand flush left, as they already do in every other theme.
+time: 2026-12-07T20:00:00.000000Z

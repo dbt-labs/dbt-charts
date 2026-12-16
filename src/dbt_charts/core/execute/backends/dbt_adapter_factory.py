@@ -193,9 +193,8 @@ def _ensure_duckdb_readonly_initialize_db_patch() -> None:
 def _route_dbt_events_to_stderr() -> None:
     """Point dbt's console event logger at stderr.
 
-    dbt writes its events, behavior-change warnings included, to stdout through
-    a handler bound at import. dbt-sqlserver 1.10+ raises two of them on every
-    adapter it builds, and on stdout they corrupt ``dct query --json``.
+    dbt writes its events to stdout through a handler bound at import; on
+    stdout they corrupt ``dct query --json``.
     """
     for handler in logging.getLogger("stdout_log").handlers:
         # dbt's own handler is a plain StreamHandler. Subclasses belong to others:

@@ -1,8 +1,8 @@
 # Diagnostic messaging standards
 
 Rules for authoring a new `ErrorCode` or `WarningCode` in
-`libs/chart-svg/diagnostic/codes/<domain>.yaml`; the `codes_*.py` modules are
-generated from it. Both are `DiagnosticCode` subclasses
+`libs/chart-svg/diagnostic/codes/<domain>.yaml`; `registry.py` builds `REGISTRY`
+from the engine's table of it. Both are `DiagnosticCode` subclasses
 registered on the same `REGISTRY` and share every rule below except where
 called out. The full reference these rules produce is rendered from `REGISTRY`
 by `render_reference.py` when the docs site builds, and published as the docs
@@ -94,10 +94,12 @@ audience:
    warning), `doc`, `docs_topic`, and optionally `summary`, `hint` (the name of
    a callable in `hints.py`) or `redundant`.
 2. Regenerate: `uv run python libs/chart-svg/src/chart_svg_dev/gen_diagnostic_codes.py`.
-   It writes the Rust codes and typed constructors, the Python `codes_*.py`
-   and the message fixture. `libs/chart-svg/tests/test_diagnostic_codes.py`
-   fails while any of them is stale.
-3. Import the generated constant in `diagnostics/__init__.py` if any other
-   module needs it (side-effect registration happens on import either way).
+   It writes the Rust codes, the typed constructors and the message fixture;
+   `libs/chart-svg/tests/test_diagnostic_codes.py` fails while any is stale.
+   Python reads the table from the rebuilt engine extension, so the code is
+   in `REGISTRY` with no Python edit.
+3. Declare a constant in `diagnostics/codes.py` only if Python names the code
+   (`ERR_X: Final = REGISTRY.error("ERR-X")`); the rest stay reachable through
+   `REGISTRY.get`.
 4. The docs site's Error/Warning Reference pages render from `REGISTRY`, so
    they need nothing regenerated.

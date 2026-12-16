@@ -178,6 +178,17 @@
     that sets `target_path:` resolves against `<target_path>/manifest.json` instead: build
     it with `dbt parse --target <target> --target-path <target_path>`.'
   docs_topic: queries
+- code: ERR-DBT-MANIFEST-UNAVAILABLE
+  level: error
+  title: SQL uses a dbt macro the host cannot resolve
+  template: 'SQL uses {kind} but it cannot be resolved: {reason}'
+  doc: 'Fired instead of ERR-DBT-MANIFEST-MISSING when a query''s SQL calls `ref()` or `source()`,
+    there is no manifest, and the host that runs dbt charts builds the ref/source mapping itself
+    rather than reading one `dbt parse` wrote. The host says why its mapping is not there, for
+    example a repository without a `dbt_project.yml` or a warehouse listing that failed, and the
+    message carries that reason.'
+  summary: Fired when the host that builds the manifest says why it has none.
+  docs_topic: queries
 - code: ERR-DBT-MANIFEST-UNREADABLE
   level: error
   title: dbt manifest could not be read

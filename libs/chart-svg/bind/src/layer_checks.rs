@@ -14,11 +14,11 @@ use board_model::rule::Auto;
 use column_types::Dataset;
 use diagnostic::{codes, diag, Diagnostic};
 use model_core::Engine;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::column_kind::{field_channel, field_kind, ChannelType, ColumnKind, Role};
 use crate::derived::Placed;
-use crate::families::{cartesian, line};
+use crate::families::line;
 use crate::layers::Layer;
 use crate::run::RunResult;
 use crate::temporal::{infer_vega_type, is_date_like_string, VegaType};
@@ -65,7 +65,6 @@ pub fn is_resolve_error(error: &Diagnostic) -> bool {
         &codes::ERR_LAYER_AXIS_TITLE_WITHOUT_POSITION,
         &codes::ERR_LAYER_AXIS_STYLE_WITHOUT_POSITION,
         &codes::ERR_AXIS_COLOR_AUTO_NO_INK,
-        &codes::ERR_LAYERS_AMBIGUOUS_Y_DOMAIN,
         &codes::ERR_FORMAT_SIGN_BEFORE_ANCHORED_PREFIX,
         &codes::ERR_AXIS_COLUMN_REQUIRES_TABULAR_FONT,
     ]
@@ -78,7 +77,6 @@ pub fn is_render_error(error: &Diagnostic) -> bool {
     [
         &codes::ERR_LAYER_COLOR_ALL_NULL,
         &codes::ERR_LAYER_AXIS_POSITION_ORIENTATION,
-        &codes::ERR_LAYER_STEP_ORIENTATION,
         &codes::ERR_MULTIPLES_ENDPOINT_LABELS,
         &codes::ERR_MULTIPLES_LAYER_PARTITION,
         &codes::ERR_LAYER_X_NOT_QUANTITATIVE,
@@ -127,13 +125,12 @@ pub fn check_layers(id: &ChartId, board: &Board, host: &Host<'_>, layers: &[Laye
     let rest = || -> Result<(), Diagnostic> {
         axis_without_position(layers, placed.public_id)?;
         axis_color_auto(layers, placed.public_id)?;
-        ambiguous_y_domain(layers, placed)?;
         color_all_null(id, layers, base, run, placed.public_id)?;
-        if host.horizontal {
-            horizontal(layers, placed)?;
-        } else {
-            step_band(host, board, layers, base, placed)?;
+        // A horizontal bar's measure runs along the bottom, so a layer's side names an edge it does not have.
+        if host.horizontal && layers.iter().any(pinned) {
+            return Err(diag::err_layer_axis_position_orientation(placed.public_id));
         }
+        step_band(host, board, layers, base, placed)?;
         multiples(id, host, layers, base, run, placed)
     };
     match (deferred, rest()) {
@@ -329,19 +326,6 @@ fn axis_color_auto(layers: &[Layer<'_>], public_id: &str) -> Result<(), Diagnost
     Ok(())
 }
 
-/// A pinned layer splits the value scale in two, which one chart-level domain cannot pin.
-fn ambiguous_y_domain(layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), Diagnostic> {
-    if !layers.iter().any(pinned) {
-        return Ok(());
-    }
-    let tiers = crate::style::Tiers::of(placed.chart, placed.own, &cartesian::total_style(placed)?.charts)?;
-    let ladder = crate::style::axis::AxisLadder::new(crate::style::axis::AxisName::Y, crate::column_kind::ChannelType::Quantitative, &tiers, None, false)?;
-    match ladder.domain() {
-        Some((lo, hi)) => Err(diag::err_layers_ambiguous_y_domain(placed.public_id, json!([crate::layers::number(lo), crate::layers::number(hi)]))),
-        None => Ok(()),
-    }
-}
-
 /// `cartesian_errors.rs::layers`: a layer colored by a column that holds no value splits into no series. A layer with no rows
 /// draws nothing and is no error.
 fn color_all_null(id: &ChartId, layers: &[Layer<'_>], base: &Dataset, run: &RunResult, public_id: &str) -> Result<(), Diagnostic> {
@@ -370,20 +354,6 @@ fn steps(layer: &Layer<'_>, placed: &Placed<'_>) -> Result<bool, Diagnostic> {
 fn area_marks_step(placed: &Placed<'_>, layer: &AreaLayer) -> Result<bool, Diagnostic> {
     let marks = placed.layer_marks(layer.style.as_ref(), |upper, own| upper.charts.area.marks.merge(own.marks.clone()), |style| &style.charts.area.marks)?;
     Ok(marks.area.curve == Engine::Value(Curve::Step))
-}
-
-/// A horizontal bar's layers (`cartesian_errors.rs::layers`): a side names an edge its measure, along the bottom, does not
-/// have; then a step curve has no horizontal drawing.
-fn horizontal(layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<(), Diagnostic> {
-    if layers.iter().any(pinned) {
-        return Err(diag::err_layer_axis_position_orientation(placed.public_id));
-    }
-    for layer in layers {
-        if steps(layer, placed)? {
-            return Err(diag::err_layer_step_orientation(placed.public_id));
-        }
-    }
-    Ok(())
 }
 
 /// `cartesian_errors.rs::multiples_conflicts`: a layer's own query must not return a partition column. The layered rail
@@ -447,9 +417,9 @@ pub fn layer_x(id: &ChartId, host: &Host<'_>, layers: &[Layer<'_>], run: &RunRes
     Ok(())
 }
 
-/// `apply_step_band` rejects a data-driven color on a band-aware step, which is a single-series idiom. Every step layer is a
-/// refusal further on, so this reads the base's x type itself, and only when a colored step layer asks.
+/// `apply_step_band` rejects a data-driven color on a band-aware step, which is a single-series idiom. This reads the base's x type itself, and only when a colored step layer asks.
 fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Dataset, placed: &Placed<'_>) -> Result<(), Diagnostic> {
+    let context = placed.context;
     let mut colored = false;
     for layer in layers {
         colored |= layer.base().color.is_some() && steps(layer, placed)?;
@@ -457,7 +427,7 @@ fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Datase
     let (true, Some(Columns::One(_)), Some(x)) = (colored, &host.fields.y, host.fields.x.as_ref()) else { return Ok(()) };
     let x_type = field_channel(&base.schema, &base.rows, x.as_str(), Role::Dimension)?;
     let p = crate::families::cartesian::Prelude::of(host.fields, board, x_type, ChannelType::Quantitative, placed)?;
-    let band = crate::families::cartesian::with_x_facts(placed, &p, host.family.name(), host.horizontal, (host.fields.color.as_ref().map(|color| color.as_str()), None), &[], |facts| x_errors::x_is_band(facts, &base.schema, &base.rows))?;
+    let band = crate::families::cartesian::with_x_facts(placed, &p, host.family.name(), host.horizontal, (host.fields.color.as_ref().map(|color| color.as_str()), None), &[], |facts| x_errors::x_is_band(context, facts, &base.schema, &base.rows))?;
     if band {
         return Err(diag::err_step_band_multi_series(placed.public_id));
     }
@@ -465,7 +435,8 @@ fn step_band(host: &Host<'_>, board: &Board, layers: &[Layer<'_>], base: &Datase
 }
 
 fn own_x(id: &ChartId, layers: &[Layer<'_>], base: &Dataset, run: &RunResult, placed: &Placed<'_>, facts: &XFacts<'_>) -> Result<(), Diagnostic> {
-    let base_type = x_errors::base_x_type(facts, &base.schema, &base.rows)?;
+    let context = placed.context;
+    let base_type = x_errors::base_x_type(context, facts, &base.schema, &base.rows)?;
     let base_rows = facts.law.law_rows(&base.schema, &base.rows, facts.x).map_err(Diagnostic::refused)?;
     let mut base_values = base_rows.iter().filter_map(|row| row.get(facts.x)).filter(|value| !value.is_null()).peekable();
     // Only a date-like base takes a temporal layer.

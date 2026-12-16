@@ -40,7 +40,7 @@ def test_null_display_is_the_shared_constant_not_a_js_literal() -> None:
     import json
 
     from dbt_charts.core.render.chart_interactivity import hover_runtime_source
-    from dbt_charts.core.text.format_d3 import NULL_DISPLAY
+    from dbt_charts.core.text.board_text import NULL_DISPLAY
 
     source = hover_runtime_source()
 

@@ -5,7 +5,6 @@ from .migrations import (
     MigrationConflictError,
     MigrationError,
     MigrationNotice,
-    RetiredKey,
     SchemaMigrationWarning,
     TextMigration,
     UnsupportedSchemaError,
@@ -14,7 +13,6 @@ from .migrations import (
     migrate_yaml_text,
     migration_notice_file,
     prepare_board_mapping,
-    retired_keys,
 )
 
 __all__ = [
@@ -22,7 +20,6 @@ __all__ = [
     "MigrationConflictError",
     "MigrationError",
     "MigrationNotice",
-    "RetiredKey",
     "SchemaMigrationWarning",
     "TextMigration",
     "UnsupportedSchemaError",
@@ -31,5 +28,4 @@ __all__ = [
     "migrate_yaml_text",
     "migration_notice_file",
     "prepare_board_mapping",
-    "retired_keys",
 ]

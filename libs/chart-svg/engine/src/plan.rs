@@ -3,8 +3,8 @@
 //! variable or visibility probe reads, with every query they embed; the values are what
 //! [`normalize::values::resolve`] makes of the caller's, dated on the clock this call is given.
 //!
-//! `plan(&CompiledBoard, given, builtins, now_epoch, all_queries, active_tab_only, strict,
-//! only_charts) -> Result<String, Diagnostic>` returns the wire JSON `{version, board_id, time_zone, today,
+//! `plan(&CompiledBoard, given, builtins, now_epoch, PlanOptions { all_queries, active_tab_only,
+//! strict, only_charts }) -> Result<String, Diagnostic>` returns the wire JSON `{version, board_id, time_zone, today,
 //! week_start, fiscal_year_start_month, prefetch, reads, chart_queries, variable_queries, default_view, queries, variables: {query, render}, sources:
 //! {project, inline}}` that execute reads instead of the board.
 //!
@@ -272,6 +272,15 @@ pub struct PlannedSql<'a> {
     pub incremental: Option<&'a str>,
 }
 
+/// What a plan covers beyond the whole board; see the module docs for each field.
+#[derive(Clone, Copy, Default)]
+pub struct PlanOptions<'a> {
+    pub all_queries: bool,
+    pub active_tab_only: bool,
+    pub strict: bool,
+    pub only_charts: Option<&'a [String]>,
+}
+
 /// The plan of `compiled` for a run at `now_epoch` (seconds), dated in the board's own time zone,
 /// with the variables the caller set as JSON. The clock is this call's own: a [`CompiledBoard`]
 /// held across midnight must not date a preset on the day it was compiled.
@@ -280,13 +289,10 @@ pub fn plan(
     given: &IndexMap<String, Value>,
     builtins: &IndexMap<String, Value>,
     now_epoch: i64,
-    all_queries: bool,
-    active_tab_only: bool,
-    strict: bool,
-    only_charts: Option<&[String]>,
+    options: PlanOptions<'_>,
 ) -> Result<String, Diagnostic> {
     let board = crate::host::board_of(compiled)?;
-    plan_on(compiled, &board, given, builtins, now_epoch, all_queries, active_tab_only, strict, only_charts)
+    plan_on(compiled, &board, given, builtins, now_epoch, options)
 }
 
 /// [`plan`] over the total `board` of `compiled` (`host::board_of`), for a host that builds it once
@@ -297,11 +303,9 @@ pub fn plan_on(
     given: &IndexMap<String, Value>,
     builtins: &IndexMap<String, Value>,
     now_epoch: i64,
-    all_queries: bool,
-    active_tab_only: bool,
-    strict: bool,
-    only_charts: Option<&[String]>,
+    options: PlanOptions<'_>,
 ) -> Result<String, Diagnostic> {
+    let PlanOptions { all_queries, active_tab_only, strict, only_charts } = options;
     if all_queries && only_charts.is_some() {
         return Err(diag::err_internal(
             "plan was called with both all_queries and only_charts: all_queries plans queries no chart reads and only_charts plans only the named charts. Pass one of them",
@@ -463,7 +467,7 @@ fn origin_of(compiled: &CompiledBoard, declared: &[Declared], name: &str) -> Opt
 
 /// The board's IANA time zone: its `regional.time_zone`, UTC when it has no `regional`.
 fn zone(board: &Board) -> String {
-    crate::scope::zone_name(board.regional.as_ref()).to_string()
+    bind::context::zone_name(board.regional.as_ref()).to_string()
 }
 
 /// The tabs each tabs layout may show, by the position of the board or pane that owns it: the tab its
@@ -540,7 +544,7 @@ fn hidden_prefetch(
 /// and `fiscal_year_start_month`).
 pub(crate) fn clock(board: &Board, now_epoch: i64) -> Result<Clock, Diagnostic> {
     let regional = board.regional.as_ref();
-    let week_start = crate::scope::week_start(regional)?;
+    let week_start = bind::context::week_start(regional)?;
     let fiscal = regional
         .and_then(|r| r.fiscal_year_start_month.spell().as_u64())
         .unwrap_or(1);
@@ -801,8 +805,8 @@ impl Walk<'_> {
                 (own.as_ref(), chart.categorical_color_field(), chart)
             {
                 if let Tri::Value(ChartLink::On(spec)) = bar.cartesian.shared.base.link.as_ref() {
-                    let (template, _) = bind::links::spec_link(&spec, self.board)?;
-                    let variable = bind::links::setter(template)
+                    let (template, _) = bind::links::spec_link(spec, self.board)?;
+                    let variable = board_model::primitives::link_setter(template)
                         .filter(|(_, channel)| *channel == "color")
                         .map(|(name, _)| name)
                         .filter(|name| bind::links::choice_variable(&self.board.body, name).is_some());

@@ -16,7 +16,7 @@ from dbt_charts.core.config import (
     resolve_max_workers,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
+from dbt_charts.core.diagnostics.codes import ERR_QUERY_INTERRUPTED
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.dialects import SQLDialect, get_dialect
 from dbt_charts.core.execute.backends.base import LIVENESS_SQL, source_config_hash
@@ -32,7 +32,9 @@ from dbt_charts.core.execute.sql_literals import INLINE_PLACEHOLDERS
 if TYPE_CHECKING:
     import nanoarrow as na
 
+    from dbt_charts.core.execute.backends.base import LiveSchemaSource
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 logger = logging.getLogger(__name__)
@@ -56,6 +58,13 @@ class DriverBackend:
         return self._pool_for(source).execute(
             query.inline(source.type), query.setup_sql, query.time_zone, query.limit
         )
+
+    def schema_source(
+        self, source: ResolvedSourceConfig, project: Project
+    ) -> LiveSchemaSource:
+        from dbt_charts.core.inspect.sources.driver import DriverSchemaSource
+
+        return DriverSchemaSource(source)
 
     def _pool_for(self, source: ResolvedSourceConfig) -> _DriverPool:
         raw_config = source.model_dump(by_alias=True)

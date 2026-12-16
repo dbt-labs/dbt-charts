@@ -100,7 +100,7 @@ def test_prepare_mapping_refuses_a_value_that_is_not_the_raw_document() -> None:
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), 2**70])
 def test_prepare_mapping_refuses_numbers_json_cannot_hold(value: float) -> None:
-    from dbt_charts.core.diagnostics.codes_compile import ERR_YAML_VALUE_UNSUPPORTED
+    from dbt_charts.core.diagnostics.codes import ERR_YAML_VALUE_UNSUPPORTED
     from dbt_charts.core.errors import ParseError
 
     with pytest.raises(ParseError) as caught:
@@ -118,7 +118,7 @@ def test_prepare_mapping_refuses_authored_values_the_engine_does_not_carry(
 ) -> None:
     """PyYAML loads these from authored text; like the `yaml` crate, the engine
     refuses them by name, which is not a bug in the calling function."""
-    from dbt_charts.core.diagnostics.codes_compile import ERR_YAML_VALUE_UNSUPPORTED
+    from dbt_charts.core.diagnostics.codes import ERR_YAML_VALUE_UNSUPPORTED
     from dbt_charts.core.errors import ParseError
 
     with pytest.raises(ParseError) as caught:
@@ -141,7 +141,7 @@ def test_prepare_mapping_carries_null_bool_and_number_keys_as_they_were() -> Non
 def test_prepare_mapping_refuses_two_keys_that_are_one_key_in_json_text() -> None:
     """`1` and `"1"` are two Python keys but one JSON key: the engine refuses
     the document by name rather than let one entry overwrite the other."""
-    from dbt_charts.core.diagnostics.codes_compile import ERR_YAML_VALUE_UNSUPPORTED
+    from dbt_charts.core.diagnostics.codes import ERR_YAML_VALUE_UNSUPPORTED
     from dbt_charts.core.errors import ParseError
 
     with pytest.raises(ParseError) as caught:

@@ -638,7 +638,7 @@ def test_a_live_paginator_over_the_row_pool_cap_publishes_its_variable() -> None
 def test_a_pooled_table_carries_the_board_languages_menu_words() -> None:
     """The engine's slice is the shipped controls slice: the words a live page
     reads off the table root are the ones a stored render gets in English."""
-    from dbt_charts.core.text.format_d3 import language_scope
+    from dbt_charts.core.text.board_text import language_scope
 
     with language_scope("de"), interactive_controls(True):
         svg = _svg(

@@ -217,6 +217,7 @@ rows:
 
     assert list(bundle.datasets) == ["good"]
     assert bundle.run["query_errors"].keys() == {"bad"}
+    assert bundle.run["query_errors"]["bad"]["code"].startswith("ERR-")
     assert bundle.run["chart_errors"].keys() == {"cb"}
     assert bundle.run["chart_errors"]["cb"]["code"].startswith("ERR-")
 

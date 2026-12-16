@@ -12,7 +12,7 @@ from dbt_charts.core.dbt_manifest import (
     ref_index,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DBT_REF_UNKNOWN_NODE,
     ERR_DBT_SOURCE_UNKNOWN_TABLE,
     WARN_DBT_MANIFEST_MISSING,
@@ -74,8 +74,8 @@ def named_source_target_path(
     """The manifest directory authored on the dbt_profile source a query names.
 
     Board ``sources:`` shadow the project's, as at execution, and the source is
-    parsed (``env_var()`` rendered) as execution parses it, so a static check
-    and the run read the same manifest.
+    parsed as execution parses it, so a static check and the run read the same
+    manifest.
     """
     if source is None:
         return None

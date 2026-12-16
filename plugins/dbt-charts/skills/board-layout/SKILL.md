@@ -33,6 +33,37 @@ over quarters, nearly meets and reads as a mistake.
 don't, so beside a taller chart they leave a hole beneath. Stack them until they match its height,
 or give them a row of their own. A table takes only the width its columns need.
 
+**A dense board fits its answers on one laptop screen.** For a board read at a glance, such as an
+operating or finance review: set the board's `width: 1440`, a laptop's full screen, and make the
+first row three columns of stacked elements: a KPI rail, the lead, and a stack of two supporting charts. Detail, such as a
+table, takes the row below.
+
+```yaml
+width: 1440
+variables:
+  date_range:
+    input: daterange
+rows:
+- cols:
+  - width: "17%"
+    rows:
+    - kpi_bookings
+    - kpi_active_subs
+    - kpi_win_rate
+  - width: "55%"
+    rows:
+    - bookings_trend
+  - width: "28%"
+    rows:
+    - win_rate_trend
+    - plan_mix
+- cols:
+  - accounts_table
+```
+
+The rail is as wide as its longest KPI label needs, the lead takes the most, and the stack keeps
+two charts readable. Stack the rail until it matches the lead's height.
+
 **An intro is plain text at the top, or there is none:** what the board covers and the period it
 shows. Never a tinted block.
 

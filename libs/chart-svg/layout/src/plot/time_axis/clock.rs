@@ -17,6 +17,7 @@
 //! `labels.expr`
 //! and `scale.continuous.domain` (each keeps Vega's own labels or extent).
 
+use bind::context::Context;
 use bind::plot::time::ClockExtent;
 use bind::temporal::TimeUnit;
 use d3rs::calendar::MS_PER_DAY;
@@ -93,12 +94,14 @@ pub struct Clock<'a> {
     pub authored_values: bool,
 }
 
-/// How a tick paints: both, a boundary with no label between, or a label no tick marks.
+/// How a tick paints: both, a boundary with no label between, a label no tick marks, or the data's first or last instant
+/// named where it has room (`with_points`), which never thins the ticks' own labels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Mark {
     Both,
     TickOnly,
     LabelOnly,
+    EndPoint,
 }
 
 /// A tick of the continuous axis before it is placed: its instant, fraction of the extent and the
@@ -135,7 +138,7 @@ pub struct ClockPlan {
 impl ClockPlan {
     /// `None` where Vega's own ticks and labels are kept: an authored interval (a day or
     /// coarser, so every tick lands on midnight).
-    pub fn of(
+    pub fn of(context: &Context, 
         extent: &ClockExtent,
         clock: &Clock,
         cadence: Option<AuthoredTickCadence>,
@@ -169,7 +172,7 @@ impl ClockPlan {
         // An aware column's midnights and hours are the board zone's.
         let wall = |ms: i64| {
             if aware {
-                bind::time_zone::wall_ms(ms).map_err(diag::err_internal)
+                bind::time_zone::wall_ms(&context.zone, ms).map_err(diag::err_internal)
             } else {
                 Ok(ms)
             }
@@ -226,25 +229,38 @@ impl ClockPlan {
     /// The text of the tick at wall instant `at` (days), `index` counting the ticks drawn: one row, and the
     /// date row where the axis crosses a midnight. `None` where no clock vocabulary applies.
     pub fn label(
-        &self,
+        &self, context: &Context,
         at: f64,
         index: usize,
     ) -> Result<Option<(String, Option<String>)>, Diagnostic> {
         self.vocab
-            .map(|vocab| vocab.label(at, index, &self.words))
+            .map(|vocab| vocab.label(context, at, index, &self.words))
             .transpose()
     }
 
-    /// An instant no tick marks: its time to the minute, and the date row where the axis crosses a midnight.
+    /// The instants of the ladder's grid (its unit, an hour or a minute) at or before and at or after `at`, or `at` itself
+    /// with no ladder.
+    pub fn grid_around(&self, at: f64) -> (f64, f64) {
+        let unit = match self.ladder {
+            Some((Unit::Hour, _)) => HOUR_MS,
+            Some((Unit::Minute, _)) => MINUTE_MS,
+            _ => return (at, at),
+        };
+        let floor = ms_of(at).div_euclid(unit).saturating_mul(unit);
+        let ceil = if floor == ms_of(at) { floor } else { floor.saturating_add(unit) };
+        (floor as f64 / MS_PER_DAY, ceil as f64 / MS_PER_DAY)
+    }
+
+    /// An instant no tick marks (`Vocab::point_label`), and the date row where the axis crosses a midnight.
     /// `None` where the axis names no end point: no clock vocabulary or ladder, or an authored domain.
     pub fn point_label(
-        &self,
+        &self, context: &Context,
         at: f64,
         with_date: bool,
     ) -> Result<Option<(String, Option<String>)>, Diagnostic> {
         match self.vocab {
             Some(vocab) if self.ladder.is_some() && self.edge_points => {
-                vocab.point_label(at, with_date).map(Some)
+                vocab.point_label(context, at, with_date, &self.words).map(Some)
             }
             _ => Ok(None),
         }
@@ -284,21 +300,21 @@ fn midnight_count(first: i64, last: i64) -> i64 {
 }
 
 /// `spec` of the wall instant `at` (days) in the board's time locale, as strftime reads it.
-fn clock_text(spec: &str, at: f64) -> Result<String, Diagnostic> {
-    let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
-    d3rs::time_format::format(spec, ms_of(at) as f64, 0.0, &locale).map_err(diag::err_internal)
+fn clock_text(context: &Context, spec: &str, at: f64) -> Result<String, Diagnostic> {
+    let locale = &context.time_locale;
+    d3rs::time_format::format(spec, ms_of(at) as f64, 0.0, locale).map_err(diag::err_internal)
 }
 
 /// `%p` lowered.
-fn meridiem(at: f64) -> Result<String, Diagnostic> {
-    Ok(clock_text("%p", at)?.to_lowercase())
+fn meridiem(context: &Context, at: f64) -> Result<String, Diagnostic> {
+    Ok(clock_text(context, "%p", at)?.to_lowercase())
 }
 
 impl Vocab {
     /// The label of the tick at wall instant `at` (days), `index` counting the ticks drawn: one row,
     /// and the date row where the axis crosses a midnight (empty off one).
     fn label(
-        self,
+        self, context: &Context,
         at: f64,
         index: usize,
         words: &[String; 2],
@@ -306,25 +322,25 @@ impl Vocab {
         let ms = ms_of(at).rem_euclid(DAY_MS);
         let (hour, minute) = (ms / HOUR_MS, ms / MINUTE_MS % 60);
         let core = if self.hours24 {
-            clock_text("%H:%M", at)?
+            clock_text(context, "%H:%M", at)?
         } else if minute != 0 && !self.hour_boundary && index == 0 {
-            format!("{}{}", clock_text("%-I:%M", at)?, meridiem(at)?)
+            format!("{}{}", clock_text(context, "%-I:%M", at)?, meridiem(context, at)?)
         } else if minute != 0 {
-            clock_text(":%M", at)?
+            clock_text(context, ":%M", at)?
         } else if self.narrow {
-            format!("{}{}", clock_text("%-I", at)?, meridiem(at)?)
+            format!("{}{}", clock_text(context, "%-I", at)?, meridiem(context, at)?)
         } else {
             match hour {
                 0 => words[0].clone(),
                 12 => words[1].clone(),
-                _ => format!("{}{}", clock_text("%-I", at)?, meridiem(at)?),
+                _ => format!("{}{}", clock_text(context, "%-I", at)?, meridiem(context, at)?),
             }
         };
         let row2 = self
             .date_row
             .then(|| {
                 if hour == 0 {
-                    clock_text("%b %-d", at)
+                    clock_text(context, "%b %-d", at)
                 } else {
                     Ok(String::new())
                 }
@@ -333,15 +349,20 @@ impl Vocab {
         Ok((core, row2))
     }
 
-    /// An instant no tick marks: its time to the minute, and the date row where the axis crosses a midnight.
-    fn point_label(self, at: f64, with_date: bool) -> Result<(String, Option<String>), Diagnostic> {
+    /// An instant no tick marks, and the date row where the axis crosses a midnight. It prints no more precisely than
+    /// the ticks: on the hour in their own words (`11pm`), between hours to the minute, which the ticks' style
+    /// cannot say.
+    fn point_label(self, context: &Context, at: f64, with_date: bool, words: &[String; 2]) -> Result<(String, Option<String>), Diagnostic> {
+        let on_the_hour = ms_of(at).rem_euclid(HOUR_MS) == 0;
         let text = if self.hours24 {
-            clock_text("%H:%M", at)?
+            clock_text(context, "%H:%M", at)?
+        } else if on_the_hour {
+            self.label(context, at, 1, words)?.0
         } else {
-            format!("{}{}", clock_text("%-I:%M", at)?, meridiem(at)?)
+            format!("{}{}", clock_text(context, "%-I:%M", at)?, meridiem(context, at)?)
         };
         let row2 = (self.date_row && with_date)
-            .then(|| clock_text("%b %-d", at))
+            .then(|| clock_text(context, "%b %-d", at))
             .transpose()?;
         Ok((text, row2))
     }
@@ -350,26 +371,26 @@ impl Vocab {
 impl TimeAxis<'_> {
     /// `bare_temporal_ticks` over a clock plan, then `SubdayPlan::with_points`.
     pub(super) fn clock_ticks(
-        &self,
+        &self, context: &Context,
         plan: &ClockPlan,
         instants: &[f64],
         plot_w: f64,
     ) -> Result<Vec<Bare>, Diagnostic> {
         let (lo, hi) = self.extent;
-        let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
+        let locale = &context.time_locale;
         let ticks = instants
             .iter()
             .enumerate()
             .map(|(index, &day)| {
                 let wall = if self.aware {
-                    bind::time_zone::wall_day(day).map_err(diag::err_internal)?
+                    bind::time_zone::wall_day(&context.zone, day).map_err(diag::err_internal)?
                 } else {
                     day
                 };
-                let (row1, row2) = match plan.label(wall, index)? {
+                let (row1, row2) = match plan.label(context, wall, index)? {
                     Some(rows) => rows,
                     None => (
-                        d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, &locale)
+                        d3rs::time_format::multi_format((wall * MS_PER_DAY).round(), 0.0, locale)
                             .map_err(diag::err_internal)?,
                         None,
                     ),
@@ -383,7 +404,7 @@ impl TimeAxis<'_> {
                 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        self.with_points(plan, ticks, plot_w)
+        self.with_points(context, plan, ticks, plot_w)
     }
 
     /// A row's width as the clearance tests read it.
@@ -399,7 +420,7 @@ impl TimeAxis<'_> {
     /// `SubdayPlan::with_points`: a label per midnight-bounded day, centered between midnight ticks,
     /// and otherwise the data's first and last instants labeled where there is room past the outermost tick.
     fn with_points(
-        &self,
+        &self, context: &Context,
         plan: &ClockPlan,
         ticks: Vec<Bare>,
         plot_w: f64,
@@ -412,7 +433,7 @@ impl TimeAxis<'_> {
         if plan.day_labels == DayLabels::Authored
             || plan.day_labels == DayLabels::OnDayTicks && day_ticks
         {
-            return match self.day_intervals(plot_w)? {
+            return match self.day_intervals(context, plot_w)? {
                 Some(days) => Ok(days),
                 None => Ok(ticks),
             };
@@ -422,33 +443,39 @@ impl TimeAxis<'_> {
             return Ok(ticks);
         }
         let point = |at: f64, with_date: bool, frac: f64| -> Result<Option<Bare>, Diagnostic> {
-            Ok(plan.point_label(at, with_date)?.map(|(row1, row2)| Bare {
+            Ok(plan.point_label(context, at, with_date)?.map(|(row1, row2)| Bare {
                 day: at,
                 frac,
                 row1,
                 row2,
-                mark: Mark::LabelOnly,
+                mark: Mark::EndPoint,
             }))
         };
-        let (Some(first), Some(last)) = (point(lo, true, 0.0)?, point(hi, false, 1.0)?) else {
+        // An end label is one more real tick of the ladder's grid inside the plot, worded and placed as a tick: the first grid
+        // instant at or after the data's first, the last at or before its last.
+        let (start, end) = (plan.grid_around(lo).1, plan.grid_around(hi).0);
+        let frac_of = |at: f64| if hi > lo { (at - lo) / (hi - lo) } else { 1.0 };
+        let (Some(first), Some(last)) = (point(start, true, frac_of(start))?, point(end, false, frac_of(end))?) else {
             return Ok(ticks);
         };
         let pitch = (
             ticks[1].frac - ticks[0].frac,
             ticks[n - 1].frac - ticks[n - 2].frac,
         );
-        let keep_first = edge_clear(
+        let keep_first = start < ticks[0].day
+            && edge_clear(
             plot_w,
-            self.widest(&first)?,
+            (first.frac, self.widest(&first)?),
             Some((ticks[0].frac, self.widest(&ticks[0])?)),
             pitch.0,
         );
-        let keep_last = edge_clear(
-            plot_w,
-            self.widest(&last)?,
-            Some((1.0 - ticks[n - 1].frac, self.widest(&ticks[n - 1])?)),
-            pitch.1,
-        );
+        let keep_last = end > ticks[n - 1].day
+            && edge_clear(
+                plot_w,
+                (1.0 - last.frac, self.widest(&last)?),
+                Some((1.0 - ticks[n - 1].frac, self.widest(&ticks[n - 1])?)),
+                pitch.1,
+            );
         let mut out = Vec::with_capacity(n + 2);
         if keep_first {
             out.push(first);
@@ -463,10 +490,10 @@ impl TimeAxis<'_> {
     /// The day labels (`interval_axis` over days, fiscal year from January): a tick on every midnight and a
     /// label centered on each day's visible slice. `None` where the extent holds no midnight past its
     /// start, or the labels crowd: the clock axis stays.
-    fn day_intervals(&self, plot_w: f64) -> Result<Option<Vec<Bare>>, Diagnostic> {
+    fn day_intervals(&self, context: &Context, plot_w: f64) -> Result<Option<Vec<Bare>>, Diagnostic> {
         let (lo, hi) = self.extent;
         let Some(Intervals { ticks, spans }) =
-            self.intervals(TimeUnit::YearMonthDate, 1, plot_w, self.aware)?
+            self.intervals(context, TimeUnit::YearMonthDate, 1, plot_w, self.aware)?
         else {
             return Ok(None);
         };

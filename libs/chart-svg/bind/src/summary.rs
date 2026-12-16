@@ -79,15 +79,15 @@ fn say(id: &str, count: Option<u64>, args: &[(&str, &str)]) -> Result<String, Di
 }
 
 /// The summary, or `None` where the chart holds fewer than two points.
-pub fn describe(facts: &Facts, paint: Paint<'_>) -> Result<Option<String>, Diagnostic> {
+pub fn describe(context: &crate::context::Context, facts: &Facts, paint: Paint<'_>) -> Result<Option<String>, Diagnostic> {
     let Some(longest) = facts.series.iter().map(|series| series.points.len()).max() else { return Ok(None) };
     if longest < 2 {
         return Ok(None);
     }
     let kind = say(facts.kind.type_key(), None, &[])?;
     let sentences = match (facts.series.as_slice(), facts.ordered) {
-        ([one], true) => trend(&facts.measure, one, &kind, paint)?,
-        ([one], false) => ranking(one, &kind, paint)?,
+        ([one], true) => trend(context, &facts.measure, one, &kind, paint)?,
+        ([one], false) => ranking(context, one, &kind, paint)?,
         (many, _) => comparison(facts, many, &kind, paint)?,
     };
     Ok(Some(sentences.join(" ")))
@@ -96,9 +96,9 @@ pub fn describe(facts: &Facts, paint: Paint<'_>) -> Result<Option<String>, Diagn
 /// `plane` carrying its summary. A plane the rules do not cover keeps none, and its card keeps the subtitle alone: a
 /// pile (a bar or an area whose marks start off zero), panels, and a mark whose x
 /// the hover does not name.
-pub fn of_plane(plane: Plane, measure: &str, paint: Paint<'_>) -> Result<Plane, Diagnostic> {
+pub fn of_plane(context: &crate::context::Context, plane: Plane, measure: &str, paint: Paint<'_>) -> Result<Plane, Diagnostic> {
     let text = match plane_facts(&plane, measure) {
-        Some(facts) => describe(&facts, paint)?,
+        Some(facts) => describe(context, &facts, paint)?,
         None => None,
     };
     Ok(plane.with_summary(text))
@@ -152,9 +152,9 @@ fn plane_facts(plane: &Plane, measure: &str) -> Option<Facts> {
 }
 
 /// The percent a value moved, whole at 10 or more and to a tenth below.
-fn percent(change: f64) -> Result<String, Diagnostic> {
+fn percent(context: &crate::context::Context, change: f64) -> Result<String, Diagnostic> {
     let spec = if change.abs() >= 10.0 { ",.0f" } else { ",.1~f" };
-    d3_format(spec, change.abs()).map_err(diag::err_internal)
+    d3_format(&context.number_locale, spec, change.abs()).map_err(diag::err_internal)
 }
 
 fn first_max(points: &[Point]) -> &Point {
@@ -165,7 +165,7 @@ fn first_min(points: &[Point]) -> &Point {
     points.iter().fold(&points[0], |best, point| if point.value < best.value { point } else { best })
 }
 
-fn trend(measure: &str, series: &Series, kind: &str, paint: Paint<'_>) -> Result<Vec<String>, Diagnostic> {
+fn trend(context: &crate::context::Context, measure: &str, series: &Series, kind: &str, paint: Paint<'_>) -> Result<Vec<String>, Diagnostic> {
     let points = &series.points;
     let (first, last) = (&points[0], &points[points.len() - 1]);
     let (first_value, last_value) = (paint(first.value)?, paint(last.value)?);
@@ -186,7 +186,7 @@ fn trend(measure: &str, series: &Series, kind: &str, paint: Paint<'_>) -> Result
     } else if change.abs() < 1.0 {
         "summary.flat"
     } else {
-        change_text = percent(change)?;
+        change_text = percent(context, change)?;
         args.push(("percent", change_text.as_str()));
         moved.0
     };
@@ -201,7 +201,7 @@ fn trend(measure: &str, series: &Series, kind: &str, paint: Paint<'_>) -> Result
     Ok(sentences)
 }
 
-fn ranking(series: &Series, kind: &str, paint: Paint<'_>) -> Result<Vec<String>, Diagnostic> {
+fn ranking(context: &crate::context::Context, series: &Series, kind: &str, paint: Paint<'_>) -> Result<Vec<String>, Diagnostic> {
     let points = &series.points;
     let count = say("summary.categories", Some(points.len() as u64), &[])?;
     let scope = say("summary.scope_categories", None, &[("type", kind), ("count", &count)])?;
@@ -213,7 +213,7 @@ fn ranking(series: &Series, kind: &str, paint: Paint<'_>) -> Result<Vec<String>,
     let (top_value, bottom_value) = (paint(top.value)?, paint(bottom.value)?);
     let total: f64 = points.iter().map(|point| point.value).sum();
     let mut sentences = vec![if points.iter().all(|point| point.value >= 0.0) && total > 0.0 {
-        let share = percent(top.value / total * 100.0)?;
+        let share = percent(context, top.value / total * 100.0)?;
         let total = paint(total)?;
         say(
             "summary.largest",
@@ -279,18 +279,19 @@ mod tests {
         Facts { kind, ordered, measure: "Revenue".to_string(), series }
     }
 
-    fn text(facts: &Facts) -> String {
-        describe(facts, &|value| Ok(format!("{value}"))).unwrap().unwrap()
+    fn text(context: &crate::context::Context, facts: &Facts) -> String {
+        describe(context, facts, &|value| Ok(format!("{value}"))).unwrap().unwrap()
     }
 
-    fn line(points: &[(&str, f64)]) -> String {
-        text(&facts(Kind::Line, true, vec![series("Revenue", points)]))
+    fn line(context: &crate::context::Context, points: &[(&str, f64)]) -> String {
+        text(context, &facts(Kind::Line, true, vec![series("Revenue", points)]))
     }
 
     #[test]
     fn a_line_that_rose_leads_with_the_percent_then_extremes_then_scope() {
+    let context = &crate::context::Context::default();
         assert_eq!(
-            line(&[("Jan", 100.0), ("Feb", 150.0), ("Mar", 120.0), ("Apr", 200.0)]),
+            line(context, &[("Jan", 100.0), ("Feb", 150.0), ("Mar", 120.0), ("Apr", 200.0)]),
             "Revenue rose 100 percent from 100 in Jan to 200 in Apr. It peaked at 200 in Apr and was lowest at 100 in Jan. \
              Line chart of 4 points, Jan to Apr."
         );
@@ -298,78 +299,89 @@ mod tests {
 
     #[test]
     fn a_line_that_fell_says_fell_and_a_small_move_keeps_its_tenth() {
-        assert!(line(&[("Jan", 100.0), ("Feb", 50.0)]).starts_with("Revenue fell 50 percent from 100 in Jan to 50 in Feb."));
-        assert!(line(&[("Jan", 100.0), ("Feb", 97.5)]).starts_with("Revenue fell 2.5 percent from 100 in Jan to 97.5 in Feb."));
+    let context = &crate::context::Context::default();
+        assert!(line(context, &[("Jan", 100.0), ("Feb", 50.0)]).starts_with("Revenue fell 50 percent from 100 in Jan to 50 in Feb."));
+        assert!(line(context, &[("Jan", 100.0), ("Feb", 97.5)]).starts_with("Revenue fell 2.5 percent from 100 in Jan to 97.5 in Feb."));
     }
 
     #[test]
     fn a_move_under_one_percent_is_flat() {
-        assert!(line(&[("Jan", 100.0), ("Feb", 100.5)]).starts_with("Revenue was flat, from 100 in Jan to 100.5 in Feb."));
+    let context = &crate::context::Context::default();
+        assert!(line(context, &[("Jan", 100.0), ("Feb", 100.5)]).starts_with("Revenue was flat, from 100 in Jan to 100.5 in Feb."));
     }
 
     #[test]
     fn a_zero_first_value_or_a_sign_change_names_no_percent() {
-        assert!(line(&[("Jan", 0.0), ("Feb", 5.0)]).starts_with("Revenue rose from 0 in Jan to 5 in Feb."));
-        assert!(line(&[("Jan", -5.0), ("Feb", 5.0)]).starts_with("Revenue rose from -5 in Jan to 5 in Feb."));
-        assert!(line(&[("Jan", 5.0), ("Feb", -5.0)]).starts_with("Revenue fell from 5 in Jan to -5 in Feb."));
+    let context = &crate::context::Context::default();
+        assert!(line(context, &[("Jan", 0.0), ("Feb", 5.0)]).starts_with("Revenue rose from 0 in Jan to 5 in Feb."));
+        assert!(line(context, &[("Jan", -5.0), ("Feb", 5.0)]).starts_with("Revenue rose from -5 in Jan to 5 in Feb."));
+        assert!(line(context, &[("Jan", 5.0), ("Feb", -5.0)]).starts_with("Revenue fell from 5 in Jan to -5 in Feb."));
     }
 
     #[test]
     fn equal_values_name_no_extremes() {
-        assert_eq!(line(&[("Jan", 7.0), ("Feb", 7.0)]), "Revenue was flat, from 7 in Jan to 7 in Feb. Line chart of 2 points, Jan to Feb.");
+    let context = &crate::context::Context::default();
+        assert_eq!(line(context, &[("Jan", 7.0), ("Feb", 7.0)]), "Revenue was flat, from 7 in Jan to 7 in Feb. Line chart of 2 points, Jan to Feb.");
     }
 
     #[test]
     fn bars_over_categories_name_the_largest_share_and_the_smallest() {
+    let context = &crate::context::Context::default();
         let bars = facts(Kind::Bar, false, vec![series("Revenue", &[("North", 50.0), ("South", 30.0), ("East", 20.0), ("West", 100.0), ("Core", 0.0), ("Edge", 100.0)])]);
         assert_eq!(
-            text(&bars),
+            text(context, &bars),
             "West is the largest at 100, 33 percent of the 300 total; Core is the smallest at 0. Bar chart of 6 categories."
         );
     }
 
     #[test]
     fn five_categories_or_fewer_list_the_values_between() {
+    let context = &crate::context::Context::default();
         let pie = facts(Kind::Pie, false, vec![series("Revenue", &[("A", 10.0), ("B", 60.0), ("C", 30.0)])]);
         assert_eq!(
-            text(&pie),
+            text(context, &pie),
             "B is the largest at 60, 60 percent of the 100 total; A is the smallest at 10. The others are C at 30. Pie chart of 3 categories."
         );
     }
 
     #[test]
     fn a_negative_value_names_no_share() {
+    let context = &crate::context::Context::default();
         let bars = facts(Kind::Bar, false, vec![series("Revenue", &[("A", 10.0), ("B", -4.0)])]);
-        assert_eq!(text(&bars), "A is the largest at 10; B is the smallest at -4. Bar chart of 2 categories.");
+        assert_eq!(text(context, &bars), "A is the largest at 10; B is the smallest at -4. Bar chart of 2 categories.");
     }
 
     #[test]
     fn equal_categories_say_so_once() {
+    let context = &crate::context::Context::default();
         let bars = facts(Kind::Bar, false, vec![series("Revenue", &[("A", 5.0), ("B", 5.0), ("C", 5.0)])]);
-        assert_eq!(text(&bars), "Every category is at 5. Bar chart of 3 categories.");
+        assert_eq!(text(context, &bars), "Every category is at 5. Bar chart of 3 categories.");
     }
 
     #[test]
     fn several_series_over_time_name_who_ends_highest_and_lowest() {
+    let context = &crate::context::Context::default();
         let lines = facts(Kind::Line, true, vec![series("Ann", &[("Jan", 1.0), ("Feb", 9.0)]), series("Bo", &[("Jan", 5.0), ("Feb", 2.0)]), series("Cy", &[("Jan", 3.0), ("Feb", 4.0)])]);
         assert_eq!(
-            text(&lines),
+            text(context, &lines),
             "Ann ends highest at 9; Bo ends lowest at 2. Values range from 1 to 9. Line chart of 3 series over 2 points."
         );
     }
 
     #[test]
     fn several_series_over_categories_name_the_largest_and_smallest_total() {
+    let context = &crate::context::Context::default();
         let bars = facts(Kind::Bar, false, vec![series("Ann", &[("N", 1.0), ("S", 9.0)]), series("Bo", &[("N", 5.0), ("S", 2.0)])]);
         assert_eq!(
-            text(&bars),
+            text(context, &bars),
             "Ann has the largest total at 10; Bo has the smallest at 7. Values range from 1 to 9. Bar chart of 2 series over 2 categories."
         );
     }
 
     #[test]
     fn a_chart_of_one_point_has_no_summary() {
+    let context = &crate::context::Context::default();
         let one = facts(Kind::Line, true, vec![series("Revenue", &[("Jan", 1.0)])]);
-        assert_eq!(describe(&one, &|value| Ok(value.to_string())).unwrap(), None);
+        assert_eq!(describe(context, &one, &|value| Ok(value.to_string())).unwrap(), None);
     }
 }

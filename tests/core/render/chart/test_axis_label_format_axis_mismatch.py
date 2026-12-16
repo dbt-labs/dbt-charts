@@ -31,7 +31,7 @@ from typing import Any
 import pytest
 
 from dbt_charts.core.diagnostics import Diagnostic, ErrorCode
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_LABEL_FORMAT_AXIS_MISMATCH,
     ERR_TIME_FORMAT_NOT_TEMPORAL,
 )

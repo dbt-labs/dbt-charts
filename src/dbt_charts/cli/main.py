@@ -21,7 +21,7 @@ from rich.panel import Panel
 from typer.core import TyperGroup
 
 from dbt_charts._process_tz import pin_process_tz_utc
-from dbt_charts.agent_api import RenderOutputFormat, set_surface
+from dbt_charts.agent_api import RenderOutputFormat, allow_remote_geometry, set_surface
 from dbt_charts.agent_api._paths import (
     defaults_file_skip_diagnostics,
     empty_stdin_diagnostic,
@@ -1965,7 +1965,9 @@ def examples(
       dct examples --json                # Stable JSON for any of the above
 
     Specimens are complete boards that render standalone: inline data, no
-    `source:`. Point their queries at your own source after copying. Workflow
+    `source:`. Recipes (`recipes/`) show one feature's variants side by side
+    on the nps_visits.parquet shipped beside them. Point their queries at your
+    own source after copying. Workflow
     prose is `dct skills`; the YAML field reference is `dct skills chart`.
     """
     examples_cmd.examples_command(
@@ -2169,6 +2171,7 @@ def main(
     # Runs before any subcommand, so every warehouse query this process sends is
     # attributed to the CLI. `dct serve` narrows it to "serve" in its own command.
     set_surface("cli")
+    allow_remote_geometry(True)
     if not no_workspace_guard and (mismatch := detect_workspace_mismatch(Path.cwd())):
         print_warning(mismatch)
 

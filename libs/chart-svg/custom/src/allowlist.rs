@@ -266,6 +266,11 @@ fn checked_attribute<'a>(
             "class {value:?} on <{element}> uses a prefix reserved for the board's own markup (role-, dbt-)"
         ));
     }
+    if lowered == "id" && value.starts_with("dbt-") {
+        return Err(format!(
+            "id {value:?} on <{element}> uses a prefix reserved for the board's own markup (dbt-)"
+        ));
+    }
     if lowered == "href" {
         if element == "a" {
             bind::links::checked_href(value).map_err(|_| {
@@ -316,7 +321,13 @@ pub fn scope_template_ids(children: Vec<Node>, suffix: &str) -> Vec<Node> {
             let text = match name {
                 "id" => format!("{text}{suffix}"),
                 "href" if text.starts_with('#') => format!("{text}{suffix}"),
-                _ => url.replace_all(text, format!("url(${{1}}#${{2}}{suffix}${{3}})")).into_owned(),
+                // A pattern `pattern_for` handed out is the engine's, unique per placement already.
+                _ => url
+                    .replace_all(text, |c: &regex::Captures| match c[2].starts_with("dbt-pat-") {
+                        true => c[0].to_string(),
+                        false => format!("url({}#{}{suffix}{})", &c[1], &c[2], &c[3]),
+                    })
+                    .into_owned(),
             };
             scoped.set(name.to_string(), text)
         })

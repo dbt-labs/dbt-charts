@@ -20,15 +20,13 @@ from dbt_charts.core.diagnostics.base import DbtChartsError
 # ERR_SOURCE_INLINE_FORBIDDEN and ERR_SOURCE_NOT_FOUND are compile-owned
 # (dropping the domain segment collided the compile- and execute-side codes;
 # compile's message_template won).
-from dbt_charts.core.diagnostics.codes_compile import (
-    ERR_SOURCE_INLINE_FORBIDDEN,
-    ERR_SOURCE_NOT_FOUND,
-)
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_DBT_PROFILE_UNRESOLVED,
     ERR_SOURCE_CROSS_FILE_FORBIDDEN,
+    ERR_SOURCE_INLINE_FORBIDDEN,
     ERR_SOURCE_INVALID_TYPE,
     ERR_SOURCE_MISSING_TYPE,
+    ERR_SOURCE_NOT_FOUND,
     ERR_SOURCE_NOT_FOUND_EMPTY,
     ERR_SOURCE_NOT_NAMED,
 )
@@ -263,9 +261,9 @@ class DefaultSourceResolver:
             ExecutionError: When no profile name resolves, `profiles_dir` has no
                 project to be relative to, or profiles.yml lookup or dbt's own
                 validation fails (FileNotFoundError / ValueError from
-                _read_target_dict).
+                read_target_dict).
         """
-        from dbt_charts.core.execute.backends.dbt_profile import _read_target_dict
+        from dbt_charts.core.execute.backends.dbt_profile import read_target_dict
 
         project_path = dbt_context.dbt_project_path if dbt_context is not None else None
         profiles_dir = None
@@ -281,7 +279,7 @@ class DefaultSourceResolver:
             profiles_dir = (project_path / cfg.profiles_dir).resolve()
 
         try:
-            target_dict = _read_target_dict(
+            target_dict = read_target_dict(
                 project_path,
                 resolve_dbt_profile_name(cfg.profile, project_path),
                 cfg.target
@@ -294,8 +292,6 @@ class DefaultSourceResolver:
                 ERR_DBT_PROFILE_UNRESOLVED, detail=str(exc)
             ) from exc
 
-        # The resolved models render dbt Jinja over their raw input, so the bundle
-        # crosses as the mapping it was authored as.
         metricflow = cfg.metricflow.model_dump() if cfg.metricflow is not None else None
         if target_dict["type"] == "lakecompute":
             # The driver has no query-header channel, and a manifest directory

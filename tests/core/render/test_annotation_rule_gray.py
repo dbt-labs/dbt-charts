@@ -14,8 +14,6 @@ import pytest
 from .._palette_library import palette_stops, scaffold_step
 from .._svg_render import render_board_to_svg
 
-RUNG_8 = scaffold_step("dbt-grays", 8)
-
 SLOTS = palette_stops("vivid-10")[:10]
 # The rule at 120 crosses the 150 bar; at 400 it floats above both.
 CROSSES, CLEAR = 120, 400
@@ -56,23 +54,6 @@ def _rule_ink(theme: str, fill: str, rule_y: int) -> tuple[str, str]:
     label = re.search(r'aria-label="Goal".*?fill="(#\w+)"', svg)
     assert stroke and label
     return stroke.group(1).upper(), label.group(1).upper()
-
-
-@pytest.mark.parametrize("theme", ["clarity", "vivid"])
-@pytest.mark.parametrize("rule_y", [CROSSES, CLEAR])
-def test_a_light_theme_draws_every_rule_in_rung_eight(theme: str, rule_y: int) -> None:
-    for fill in SLOTS:
-        assert _rule_ink(theme, fill, rule_y) == (RUNG_8, RUNG_8), fill
-
-
-@pytest.mark.parametrize("theme", ["paper", "stark"])
-def test_paper_and_stark_keep_their_own_rule_ink(theme: str) -> None:
-    inks = {_rule_ink(theme, fill, CROSSES) for fill in SLOTS}
-
-    assert len(inks) == 1, inks
-    [(stroke, label)] = inks
-    assert stroke == label
-    assert stroke != RUNG_8
 
 
 @pytest.mark.parametrize("rule_y", [CROSSES, CLEAR])

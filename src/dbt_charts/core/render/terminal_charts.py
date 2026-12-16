@@ -14,8 +14,9 @@ import logging
 from dataclasses import dataclass
 from typing import Any
 
+from dbt_charts import _engine
 from dbt_charts.core.render.utils import slug_to_text
-from dbt_charts.core.text.format_d3 import NULL_DISPLAY, d3_format
+from dbt_charts.core.text.board_text import NULL_DISPLAY
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,7 @@ def _y_field(channels: _Channels) -> str | None:
 
 def render_chart_terminal(
     item: Json,
+    number_locale: str,
     width: int | None = None,
     height: int | None = None,
 ) -> str:
@@ -82,6 +84,7 @@ def render_chart_terminal(
 
     Args:
         item: A `type: chart` item that carries no error.
+        number_locale: The board's number locale wire JSON, which table cells print in.
         width: Optional terminal width in characters
         height: Optional terminal height in characters
 
@@ -100,7 +103,7 @@ def render_chart_terminal(
         return render_kpi_terminal(words["kpi"]["value"], display_title)
     # A family plotext cannot draw is listed as the table of its rows.
     if chart_type not in _PLOTTED:
-        return render_table_terminal(data, display_title, width=width)
+        return render_table_terminal(data, display_title, number_locale, width=width)
 
     # The channels the engine bound; a family it binds none for (a spark bar) is read as authored.
     named = (
@@ -161,6 +164,7 @@ def render_chart_terminal(
 def render_table_terminal(
     data: list[Json],
     display_title: str,
+    number_locale: str,
     width: int | None = None,
 ) -> str:
     """Render rows as a Rich table.
@@ -168,6 +172,7 @@ def render_table_terminal(
     Args:
         data: Table data
         display_title: Final title text to render.
+        number_locale: The board's number locale wire JSON, which cells print in.
         width: Optional terminal width
 
     Returns:
@@ -206,9 +211,11 @@ def render_table_terminal(
                 if isinstance(value, float) and value.is_integer():
                     display_value = str(int(value))
                 else:
-                    display_value = d3_format(
-                        ",.2f" if isinstance(value, float) else ",d"
-                    )(value)
+                    display_value = _engine.format_number(
+                        number_locale,
+                        ",.2f" if isinstance(value, float) else ",d",
+                        value,
+                    )
             else:
                 display_value = str(value)
             values.append(display_value)

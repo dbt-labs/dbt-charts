@@ -29,7 +29,8 @@ pub struct NaturalPlan {
     pub title: Option<TitleMetrics>,
 }
 
-pub type Natural<'a> = dyn FnMut(&Chart, f64) -> Result<NaturalPlan, Diagnostic> + 'a;
+/// A chart's natural plan at its box width, its title in the face of the second width's tier.
+pub type Natural<'a> = dyn FnMut(&Chart, f64, f64) -> Result<NaturalPlan, Diagnostic> + 'a;
 
 /// A board measured: its height, and what each drawn item needs. Heights are
 /// measured once; assignment reads them back, so the two cannot disagree.
@@ -105,33 +106,44 @@ struct Drawn<'a> {
 }
 
 /// Measures `board` in `available` px of content width. `natural` is asked once
-/// for each drawn chart, at the width its box will have. Every `cols` row's
+/// for each drawn chart, at the width its box will have and the title tier its row gives it. Every `cols` row's
 /// title band is resolved before any height is, so each cell's height holds its
 /// own shift. A chart whose natural height cannot be found is that error.
 pub fn measure(board: &Node, available: f64, card_gap: f64, natural: &mut Natural) -> Result<Measured, Diagnostic> {
     let placed = item_widths(board, available, card_gap)?;
-    let mut measured = plan(board, available, &placed, natural)?;
+    let mut measured = plan(board, available, &placed, natural, None)?;
     shift_rows(board, &mut measured)?;
     finish(board, &mut measured, card_gap);
     Ok(measured)
 }
 
-/// The slots of `board`'s drawn items, each chart asked, no height folded yet.
+/// The slots of `board`'s drawn items, each chart asked, no height folded yet. `band_tier` is the
+/// title tier width of the `cols` row whose band an untitled wrapper passes its titles into.
 fn plan(
     board: &Node,
     available: f64,
     placed: &[Option<Placed>],
     natural: &mut Natural,
+    band_tier: Option<f64>,
 ) -> Result<Measured, Diagnostic> {
+    let row_tier = if board.kind == Kind::Cols { narrowest(board, placed) } else { None };
+    let first = placed.iter().position(Option::is_some);
+    let passes = |at: usize| board.title == Title::Wraps && board.details.is_none() && (board.kind == Kind::Cols || Some(at) == first);
     let items: Vec<Option<Slot>> = board
         .items
         .iter()
         .zip(placed)
-        .map(|(item, placed)| {
+        .enumerate()
+        .map(|(at, (item, placed))| {
             let Some(placed) = placed.as_ref() else { return Ok(None) };
+            let tier = match (row_tier, band_tier.filter(|_| passes(at))) {
+                (Some(row), Some(band)) => Some(row.min(band)),
+                (row, band) => row.or(band),
+            };
             let (content, title, nested) = match &item.content {
                 Content::Chart(chart) => {
-                    let plan = natural(chart, placed.width)?;
+                    let tier = tier.filter(|_| chart.titled).unwrap_or(placed.width);
+                    let plan = natural(chart, placed.width, tier)?;
                     (plan.height, plan.title, None)
                 }
                 Content::Board(Node {
@@ -148,7 +160,7 @@ fn plan(
                         .board
                         .as_deref()
                         .expect("item_widths places a nested board's items");
-                    let planned = plan(inner, placed.width - inner.chrome, inner_placed, natural)?;
+                    let planned = plan(inner, placed.width - inner.chrome, inner_placed, natural, tier)?;
                     (0.0, None, Some(planned))
                 }
             };
@@ -172,6 +184,34 @@ fn plan(
         items,
         cells,
     })
+}
+
+/// The narrowest card among the titled charts of a `cols` row, which every one of them takes the
+/// title tier of; `None` when it has none. They are found as [`title_targets`] walks the row, before
+/// any is asked its plan.
+fn narrowest(board: &Node, placed: &[Option<Placed>]) -> Option<f64> {
+    let mut widths = Vec::new();
+    for (item, placed) in board.items.iter().zip(placed) {
+        if let Some(placed) = placed {
+            titled_widths(item, placed, &mut widths);
+        }
+    }
+    widths.into_iter().reduce(f64::min)
+}
+
+fn titled_widths(item: &Item, placed: &Placed, widths: &mut Vec<f64>) {
+    match &item.content {
+        Content::Chart(chart) if chart.titled => widths.push(placed.width),
+        Content::Board(inner) if inner.details.is_none() && inner.title == Title::Wraps => {
+            let inner_placed = placed.board.as_deref().expect("item_widths places a nested board's items");
+            let count = if inner.kind == Kind::Cols { usize::MAX } else { 1 };
+            let drawn = inner.items.iter().zip(inner_placed).filter_map(|(item, placed)| Some((item, placed.as_ref()?)));
+            for (item, placed) in drawn.take(count) {
+                titled_widths(item, placed, widths);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Gives every `cols` row's titled cells their shifts, inner boards first: a

@@ -1,0 +1,3 @@
+kind: Performance
+body: A table with many thousands of rows renders in seconds instead of timing out.
+time: 2026-12-07T17:58:03.245382-05:00

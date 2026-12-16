@@ -493,12 +493,15 @@ def _fill_from_queries(
         "`png/dashboard.png`",
         "- every page but the first: on a dashboard with pages, "
         "`png/dashboard.png` shows only the first, and the others' tiles are "
-        "among the saved queries above",
+        "among the saved queries above: screenshot each other page",
         "- the dashboard filters: each query's SQL is at each query's saved "
-        "filters, not at the dashboard's filter defaults",
+        "filters, not at the dashboard's filter defaults; set each control's "
+        "default from the filter line on `png/dashboard.png`",
+        "- conditional formatting and number formats: read them off "
+        "`png/dashboard.png`",
         "- which saved queries are on the dashboard: every saved query is listed, "
-        "hidden tiles included",
-        "- KPI values",
+        "hidden tiles included; build only those a page shows",
+        "- KPI values: read them off `png/dashboard.png`",
     ]
     missing_images: list[str] = []
     try:

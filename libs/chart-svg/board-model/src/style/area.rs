@@ -26,6 +26,7 @@ use model_derive::Model;
 /// silhouette) and lives solely on `AreaMarkStyle.curve`; a second `curve` here would silently
 /// do nothing.
 #[derive(Debug, Clone, PartialEq, Model)]
+#[model(constraint(range(halo_pad, ge = 0)))]
 pub struct AreaLineStyle {
     /// Area top-edge line stroke style.
     #[model(
@@ -33,8 +34,8 @@ pub struct AreaLineStyle {
         fill_at(to = "width", value = "auto")
     )]
     pub stroke: StrokeStyle,
-    /// Halo stroke width multiplier relative to stroke.width; 0 disables the halo.
-    pub halo_multiplier: f64,
+    /// Pixels the halo adds to the stroke's width, half on each side; 0 draws no halo.
+    pub halo_pad: f64,
     /// Value label style for the area's plotted points; inherits from global.
     pub labels: PointLabelsStyle,
 }
@@ -116,10 +117,11 @@ pub struct AreaChartStyleConditional {
     pub marks: Option<AreaChartMarksStyleConditional>,
 }
 
-/// Required wrapper for area-layer mark overrides.
+/// An area layer's own style: its color treatment and mark overrides.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(complete)]
 pub struct AreaLayerStyle {
+    /// Palette override for this layer's color series.
+    pub color: crate::primitives::LayerColorStyle,
     /// Mark overrides for this area layer.
     pub marks: AreaChartMarksStyle,
 }

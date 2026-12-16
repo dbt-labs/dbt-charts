@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import jinja2
 import pytest
 import yaml
 from jsonschema.validators import validator_for
@@ -294,6 +295,36 @@ def test_untitled_board_omits_label(tmp_path: Path) -> None:
     emit_exposures(project, check=False)
 
     assert "label" not in _emitted(tmp_path)[0]
+
+
+def test_templated_title_and_notes_survive_dbt_jinja_rendering(
+    tmp_path: Path,
+) -> None:
+    title = "{{ queries.info.one.region }} overview"
+    notes = "Rows come from {{ ref('regions') }}, one per {% if x %}region{% endif %}."
+    board = _board(
+        {"info": "SELECT 'North' AS region FROM {{ ref('regions') }}"},
+        extra=f'notes: "{notes}"',
+    ).replace("title: Sales", f'title: "{title}"')
+    project = _project(tmp_path, {"a.yml": board})
+
+    emit_exposures(project, check=False)
+
+    (exposure,) = _emitted(tmp_path)
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)
+    assert env.from_string(str(exposure["label"])).render() == title
+    assert env.from_string(str(exposure["description"])).render() == notes
+
+
+def test_text_that_closes_a_raw_block_is_an_error(tmp_path: Path) -> None:
+    board = _board(
+        {"o": "SELECT * FROM {{ ref('m') }}"}, extra='notes: "a {% endraw %} {{ b }}"'
+    )
+    project = _project(tmp_path, {"a.yml": board})
+
+    with pytest.raises(ExposuresError, match="charts/a.yml.*endraw"):
+        emit_exposures(project, check=False)
+    assert not (tmp_path / "models").exists()
 
 
 def test_hoisted_queries_keep_their_stored_names(tmp_path: Path) -> None:

@@ -1,10 +1,11 @@
 //! The text an axis paints: the resolved label slice, its `labels.expr` and case, and Vega's
 //! `labelLimit` truncation.
 
+use bind::context::Context;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::font::Font;
+use super::font::{Font, ShapedWidth};
 use ::bind::formats::ResolvedFormat;
 
 /// Vega-Lite's default `labelLimit` — the width cap it truncates axis and
@@ -106,14 +107,14 @@ impl AxisLabels {
     /// authored `labels.expr` rewrites it, with `datum.value` the tick's number.
     /// The expr wins over the composed label, so an authored format keeps only its
     /// d3 digits as `datum.label` (`compose_axis_format`): its affix is dropped.
-    pub fn apply_expr(&self, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
-        self.cased(&self.apply_expr_uncased(scale, value, label, index, count)?)
+    pub fn apply_expr(&self, context: &Context, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
+        self.cased(&self.apply_expr_uncased(context, scale, value, label, index, count)?)
     }
 
     /// [`Self::apply_expr`] before the case: what an expression reading the tick's text sees.
-    pub fn apply_expr_uncased(&self, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
+    pub fn apply_expr_uncased(&self, context: &Context, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
         let Some(src) = self.expr.as_deref() else { return Ok(label) };
-        crate::labels_expr::speak_tick(scale, src, self.spec(), value, label, index, count)
+        crate::labels_expr::speak_tick(context, scale, src, self.spec(), value, label, index, count)
     }
 
     /// `labels.font.case` over text an axis paints. Only `upper` and `lower` change the paint
@@ -142,7 +143,7 @@ impl AxisLabels {
         let size = self.font.size_or(11.0);
         let limit = self.max_width.unwrap_or(DEFAULT_VL_LABEL_LIMIT);
         text.split(measure::LINE_SEP)
-            .map(|line| truncate_label(line, limit, family, size, fonts, true))
+            .map(|line| measure::fit::truncate(line, limit, |s| fonts.shaped_width(s, measure::Typeface::plain(family), size)))
             .collect::<Result<Vec<_>, _>>()
             .map(|lines| lines.join(&measure::LINE_SEP.to_string()))
     }
@@ -163,68 +164,9 @@ pub fn label_case(case: Option<&str>, text: &str) -> Result<String, String> {
     }
 }
 
-/// B6 — Vega's `labelLimit` truncation (vega-scenegraph's `truncate`): the
-/// longest character prefix that FITS is picked by measuring
-/// `prefix.trim_end() + "…"` (Vega ignores a candidate's trailing
-/// whitespace when testing the cutoff) at or under `limit`. Unlike Vega,
-/// which draws the prefix untrimmed (`"Emerging …"`), the emitted string is
-/// the measured candidate, so a word-boundary limit draws `"Emerging…"` and
-/// the width a caller measures off it is the width drawn.
-/// Returns `text` unchanged when it already fits; the bare ellipsis when
-/// nothing else does.
-///
-/// `shaped` picks the measurer per the "which measurer" law: `false`
-/// (raw advance sums) for a width baked into the spec as a
-/// number (an axis's own `labelLimit`, computed and baked ahead of
-/// render — the two existing callers); `true` (rustybuzz/GPOS, what
-/// vl-convert's own layout measures) for a width VEGA measures itself at
-/// render time — a title/subtitle text mark, whose `limit` Vega enforces
-/// natively.
-pub fn truncate_label(
-    text: &str,
-    limit: f64,
-    family: &str,
-    size: f64,
-    fonts: &impl crate::chrome::font::TitleWidths,
-    shaped: bool,
-) -> Result<String, String> {
-    truncate_label_with(text, limit, |s| {
-        if shaped { fonts.shaped_width(s, measure::Typeface::plain(family), size) } else { fonts.raw_width(s, family, size) }
-    })
-}
-
 /// What Vega draws of `text` under a `labelLimit`/`titleLimit`: the text cut with an ellipsis, and the width its box holds,
 /// `min(measured text, limit)`, so the box follows the limit and not the shorter drawn text.
 pub fn limit_text(text: &str, limit: f64, measure: impl Fn(&str) -> Result<f64, String>) -> Result<(String, f64), String> {
     let width = measure(text)?.min(limit);
-    Ok((truncate_label_with(text, limit, measure)?, width))
-}
-
-/// [`truncate_label`] over a caller-supplied measurer, for a run measured at its
-/// painted weight.
-pub fn truncate_label_with(
-    text: &str,
-    limit: f64,
-    measure: impl Fn(&str) -> Result<f64, String>,
-) -> Result<String, String> {
-    if measure(text)? <= limit {
-        return Ok(text.to_string());
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let (mut lo, mut hi, mut best) = (0usize, chars.len(), None::<String>);
-    while lo <= hi {
-        let mid = (lo + hi) / 2;
-        let prefix: String = chars[..mid].iter().collect();
-        let measure_cand = format!("{}\u{2026}", prefix.trim_end());
-        if measure(&measure_cand)? <= limit {
-            best = Some(measure_cand);
-            lo = mid + 1;
-        } else {
-            if mid == 0 {
-                break;
-            }
-            hi = mid - 1;
-        }
-    }
-    Ok(best.unwrap_or_else(|| "\u{2026}".to_string()))
+    Ok((measure::fit::truncate(text, limit, measure)?, width))
 }

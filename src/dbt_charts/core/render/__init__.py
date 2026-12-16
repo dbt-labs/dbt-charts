@@ -13,7 +13,7 @@ Main Entry Points:
 The render stage:
 1. Takes a Board (from compile stage)
 2. Reads query rows from the collected ``QueryResults``
-3. Generates Vega-Lite specs for charts
+3. Hands both to the Rust engine, which draws the board
 4. Produces output in requested format
 
 Supported Formats:

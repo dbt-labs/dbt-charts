@@ -26,7 +26,7 @@ from dbt_charts.core.column_types import (
     reject_duplicate_columns,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_RELATIVE_PATH_NO_DATA_DIR,
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_WAREHOUSE_RUNTIME,
@@ -39,7 +39,9 @@ from dbt_charts.core.execute.sqlite_utils import sqlite_ro_uri
 from dbt_charts.core.project import is_absolute_any_os
 
 if TYPE_CHECKING:
+    from dbt_charts.core.execute.backends.base import LiveSchemaSource
     from dbt_charts.core.execute.compose import ResolvedQuery
+    from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
@@ -72,13 +74,8 @@ class SqliteBackend:
                 "setup_sql is not supported for SQLite sources. "
                 "Remove the setup_sql block or switch to a DuckDB source."
             )
-        path = source.model_dump(by_alias=True, exclude_none=True).get("path")
-        if not path:
-            raise QueryError("SQLite source_config missing required 'path' field.")
         try:
-            conn = sqlite3.connect(
-                sqlite_ro_uri(self._resolved_path(str(path))), uri=True
-            )
+            conn = sqlite3.connect(sqlite_ro_uri(self._resolved_path(source)), uri=True)
         except sqlite3.OperationalError as exc:
             # "unable to open database file" is an OperationalError, same as a
             # genuine SQL fault — separated here so a missing file is not
@@ -112,13 +109,25 @@ class SqliteBackend:
         )
         return TypedRows(names, cells, list(schema.values()), reason)
 
+    def schema_source(
+        self, source: ResolvedSourceConfig, project: Project
+    ) -> LiveSchemaSource:
+        """The schema source on the file ``execute`` opens."""
+        from dbt_charts.core.inspect.sources.sqlite import SQLiteSchemaSource
+
+        return SQLiteSchemaSource(path=self._resolved_path(source))
+
     def interrupt(self) -> None:
         """Nothing to cancel: a query's connection lives only for that query."""
 
     def close(self) -> None:
         """Nothing to release: no connection outlives a query."""
 
-    def _resolved_path(self, path: str) -> str:
+    def _resolved_path(self, source: ResolvedSourceConfig) -> str:
+        path = source.model_dump(by_alias=True, exclude_none=True).get("path")
+        if not path:
+            raise QueryError("SQLite source_config missing required 'path' field.")
+        path = str(path)
         if is_absolute_any_os(path):
             return path
         if self._data_dir is None:

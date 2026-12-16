@@ -1,164 +1,44 @@
-"""Jinja template resolution module.
+"""Jinja dependency analysis and query-reference expansion.
 
 Stage: COMPILE (Part of Step 3: Normalization)
-Purpose: Resolve Jinja templates in queries and SQL strings.
+Purpose: Find the variables a template reads and expand ``{{ queries.X }}``
+references in query SQL as text. Board text and SQL render elsewhere
+(``parameterized.py`` for SQL, the Rust engine for board text).
 
 Entry Points:
-    - resolve_jinja_template(template: str, variables: Dict) -> str
     - extract_variable_dependencies(template: str) -> Set[str]
-
-Inputs:
-    - Template strings with {{ variable }} syntax
-    - Variable values for substitution
-
-Outputs:
-    - Resolved strings with variables substituted
-    - Set of variable names referenced in templates
+    - extract_sql_variable_dependencies(sql, setup_sql) -> Set[str]
+    - detect_query_dependencies(queries) -> dict[str, list[str]]
+    - expand_query_refs(query_name, queries) -> str
 
 Dependencies:
-    - jinja2 (Environment, Template, meta)
+    - jinja2 (Environment, meta)
 
 Errors:
-    - JinjaError: Template syntax or resolution errors
-
-See also:
-    - compile/normalize/dispatch.py: Uses this module
-
-Security Note:
-    When using strict=False (lenient mode), undefined variables are silently
-    converted to empty strings. This mode should ONLY be used in interactive
-    contexts (chart editor) where the user is actively editing and expects
-    partial results. Production rendering should always use strict=True.
+    - JinjaError: circular query references
+    - CompilationError: a referenced query name is a SQL reserved word
 """
 
 from __future__ import annotations
 
-import logging
 import re
-from collections.abc import Callable, Mapping
 from typing import Any
 
 from jinja2 import (
     Environment,
-    StrictUndefined,
-    TemplateError,
     TemplateSyntaxError,
-    Undefined,
-    UndefinedError,
     meta,
     nodes as jinja_nodes,
 )
-from jinja2.exceptions import TemplateRuntimeError
-from jinja2.utils import missing
 
-from dbt_charts.core.diagnostics.chart_data import ChartDataError
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_QUERY_NAME_RESERVED_WORD,
-)
-from dbt_charts.core.diagnostics.codes_render import (
-    ERR_TEXT_ARITHMETIC,
-    ERR_TEXT_EMPTY_SEQUENCE,
-    ERR_TEXT_MAPPING_VALUE,
-    ERR_TEXT_NULL_COMPARISON,
-    ERR_TEXT_TYPE_ERROR,
 )
 from dbt_charts.core.errors import (
     CompilationError,
     JinjaError,
-    TemplateOutputTooLargeError,
 )
-from dbt_charts.core.template._helpers import (
-    _LenientUndefined,
-    _QueryNamespace,
-    template_error_location,
-    undefined_variable_advice,
-)
-from dbt_charts.core.template.environment import BoardTemplateEnvironment
-from dbt_charts.core.template.listings import (
-    LISTING_FUNCTIONS,
-    TextListings,
-    listing_helpers,
-)
-from dbt_charts.core.template.output_budget import (
-    TemplateOutputBudgetExceeded,
-    render_with_budget,
-)
-from dbt_charts.core.template.query_result import (
-    QueryResult,
-    QueryResults,
-    underscore_access_error,
-)
-from dbt_charts.core.template.variables import (
-    DaterangeValue,
-    MultiselectValue,
-)
-
-logger = logging.getLogger(__name__)
-
-
-# Jinja environment with strict undefined (errors on missing variables)
-_jinja_env = BoardTemplateEnvironment(undefined=StrictUndefined)
-
-# Lenient Jinja environment (undefined variables become empty/None)
-_jinja_env_lenient = BoardTemplateEnvironment(undefined=_LenientUndefined)
-
-
-class _BoardTextEnvironment(BoardTemplateEnvironment):
-    """Board text: an underscore name on a query result raises, never renders empty."""
-
-    def unsafe_undefined(
-        self,
-        obj: Any,  # type-state: explicit_any — any template value
-        attribute: str,
-    ) -> Undefined:
-        if not attribute.startswith("__"):
-            error = underscore_access_error(obj, attribute)
-            if error is not None:
-                raise error
-        return super().unsafe_undefined(obj, attribute)
-
-
-class _TextUndefined(_LenientUndefined):
-    """Board text: an item taken from an empty list raises instead of rendering empty.
-
-    Jinja's ``first``/``last``/``min``/``max``/``random`` return an undefined
-    whose hint ends with "sequence was empty."
-    """
-
-    def __init__(
-        self,
-        hint: str | None = None,
-        obj: Any = missing,  # type-state: explicit_any — Jinja's undefined contract
-        name: str | None = None,
-        exc: type[TemplateRuntimeError] = UndefinedError,
-    ) -> None:
-        if hint is not None and hint.endswith("sequence was empty."):
-            raise ChartDataError.from_code(ERR_TEXT_EMPTY_SEQUENCE, detail=hint)
-        super().__init__(hint, obj, name, exc)
-
-
-def _print_text_value(
-    value: Any,  # type-state: explicit_any — any template value
-) -> Any:  # type-state: explicit_any — the value Jinja prints
-    """Print a multiselect as a natural list ("A, B, and C"); refuse what has no
-    single reading: a mapping, a nested list, a daterange."""
-    if isinstance(value, Mapping):
-        raise ChartDataError.from_code(ERR_TEXT_MAPPING_VALUE, kind="mapping")
-    if isinstance(value, DaterangeValue):
-        raise ChartDataError.from_code(ERR_TEXT_MAPPING_VALUE, kind="date range")
-    if not isinstance(value, MultiselectValue):
-        return value
-    if any(isinstance(item, (Mapping, list, tuple)) for item in value):
-        raise ChartDataError.from_code(ERR_TEXT_MAPPING_VALUE, kind="nested list")
-    names = [str(item) for item in value]
-    if len(names) <= 2:
-        return " and ".join(names)
-    return f"{', '.join(names[:-1])}, and {names[-1]}"
-
-
-_jinja_env_text = _BoardTextEnvironment(
-    undefined=_TextUndefined, finalize=_print_text_value
-)
+from dbt_charts.core.template.listings import LISTING_FUNCTIONS
 
 # {{ queries.X }} inline ref and {{ queries.X.cache }} cache-read ref patterns.
 # Shared by dependency detection and inline substitution so the two stay in sync.
@@ -268,13 +148,6 @@ RESERVED_VARIABLE_NAMES: frozenset[str] = frozenset(
     }
 )
 
-# The only names resolve_jinja_template's filter_helpers= may bind. It exists
-# to swap the raising stub below for a real closure over a known warehouse —
-# not a general mechanism for adding a new callable to the render context.
-RESERVED_FILTER_HELPER_NAMES: frozenset[str] = frozenset(
-    {"filter", "filter_date_range"}
-)
-
 # dbt SQL Jinja builtins that appear as CALLS in embedded dbt model SQL.
 # Stripped from dependency analysis only when the name appears as a function call
 # (e.g. {{ source('schema', 'table') }}), NOT when referenced bare ({{ source }}).
@@ -374,166 +247,6 @@ def _variable_dependencies(template_str: str, *, sql_helpers: bool) -> set[str]:
         # with proper context. This is intentionally silent because this function
         # is only used for dependency detection, not validation.
         return set()
-
-
-CellFormatter = Callable[[Any, str], str]  # type-state: explicit_any — DB cell values
-
-
-def resolve_jinja_template(
-    template: str,
-    variables: Mapping[str, Any] | None = None,
-    queries: dict[str, Any] | None = None,
-    strict: bool = True,
-    filter_helpers: Mapping[str, Callable[..., str]]
-    | None = None,  # type-state: optional — None is the ordinary case: only a caller that knows the target warehouse can bind these
-    *,
-    query_results: Mapping[str, QueryResult]
-    | None = None,  # type-state: optional — only board text reads query results
-    format_cell: CellFormatter
-    | None = None,  # type-state: optional — travels with query_results
-    listings: TextListings
-    | None = None,  # type-state: optional — only board text lists boards
-) -> str:
-    """Resolve a Jinja template string.
-
-    Stage: COMPILE (Step 3: Normalization - Jinja Resolution)
-
-    Resolves {{ variable }} expressions in template strings.
-    Also handles {{ queries.query_name }} references for SQL composition.
-
-    Args:
-        template: String potentially containing Jinja expressions
-        variables: Variable values for substitution
-        queries: Query registry for {{ queries.* }} resolution
-        strict: If True (default), raises error on undefined variables.
-                If False, undefined variables become None/empty (useful for
-                chart editor where variables may not all be set).
-        filter_helpers: If given, replaces the raising compile-time filter() /
-                filter_date_range() stubs in the render context, for callers
-                that can bind them. Jinja invokes them, so a span in a false
-                {% if %} branch is never called, a span in a {% for %} is
-                called once per iteration with that iteration's scope, and
-                {{- -}} whitespace control applies natively.
-        query_results: Board text only. The results ``queries.<name>`` reads, as
-                ``queries`` (``QueryResults``) in the context. Requires
-                ``strict=False``; never combined with ``queries=``.
-        format_cell: Required with ``query_results``; replaces the ``format``
-                filter.
-        listings: Board text only, with ``query_results``: what
-                ``glob_boards``/``glob_folders`` return, resolved by the data provider.
-
-    Returns:
-        Resolved string with variables substituted
-
-    Raises:
-        JinjaError: If template syntax is invalid or (if strict) variable not found
-        CompilationError: If filter_helpers binds a name other than
-                RESERVED_FILTER_HELPER_NAMES
-        ChartDataError: A ``query_results`` access error, or an ordering
-                comparison on a NULL value (``ERR-TEXT-NULL-COMPARISON``)
-        ValueError: If only one of ``query_results``/``format_cell`` is given, or
-                ``query_results`` is combined with ``queries`` or ``strict=True``
-
-    Example:
-        >>> resolve_jinja_template(
-        ...     "SELECT * FROM users WHERE status = '{{ status }}'",
-        ...     variables={"status": "active"}
-        ... )
-        "SELECT * FROM users WHERE status = 'active'"
-    """
-    if (query_results is None) != (format_cell is None):
-        raise ValueError("query_results and format_cell must be given together")
-    if query_results is not None and queries:
-        raise ValueError("query_results cannot be combined with queries")
-    if query_results is not None and strict:
-        raise ValueError("query_results requires strict=False: board text is lenient")
-    if listings is not None and query_results is None:
-        raise ValueError("listings requires query_results: only board text lists")
-
-    if not template:
-        return template
-
-    # Quick check for Jinja syntax
-    if "{{" not in template and "{%" not in template:
-        return template
-
-    variables = variables or {}
-    queries = queries or {}
-
-    # Build context with variables and query helper
-    context = {**variables}
-
-    # Add queries namespace for {{ queries.query_name }} resolution
-    if queries:
-        context["queries"] = _QueryNamespace(queries)
-    if query_results is not None:
-        context["queries"] = QueryResults(query_results)
-    if listings is not None:
-        context.update(listing_helpers(listings))
-
-    # Add helper functions. The stubs raise; a caller able to bind them — one
-    # that knows the warehouse the SQL will run on — supplies real ones.
-    context["filter"] = _filter_helper
-    context["filter_date_range"] = _filter_date_range_helper
-    if filter_helpers:
-        unreserved = set(filter_helpers) - RESERVED_FILTER_HELPER_NAMES
-        if unreserved:
-            raise CompilationError(
-                f"filter_helpers may only bind {sorted(RESERVED_FILTER_HELPER_NAMES)}, "
-                f"got unexpected name(s): {sorted(unreserved)}"
-            )
-        context.update(filter_helpers)
-
-    # Use strict or lenient environment
-    jinja_env = _jinja_env if strict else _jinja_env_lenient
-    if format_cell is not None:
-        jinja_env = _jinja_env_text.overlay()
-        jinja_env.filters = {**jinja_env.filters, "format": format_cell}
-
-    try:
-        jinja_template = jinja_env.from_string(template)
-        result = render_with_budget(jinja_template, context)
-    except TemplateOutputBudgetExceeded as e:
-        raise TemplateOutputTooLargeError(
-            emitted_bytes=e.emitted_bytes, ceiling=e.ceiling
-        ) from e
-    except UndefinedError as e:
-        advice = undefined_variable_advice(jinja_env, template, context)
-        raise JinjaError(
-            f"Undefined variable: {e}{template_error_location(template, e)}.{advice}",
-            template,
-        ) from e
-    except TemplateSyntaxError as e:
-        raise JinjaError(
-            f"Template syntax error: {e}{template_error_location(template, e)}",
-            template,
-        ) from e
-    except TemplateError as e:
-        raise JinjaError(f"{e}{template_error_location(template, e)}", template) from e
-    except TypeError as e:
-        if query_results is None:
-            raise
-        if _is_none_ordering_error(e):
-            raise ChartDataError.from_code(ERR_TEXT_NULL_COMPARISON) from e
-        raise ChartDataError.from_code(ERR_TEXT_TYPE_ERROR, detail=str(e)) from e
-    except ArithmeticError as e:
-        if query_results is None:
-            raise
-        raise ChartDataError.from_code(ERR_TEXT_ARITHMETIC) from e
-    except ValueError as e:
-        # The filter helpers validate their own arguments (identifier, operator
-        # allowlist, none=, date_range shape) and raise ValueError from inside
-        # the render. Unwrapped it reaches the executor uncoded and stamps
-        # ERR-INTERNAL, which this repo treats as a bug rather than an
-        # author-facing error.
-        raise JinjaError(str(e), template) from e
-
-    return result
-
-
-def _is_none_ordering_error(error: TypeError) -> bool:
-    message = str(error)
-    return "not supported between instances of" in message and "'NoneType'" in message
 
 
 def extract_sql_variable_dependencies(sql: str, setup_sql: str | None) -> set[str]:
@@ -733,32 +446,3 @@ def expand_query_refs(query_name: str, queries: dict[str, Any]) -> str:
             expanded[name] = raw_sql
 
     return expanded.get(query_name, _get_query_sql(queries.get(query_name, "")))
-
-
-def _filter_helper(*args: Any, **kwargs: Any) -> str:
-    """Raise CompilationError — the string-interpolation filter() is no longer supported.
-
-    The parameterized {{ filter(...) }} helper (parameterized.py) replaces it.
-    Most templates that reach this stub are not queries at all — chart titles,
-    layout and sizing expressions — so the actionable message is where filter()
-    does work, not a claim about this particular caller.
-    """
-    raise CompilationError(
-        "The 'filter' Jinja helper uses string interpolation and is no longer supported. "
-        "{{ filter(...) }} works only in query SQL; it cannot be used in this "
-        "template."
-    )
-
-
-def _filter_date_range_helper(*args: Any, **kwargs: Any) -> str:
-    """Raise CompilationError — the string-interpolation filter_date_range() is no longer supported.
-
-    Migrate to {{ filter_date_range(...) }} from the parameterized helper in parameterized.py.
-    Same as _filter_helper: name where the helper works rather than describe the
-    caller, since most templates reaching this stub are not queries.
-    """
-    raise CompilationError(
-        "The 'filter_date_range' Jinja helper uses string interpolation and is no longer "
-        "supported. {{ filter_date_range(...) }} works only in query SQL; it cannot "
-        "be used in this template."
-    )

@@ -4,8 +4,8 @@ When html_policy is set on a board, the body text rendering is governed by the
 tier:
 - "none" (default): HTML in text is escaped / rendered as plain markdown.
 - "safe_subset": fails closed — no foreignObject.
-- "trusted_raw": HTML in text IS rendered via foreignObject (mdsvg's
-  allow_raw_html=True path), sanitized by nh3. TRUSTED-CONTENT ONLY.
+- "trusted_raw": HTML in text IS rendered via foreignObject (the
+  engine's raw-HTML path), sanitized by ammonia. TRUSTED-CONTENT ONLY.
 
 Covers:
 - html_policy="none" (default): HTML in text is NOT rendered via foreignObject.
@@ -79,8 +79,8 @@ text: |
 """
 
 # XSS payload that would execute if onerror is not stripped.  Placed on its own
-# line so mdsvg's HTML-block detector (line starts with "<") routes it through
-# _sanitize_html() rather than escaping it as plain paragraph text.
+# line so the markdown parser's HTML-block detector (line starts with "<") routes it
+# through the raw-HTML sanitizer rather than escaping it as plain paragraph text.
 _XSS_PAYLOAD = "<img src=x onerror=alert(1)>"
 
 _BOARD_VAR_TRUSTED_RAW = """\
@@ -192,16 +192,16 @@ class TestHtmlPolicyInheritedByNestedBoards:
 
 
 class TestReflectedXssViaBoardVariable:
-    """Regression: URL-variable reflected-XSS path is closed by the nh3 sanitizer.
+    """Regression: URL-variable reflected-XSS path is closed by the ammonia sanitizer.
 
     board_variables_from_query (view_state.py) passes request.GET directly as
     variable values — the viewer controls the variable, not the board author.  A
     board with html_policy above "none" whose body text interpolates a dashboard
     variable on its own line is the attack surface: the resolved value starts with
-    "<", which mdsvg's HTML-block detector parses as a RawHtmlBlock and routes
-    through _sanitize_html().
+    "<", which the markdown parser's HTML-block detector parses as a raw HTML block and
+    routes through the raw-HTML sanitizer.
 
-    - trusted_raw: the payload reaches _sanitize_html(), which strips onerror.
+    - trusted_raw: the payload reaches the raw-HTML sanitizer, which strips onerror.
     - safe_subset: fails closed — no foreignObject, so the payload never
       reaches the raw-HTML code path.
     """
@@ -209,13 +209,13 @@ class TestReflectedXssViaBoardVariable:
     def test_trusted_raw_strips_event_handler_from_interpolated_variable(
         self, tmp_path: object, local_project: Callable[..., Project]
     ) -> None:
-        """trusted_raw: nh3 sanitizer strips onerror from a viewer-controlled variable."""
+        """trusted_raw: ammonia sanitizer strips onerror from a viewer-controlled variable."""
         output = _render_svg(
             _BOARD_VAR_TRUSTED_RAW, tmp_path, local_project, {"xss_var": _XSS_PAYLOAD}
         )
-        # The payload started a line with "<" — mdsvg parsed it as a RawHtmlBlock
-        # and routed it through _sanitize_html().  foreignObject appears, but the
-        # event handler must not survive the nh3 allowlist walk.
+        # The payload started a line with "<" — the markdown parser read it as a raw
+        # HTML block and routed it through the raw-HTML sanitizer.  foreignObject appears, but the
+        # event handler must not survive the ammonia allowlist walk.
         assert "<foreignObject" in output
         assert "onerror" not in output
 

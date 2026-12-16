@@ -2,6 +2,7 @@
 //! `resolve_annotations` for a scatter): the number x is plotted as its value, the number y as its own.
 //! An ordinal date x is the engine's own payload error.
 
+use crate::context::Context;
 use board_model::chart::{Columns, ScatterChart};
 use diagnostic::{diag, Diagnostic};
 
@@ -86,7 +87,7 @@ fn located(plotted: &Plotted<'_>, x: &Key, y: &Key) -> Result<Option<Point>, Dia
 }
 
 /// The chart's annotations baked, and the gaps they draw nothing in.
-pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<diagnostic::Diagnostic>), Diagnostic> {
+pub fn bake(context: &Context, plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<diagnostic::Diagnostic>), Diagnostic> {
     let chart = plotted.chart;
     if chart.annotations.is_empty() {
         return Ok((Vec::new(), Vec::new()));
@@ -103,7 +104,7 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
     let listed_rows: Vec<Vec<(usize, Point)>> = if listed.is_empty() {
         Vec::new()
     } else {
-        let source = decode(plotted.source)?;
+        let source = decode(context, plotted.source)?;
         let xs = source.keys(plotted.prelude.x_field)?;
         listed
             .iter()
@@ -250,10 +251,10 @@ pub fn bake(plotted: &Plotted<'_>) -> Result<(Vec<Vec<bound::Annotation>>, Vec<d
             rendered_at: plotted.run.env.rendered_at,
             y_format: plotted.y_format,
             x_format: Some(plotted.x_format),
-            formats: plotted.prelude.formats(),
+            formats: plotted.prelude.formats(context),
         })
         .collect();
-    let (baked, gaps) = annotation::bake(&panels, &chart.annotations)?;
+    let (baked, gaps) = annotation::bake(context, &panels, &chart.annotations)?;
     // The engine: the first annotation with a base y at or below zero on a log y. Over no data a range
     // pins at its low end, the one a log scale must read as positive.
     if plotted.prelude.y_scale.is_log() {

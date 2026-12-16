@@ -167,6 +167,11 @@ Data faithful, visually default.
 - Every control, its label, default and the tiles it reaches
 - Data semantics: metrics, dimensions, grain, filters, sort, date window, totals
 - Text tiles: every line, field and link
+- Conditional formatting: every rule's column, threshold and good/bad meaning,
+  as `style.conditional` on a KPI or `style.columns.<column>.conditional` on a
+  table. The outline keeps each rule's threshold but not its colors: read them
+  from the raw definition (on a screenshot or personal-token bundle, from
+  `png/`) to tell good from bad, then paint with theme tokens
 
 **Keep dbt Charts' defaults (do not match the source's look):** colors, fonts,
 spacing, gridlines, title casing, tick formats and rotation, legend position,
@@ -588,6 +593,12 @@ passes offered.
   `post-step:` outline line also has `queries/<id>.post.sql`, DuckDB over that
   result (`step_ref__1`): the tile's final shape is computed there, so fold its
   logic into your own SQL.
+- A personal access token gets no `dashboard.json`: `outline.md`'s
+  `Not fetched` section names what is missing and where to read it.
+  `png/dashboard.png` is the only page; each query's SQL is at its saved filters,
+  so set every control's default from the render's filter line, or every tile
+  shows the wrong window. Every saved query is listed, hidden ones included:
+  build only those a page shows, and get a screenshot of every other page.
 
 ### Screenshots
 - Say up front what a screenshot cannot tell: controls empty by default, hidden
@@ -617,6 +628,7 @@ passes offered.
 | Delivering with validate errors | Fix every one first |
 | Deleting files to "start clean" | Write only the target board |
 | Copying the source's colors and fonts | Theme only; tokens for fixed meanings |
+| Dropping the source's conditional formatting | `style.conditional` at the source's thresholds, theme tokens for its good/bad colors |
 | A callout for a heading, note or README | The section's `title`, `notes:` or a plain text tile |
 | Grouped bars where the source stacks them | The source's stacking, from the raw definition |
 | Keeping a leading `#` (`# Bugs out of SLA`) | Drop it (`Bugs out of SLA`): the number already says it is a count |

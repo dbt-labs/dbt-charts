@@ -144,6 +144,17 @@ fn hover_json(style: &StylePatch) -> Result<String, Diagnostic> {
     ]))
 }
 
+/// The light-ink form a focus draws the unfocused series in, as the JSON the focus runtime reads: the light-ink line's width and
+/// dash, which also draw an unfocused bar's dotted outline, and that outline's width.
+pub fn light_ink_json() -> Result<String, Diagnostic> {
+    use crate::plot::constants::{LIGHT_INK_DASH_PX, LIGHT_INK_GAP_PX, LIGHT_INK_LINE_WIDTH_PX};
+    Ok(object(&[
+        ("lineWidth", num(LIGHT_INK_LINE_WIDTH_PX)),
+        ("dash", array([LIGHT_INK_DASH_PX, LIGHT_INK_GAP_PX].map(num))),
+        ("outline", num(crate::pattern::OUTLINE_W)),
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

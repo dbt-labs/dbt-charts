@@ -47,7 +47,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
     let overlaps = !piled && (series_color(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str())).is_some() || wide_series(&chart.cartesian.y) || !chart.layers.is_empty());
     if overlaps {
         let line = &marks.line;
-        let edge = LineStyle { ink: ink_of(&line.stroke.color), point_size: authored_point_size(&marks.point.size), ..read_stroke(&line.stroke, curve, line.halo_multiplier, (LineCap::Butt, LineJoin::Miter))? };
+        let edge = LineStyle { ink: ink_of(&line.stroke.color), point_size: authored_point_size(&marks.point.size), ..read_stroke(&line.stroke, curve, line.halo_pad, (LineCap::Butt, LineJoin::Miter))? };
         return Ok(Mark::Areas(AreaStyle { stacked: false, opacity: fill.opacity.get(), backdrop: fill.backdrop, edge, scoped: false, clip: false, total: None }));
     }
     let stacked = &fill.stacked;
@@ -61,7 +61,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
         Engine::Value(width) => Some(width.get()),
     };
     let (Some(Engine::Value(cap)), Some(Engine::Value(join))) = (&stroke.cap, &stroke.join) else { return Err(incomplete()) };
-    let edge = LineStyle { halo_multiplier: super::line::halo(stacked.halo_multiplier)?, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None, fill_between: None };
+    let edge = LineStyle { halo_pad: stacked.halo_pad, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None, fill_between: None };
     // A pile paints each band's perimeter in the stroke's own color, which the engine's resolve requires of it.
     if piled && edge.ink == EdgeInk::Series {
         return Err(Diagnostic::refused("area: stacked area's line_mark.stroke.color is required"));

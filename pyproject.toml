@@ -1,7 +1,7 @@
 [build-system]
 requires = ["maturin>=1.15,<2", "setuptools-scm>=8"]
-build-backend = "_build_backend"
-backend-path = ["."]
+build-backend = "backend"
+backend-path = ["build_backend"]
 
 # Duplicates a subset of the root [dependency-groups].dev: the root group
 # covers running the whole monorepo from the workspace root, but dbt-charts/
@@ -18,7 +18,6 @@ dev = [
     "pillow>=9.0.0",  # tests only
     "pyarrow>=14.0.0",  # tests only: writes CSV/Parquet fixtures
     "filelock>=3.0",  # FileLock for xdist fixture TOCTOU guard (tests/integration/conftest.py)
-    "packaging>=22",  # PEP 440 parsing (tests/core/test_packaging_metadata.py)
     "dbt-core==1.12.7",  # Match the monorepo lock for the dbt-internal-API canaries
     "dbt-adapters==1.24.6",  # Match the monorepo adapter API surface
     "dbt-duckdb==1.10.0",  # Match the monorepo DuckDB adapter
@@ -32,12 +31,13 @@ dev = [
     # and would compile from source (minutes); the Windows subset needs no Athena.
     "dbt-athena==1.11.2; sys_platform != 'win32'",  # Athena adapter tests
     "dbt-clickhouse==1.10.4",  # ClickHouse adapter tests
-    "dbt-sqlserver==1.11.0",  # SQL Server adapter tests (needs dbt-adapters>=1.24.1)
+    "dbt-sqlserver==1.12.3",  # SQL Server adapter tests (needs dbt-adapters>=1.24.1)
     "dbt-fabric==1.12.0",  # Fabric adapter tests
     "google-cloud-bigquery>=3.33.0",  # BigQuery warehouse-check tests
     "markdown>=3.0",  # Markdown reference and fence tests
     "mcp>=1.0.0,<2",  # MCP server tests
     "streamlit>=1.51.0",  # Streamlit integration tests
+    "fonttools>=4.0",  # Font metric and asset tests
     "brotli>=1.2.0",  # FontTools WOFF2 inspection tests
     "openai>=1.0.0",  # OpenAI client construction tests
     "ruff>=0.16.10",  # Static-rule tests invoke Ruff directly
@@ -84,7 +84,7 @@ dependencies = [
     # Backport of stdlib importlib.resources — as_file() gains directory support
     # only in 3.12+. Used by
     # core/fonts.py:get_fonts_dir() to materialize a persistent real directory
-    # for foreign libs (StaticFiles, the engine, fontTools), and by
+    # for foreign libs (StaticFiles, the engine), and by
     # agent_api/init.py for the Traversable type of the template walk.
     "importlib_resources>=6.0",
     "jinja2>=3.1.6",
@@ -98,7 +98,6 @@ dependencies = [
     "fastapi>=0.100.0",
     "uvicorn>=0.23.0",
     "pygments>=2.21.0",
-    "fonttools>=4.0",
     # plotext 6.0.0 reshaped its API and dropped the module-level functions
     # core/render/terminal_charts.py calls (clear_data, clear_figure, plotsize,
     # theme, title, bar, plot, scatter, xticks, build — not a rename, several
@@ -151,10 +150,6 @@ dependencies = [
     "watchfiles>=1.1.1",
     "jsonschema>=4.18",
     "referencing>=0.30",
-    # mdsvg is a peer package built into the dbt_charts wheel (see
-    # `_build_backend.py`) rather than declared as a separate PyPI package,
-    # so its runtime dependency nh3 must be declared here explicitly.
-    "nh3>=0.3.3",
     # 1.0.594 is the first dbt-protos release carrying events/charts.proto.
     "dbt-protos>=1.0.594",
     # 0.3.0 is the first release without the PyPI `uuid` dependency, a Python 2
@@ -285,13 +280,14 @@ testpaths = ["tests"]
 # need importlib's namespace-package-aware resolution instead of prepend
 # mode's __init__.py walk. loadgroup: xdist_group markers
 # (test_no_path_mutation.py, test_wheel_asset_inventory.py,
-# test_packaging_mdsvg.py, test_oss_install_smoke.py) pin specific tests to
-# one worker for isolation; the default --dist=load ignores that marker.
+# test_oss_install_smoke.py) pin specific tests to one worker for isolation; the
+# default --dist=load ignores that marker.
 addopts = "--import-mode=importlib --maxprocesses=6 --dist=loadgroup"
 timeout = 60
 markers = [
     "slow: marks tests as slow (deselect with '-m \"not slow\"')",
     "postgres: needs a host `pg_ctl` for `pg_cluster`; applied by tests/conftest.py",
+    "warehouse: reaches a billed, shared live warehouse and fails without its DCT_TEST_<ENGINE>_* variables; the default test lanes deselect it with `not warehouse`",
     "windows: opt-in — test asserted Windows-safe; the release-gating Windows subset is exactly `-m windows`",
     "docs_derived: computed from apps/docs/** content (e.g. DOCS_DIR); selected by docs.yml's docs lane, whose path filter — unlike the main test matrix — includes apps/docs/**",
 ]
@@ -324,9 +320,8 @@ constraint-dependencies = [
 ]
 cache-keys = [
     { file = "pyproject.toml" },
-    { file = "_build_backend.py" },
+    { file = "build_backend/backend.py" },
     { env = "DCT_NO_ENGINE" },
-    { env = "DCT_PREBUILT_ENGINE" },
     { file = "libs/chart-svg/*/src/**/*" },
     { file = "libs/chart-svg/*/assets/**/*" },
     { file = "libs/chart-svg/display-text/language/*.json" },
@@ -349,7 +344,7 @@ cache-keys = [
 [tool.vulture]
 min_confidence = 80
 sort_by_size = true
-paths = ["src", "tests", "scripts", "vulture-whitelist.py"]
+paths = ["src", "tests", "scripts"]
 exclude = [
     "**/.venv/**",
     "**/build/**",
@@ -372,9 +367,8 @@ ignore_decorators = [
 
 # One native module: `dbt_charts._engine` is the PyO3 crate at
 # libs/chart-svg/python (cp311-abi3, one wheel per platform). The build backend
-# is `_build_backend.py`, a thin wrapper over maturin that adds the git-tag
-# version (maturin has none) and ships the vendored `mdsvg`/`d3_format` peer
-# packages (maturin cannot include paths outside this directory).
+# is `build_backend/backend.py`, a thin wrapper over maturin that adds the git-tag
+# version (maturin has none).
 [tool.maturin]
 manifest-path = "libs/chart-svg/python/Cargo.toml"
 module-name = "dbt_charts._engine"
@@ -392,14 +386,12 @@ exclude = [
 ]
 # The sdist rebuilds its wheel through the backend wrapper, which must ship.
 include = [
-    { path = "_build_backend.py", format = "sdist" },
-    { path = "libs/markdown-svg/src/mdsvg/**/*", format = "sdist" },
-    { path = "libs/d3-format/src/d3_format/**/*", format = "sdist" },
+    { path = "build_backend/backend.py", format = "sdist" },
 ]
 
 # Artifact-audit policy consumed by `.github/scripts/check_published_artifact.py`.
 [tool.dbt_charts_boundary]
-allowed_roots = ["src/dbt_charts", "libs/markdown-svg/src/mdsvg", "libs/d3-format/src/d3_format"]
+allowed_roots = ["src/dbt_charts"]
 native_extension = "dbt_charts/_engine"
 forbidden_name_substrings = ["us-west1-python.pkg.dev", "internal-eng@", "tasks/workstreams/", "ai_notes/"]
 forbidden_token_prefixes = ["ghp_", "github_pat_", "sk-", "sk-ant-", "AKIA", "BEGIN PRIVATE KEY"]

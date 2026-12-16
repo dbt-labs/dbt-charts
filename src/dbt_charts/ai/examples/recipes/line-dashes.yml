@@ -1,0 +1,125 @@
+# yaml-language-server: $schema=https://docs.dbtcharts.com/schema/board.json
+title: Line Dashes Recipe
+notes: |
+  One board-level dash palette, `style.charts.dashes`, on line charts with one,
+  three, four and ten series, on a line with two measure columns, and on an area
+  chart, which draws no dashes. Each chart's subtitle says what it should draw.
+  The data is `nps_visits.parquet`, shipped beside this recipe: monthly
+  recreation visits to ten national parks, 2015-2024.
+
+style:
+  charts:
+    dashes:
+      - []
+      - [8, 4]
+      - [2, 4]
+      - [12, 4, 2, 4]
+    line:
+      marks:
+        line:
+          stroke:
+            cap: butt
+
+queries:
+  yearly_by_park:
+    source: nps_visits.parquet
+    sql: |
+      SELECT date_trunc('year', month)::DATE AS year, park, region, sum(visits) AS visits
+      FROM nps_visits
+      GROUP BY year, park, region
+      ORDER BY year, park
+  yearly_by_region:
+    source: nps_visits.parquet
+    sql: |
+      SELECT year, region, sum(visits) AS visits
+      FROM {{ queries.yearly_by_park }}
+      GROUP BY year, region
+      ORDER BY year, region
+  yellowstone:
+    source: nps_visits.parquet
+    sql: |
+      SELECT year, visits
+      FROM {{ queries.yearly_by_park }}
+      WHERE park = 'Yellowstone NP'
+      ORDER BY year
+  three_parks:
+    source: nps_visits.parquet
+    sql: |
+      SELECT year, park, visits
+      FROM {{ queries.yearly_by_park }}
+      WHERE park IN ('Glacier NP', 'Grand Teton NP', 'Rocky Mountain NP')
+      ORDER BY year, park
+  yellowstone_vs_grand_teton:
+    source: nps_visits.parquet
+    sql: |
+      SELECT
+        year,
+        sum(visits) FILTER (WHERE park = 'Yellowstone NP') AS yellowstone,
+        sum(visits) FILTER (WHERE park = 'Grand Teton NP') AS grand_teton
+      FROM {{ queries.yearly_by_park }}
+      GROUP BY year
+      ORDER BY year
+
+charts:
+  one_series:
+    query: yellowstone
+    type: line
+    title: One series
+    subtitle: Yellowstone alone, a solid line.
+    x: year
+    y: visits
+  three_series:
+    query: three_parks
+    type: line
+    title: Three series
+    subtitle: Glacier, Grand Teton and Rocky Mountain in solid, long dash and dot.
+    x: year
+    y: visits
+    color: park
+  four_series:
+    query: yearly_by_region
+    type: line
+    title: Four series
+    subtitle: Four regions, one of each pattern, the fourth dash-dot.
+    x: year
+    y: visits
+    color: region
+  ten_series:
+    query: yearly_by_park
+    type: line
+    title: Ten series
+    subtitle: Ten parks; past four series the patterns cycle back to solid.
+    x: year
+    y: visits
+    color: park
+  two_measures:
+    query: yellowstone_vs_grand_teton
+    type: line
+    title: Two measure columns
+    subtitle: Yellowstone takes the solid line, Grand Teton the long dash.
+    x: year
+    y: [yellowstone, grand_teton]
+  area:
+    query: yearly_by_region
+    type: area
+    title: Area
+    subtitle: Four stacked regions as fills; an area draws no dashes.
+    x: year
+    y: visits
+    color: region
+    style:
+      stack: zero
+
+rows:
+  - text: |
+      Each series of a line chart takes the next pattern in `style.charts.dashes`,
+      in the order it takes a color. `[]` is solid; a list gives dash and gap
+      lengths. Butt caps draw the lengths as written.
+  - cols:
+      - one_series
+      - three_series
+      - four_series
+  - cols:
+      - ten_series
+      - two_measures
+      - area

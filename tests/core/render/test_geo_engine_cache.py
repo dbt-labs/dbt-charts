@@ -7,14 +7,19 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from types import SimpleNamespace
+
+import pytest
 
 from dbt_charts import _engine
+from dbt_charts.core.models.config import ConfigNode
+from dbt_charts.core.render.geo import loader, sources
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
 
 from .._engine_render import render_chart_result
 from .._one_chart_board import chart_svg, render_chart_board
 
-_FETCHED = "fake-geo-source"
+_FETCHED = "https://example.test/fake-geo-source.json"
 
 
 def _geoshape(source: str) -> dict[str, str]:
@@ -71,13 +76,30 @@ def test_a_fetched_document_that_is_not_json_fails_the_render_by_name() -> None:
     assert re.search(f"{_FETCHED}.*not valid JSON", error.message)
 
 
-def test_a_fetched_basemap_that_is_not_json_names_the_authored_source() -> None:
+def test_a_fetched_basemap_that_is_not_json_names_the_authored_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    registry = ConfigNode.model_validate(
+        {
+            "remote-city": {
+                "url": _FETCHED,
+                "format": "json",
+                "property": "features",
+                "key": "properties.name",
+                "key_format": "string",
+                "key_examples": ["A"],
+            }
+        }
+    )
+    registered = SimpleNamespace(geo_sources=registry)
+    monkeypatch.setattr(sources, "get_config", lambda: registered)
+    monkeypatch.setattr(loader, "get_config", lambda: registered)
     chart = {
         "type": "point_map",
         "latitude": "lat",
         "longitude": "lon",
         "projection": "mercator",
-        "geo_source": "chicago-neighborhoods",
+        "geo_source": "remote-city",
     }
     with geometry_fetcher_scope(lambda url: b"not json"):
         result = render_chart_result(chart, [{"lat": 40.7, "lon": -74.0}])
@@ -86,5 +108,5 @@ def test_a_fetched_basemap_that_is_not_json_names_the_authored_source() -> None:
     error = result.board_error
     assert error is not None
     assert error.code == "ERR-GEO-SOURCE-UNAVAILABLE"
-    assert "chicago-neighborhoods" in error.message
+    assert "remote-city" in error.message
     assert "https://" not in error.message

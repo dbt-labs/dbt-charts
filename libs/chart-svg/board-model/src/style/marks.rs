@@ -6,7 +6,7 @@
 //! a [`FormatSpec`]; the CSS border shorthand waits for struct alternates in `accept`. Jinja syntax of `template` and `where` is the
 //! template pass's check (spec § 8), not a newtype's.
 
-use crate::facet::{BorderColor, Color, FontFamily, FontFeature, FontWeightValue, LabelWhere};
+use crate::facet::{Color, FontFamily, FontFeature, FontWeightValue, LabelWhere};
 use crate::primitives::{
     BorderStyle, Curve, FontColorStrokeStyle, LineCap, NumberTimeFormatSpec, StrokeDasharray, StrokeStyle,
 };
@@ -175,7 +175,7 @@ pub struct BorderStyleConditional {
     pub width: Option<f64>,
     /// Border color as a CSS color string.
     #[model(absent = "the bar's own border color")]
-    pub color: Option<BorderColor>,
+    pub color: Option<Color>,
 }
 
 /// The part of [`FontStyle`] a conditional rule may set.
@@ -589,17 +589,21 @@ pub struct PointLabelsStyle {
     pub position: Engine<PointLabelPosition, Auto>,
 }
 
-/// Labels on a funnel's ribbons: what each stage lost since the one before.
+/// Labels on a funnel's ribbons: the change from the stage above to the stage below.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct RibbonLabelsStyle {
     /// Label each ribbon. Funnel only; any other chart refuses it.
     #[model(fill = false)]
     pub visible: bool,
     /// Jinja2 label template, like a pie's. Its names are the columns of the row the
-    /// ribbon flows into, `value`, that stage's value less the previous stage's
-    /// (negative for a loss), and that change as a share of the previous stage's value,
-    /// `percent_of_previous`, and of the first stage's, `percent_of_first`. `value` and the
-    /// percents replace a same-named column. The label uses the bar value labels' font.
+    /// ribbon flows into, `change`, that stage's value less the one above's (negative for a
+    /// loss), `change_of_previous`, that change over the one above's value (a fraction),
+    /// and `change_of_first_points`, the later stage's share of the first stage less the
+    /// earlier's, in whole points. `change` and the others replace a same-named column; a
+    /// bar's `value`, `percent_of_previous` and `percent_of_first` name a stage, not a
+    /// change: loading migrates a ribbon template's old names, and one that still names
+    /// them is refused. The label uses the bar value
+    /// labels' font.
     #[model(absent = "no label text")]
     pub template: Option<String>,
 }
@@ -632,7 +636,7 @@ pub struct BarMarkStyle {
     /// Bar width as a fraction of the band step (0 to 1).
     #[model(fill = 0.8)]
     pub band_width: f64,
-    /// Target pixel gap between adjacent bars on a continuous scale.
+    /// Target pixel gap between adjacent bars on a continuous scale. On a category axis, patterned bars whose gap would be narrower touch instead.
     #[model(fill = 3.0)]
     pub gap: f64,
     /// Narrowest a computed bar width may shrink to on a continuous scale.
@@ -644,8 +648,11 @@ pub struct BarMarkStyle {
     /// Bar fill opacity (0 to 1); 'auto' uses VL default.
     #[model(fill = "auto")]
     pub opacity: Engine<f64, Auto>,
-    /// Value label style for bar marks.
-    #[model(fill_at(to = "visible", value = "auto"))]
+    /// Value label style for bar marks. `font.color` also takes `series`.
+    #[model(
+        fill_at(to = "visible", value = "auto"),
+        color_keywords_at(to = "font.color", with = "crate::palette::is_series_keyword")
+    )]
     pub labels: BarLabelsStyle,
     /// Stack total label style. Only takes effect on stacked bar charts.
     #[model(cascade)]
@@ -656,7 +663,7 @@ pub struct BarMarkStyle {
 
 /// Line mark stroke, interpolation, and halo. The point mark is `PointMarkStyle`.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(range(disconnected_width, gt = 0, le = 1)))]
+#[model(constraint(range(disconnected_width, gt = 0, le = 1), range(halo_pad, ge = 0)))]
 pub struct LineMarkStyle {
     /// Line stroke style.
     #[model(
@@ -679,9 +686,9 @@ pub struct LineMarkStyle {
     /// Share of the band width a disconnected band-step plateau spans.
     #[model(fill = 0.9)]
     pub disconnected_width: f64,
-    /// Halo stroke width multiplier relative to stroke.width; 0 disables the halo.
-    #[model(fill = 2.0)]
-    pub halo_multiplier: f64,
+    /// Pixels the halo adds to the stroke's width, half on each side; 0 draws no halo.
+    #[model(fill = 3.0)]
+    pub halo_pad: f64,
     /// Value label style for line marks.
     pub labels: PointLabelsStyle,
 }
@@ -690,15 +697,16 @@ pub struct LineMarkStyle {
 ///
 /// A model of its own, not a recursive `AreaMarkStyle`.
 #[derive(Debug, Clone, PartialEq, Model)]
+#[model(constraint(range(halo_pad, ge = 0)))]
 pub struct AreaStackedMarkStyle {
     /// Area fill opacity (0 to 1) for the stacked recipe.
     #[model(fill = 1.0)]
     pub opacity: f64,
     /// Perimeter stroke style for the stacked recipe.
     pub stroke: StrokeStyle,
-    /// Halo stroke width multiplier for the stacked recipe; 0 disables the halo.
+    /// Pixels the halo adds to the stroke's width, half on each side; 0 draws no halo.
     #[model(fill = 0.0)]
-    pub halo_multiplier: f64,
+    pub halo_pad: f64,
 }
 
 /// Stack total label style for area marks.
@@ -787,7 +795,7 @@ pub struct RingedPointMarkStyleConditional {
 pub struct RingedPointMarkStyle {
     #[flatten]
     pub point: PointMarkStyle,
-    /// Width of the canvas-color ring that keeps overlapping points apart.
+    /// Width of the canvas-color ring that keeps overlapping solid points apart; a translucent or hollow point draws none.
     #[model(absent = "no ring", local)]
     pub halo: Option<f64>,
 }

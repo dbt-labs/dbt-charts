@@ -1,6 +1,6 @@
 //! CSS-context escaping for authored values written into a CSS declaration.
 //!
-//! Transliterated from `libs/markdown-svg/src/mdsvg/css.py`. A font-family
+//! A font-family
 //! stack is escaped, never refused (`css_font_family_stack`); every other
 //! authored string a `Style` carries is refused when it holds a character that
 //! can close the declaration or open a rule (`is_css_breaking`,
@@ -13,7 +13,7 @@ use regex::Regex;
 use pyrepr::unicode_unassigned::is_unassigned;
 use d3rs::py_str::is_py_space;
 
-/// `css.py:9` `CSS_BREAKING_CHARS_RE` = `[<>;{}"'\\*\x00-\x1f\x7f]`: not a
+/// `CSS_BREAKING_CHARS_RE` = `[<>;{}"'\\*\x00-\x1f\x7f]`: not a
 /// color validator, only the characters that break out of a declaration or a
 /// `<style>` block, so `var()`/`oklch()`/`color-mix()` still pass.
 pub fn is_css_breaking(ch: char) -> bool {
@@ -23,7 +23,7 @@ pub fn is_css_breaking(ch: char) -> bool {
     )
 }
 
-/// `css.py:14-29` `_CSS_GENERIC_FONT_FAMILIES`: generic keywords stay unquoted,
+/// `_CSS_GENERIC_FONT_FAMILIES`: generic keywords stay unquoted,
 /// since a quoted `"sans-serif"` names a literal font.
 const CSS_GENERIC_FONT_FAMILIES: [&str; 13] = [
     "serif",
@@ -41,7 +41,7 @@ const CSS_GENERIC_FONT_FAMILIES: [&str; 13] = [
     "fangsong",
 ];
 
-/// One member of `[\w -]` (`css.py:12`): Python's `\w` on `str` is
+/// One member of `[\w -]`: Python's `\w` on `str` is
 /// `isalnum() or "_"`, i.e. the Unicode letter and number categories, as the
 /// interpreter's own Unicode data assigns them (`is_unassigned`).
 fn is_family_body_char(ch: char) -> bool {
@@ -51,7 +51,7 @@ fn is_family_body_char(ch: char) -> bool {
         || (!is_unassigned(ch) && LETTER_OR_NUMBER.is_match(ch.encode_utf8(&mut [0; 4])))
 }
 
-/// `css.py:12` `_SAFE_FAMILY_ENTRY_RE.fullmatch(entry)`, where the pattern is
+/// `_SAFE_FAMILY_ENTRY_RE.fullmatch(entry)`, where the pattern is
 /// `\s*(["']?)[\w -]+\1\s*`: a name of word characters, spaces and hyphens,
 /// optionally wrapped in one matching pair of quotes, with whitespace around.
 /// Every non-whitespace character must sit in the body (or be the one quote
@@ -75,8 +75,8 @@ fn is_safe_family_entry(entry: &str) -> bool {
     core.iter().all(|&c| is_family_body_char(c))
 }
 
-/// `css.py:32-37` `escape_css_string`: `value` as a quoted CSS string, every
-/// character outside `[A-Za-z0-9 _-]` (`_CSS_STRING_SAFE_RE`, `css.py:11`)
+/// `escape_css_string`: `value` as a quoted CSS string, every
+/// character outside `[A-Za-z0-9 _-]` 
 /// written as a lowercase-hex escape followed by the terminating space.
 pub fn escape_css_string(value: &str) -> String {
     let mut out = String::with_capacity(value.len() + 2);
@@ -92,7 +92,7 @@ pub fn escape_css_string(value: &str) -> String {
     out
 }
 
-/// `css.py:40-52` `css_font_family_stack`: a stack whose every comma-separated
+/// `css_font_family_stack`: a stack whose every comma-separated
 /// entry is a plain name is returned unchanged; otherwise each family is
 /// stripped of whitespace and surrounding quotes, an empty one is dropped, a
 /// generic keyword is emitted bare and lowercase, and any other name becomes
@@ -124,8 +124,6 @@ pub fn css_font_family_stack(stack: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Every expected string below is `mdsvg.css`'s own output (Python 3.13).
 
     #[test]
     fn plain_stack_is_unchanged() {

@@ -9,8 +9,7 @@ template_output_budget() scope) — the seam Cloud's renders worker
 cumulative-across-different-call-sites property itself (many fields, each
 individually under the ceiling, tripping it combined) is proven
 deterministically at the unit level in test_output_budget.py, which drives
-resolve_jinja_template()/render_parameterized() directly under one manually
-opened scope — not repeated here through a chart query, whose execution
+render_parameterized() directly under one manually opened scope — not repeated here through a chart query, whose execution
 happens on the query executor's thread pool with its own caching and
 per-chart error-isolation behavior, orthogonal to this bound.
 """
@@ -58,7 +57,7 @@ class TestAmplificationPayloadFailsTheWholeRender:
         # range(40) x range(40) = 1,600 chars: over the 1000-byte ceiling
         # either way, but small enough that a disengaged budget still fails
         # the assert below in milliseconds rather than hanging — the title
-        # also feeds board sizing's mdsvg.measure(), which is quadratic
+        # also feeds board sizing's text measurement, which is quadratic
         # in string length, so a much larger payload here would hang on a
         # disengaged budget the same way the unit-level amplification
         # payload would (that one, and its bounded-peak assertion, lives in

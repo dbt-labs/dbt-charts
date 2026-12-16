@@ -23,7 +23,7 @@ from dbt_charts.core.column_refs import (
     resolve_source,
 )
 from dbt_charts.core.dbt_manifest import RawFormats, RawTableFormats
-from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_COLUMN_FORMAT_UNKNOWN
+from dbt_charts.core.diagnostics.codes import ERR_DBT_COLUMN_FORMAT_UNKNOWN
 from dbt_charts.core.diagnostics.execution import ExecutionError
 
 _PASS_THROUGH_AGGREGATES: tuple[type[exp.Expr], ...] = (

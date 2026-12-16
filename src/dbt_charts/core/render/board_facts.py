@@ -5,12 +5,10 @@ Parsed once per render from the `CompiledBoard`, so no stage rebuilds a board mo
 
 from __future__ import annotations
 
-import json
 from collections.abc import Generator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import cached_property
-from zoneinfo import ZoneInfo
 
 from dbt_charts import _engine
 from dbt_charts.core.engine.document import (
@@ -28,11 +26,7 @@ from dbt_charts.core.engine.host_facts import (
     parse_host_facts,
 )
 from dbt_charts.core.execute.query_plan import QueryPlan
-from dbt_charts.core.text.format_d3 import (
-    TimeLocaleDefinition,
-    house_locale_from_wire,
-    regional_scope,
-)
+from dbt_charts.core.text.board_text import language_scope
 
 
 @dataclass(frozen=True)
@@ -81,17 +75,9 @@ class BoardFacts:
         return _tab_variables(self.document["layout"])
 
     @contextmanager
-    def regional(self) -> Generator[None]:
-        """The board's own language, locales, week start and time zone."""
-        regional = self.host["regional"]
-        time_locale: TimeLocaleDefinition = json.loads(regional["time_locale"])
-        with regional_scope(
-            house_locale_from_wire(regional["format_locale"]),
-            time_locale,
-            regional["week_start"],
-            ZoneInfo(regional["zone"]),
-            language=regional["language"],
-        ):
+    def language(self) -> Generator[None]:
+        """The board's own language, which `board_word` speaks."""
+        with language_scope(self.host["regional"]["language"]):
             yield
 
 

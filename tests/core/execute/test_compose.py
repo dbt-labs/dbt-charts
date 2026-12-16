@@ -1,6 +1,8 @@
 from unittest.mock import MagicMock
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_MUTATING_SQL
+import pytest
+
+from dbt_charts.core.diagnostics.codes import ERR_MUTATING_SQL
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.dbt_utils import DbtRefResolver
 from dbt_charts.core.execute.query_result import (
@@ -106,6 +108,43 @@ def test_select_only_guard_refuses_mutating_sql() -> None:
         params=None,
         source_config=DuckDBSourceConfig(type="duckdb"),
         dialect_name="postgres",
+        render_dialect=INLINE_PLACEHOLDERS,
+        refs=_refs(),
+        semantic=None,
+    )
+
+    assert isinstance(result, QueryResult)
+    assert result.error is not None
+    assert result.error.code is ERR_MUTATING_SQL
+
+
+_RENDERS_TO_HIDDEN_DROP = (
+    "SELECT 1 /* {{ '{# {{' }} */{{ '; DROP TABLE t;' }}/* {{ '#}' }} */"
+)
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        SqlQuery(sql=_RENDERS_TO_HIDDEN_DROP),
+        SqlQuery(
+            sql="SELECT 1",
+            setup_sql=_RENDERS_TO_HIDDEN_DROP.replace(
+                "SELECT 1", "CREATE TEMP TABLE x AS SELECT 1"
+            ),
+        ),
+    ],
+    ids=["sql", "setup_sql"],
+)
+def test_guard_refuses_a_statement_rendered_between_jinja_comment_markers(
+    query: SqlQuery,
+) -> None:
+    result = compose_query_fields(
+        query,
+        variables={},
+        params=None,
+        source_config=DuckDBSourceConfig(type="duckdb"),
+        dialect_name="duckdb",
         render_dialect=INLINE_PLACEHOLDERS,
         refs=_refs(),
         semantic=None,

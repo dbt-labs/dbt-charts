@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Legends: a row legend lists a stack from the baseline up, a side legend that runs out of room ends with "+N more" and warns instead of being cut off, a top legend stays on one row when it fits, a legend of solid lines shows color dots (layered lines too), a line beside other marks shows its point, a dashed line shows its dash with no point, and a bubble size key no longer lists 0.'
+time: 2026-12-09T15:56:08.266516-08:00

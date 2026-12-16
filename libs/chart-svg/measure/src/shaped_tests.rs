@@ -179,7 +179,7 @@ fn the_shaped_measurer_cuts_past_the_limit_with_an_ellipsis() {
     let fitted = fit(&b, "alpha beta gamma delta", &f, 60.0, Some(2));
     assert_eq!((fitted.lines, fitted.cut, fitted.natural_lines), (vec!["alpha beta".to_string(), "gamma del…".to_string()], true, 3));
     assert_eq!(fit(&b, "Revenue by region", &f, 54.0, Some(1)).lines, ["Revenue…"]);
-    assert_eq!(fit(&b, "Revenue", &f, 3.0, Some(1)).lines, ["R"]);
+    assert_eq!(fit(&b, "Revenue", &f, 3.0, Some(1)).lines, ["\u{2026}"]);
     assert_eq!(fit(&b, "ab/cdefgh", &f, 30.0, Some(1)).lines, ["ab/c…"]);
 }
 

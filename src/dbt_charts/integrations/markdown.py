@@ -70,7 +70,7 @@ from dbt_charts.core.board import (
     raise_on_dashboard_failure,
     render_dashboard,
 )
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_MARKDOWN_NOT_BOARD,
     ERR_UNRESOLVED_REFERENCE,
 )

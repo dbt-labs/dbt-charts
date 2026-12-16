@@ -6,10 +6,11 @@ from typing import Any
 
 import pytest
 
+from dbt_charts import _engine
 from dbt_charts.core.diagnostics.ansi import strip_ansi
 from dbt_charts.core.render.terminal import board_terminal
 from dbt_charts.core.render.terminal_charts import render_chart_terminal
-from dbt_charts.core.text.format_d3 import NULL_DISPLAY
+from dbt_charts.core.text.board_text import NULL_DISPLAY
 
 from ._svg_render import render_board_to_terminal
 
@@ -44,37 +45,54 @@ def _chart(
     return item
 
 
+_EN_US = _engine.number_locale("en-US")
+
+
+def _chart_terminal(
+    item: Json, width: int | None = None, height: int | None = None
+) -> str:
+    return render_chart_terminal(item, _EN_US, width, height)
+
+
 _ROWS = [{"region": "east", "revenue": 3}, {"region": "west", "revenue": 5}]
 _BARS = {"x": "region", "y": "revenue"}
 
 
 def test_a_kpi_prints_the_headline_the_engine_drew() -> None:
-    output = render_chart_terminal(_chart("kpi", title="Revenue", kpi="$1.2M"))
+    output = _chart_terminal(_chart("kpi", title="Revenue", kpi="$1.2M"))
 
     assert "Revenue" in output
     assert "$1.2M" in output
 
 
 def test_a_kpi_with_no_title_prints_only_its_headline() -> None:
-    output = render_chart_terminal(_chart("kpi", kpi="—"))
+    output = _chart_terminal(_chart("kpi", kpi="—"))
 
     assert "—" in output
     assert ":" not in output
 
 
 def test_a_table_lists_its_rows_under_its_title() -> None:
-    output = render_chart_terminal(_chart("table", _ROWS, title="Sales"), width=80)
+    output = _chart_terminal(_chart("table", _ROWS, title="Sales"), width=80)
 
     assert output.startswith("Sales\n")
     assert "Region" in output and "east" in output
 
 
 def test_a_table_with_no_rows_says_so() -> None:
-    assert render_chart_terminal(_chart("table", [])) == "Table\n[No results]"
+    assert _chart_terminal(_chart("table", [])) == "Table\n[No results]"
+
+
+def test_table_cells_print_in_the_boards_number_locale() -> None:
+    item = _chart("table", [{"a": 1234.5, "b": 1234567}])
+
+    assert "1,234.50" in _chart_terminal(item, width=80)
+    german = render_chart_terminal(item, _engine.number_locale("de-DE"), 80)
+    assert "1.234,50" in german and "1.234.567" in german
 
 
 def test_a_null_cell_prints_the_null_display() -> None:
-    output = render_chart_terminal(_chart("table", [{"a": None}]), width=80)
+    output = _chart_terminal(_chart("table", [{"a": None}]), width=80)
 
     assert NULL_DISPLAY in output
 
@@ -83,15 +101,13 @@ def test_a_null_cell_prints_the_null_display() -> None:
     "family", ["geoshape", "point_map", "heatmap", "pie", "callout", "custom"]
 )
 def test_a_family_plotext_cannot_draw_is_listed_as_a_table(family: str) -> None:
-    output = render_chart_terminal(
-        _chart(family, _ROWS, title="T", authored=_BARS), width=80
-    )
+    output = _chart_terminal(_chart(family, _ROWS, title="T", authored=_BARS), width=80)
 
     assert "east" in output and "Revenue" in output
 
 
 def test_a_bar_chart_draws_the_channels_the_engine_bound() -> None:
-    output = render_chart_terminal(
+    output = _chart_terminal(
         _chart("bar", _ROWS, title="Bars", channels=_BARS), width=80, height=20
     )
 
@@ -100,7 +116,7 @@ def test_a_bar_chart_draws_the_channels_the_engine_bound() -> None:
 
 
 def test_a_chart_the_engine_does_not_bind_reads_its_authored_channels() -> None:
-    output = render_chart_terminal(
+    output = _chart_terminal(
         _chart("spark_bar", _ROWS, authored={"x": "revenue", "y": "region"}),
         width=80,
         height=20,
@@ -111,20 +127,20 @@ def test_a_chart_the_engine_does_not_bind_reads_its_authored_channels() -> None:
 
 def test_a_bar_chart_with_no_numeric_values_says_so() -> None:
     rows = [{"region": "east", "revenue": "n/a"}]
-    output = render_chart_terminal(_chart("bar", rows, title="Bars", channels=_BARS))
+    output = _chart_terminal(_chart("bar", rows, title="Bars", channels=_BARS))
 
     assert output == "Bars\n[No numeric values to plot]"
 
 
 def test_a_chart_with_no_rows_says_no_results() -> None:
     assert (
-        render_chart_terminal(_chart("line", [], title="L", channels=_BARS))
+        _chart_terminal(_chart("line", [], title="L", channels=_BARS))
         == "L\n[No results]"
     )
 
 
 def test_a_chart_that_names_no_channel_has_no_values_to_plot() -> None:
-    output = render_chart_terminal(_chart("line", _ROWS, title="L", channels={}))
+    output = _chart_terminal(_chart("line", _ROWS, title="L", channels={}))
 
     assert output == "L\n[No numeric values to plot]"
 
@@ -136,7 +152,7 @@ def test_a_line_chart_draws_a_line_per_color() -> None:
         {"region": "a", "revenue": 2, "kind": "y"},
         {"region": "b", "revenue": 4, "kind": "y"},
     ]
-    output = render_chart_terminal(
+    output = _chart_terminal(
         _chart("line", rows, channels={**_BARS, "color": "kind"}),
         width=80,
         height=20,
@@ -146,7 +162,7 @@ def test_a_line_chart_draws_a_line_per_color() -> None:
 
 
 def test_a_literal_color_groups_nothing() -> None:
-    output = render_chart_terminal(
+    output = _chart_terminal(
         _chart("line", _ROWS, channels={**_BARS, "color": {"value": "red"}}),
         width=80,
         height=20,
@@ -159,14 +175,12 @@ def test_a_gradient_color_is_refused_by_name() -> None:
     gradient = {"column": "revenue", "scale": {"palette": ["red", "blue"]}}
 
     with pytest.raises(ValueError, match="gradient"):
-        render_chart_terminal(
-            _chart("bar", _ROWS, channels={**_BARS, "color": gradient})
-        )
+        _chart_terminal(_chart("bar", _ROWS, channels={**_BARS, "color": gradient}))
 
 
 def test_a_histogram_draws_the_bars_of_its_x_column() -> None:
     rows = [{"v": float(n)} for n in range(10)]
-    output = render_chart_terminal(
+    output = _chart_terminal(
         _chart("histogram", rows, channels={"x": "v"}), width=80, height=20
     )
 
@@ -174,7 +188,7 @@ def test_a_histogram_draws_the_bars_of_its_x_column() -> None:
 
 
 def test_a_scatter_with_a_text_x_falls_back_to_bars() -> None:
-    output = render_chart_terminal(
+    output = _chart_terminal(
         _chart("scatter", _ROWS, channels=_BARS), width=80, height=20
     )
 
@@ -186,9 +200,7 @@ def test_a_second_y_series_is_dropped_with_a_warning(
 ) -> None:
     rows = [{"region": "east", "a": 1, "b": 2}]
     with caplog.at_level(logging.WARNING):
-        render_chart_terminal(
-            _chart("bar", rows, channels={"x": "region", "y": ["a", "b"]})
-        )
+        _chart_terminal(_chart("bar", rows, channels={"x": "region", "y": ["a", "b"]}))
 
     assert "only supports one y series" in caplog.text
 
@@ -220,7 +232,7 @@ def _kpi_lines(output: str) -> list[str]:
 
 
 def _render(board: Json, width: int = 84, height: int = 40) -> str:
-    return board_terminal(json.dumps(board), width, height)
+    return board_terminal(json.dumps(board), _EN_US, width, height)
 
 
 def test_the_board_title_is_ruled_off_above_the_items() -> None:

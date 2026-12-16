@@ -76,8 +76,8 @@ pub trait Facts {
     fn pane_own(&mut self, at: &ItemId, text: Option<&str>) -> Result<Own, Diagnostic>;
     /// The width facts of the chart `id` drawn at `at`.
     fn chart(&mut self, at: &ItemId, id: &ChartId) -> Result<Chart, Diagnostic>;
-    /// A drawn chart's natural plan at a width.
-    fn natural(&mut self, chart: &Chart, width: f64) -> Result<NaturalPlan, Diagnostic>;
+    /// A drawn chart's natural plan at a width, its title in the face of the `tier` width's tier.
+    fn natural(&mut self, chart: &Chart, width: f64, tier: f64) -> Result<NaturalPlan, Diagnostic>;
     /// The effective style patch tab `tab` of the tabs board `body` lays out with.
     fn pane_style(&self, pane: &BoardId) -> Result<&StylePatch, Diagnostic>;
     /// `body`'s tabs layout: where its pane starts (below a top bar, or right of a left rail) and the
@@ -238,7 +238,7 @@ pub fn lay_out(board: &Board, drawn: &DrawnSet, facts: &mut impl Facts) -> Resul
     content_widths(&root, &ids, &item_widths(&root, available, card_gap)?, &mut slots);
     let prose = plan_board_prose(body, &slots, available, card_gap, drawn, &*facts)?;
     fill_nested_bands(&mut root, &ids, available, card_gap, &prose, facts)?;
-    let mut natural = |chart: &Chart, at: f64| facts.natural(chart, at);
+    let mut natural = |chart: &Chart, at: f64, tier: f64| facts.natural(chart, at, tier);
     let measured = measure(&root, available, card_gap, &mut natural)?;
     let laid = boxes(&root, &measured, measured.height, card_gap);
     let mut root = collect(&root, &ItemId::root(), &ids, &laid.items, card_gap, false);

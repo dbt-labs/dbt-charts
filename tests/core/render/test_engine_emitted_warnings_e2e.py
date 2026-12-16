@@ -98,28 +98,13 @@ def test_bars_wider_than_their_numeric_x_step_warn_about_the_band_width() -> Non
     assert "WARN-BAR-BAND-WIDTH-TOO-NARROW" in _warning_codes(chart, rows)
 
 
-@pytest.mark.parametrize("family", ["line", "area"])
-def test_crowded_value_labels_warn_on_line_and_area(family: str) -> None:
-    rows = [f"{{c: cat{i:02d}, v: 7.46761}}" for i in range(40)]
-    chart = (
-        f"    type: {family}\n    x: c\n    y: v\n"
-        "    style:\n      marks:\n        line:\n          labels:\n"
-        "            visible: true\n            position: top"
-    )
-    assert "WARN-VALUE-LABELS-CROWD-WIDTH" in _warning_codes(chart, rows)
-
-
-def test_asked_for_labels_with_no_room_are_left_out_and_the_crowd_warning_steps_aside() -> (
-    None
-):
+def test_asked_for_labels_with_no_room_are_left_out_and_told() -> None:
     rows = [f"{{c: cat{i:02d}, v: 7.46761}}" for i in range(40)]
     chart = (
         "    type: line\n    x: c\n    y: v\n"
         "    style:\n      marks:\n        line:\n          labels:\n            visible: true"
     )
-    codes = _warning_codes(chart, rows)
-    assert "WARN-VALUE-LABELS-LEFT-OUT" in codes
-    assert "WARN-VALUE-LABELS-CROWD-WIDTH" not in codes
+    assert "WARN-VALUE-LABELS-LEFT-OUT" in _warning_codes(chart, rows)
 
 
 def test_a_markerless_line_with_several_labeled_series_warns_to_show_points() -> None:
@@ -144,7 +129,7 @@ def test_a_markerless_area_with_several_labeled_series_warns_to_show_points() ->
     assert "WARN-VALUE-LABELS-NO-MARKERS" in _warning_codes(chart, rows)
 
 
-def test_a_line_layers_colliding_labels_warn_at_the_layer() -> None:
+def test_a_line_layers_left_out_labels_warn_at_the_layer() -> None:
     rows = [f"{{m: c{m:02d}, v: 3, w: 165000}}" for m in range(30)]
     chart = (
         "    type: bar\n    x: m\n    y: v\n    layers:\n"
@@ -152,12 +137,10 @@ def test_a_line_layers_colliding_labels_warn_at_the_layer() -> None:
         "            line:\n              labels:\n                visible: true\n"
         "                format: ',.0f'"
     )
-    crowded = [
-        w for w in _warnings(chart, rows) if w.code == "WARN-VALUE-LABELS-CROWD-WIDTH"
+    left_out = [
+        w for w in _warnings(chart, rows) if w.code == "WARN-VALUE-LABELS-LEFT-OUT"
     ]
-    assert [(w.path, w.field) for w in crowded] == [
-        ("charts.c.layers.0.style.marks.line.labels", "w")
-    ]
+    assert [w.path for w in left_out] == ["charts.c.layers.0.style.marks.line.labels"]
 
 
 @pytest.mark.parametrize(

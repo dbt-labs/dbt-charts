@@ -43,7 +43,6 @@ _ALLOWLIST = frozenset(
         / "tests"
         / "core"
         / "test_no_literal_dbt_charts_subdir_paths.py",
-        DBT_CHARTS_DIR / "tests" / "core" / "test_packaging_mdsvg.py",
         DBT_CHARTS_DIR / "tests" / "core" / "test_wheel_asset_inventory.py",
         DBT_CHARTS_DIR / "tests" / "integration" / "test_oss_install_smoke.py",
     }

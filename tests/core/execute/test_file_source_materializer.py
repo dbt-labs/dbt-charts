@@ -20,7 +20,7 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import ERR_RESULT_DUPLICATE_COLUMN
+from dbt_charts.core.diagnostics.codes import ERR_RESULT_DUPLICATE_COLUMN
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache

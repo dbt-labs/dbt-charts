@@ -1,0 +1,3 @@
+kind: Fixes
+body: A narrow outlier bar's value label keeps its background when hovering draws the bar at true length.
+time: 2026-12-09T14:46:35.543384-08:00

@@ -9,16 +9,14 @@ returns: no manifest, no lineage, ``kind`` always ``table``.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from dbt_charts.core.connections import bulk_schema_for_config
 
 if TYPE_CHECKING:
+    from dbt_charts.core.execute.backends.base import SchemaPayload
     from dbt_charts.core.inspect.bulk_schema import SchemaTree
-    from dbt_charts.core.sources.models import SourceConfig
-
-
-_Payload = dict[str, Any]  # type-state: explicit_any — the resolver's JSON-ish payload
+    from dbt_charts.core.sources.models import ResolvedSourceConfig
 
 
 class DriverSchemaSource:
@@ -28,7 +26,7 @@ class DriverSchemaSource:
     generated_at: datetime | None = None
     has_manifest: bool = False
 
-    def __init__(self, config: SourceConfig) -> None:
+    def __init__(self, config: ResolvedSourceConfig) -> None:
         self._config = config
 
     def _tree(self) -> SchemaTree:
@@ -36,11 +34,11 @@ class DriverSchemaSource:
 
     def list_schemas(
         self,
-    ) -> _Payload | None:
+    ) -> SchemaPayload | None:
         tree = self._tree()
         return {"schemas": {schema: {} for schema in tree}} if tree else None
 
-    def list_tables(self, schema: str) -> _Payload | None:
+    def list_tables(self, schema: str) -> SchemaPayload | None:
         tables = self._tree().get(schema)
         if not tables:
             return None
@@ -48,7 +46,7 @@ class DriverSchemaSource:
 
     def profile_table(
         self, schema: str, table: str, lineage_depth: int = 1
-    ) -> _Payload | None:
+    ) -> SchemaPayload | None:
         tables = self._tree().get(schema)
         columns = tables.get(table) if tables else None
         if not columns:

@@ -6,6 +6,7 @@ use crate::compile::{public_id, CompileError, Structure};
 use board_model::chart::annotation::AnnotationPatch;
 use board_model::chart::layer::CartesianLayerPatch as Layer;
 use board_model::chart::ChartPatch;
+use board_model::primitives::CategoricalColorStyle;
 use board_model::query::QueryPatch;
 use board_model::style::charts::ChartsStyle;
 use board_model::style::style::Style;
@@ -15,6 +16,7 @@ use std::collections::BTreeMap;
 
 type Patch = <board_model::board::Board as Leaf>::Patch;
 type StylePatch = <Style as Leaf>::Patch;
+type CategoricalPatch = <CategoricalColorStyle as Leaf>::Patch;
 
 /// The names `{{ queries.NAME }}` embeds in `sql`, exactly as Python's `_QUERY_REF_RE` reads them:
 /// the bare reference, not `queries.NAME.cache`, a column read or `setup_sql`.
@@ -124,7 +126,7 @@ fn annotation_layers(chart: &ChartPatch) -> Vec<StylePatch> {
         .collect()
 }
 
-/// Each layer's `style:` as a board-style layer: its `marks` under its own family's slot.
+/// Each layer's `style:` as a board-style layer: its `marks` under its own family's slot and its categorical palette under `charts.color`.
 fn layers(chart: &ChartPatch) -> Vec<StylePatch> {
     let authored = match chart {
         ChartPatch::Bar(c) => &c.layers,
@@ -146,6 +148,15 @@ fn layers(chart: &ChartPatch) -> Vec<StylePatch> {
                     charts.scatter.marks.text = s.marks.text.clone();
                 }
             }
+        }
+        let categorical = match layer {
+            Layer::Bar(l) => style(&l.style).map(|s| &s.color.categorical),
+            Layer::Line(l) => style(&l.style).map(|s| &s.color.categorical),
+            Layer::Area(l) => style(&l.style).map(|s| &s.color.categorical),
+            Layer::Scatter(l) => style(&l.style).map(|s| &s.color.categorical),
+        };
+        if let Some(Tri::Value(written)) = categorical {
+            charts.color.categorical = Tri::Value(CategoricalPatch { palette: written.palette.clone(), ..Default::default() });
         }
         out.push(StylePatch {
             charts: model_core::Shared::new(charts),

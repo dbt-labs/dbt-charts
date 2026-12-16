@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 
@@ -16,13 +16,11 @@ from dbt_charts import _engine
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.column_types import ColumnType
 from dbt_charts.core.diagnostics import ERR_INTERNAL
-from dbt_charts.core.diagnostics.codes_execute import ERR_CONNECTION_NOT_PASSING
+from dbt_charts.core.diagnostics.codes import ERR_CONNECTION_NOT_PASSING
 from dbt_charts.core.execute.env import build_exec_env
+from dbt_charts.core.fonts import FONT_REGISTRY, render_font_face_css
 from dbt_charts.core.render import engine_router, link_facts, render
 from dbt_charts.core.render.errors import RenderError
-from dbt_charts.core.render.font_selection import (
-    board_font_face_css,
-)
 
 from ..._run import Run
 from ..._scripted_env import ScriptedBackend, scripted_env, typed_rows
@@ -341,21 +339,6 @@ rows:
     style:
       background: "#0B1F3A"
 """
-
-
-@pytest.mark.parametrize("emoji_mode", ["monochrome", "system_default", "disabled"])
-def test_the_engines_stylesheet_is_the_one_the_current_renderer_writes(
-    emoji_mode: Literal["monochrome", "system_default", "disabled"],
-) -> None:
-    from dbt_charts.core.render.svg_utils import generate_svg_styles
-
-    sheet = generate_svg_styles(
-        emoji_mode=emoji_mode,
-        font_face_css=board_font_face_css("", emoji_mode, set(), embed=False),
-    )
-    body = re.search(r"<style\b[^>]*>(.*?)</style>", sheet, re.DOTALL)
-    assert body is not None
-    assert _engine.board_stylesheet(emoji_mode) == body.group(1)
 
 
 def test_the_engine_refuses_an_unknown_emoji_mode() -> None:
@@ -835,7 +818,7 @@ def test_a_standalone_board_embeds_the_faces_its_text_paints(
     real_render(tmp_path, _EMPHASIS_BOARD)
     real_render(tmp_path, _EMPHASIS_BOARD, standalone=True)
     plain, standalone = drawn
-    served = board_font_face_css("", "monochrome", set(), embed=False)
+    served = render_font_face_css(FONT_REGISTRY)
     assert served in plain
     assert served not in standalone
     faces = re.findall(r"@font-face\s*\{[^}]*\}", standalone)
@@ -959,7 +942,7 @@ def test_a_bar_with_an_all_null_value_column_is_the_engines_no_results_card() ->
 def test_a_button_row_that_overflows_is_the_engines_warning_not_a_fallback(
     tmp_path: Path,
 ) -> None:
-    rendered = real_render(tmp_path, _BUTTONS_OVERFLOW)
+    rendered = real_render(tmp_path, _BUTTONS_OVERFLOW, controls=True)
     found = [w for w in rendered.warnings if w.code == "WARN-VARIABLE-BUTTONS-OVERFLOW"]
     assert {w.path for w in found} == {"variables.first", "variables.second"}
 

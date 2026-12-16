@@ -89,14 +89,7 @@ style:
         title:
           font:
             color: *high
-    bar:
-      axis_x:                      # inward-align horizontal-bar row labels (resolve scopes to left/right edge)
-        labels:
-          align: inward
-    heatmap:                       # inward-align heatmap row labels (y is always nominal)
-      axis_y:
-        labels:
-          align: inward
+    heatmap:
       color:
         gradient:
           palette: sequence    # brand-blue, extended to sequential color

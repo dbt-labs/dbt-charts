@@ -47,12 +47,12 @@ ALLOWED: dict[tuple[str, int], str] = {
         "_board_name(): no file has the caller's path, so its raw "
         "text is compared as a board title, never used as a project identity."
     ),
-    ("agent_api/validate.py", 171): (
+    ("agent_api/validate.py", 185): (
         "_validate_one_path() except ValueError: resolve_board_path failed, "
         "raw_path never became a ProjectPath — no root to relativize "
         "against. Echoes the raw caller input, POSIX-normalized."
     ),
-    ("agent_api/validate.py", 209): (
+    ("agent_api/validate.py", 223): (
         "validate() except ValueError: same shape — resolution failed, "
         "nothing to relativize against."
     ),

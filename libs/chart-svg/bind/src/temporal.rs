@@ -6,6 +6,7 @@ use column_types::ColumnTypes;
 use regex::Regex;
 use d3rs::calendar::{civil_from_days, days_from_civil, days_in_month, weekday, MS_PER_DAY};
 
+use crate::context::Context;
 use crate::time_axis::Dates;
 
 /// Detected or authored calendar bucketing grain.
@@ -156,11 +157,11 @@ pub fn extent_of(days: &[f64]) -> Option<(f64, f64)> {
 
 
 /// [`time_unit_floor`] on a day number: the day the enclosing bucket of `tu` starts, a week's the active week start's.
-pub fn floor_day(day: i64, tu: TimeUnit) -> i64 {
+pub fn floor_day(week_start: u8, day: i64, tu: TimeUnit) -> i64 {
     let (y, m, d) = civil_from_days(day);
     if tu == TimeUnit::YearWeek {
         let from_sunday = (i64::from(weekday(y, m, d)) + 1) % 7;
-        return day - (from_sunday - i64::from(crate::time_locale::active_week_start())).rem_euclid(7);
+        return day - (from_sunday - i64::from(week_start)).rem_euclid(7);
     }
     let (fy, fm, fd) = floor_to_bucket_start((y, m, d), tu, 1);
     days_from_civil(fy, fm, fd)
@@ -168,8 +169,8 @@ pub fn floor_day(day: i64, tu: TimeUnit) -> i64 {
 
 
 /// Days in the bucket of `tu` holding `day`.
-pub fn bucket_days(day: f64, tu: TimeUnit) -> f64 {
-    let start = floor_day(day.floor() as i64, tu);
+pub fn bucket_days(context: &crate::context::Context, day: f64, tu: TimeUnit) -> f64 {
+    let start = floor_day(context.week_start, day.floor() as i64, tu);
     let (y, m, d) = civil_from_days(start);
     let (ny, nm, nd) = next_bucket((y, m, d), tu);
     (days_from_civil(ny, nm, nd) - start) as f64
@@ -220,21 +221,21 @@ pub fn date_color_extent<R: std::borrow::Borrow<serde_json::Map<String, serde_js
 /// A date as a hover card writes it: `%b %d, %Y` in Vega-Lite's description, `%b %-d, %Y` in the card an affixed tooltip
 /// format writes (`padded` picks). An `aware` column reads the date on the board zone's wall clock; a `NaN` day prints as d3 formats an invalid one.
 /// (`geo/point_map.rs::affixed_date_label` is the affixed spelling.)
-pub fn date_label(day: f64, aware: bool, padded: bool) -> Result<String, String> {
+pub fn date_label(context: &Context, day: f64, aware: bool, padded: bool) -> Result<String, String> {
     if day.is_nan() {
         return Ok("NaN, 0NaN".to_string());
     }
-    let day = if aware { crate::time_zone::wall_day(day)? } else { day };
+    let day = if aware { crate::time_zone::wall_day(&context.zone, day)? } else { day };
     let (y, m, d) = civil_from_days(day.floor() as i64);
-    let month = &crate::time_locale::active_time_locale()?.short_months[usize::from(m) - 1];
+    let month = &context.time_locale.short_months[usize::from(m) - 1];
     Ok(if padded { format!("{month} {d:02}, {y:04}") } else { format!("{month} {d}, {y:04}") })
 }
 
 /// The date a tooltip heads its row with (`tooltip_header_date_expr`). A header has no neighboring tick to borrow context from, so it names
 /// the whole bucket ("Feb 2024", never "Feb"); a week reads as its start-to-end range. No grain
 /// is the day's own format.
-pub fn tooltip_header_date((y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> Result<String, String> {
-    let locale = crate::time_locale::active_time_locale()?;
+pub fn tooltip_header_date(context: &Context, (y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> Result<String, String> {
+    let locale = &context.time_locale;
     let month = |m: u8| locale.short_months[usize::from(m) - 1].clone();
     Ok(match unit {
         Some(TimeUnit::Year) => format!("{y:04}"),
@@ -261,16 +262,16 @@ pub fn tooltip_header_date((y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> 
 /// How Vega-Lite's default description prints an x value: through its `timeUnit`'s format (`%Y W%U` for a week,
 /// `%b %Y` for a month, `%Y Q%q` for a quarter, `%Y` for a year), a bare date or timestamp as `%b %d, %Y`. The
 /// text a facet panel's or a support-table cell's mark carries in place of the structured tooltip.
-pub fn default_time_unit_text((y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> Result<String, String> {
+pub fn default_time_unit_text(context: &crate::context::Context, (y, m, d): (i32, u8, u8), unit: Option<TimeUnit>) -> Result<String, String> {
     let day = days_from_civil(y, m, d);
     let bucket = match unit {
-        Some(TimeUnit::YearWeek) => floor_day(day, TimeUnit::YearWeek),
+        Some(TimeUnit::YearWeek) => floor_day(context.week_start, day, TimeUnit::YearWeek),
         _ => day,
     };
     let (y, m, d) = civil_from_days(bucket);
     let year = u32::try_from(y).map_err(|_| format!("year {y} out of range"))?;
     let moment = crate::table_dates::Moment::midnight(year, u32::from(m), u32::from(d));
-    crate::table_dates::strftime(moment, unit.map_or("%b %d, %Y", time_unit_specifier))
+    crate::table_dates::strftime(context, moment, unit.map_or("%b %d, %Y", time_unit_specifier))
 }
 
 /// Vega-Lite's default format for a `utc` timeUnit (`timeUnitSpecifier` over the unit's parts).
@@ -500,9 +501,9 @@ impl VegaType {
 }
 
 /// Whether any row's `field` is a labeled bucket (`2024-Q1`) that the engine rewrites to its ISO start.
-pub fn has_labeled_bucket(rows: &[serde_json::Map<String, serde_json::Value>], field: &str) -> bool {
+pub fn has_labeled_bucket(context: &crate::context::Context, rows: &[serde_json::Map<String, serde_json::Value>], field: &str) -> bool {
     let texts: Vec<String> = rows.iter().filter_map(|row| row.get(field).and_then(serde_json::Value::as_str)).map(str::to_string).collect();
-    let dates = Dates::read(&texts);
+    let dates = Dates::read(context, &texts);
     texts.iter().zip(&dates.date).any(|(text, date)| date.is_none() && parse_bucket_string(text).is_some())
 }
 
@@ -1103,8 +1104,8 @@ pub fn off_anchor_bucket_start(date: (i32, u8, u8), tu: TimeUnit, fiscal_start: 
 
 /// `rows` with each date off its `tu` bucket's start keyed by the bucket that encloses it, the date it carried kept in
 /// `raw_into` when named. `None` when no row moves.
-pub fn rekey_rows(rows: &[serde_json::Map<String, serde_json::Value>], x_field: &str, tu: TimeUnit, fiscal_start: u8, raw_into: Option<&str>) -> Option<Vec<serde_json::Map<String, serde_json::Value>>> {
-    let axis = crate::time_axis::TimeAxis::over(rows.iter().filter_map(|row| row.get(x_field).and_then(serde_json::Value::as_str)));
+pub fn rekey_rows(context: &crate::context::Context, rows: &[serde_json::Map<String, serde_json::Value>], x_field: &str, tu: TimeUnit, fiscal_start: u8, raw_into: Option<&str>) -> Option<Vec<serde_json::Map<String, serde_json::Value>>> {
+    let axis = crate::time_axis::TimeAxis::over(context.clone(), rows.iter().filter_map(|row| row.get(x_field).and_then(serde_json::Value::as_str)));
     let mut changed = false;
     let rekeyed = rows
         .iter()
@@ -1187,7 +1188,7 @@ pub fn complete_buckets(domain: &Dates, tu: TimeUnit, fiscal_start: u8) -> Dates
 /// modes fill the interior gaps of each series from its observed rows). Rows
 /// that carry no parseable `x` are dropped, as the engine's key lookup never
 /// matches them to a bucket.
-pub fn complete_ordinal_rows(
+pub fn complete_ordinal_rows(context: &crate::context::Context, 
     rows: &[serde_json::Map<String, serde_json::Value>],
     x_field: &str,
     dim_fields: &[&str],
@@ -1201,7 +1202,7 @@ pub fn complete_ordinal_rows(
         .iter()
         .filter_map(|row| {
             let text = row.get(x_field)?.as_str()?;
-            crate::x_type::parse_date(text).map(|(date, _)| (date, row))
+            crate::x_type::parse_date(context, text).map(|(date, _)| (date, row))
         })
         .collect();
     let (Some(&min), Some(&max)) = (dated.iter().map(|(d, _)| d).min(), dated.iter().map(|(d, _)| d).max()) else {
@@ -1373,8 +1374,8 @@ pub fn frac_of(day: f64, extent: (f64, f64)) -> f64 {
 /// `yearmonthdate`. A column grained by position already sits on bucket
 /// starts; one grained by cadence ([`detect_cadence`]) does not, and its
 /// marks, gridlines and scale domain all sit on the floored dates.
-pub fn time_unit_floor((y, m, d): (i32, u8, u8), tu: TimeUnit) -> (String, f64) {
-    let floored = floor_day(days_from_civil(y, m, d), tu);
+pub fn time_unit_floor(context: &crate::context::Context, (y, m, d): (i32, u8, u8), tu: TimeUnit) -> (String, f64) {
+    let floored = floor_day(context.week_start, days_from_civil(y, m, d), tu);
     let (fy, fm, fd) = civil_from_days(floored);
     (format!("{fy:04}-{fm:02}-{fd:02}"), floored as f64)
 }
@@ -1389,13 +1390,13 @@ pub fn closest_pair<T: Clone>(days: &[(f64, T)]) -> Option<(T, T)> {
 }
 
 /// The board time locale's short month name (`%b`).
-pub fn month_abbr(m: u8) -> Result<String, String> {
-    Ok(crate::time_locale::active_time_locale()?.short_months[(m - 1) as usize].clone())
+pub fn month_abbr(context: &Context, m: u8) -> Result<String, String> {
+    Ok(context.time_locale.short_months[(m - 1) as usize].clone())
 }
 
 /// The single row Vega-Lite paints at a date under a time unit with no label expression: the grain's own default format, every
 /// bucket labeled.
-pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, String> {
+pub fn vl_default_format(context: &crate::context::Context, y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, String> {
     match tu {
         TimeUnit::Year => Ok(format!("{y:04}")),
         TimeUnit::YearQuarter => display_text::language::tr(
@@ -1403,13 +1404,13 @@ pub fn vl_default_format(y: i32, m: u8, d: u8, tu: TimeUnit) -> Result<String, S
             None,
             &[("year", &format!("{y:04}")), ("n", &((m - 1) / 3 + 1).to_string())],
         ),
-        TimeUnit::YearMonth => Ok(format!("{} {y:04}", month_abbr(m)?)),
-        TimeUnit::YearMonthDate => Ok(format!("{} {d:02}, {y:04}", month_abbr(m)?)),
+        TimeUnit::YearMonth => Ok(format!("{} {y:04}", month_abbr(context, m)?)),
+        TimeUnit::YearMonthDate => Ok(format!("{} {d:02}, {y:04}", month_abbr(context, m)?)),
         // A week bucket starts on a Sunday, and Vega-Lite names it `%Y W%U`.
         TimeUnit::YearWeek => {
             let day = d3rs::calendar::days_from_civil(y, m, d);
             let (y, m, d) = d3rs::calendar::civil_from_days(day - (day + 4).rem_euclid(7));
-            Ok(crate::time_format::AuthoredTimeFormat::parse("vega-lite", Some("%Y W%U"))?.expect("%Y W%U is a time format").text(y, m, d))
+            Ok(crate::time_format::AuthoredTimeFormat::parse(context, "vega-lite", Some("%Y W%U"))?.expect("%Y W%U is a time format").text(context, y, m, d))
         }
     }
 }
@@ -1433,7 +1434,7 @@ pub fn chronological_first(dates: &[(i32, u8, u8)], labeled: &[usize]) -> usize 
 /// - `yearquarter`:  ("Q1",   "2024" at anchor/yr-start, else "")
 /// - `yearmonth`:    ("Jan",  "2024" at anchor/Jan, else "")
 /// - `yearweek`/`yearmonthdate`: (day_of_month, "Jan'24" at anchor/yr-start opener, "Jan" at other month openers, else "")
-pub fn format_label(
+pub fn format_label(context: &crate::context::Context, 
     year: i32,
     month: u8,
     day: u8,
@@ -1465,7 +1466,7 @@ pub fn format_label(
         }
 
         TimeUnit::YearMonth => {
-            let row1 = month_abbr(month)?;
+            let row1 = month_abbr(context, month)?;
             let row2 = if is_first || is_year_start {
                 format!("{year:04}")
             } else {
@@ -1483,11 +1484,11 @@ pub fn format_label(
             };
             let row2 = if is_first || (opens_month && is_year_start) {
                 // Anchor or fiscal-year-opening month opener: "Jan'24"
-                let mon = month_abbr(month)?;
+                let mon = month_abbr(context, month)?;
                 format!("{mon}'{year2:02}")
             } else if opens_month {
                 // Other month openers: bare month name
-                month_abbr(month)?
+                month_abbr(context, month)?
             } else {
                 String::new()
             };

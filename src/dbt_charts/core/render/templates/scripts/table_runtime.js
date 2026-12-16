@@ -126,8 +126,8 @@
         el.setAttribute(name, String(Number(el.getAttribute(name)) + dy));
     }
 
-    /*{# Lays one layout's items out again after one of them grew by dy, and returns #}*/
-    /*{# how much the layout itself grew. Each item publishes the top and height the #}*/
+    /*{# Lays one layout's items out again after one of them grew by dy (a section's #}*/
+    /*{# fold shrinks), and returns how much the layout itself grew. Each item publishes the top and height the #}*/
     /*{# composer placed it at; an item moves down by the furthest any item that ends #}*/
     /*{# above it moved or grew. That one rule is a rows stack, a cols row (every item #}*/
     /*{# starts at the top), a grid's row tracks, and a tabs panel. #}*/
@@ -150,11 +150,12 @@
         var moved = 0;
         items.forEach(function(el, i) {
             var f = el.__flow;
-            var shift = 0;
+            var shift = null;
             items.slice(0, i).forEach(function(above) {
                 var a = above.__flow;
-                if (a.y + a.h <= f.y + 0.5) shift = Math.max(shift, a.shift + a.grown);
+                if (a.y + a.h <= f.y + 0.5) shift = shift === null ? a.shift + a.grown : Math.max(shift, a.shift + a.grown);
             });
+            shift = shift || 0;
             f.shift = shift;
             if (shift) el.setAttribute('transform', 'translate(' + f.x + ', ' + (f.y + shift) + ')');
             else el.setAttribute('transform', 'translate(' + f.x + ', ' + f.y + ')');
@@ -162,12 +163,13 @@
             moved = Math.max(moved, f.y + f.h + shift + f.grown);
         });
         var before = container.__flowGrown || 0;
-        container.__flowGrown = Math.max(moved - bottom, 0);
+        container.__flowGrown = moved - bottom;
         return container.__flowGrown - before;
     }
 
     /*{# The composer places every board item at a fixed offset. When a table grows by #}*/
-    /*{# dy, the board makes room, walking out from the table: each growing box (the #}*/
+    /*{# dy (or a section's filters fold, which `window.dbtTableRuntime.reflow` also #}*/
+    /*{# serves), the board makes room, walking out from the table: each growing box (the #}*/
     /*{# table's card, a nested board, the root) stretches its own rects and moves its #}*/
     /*{# own followers, an <svg> box also grows its viewport, and each layout the #}*/
     /*{# walk passes lays its items out again. Only live renders carry these hooks. #}*/
@@ -889,7 +891,15 @@
         window.dbtTableScroll.mount(scope);
         var tables = Array.prototype.slice.call(scope.querySelectorAll('[data-dbt-table]'));
         if (scope.matches && scope.matches('[data-dbt-table]')) tables.unshift(scope);
-        tables.forEach(_bindTable);
+        /*{# A table that breaks the engine contract is reported on its own task: thrown #}*/
+        /*{# here it would stop the other tables and the runtimes bundled after this one. #}*/
+        tables.forEach(function(table) {
+            try {
+                _bindTable(table);
+            } catch (error) {
+                setTimeout(function() { throw error; });
+            }
+        });
     }
 
     /*{# The header toggles its own menu; any other press outside it dismisses it. #}*/
@@ -910,7 +920,7 @@
     window.addEventListener('resize', _closeMenu);
 
     window.dbtChartHover.addPictureStep(_pictureRows);
-    window.dbtTableRuntime = { mount: mount };
+    window.dbtTableRuntime = { mount: mount, reflow: _reflowBoard };
 
     /*{# A page with no controls runtime (a static export) has no one else to mount it. #}*/
     if (document.readyState === 'loading') {

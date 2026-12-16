@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import importlib.util
 import itertools
+import math
 import sys
 
 import pytest
 
-from dbt_charts.core.colors import hex_to_oklch, wcag_contrast
+from dbt_charts.core.colors import wcag_contrast
 from dbt_charts.core.engine.style_facts import theme_style, theme_swatches
 from dbt_charts.core.models.palette import PALETTE_WARN_RECOMMENDATIONS
 
@@ -49,6 +50,17 @@ def _delta_e(hex_a: str, hex_b: str, mode: str) -> float:
         for c in (hex_a, hex_b)
     ]
     return _checker.delta_e_ciede2000(*simulated)
+
+
+def _oklch_hue(hex_color: str) -> float:
+    """The OKLCH hue, in degrees, of an sRGB hex color."""
+    r, g, b = (_checker.srgb_to_linear(c) for c in _checker.hex_to_rgb01(hex_color))
+    lo = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    a = 1.9779984951 * lo - 2.4285922050 * m + 0.4505937099 * s
+    b_axis = 0.0259040371 * lo + 0.7827717662 * m - 0.8086757660 * s
+    return math.degrees(math.atan2(b_axis, a)) % 360
 
 
 def _worst(stops: list[str]) -> float:
@@ -149,11 +161,11 @@ def test_a_tonal_palette_ships_six_stops_and_its_first_four_pass_leonardo(
 @pytest.mark.parametrize("name", TONAL)
 def test_a_tonal_palette_keeps_one_hue_across_its_stops(name: str) -> None:
     stops = palette_stops(name)
-    anchor = hex_to_oklch(stops[0])[2]
+    anchor = _oklch_hue(stops[0])
     # Brown's last two stops bend toward the cream ladder; every other tonal stop stays within eight degrees.
     for slot, stop in enumerate(stops):
         tolerance = 18.0 if name.endswith("brown") and slot >= 4 else 8.0
-        hue = hex_to_oklch(stop)[2]
+        hue = _oklch_hue(stop)
         assert min(abs(hue - anchor), 360 - abs(hue - anchor)) <= tolerance, (
             f"{name} slot {slot + 1} {stop}"
         )

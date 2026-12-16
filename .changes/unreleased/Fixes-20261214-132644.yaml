@@ -1,0 +1,3 @@
+kind: Fixes
+body: A query that loops over, indexes or joins a board variable binds each value as a parameter instead of inlining it into the SQL
+time: 2026-12-14T13:26:44.308949-08:00

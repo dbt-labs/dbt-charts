@@ -10,10 +10,10 @@ from __future__ import annotations
 import pytest
 
 from dbt_charts.core.diagnostics import build_diagnostic
-from dbt_charts.core.diagnostics.codes_compile import WARN_HTML_POLICY_CAPPED
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ENGINE_REFUSED,
     ERR_LAYERED_NO_PALETTE,
+    WARN_HTML_POLICY_CAPPED,
     WARN_PALETTE_UNSUPPORTED,
 )
 from dbt_charts.core.diagnostics.registry import REGISTRY

@@ -2,7 +2,7 @@
 
 kpi's was the family's sole bare-string ``color`` — every other family types
 ``style.color`` as an object — and it is the leaf's other retired position
-beside the board-level one (``test_style_root_color_deletion.py``). Both are
+beside the board-level one. Both are
 declared on the same bare tail; ``_live_declares_tail`` is what confines each
 to the positions that lost it. The theme-level slot,
 ``style.charts.kpi.color``, is a different field retired in the same release

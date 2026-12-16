@@ -116,12 +116,6 @@ facet!(
     model_core::Keywords::pattern(COLOR_PATTERN)
 );
 facet!(
-    /// A color string whose schema states no pattern: pydantic checks a box border's color in a
-    /// validator, not in its schema, and the two emit the same document shape.
-    BorderColor = "color",
-    color
-);
-facet!(
     /// A table cell color, or the name of a query column that holds one. Neither
     /// shape- nor name-checked: whether it names a column is a later check.
     ColorOrColumn = "color_or_column",

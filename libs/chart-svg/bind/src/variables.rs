@@ -14,6 +14,7 @@
 //! literal, and a value a widget does not show. A multiselect settles like a select over the list it
 //! holds: its text is the one chosen value, or a count beside the first, and it commits the list as JSON.
 
+use crate::context::Context;
 use board_model::board::BoardBody;
 use board_model::style::style::Style;
 use board_model::unit::Number;
@@ -176,6 +177,11 @@ pub struct Control {
     pub bounds: Bounds,
     /// Only the inputs that offer a "no value" state.
     pub unset: Option<Unset>,
+    /// Whether the viewer set this variable (`current_overridden_variables`), whatever it equals the default to.
+    pub overridden: bool,
+    /// The text the read-out of the set filters shows for a set control (a folded strip's or a float chip's): its drawn value, a multiselect's first member and
+    /// how many more.
+    pub readout: String,
     /// The buttons form's buttons; empty for a control drawn as a field.
     pub segments: Vec<Segment>,
     /// The option values a runtime opens (`ResolvedControl.option_values`), each once in option order. Only a live
@@ -210,6 +216,9 @@ pub struct Controls {
     /// The variables the host dropped as outside their refreshed options, as a JSON list of names: the runtime takes
     /// them out of the page URL. Only a live board that dropped one carries it.
     pub dropped: Option<String>,
+    /// The board is drawn for a page that runs the variables runtime (`RenderEnv::interactive_controls`), which overlays
+    /// the fields and folds the strip. An export has neither: it reads the filters out in one line.
+    pub live: bool,
 }
 
 /// The catalog words `variables.js` prints (`controls.py::_CONTROLS_RUNTIME_WORDS`), each with the placeholders
@@ -265,12 +274,12 @@ fn controls_language() -> Result<String, Diagnostic> {
 
 /// Settles every visible variable of `body` over the values `run` resolved. `style` is the
 /// body's total style.
-pub fn controls(body: &BoardBody, run: &RunResult, style: &Style, styles: &ChartStyles) -> Result<Controls, Diagnostic> {
+pub fn controls(context: &Context, body: &BoardBody, run: &RunResult, style: &Style, styles: &ChartStyles) -> Result<Controls, Diagnostic> {
     let list = body
         .variables
         .iter()
         .filter(|(_, variable)| variable.visible)
-        .map(|(name, variable)| control(name, variable, run, style, styles))
+        .map(|(name, variable)| control(context, name, variable, run, style, styles))
         .collect::<Result<Vec<_>, _>>()?;
     // `render_variables_strip_svg`: any control's name, or any legend view, among the caller's.
     let reset_enabled = list.iter().any(|c| run.overridden.contains(&c.name))
@@ -288,10 +297,11 @@ pub fn controls(body: &BoardBody, run: &RunResult, style: &Style, styles: &Chart
         reset_enabled,
         language,
         dropped,
+        live: run.env.interactive_controls,
     })
 }
 
-fn control(
+fn control(context: &Context,
     name: &str,
     variable: &Variable,
     run: &RunResult,
@@ -348,7 +358,7 @@ fn control(
     let enabled = match &variable.enabled {
         None | Some(Enabled::Static(true)) => true,
         Some(Enabled::Static(false)) => false,
-        Some(Enabled::Expression(expression)) => crate::board::expression_drawn(expression, "Variable enabled", run)?.0,
+        Some(Enabled::Expression(expression)) => crate::board::expression_drawn(context, expression, "Variable enabled", run)?.0,
         Some(Enabled::Probe(probe)) => crate::board::probe_drawn(probe, "Variable enabled", styles, run)?,
     };
     // A list a scalar widget holds (a text variable set to a JSON list; `normalize` refuses one for a select, radio, date, number,
@@ -394,7 +404,7 @@ fn control(
         }
     };
     let option_counts = match (&options, variable.static_options()) {
-        (Some(_), None) => query_option_counts(name, variable, run, &styles.root_queries, style)?,
+        (Some(_), None) => query_option_counts(context, name, variable, run, &styles.root_queries, style)?,
         _ => Vec::new(),
     };
     let mut option_list: Vec<String> = Vec::new();
@@ -418,6 +428,8 @@ fn control(
         placeholder: None,
         bounds: Bounds::None,
         unset: None,
+        overridden: run.overridden.contains(name),
+        readout: String::new(),
         segments: Vec::new(),
         options: option_list,
         option_counts: if run.env.interactive_controls { option_counts } else { Vec::new() },
@@ -523,6 +535,9 @@ fn control(
                 };
                 // The coerced list, so nothing chosen commits `[]`, never an empty text.
                 control.committed = committed_list(&chosen);
+                if let [first, _, rest @ ..] = chosen.as_slice() {
+                    control.readout = format!("{} +{}", member_text(first), rest.len() + 1);
+                }
             }
             control.unset = Some(Unset {
                 can: !variable.required,
@@ -531,7 +546,7 @@ fn control(
         }
         Widget::Daterange => {
             let all = unset_label("controls.all_dates")?;
-            let (label, committed) = daterange_text(name, variable, run, all.clone())?;
+            let (label, committed) = daterange_text(context, name, variable, run, all.clone())?;
             control.value = label;
             control.committed = committed;
             // `_segments`: the presets draw as buttons when the style asks, each by the name it links by.
@@ -556,7 +571,7 @@ fn control(
             control.value = if blank {
                 any.clone()
             } else {
-                date_label(&text_of(current.expect("not blank")))?
+                date_label(context, &text_of(current.expect("not blank")))?
             };
             control.unset = Some(Unset {
                 can: !variable.required,
@@ -564,24 +579,27 @@ fn control(
             });
         }
     }
+    if control.readout.is_empty() {
+        control.readout = control.value.clone();
+    }
     if run.env.interactive_controls && matches!(widget, Widget::Date | Widget::Datepicker | Widget::Daterange) {
-        control.calendar = Some(calendar(name, variable, widget, run, style)?);
+        control.calendar = Some(calendar(context, name, variable, widget, run, style)?);
     }
     Ok(control)
 }
 
 /// The control's `data-dbt-time-locale`, `data-dbt-presets` and `data-dbt-preset-off-menu`: the names the calendar
 /// prints and each preset with its label and the window the host resolved for it, so the runtime does no date math.
-fn calendar(name: &str, variable: &Variable, widget: Widget, run: &RunResult, style: &Style) -> Result<Calendar, Diagnostic> {
+fn calendar(context: &Context, name: &str, variable: &Variable, widget: Widget, run: &RunResult, style: &Style) -> Result<Calendar, Diagnostic> {
     let list = |items: &[String]| format!("[{}]", items.iter().map(|item| d3rs::py_str::json_string(item)).collect::<Vec<_>>().join(", "));
-    let locale = crate::time_locale::active_time_locale().map_err(diag::err_internal)?;
+    let locale = &context.time_locale;
     let time_locale = format!(
         r#"{{"months": {}, "shortMonths": {}, "days": {}, "shortDays": {}, "weekStart": {}}}"#,
         list(&locale.months),
         list(&locale.short_months),
         list(&locale.days),
         list(&locale.short_days),
-        crate::time_locale::active_week_start()
+        context.week_start
     );
     if widget != Widget::Daterange {
         return Ok(Calendar { time_locale, presets: None, off_menu: None });
@@ -758,7 +776,7 @@ fn committed_list(members: &[Option<&Atom>]) -> String {
 /// preset id (`RunResult::presets`), which keeps a link to it rolling; any other range commits its
 /// pair of ends, empty ends included; a control holding no value commits nothing, or the blank text
 /// it was given.
-fn daterange_text(name: &str, variable: &Variable, run: &RunResult, unset: String) -> Result<(String, String), Diagnostic> {
+fn daterange_text(context: &Context, name: &str, variable: &Variable, run: &RunResult, unset: String) -> Result<(String, String), Diagnostic> {
     let preset = run.presets.get(name);
     if preset.is_none() && matches!(variable.default, Some(DefaultValue::Text(_))) && !run.overridden.contains(name) {
         return Err(diag::err_internal(format!("the plan carries no preset id for the daterange {name}, whose default is a preset")));
@@ -774,9 +792,9 @@ fn daterange_text(name: &str, variable: &Variable, run: &RunResult, unset: Strin
     let open = |end: &Option<String>| end.as_deref().is_none_or(str::is_empty);
     let label = match (open(&start), open(&end)) {
         (true, true) => unset,
-        (true, false) => tr("controls.until", None, &[("date", &date_label(end.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
-        (false, true) => tr("controls.from", None, &[("date", &date_label(start.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
-        (false, false) => range_label(start.as_deref().unwrap_or_default(), end.as_deref().unwrap_or_default())?,
+        (true, false) => tr("controls.until", None, &[("date", &date_label(context, end.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
+        (false, true) => tr("controls.from", None, &[("date", &date_label(context, start.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
+        (false, false) => range_label(context, start.as_deref().unwrap_or_default(), end.as_deref().unwrap_or_default())?,
     };
     let committed = match (preset, held) {
         (Some(id), _) => id.clone(),
@@ -797,23 +815,23 @@ fn range_committed(start: &Option<String>, end: &Option<String>) -> String {
 }
 
 /// `format_daterange_label`: the board language's words for a closed range.
-fn range_label(start: &str, end: &str) -> Result<String, Diagnostic> {
+fn range_label(context: &Context, start: &str, end: &str) -> Result<String, Diagnostic> {
     let (Some(s), Some(e)) = (iso_date(start), iso_date(end)) else {
         return tr("controls.range", None, &[("start", start), ("end", end)]).map_err(diag::err_internal);
     };
-    let no_year = |d: &jiff::civil::Date| tr("controls.date_no_year", None, &[("day", &d.day().to_string()), ("month", &short_month(d)?)]).map_err(diag::err_internal);
+    let no_year = |d: &jiff::civil::Date| tr("controls.date_no_year", None, &[("day", &d.day().to_string()), ("month", &short_month(context, d)?)]).map_err(diag::err_internal);
     if s == e {
-        return date_label(start);
+        return date_label(context, start);
     }
     if (s.year(), s.month()) == (e.year(), e.month()) {
         return tr(
             "controls.range_same_month",
             None,
-            &[("start_day", &s.day().to_string()), ("end_day", &e.day().to_string()), ("month", &short_month(&s)?), ("year", &s.year().to_string())],
+            &[("start_day", &s.day().to_string()), ("end_day", &e.day().to_string()), ("month", &short_month(context, &s)?), ("year", &s.year().to_string())],
         )
         .map_err(diag::err_internal);
     }
-    let (first, last) = if s.year() == e.year() { (no_year(&s)?, date_label(end)?) } else { (date_label(start)?, date_label(end)?) };
+    let (first, last) = if s.year() == e.year() { (no_year(&s)?, date_label(context, end)?) } else { (date_label(context, start)?, date_label(context, end)?) };
     tr("controls.range", None, &[("start", &first), ("end", &last)]).map_err(diag::err_internal)
 }
 
@@ -930,7 +948,10 @@ fn option_rows<'a>(name: &str, variable: &Variable, run: &'a RunResult, queries:
     // `query_option_rows`: an options query that failed is `ERR-VARIABLE-OPTIONS-FAILED`, never an empty dropdown.
     let dataset = match (run.datasets.get(id), run.query_errors.get(id)) {
         (Some(dataset), _) => dataset,
-        (None, Some(cause)) => return Err(diag::err_variable_options_failed(name, key, cause.as_str())),
+        (None, Some(cause)) => {
+            let cause = cause.message().map_err(|e| diag::err_internal(format!("{e:?}")))?;
+            return Err(diag::err_variable_options_failed(name, key, cause));
+        }
         (None, None) => return Err(diag::err_engine_needs_data(id.to_string())),
     };
     Ok(Some((key.to_string(), dataset)))
@@ -957,7 +978,7 @@ fn option_column<'a>(name: &str, variable: &Variable, run: &'a RunResult, querie
 
 /// Each option's count from `options.count_column`, aligned with the options `query_option_values` reads (`resolve_options`):
 /// a repeated option keeps its last row's count, and the text is the board's `integer` format.
-fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>, style: &Style) -> Result<Vec<(i64, String)>, Diagnostic> {
+fn query_option_counts(context: &Context, name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>, style: &Style) -> Result<Vec<(i64, String)>, Diagnostic> {
     let Some(count_column) = variable.options.as_ref().and_then(|o| o.count_column.as_deref()) else { return Ok(Vec::new()) };
     let Some((key, dataset, value_key)) = option_column(name, variable, run, queries)? else { return Ok(Vec::new()) };
     let columns: Vec<&str> = dataset.rows[0].keys().map(String::as_str).collect();
@@ -979,21 +1000,21 @@ fn query_option_counts(name: &str, variable: &Variable, run: &RunResult, queries
         counts.insert(text, count);
     }
     let aliases = crate::formats::aliases(&style.formats);
-    let formats = crate::formats::Formats::new(Some(&aliases));
-    let locale = crate::formats::locale::active_number_locale();
+    let formats = crate::formats::Formats::new(&context.number_locale, Some(&aliases));
+    let locale = &context.number_locale;
     let integer = crate::formats::AuthoredFormat::named("integer");
     query_option_values(name, variable, run, queries)?
         .iter()
         .map(|value| {
             let count = counts[value];
-            Ok((count, crate::formats::format_value(count as f64, &integer, formats, &locale)?))
+            Ok((count, crate::formats::format_value(count as f64, &integer, formats, locale)?))
         })
         .collect()
 }
 
 /// What variable `name` adds to the filters of a chart with nothing to show: the text its control displays for the value it
 /// holds, or `None` when the variable is unset or holds its default (no filter). A scalar widget handed a list is refused.
-pub fn filter_text(name: &str, variable: &Variable, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+pub fn filter_text(context: &Context, name: &str, variable: &Variable, run: &RunResult) -> Result<Option<String>, Diagnostic> {
     let Engine::Value(input) = &variable.input else {
         return Err(diag::err_internal(format!("variable `{name}` reached the empty filters with `input: auto`, which compile settles")));
     };
@@ -1030,7 +1051,7 @@ pub fn filter_text(name: &str, variable: &Variable, run: &RunResult) -> Result<O
         if open || committed_default {
             return Ok(None);
         }
-        return daterange_text(name, variable, run, unset_label("controls.all_dates")?).map(|(label, _)| Some(label));
+        return daterange_text(context, name, variable, run, unset_label("controls.all_dates")?).map(|(label, _)| Some(label));
     }
     let listed;
     let atom = match held {
@@ -1059,7 +1080,7 @@ pub fn filter_text(name: &str, variable: &Variable, run: &RunResult) -> Result<O
             };
             tr(if checked { "controls.yes" } else { "controls.no" }, None, &[]).map_err(diag::err_internal)?
         }
-        InputType::Date | InputType::Datepicker => date_label(&text_of(atom))?,
+        InputType::Date | InputType::Datepicker => date_label(context, &text_of(atom))?,
         _ => text_of(atom),
     }))
 }
@@ -1109,14 +1130,14 @@ pub fn text_of(atom: &Atom) -> String {
 
 /// `format_date_label`: the board language's date words around the day, short month and year; the raw text where
 /// `date.fromisoformat` rejects it.
-fn date_label(iso: &str) -> Result<String, Diagnostic> {
+fn date_label(context: &Context, iso: &str) -> Result<String, Diagnostic> {
     let Some(date) = iso_date(iso) else { return Ok(iso.to_string()) };
     tr(
         "controls.date",
         None,
         &[
             ("day", &date.day().to_string()),
-            ("month", &short_month(&date)?),
+            ("month", &short_month(context, &date)?),
             ("year", &date.year().to_string()),
         ],
     )
@@ -1124,8 +1145,8 @@ fn date_label(iso: &str) -> Result<String, Diagnostic> {
 }
 
 /// `_month`: the date's month as the board's time locale abbreviates it.
-fn short_month(date: &jiff::civil::Date) -> Result<String, Diagnostic> {
-    let locale = crate::time_locale::active_time_locale().map_err(diag::err_internal)?;
+fn short_month(context: &Context, date: &jiff::civil::Date) -> Result<String, Diagnostic> {
+    let locale = &context.time_locale;
     Ok(locale.short_months[usize::try_from(date.month() - 1).expect("a month is 1 to 12")].clone())
 }
 

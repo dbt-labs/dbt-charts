@@ -1,0 +1,3 @@
+kind: Fixes
+body: An endpoint label for a series that ends before the last x now stands at that series' last point. Where there is no room there, the endpoint column names it without a value and `WARN-ENDPOINT-LABEL-IN-COLUMN` says so.
+time: 2026-12-09T17:01:00-08:00

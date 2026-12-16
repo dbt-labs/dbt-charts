@@ -13,12 +13,13 @@ use crate::legend_position::decide_placed;
 use board_model::style::legend::{LegendAlign, LegendEdge};
 use diagnostic::{diag, Diagnostic};
 use crate::plot::domain::AUTO_TICK_TARGET;
-use board_model::palette::{palette_family, palette_list, tone_colors, PaletteError};
+use board_model::palette::{palette_family, role_palette_list, tone_colors, PaletteError, ThemeColors};
 use board_model::rust_only_links::is_rust_only_link;
 use board_model::style::dump_shape::{AUTO_UNSET, FILLED_WHEN_UNSET, PATCH_UNSET};
 use board_model::style::style::Style;
 use model_core::schema::Schema;
 use model_core::Resolved;
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 use std::sync::OnceLock;
 
@@ -29,9 +30,22 @@ pub fn style_tree(style: &Resolved<Style>) -> Result<Value, Diagnostic> {
     concrete(&mut tree, &mut Vec::new());
     decided_positions(&mut tree)?;
     if let Some(Value::Object(palettes)) = tree.get_mut("palettes") {
-        *palettes = palette_values(palettes).map_err(|PaletteError(e)| diag::err_internal(e))?;
+        *palettes = palette_values(palettes, style).map_err(|PaletteError(e)| diag::err_internal(e))?;
     }
     Ok(tree)
+}
+
+/// `style.background` and `style.charts.background` as the opaque colors painted there: `page`, the board canvas, and
+/// `card`, the chart's canvas. A leaf already spelling its painted color keeps its spelling; a transparent or
+/// translucent one, which a nested board's scope pins, is what shows through it.
+pub fn paint_backgrounds(tree: &mut Value, page: &str, card: &str) -> Result<(), Diagnostic> {
+    for (path, painted) in [("/background", page), ("/charts/background", card)] {
+        let leaf = tree.pointer_mut(path).ok_or_else(|| diag::err_internal(format!("the style dump has no {path}")))?;
+        if !leaf.as_str().is_some_and(|text| text.eq_ignore_ascii_case(painted)) {
+            *leaf = Value::from(painted);
+        }
+    }
+    Ok(())
 }
 
 /// The dotted path of each leaf the cascade leaves on `auto` in the dump, `concrete` decides: what
@@ -213,14 +227,16 @@ fn whole_number(v: &Value) -> Option<i64> {
 }
 
 /// Per role: a palette's colors, a tone role's alias colors, no pattern or line palette.
-fn palette_values(roles: &Map<String, Value>) -> Result<Map<String, Value>, PaletteError> {
+fn palette_values(roles: &Map<String, Value>, style: &Resolved<Style>) -> Result<Map<String, Value>, PaletteError> {
+    let bound: IndexMap<String, String> = style.total.palettes.iter().map(|(role, name)| (role.clone(), name.as_str().to_string())).collect();
+    let theme = ThemeColors { palettes: &bound, roles: &style.total.roles, single_series: None, category: None };
     let mut out = Map::new();
     for (role, name) in roles {
         let Some(name) = name.as_str() else { continue };
         let value = match palette_family(name)? {
             "pattern" | "line" => continue,
             "tone" => Value::from(tone_colors(name)?.into_iter().map(|(k, v)| (k, Value::from(v))).collect::<Map<_, _>>()),
-            _ => Value::from(palette_list(name)?),
+            _ => Value::from(role_palette_list(role, name, &theme)?),
         };
         out.insert(role.clone(), value);
     }

@@ -45,6 +45,10 @@ _HEADER = (
 )
 
 
+_JINJA_MARKER_RE = re.compile(r"\{[{%#]")
+_RAW_CLOSE_RE = re.compile(r"\{%-?\s*endraw")
+
+
 class ExposuresError(ValueError):
     pass
 
@@ -138,6 +142,13 @@ def _build(
         if not queries:
             skipped.append(SkippedBoard(board=relpath, reason="no ref() or source()"))
             continue
+        label, description = index["title"] or "", index["notes"] or ""
+        if _RAW_CLOSE_RE.search(label) or _RAW_CLOSE_RE.search(description):
+            errors.append(
+                f"{relpath}: title or notes contains endraw, which would end the "
+                "{% raw %} block that keeps dbt from rendering them"
+            )
+            continue
         name = _exposure_name(board_slug(relpath))
         if name in exposures:
             errors.append(
@@ -148,8 +159,8 @@ def _build(
         exposures[name] = DbtExposure(
             name=name,
             board=relpath,
-            label=index["title"] or "",
-            description=index["notes"] or "",
+            label=label,
+            description=description,
             tags=tuple(index["tags"]),
             depends_on=tuple(sorted({c for cs in queries.values() for c in cs})),
             queries=dict(sorted(queries.items())),
@@ -200,6 +211,14 @@ def _assert_under_model_paths(dbt_project: Project, path: str) -> str:
     return relpath
 
 
+def _literal_for_dbt(text: str) -> str:
+    """dbt renders an exposure's label and description as Jinja at parse time;
+    board text such as `{{ queries.q.one.x }}` must reach the manifest as written."""
+    if _JINJA_MARKER_RE.search(text):
+        return "{% raw %}" + text + "{% endraw %}"
+    return text
+
+
 def _render(exposures: tuple[DbtExposure, ...], owner: ExposureOwner) -> str:
     owner_doc = owner.model_dump(exclude_none=True)
     docs = []
@@ -210,9 +229,9 @@ def _render(exposures: tuple[DbtExposure, ...], owner: ExposureOwner) -> str:
             "owner": dict(owner_doc),
         }
         if e.label:
-            doc["label"] = e.label
+            doc["label"] = _literal_for_dbt(e.label)
         if e.description:
-            doc["description"] = e.description
+            doc["description"] = _literal_for_dbt(e.description)
         config: dict[str, object] = {}
         if e.tags:
             config["tags"] = list(e.tags)

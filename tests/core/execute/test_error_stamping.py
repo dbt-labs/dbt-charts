@@ -52,7 +52,7 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # backends/dbt_profile.py
         ("backends/dbt_profile.py", "_read_lakecompute_target"),
         ("backends/dbt_profile.py", "_read_profiles_yml"),
-        ("backends/dbt_profile.py", "_read_target_dict"),
+        ("backends/dbt_profile.py", "read_target_dict"),
         ("backends/dbt_profile.py", "_read_trino_target"),
         # backends/dbt_adapter_factory.py
         ("backends/dbt_adapter_factory.py", "build_adapter"),

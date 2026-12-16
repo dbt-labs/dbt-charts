@@ -282,10 +282,11 @@
   level: error
   title: Map geometry could not be loaded
   template: 'Map geometry {source!r} could not be loaded: {reason}'
-  doc: Fired when a map's geo source is not a bundled map and its URL could not be fetched,
-    was larger than the size cap, or did not hold a JSON object (TopoJSON or GeoJSON). Check
-    the URL is reachable from where dbt Charts runs; the built-in `us-states`, `us-counties`
-    and `world-countries` sources need no network.
+  doc: Fired when a map's geo source is not a bundled map and either the host loads only
+    bundled maps or its URL could not be fetched, was larger than the size cap, or did not
+    hold a JSON object (TopoJSON or GeoJSON). Every built-in geo source is bundled and needs
+    no network; a URL loads only where the host enables remote geometry (`dct` does), and
+    only if it is reachable from there.
   docs_topic: charts
 - code: ERR-FORMAT-UNSUPPORTED
   level: error
@@ -801,19 +802,6 @@
   summary: Fired when a layered chart's endpoint-label rail is visible while one of its layers pins
     its own axis_y.position.
   docs_topic: charts
-- code: ERR-LAYER-STEP-ORIENTATION
-  level: error
-  title: 'curve: step on a layer needs a vertical base chart'
-  template: 'Chart {chart_id!r}: a layer''s `curve: step` builds its band offset along the
-    horizontal axis, which `style.orientation: horizontal` uses for the measure. Drop `curve:
-    step` on the layer, or set `style.orientation: vertical`.'
-  doc: 'Fired when a layer authors `style.marks.line.curve: step` on a chart whose base is
-    horizontal. The band-aware step transform doubles each row to its band edges and separates
-    them with an `xOffset` scale sized by `bandwidth(''x'')`: the channel a horizontal base
-    measures on rather than the one it bands. Refused rather than offsetting the layer along
-    an axis that has no bands to measure.'
-  summary: 'Fired when a layer sets `curve: step` on a horizontal base.'
-  docs_topic: charts
 - code: ERR-MIRROR-LAYERS
   level: error
   title: axis_y.mirror needs layers that share the base's y scale
@@ -979,6 +967,18 @@
     push painted content past the card's edge, so this is the author's only signal that the
     panel count has outgrown the card.
   docs_topic: charts
+- code: WARN-ENDPOINT-LABEL-BELOW-AXIS
+  level: warning
+  title: Series names below the bars share the bottom edge with the value axis
+  template: 'Chart {chart_id!r}: the series names sit below the bars (`style.key.direct.edge:
+    bottom`), under the value axis labels.'
+  fix: 'Set `style.axis_y.position: top` to move the value axis above the bars.'
+  doc: 'Fires when a horizontal stacked bar names its series below the last row while its
+    value axis labels also print below the bars, so the labels stand between the bars and
+    their names.'
+  summary: Fired when series names below a horizontal stacked bar share the bottom edge with
+    the value axis labels.
+  docs_topic: charts
 - code: WARN-ENDPOINT-LABEL-GAP-OVERFLOW
   level: warning
   title: Endpoint-label rail is too short for every label
@@ -992,6 +992,29 @@
     always keeps the bottom series, and closes with a "+N more" entry for the rest.'
   summary: Fired when an endpoint-label rail cannot fit its intended label spacing in the
     plot's height.
+  docs_topic: charts
+- code: WARN-ENDPOINT-LABEL-IN-COLUMN
+  level: warning
+  title: An endpoint label moved to the column for want of a clear spot
+  template: 'Chart {chart_id!r}: no clear spot beside the last point of {names}, which stopped before
+    the last x, so the endpoint column names it, away from its line.'
+  fix: 'Give the chart more height or width, show fewer series, or use a color legend
+    (`style.key.type: legend`).'
+  doc: Fired when a series that stops before the last x cannot be named beside its own last point
+    without covering a mark, rule or label, and is named in the endpoint column by name alone, stacked
+    by its last value.
+  summary: Fired when an early-ending series is named in the endpoint column instead of at its point.
+  docs_topic: charts
+- code: WARN-ENDPOINT-LABEL-LEFT-OUT
+  level: warning
+  title: An endpoint label was left out for want of a clear spot
+  template: 'Chart {chart_id!r}: no clear spot for the name of {names}, which stopped before the last
+    x, so no endpoint label names it; hovering a line still names it.'
+  fix: 'Give the chart more height or width, show fewer series, or use a color legend
+    (`style.key.type: legend`).'
+  doc: Fired when a series that stops before the last x cannot be named beside its own last point
+    and the endpoint column has no room for another name.
+  summary: Fired when an early-ending series' endpoint label has no clear spot and is left out.
   docs_topic: charts
 - code: WARN-ENDPOINT-LABEL-RAIL-TIED
   level: warning
@@ -1083,6 +1106,18 @@
     label is not drawn, so the data they carry is not visible. A layer with its own
     y scale can instead let its marks run past the plot with `axis_y.scale.clip: false`.'
   docs_topic: charts
+- code: WARN-DATA-OUTSIDE-X-DOMAIN
+  level: warning
+  title: Data falls outside a pinned x domain
+  template: 'Chart {chart_id!r}: {column!r} has values from {data_min} to {data_max},
+    but the pinned x domain spans [{lo}, {hi}], so the marks outside it are cut at the
+    plot edge or not drawn.'
+  fix: 'Widen the pinned x domain to cover the data, or filter the rows in the query.'
+  doc: 'Fires when an authored `style.axis_x.scale.continuous.domain` excludes some of a line,
+    area or scatter''s x values. A line or area is cut where it crosses the plot edge,
+    and a point past the domain is not drawn, so the data it carries is not visible.'
+  summary: Fires when a pinned x domain leaves out some of a line, area or scatter's x values.
+  docs_topic: charts
 - code: WARN-LAYER-X-DOMAIN-PAINT-ORDER
   level: warning
   title: Layered chart x-axis is ordered by paint order, not by the data
@@ -1138,6 +1173,17 @@
     an impossible authored height would be worse), so the row's authored height silently loses;
     any sibling chart in the same row inherits the expansion. This warns so the author learns
     why the row grew, instead of measuring it by hand.
+  docs_topic: charts
+- code: WARN-LEGEND-ENTRIES-FOLDED
+  level: warning
+  title: Legend listed entries it had no room for under "+N more"
+  template: 'Chart {chart_id!r}: {dropped_count} of {series_count} legend entries do not
+    fit and are listed under "+N more".'
+  fix: Give the chart more height, reduce the number of series, or group the small ones
+    into "Other".
+  doc: 'Fires when a legend beside the plot is taller than the room below the chart title:
+    it keeps the entries that fit and folds the rest into "+N more", whose hover lists them.'
+  summary: Fired when a side legend cannot list every series and folds the rest under "+N more".
   docs_topic: charts
 - code: WARN-LOCAL-TIME-LABEL-EXPR-ON-BUCKETED-AXIS
   level: warning
@@ -1526,20 +1572,6 @@
     least-overlapping spot. `auto` names the series beside the plot instead, and never warns.'
   summary: 'Fired when `key.direct.position: overlay` leaves a series name overlapping the chart.'
   docs_topic: charts
-- code: WARN-VALUE-LABELS-CROWD-WIDTH
-  level: warning
-  title: Value labels overflow their marks or collide
-  template: 'Chart {chart_id!r}: a value label is {label_width:.0f}px wide but has only {slot_width:.0f}px
-    of room; labels spill past their marks or overlap their neighbors.'
-  fix: Shorten the number format (e.g. SI suffix `.2~s`), label fewer marks, widen the chart,
-    or turn the labels off and show the exact values in a `support_table`.
-  doc: 'Fires when painted value labels collide or overflow their marks: authored positions
-    never move, and bar labels stay at their bars. The check measures the placed label boxes,
-    on any x axis: it fires when two labels'' boxes overlap, or when a label drawn inside
-    its bar is wider than the bar. It judges the chart''s own labels and each layer''s labels
-    separately; labels that sit at different heights and never touch are quiet however close
-    their marks are.'
-  docs_topic: charts
 - code: WARN-VALUE-LABELS-LEFT-OUT
   level: warning
   title: Value labels you asked for were left out
@@ -1548,11 +1580,13 @@
   fix: 'Label fewer points (`labels.visible: [last]`), label one series, widen or heighten the
     chart, shorten the number format, or show the values in a `support_table`.'
   doc: Fired once per chart when value labels the author asked for (a `labels.visible` or
-    `labels.field` set on the chart or a board above it) have no spot clear of the marks,
+    `labels.field` set on the chart or a board above it, or a stacked bar's authored
+    `total_label.visible` of true) have no spot clear of the marks,
     gridlines, axis labels and each other, and are left out. It names each series that lost
     labels and how many of its labels it lost. A theme's default labels that find no spot are
     left out silently, and a label that only repeats a tick or another label at the same point
-    is not counted. An authored `position` pins a label, which is never moved or left out.
+    is not counted. An authored `position` is a label's first spot, not a pin; with no clear spot
+    there, the label moves or is left out like any other.
   summary: Fired when value labels the author asked for are left out for want of a clear spot.
   docs_topic: charts
 - code: WARN-VALUE-LABELS-NO-MARKERS
@@ -2131,6 +2165,44 @@
     would give no row the role it was meant to mark.
   summary: Fired when a table's row_role is not a column of the query result.
   docs_topic: charts
+- code: ERR-TABLE-ROW-LEVEL-NOT-FOUND
+  level: error
+  title: a table's row_level is not a column of the query result
+  template: 'row_level {row_level!r} is not a query column; `row_level` must name the column
+    that carries each row''s indent level (0, 1, 2, ...). Observed keys: {observed}'
+  doc: Fired when a table's `row_level` names something the query does not return. A name
+    that is not a column would indent no row.
+  summary: Fired when a table's row_level is not a column of the query result.
+  docs_topic: charts
+- code: ERR-TABLE-ROW-LEVEL-INVALID
+  level: error
+  title: a table row's level is not a non-negative integer
+  template: 'Row {row} of the query has {value} in the row_level column {row_level!r}; a level
+    must be a non-negative integer (0 for a top-level row, 1 for its children, and so on).'
+  doc: Fired when a cell of a table's `row_level` column is not a whole number of zero or more,
+    such as a negative number, a fraction, text or null. Cast the column to an integer in the
+    query and give every row a level.
+  summary: Fired when a table row's level is not a non-negative integer.
+  docs_topic: charts
+- code: ERR-TABLE-ROW-LEVEL-SKIPPED
+  level: error
+  title: a table row skips a level
+  template: 'Row {row} of the query has level {level} in the row_level column {row_level!r},
+    but it can be at most {deepest}: the first row is level 0, and each row is at most one
+    level deeper than the row before it.'
+  doc: Fired when a table's `row_level` column starts above level 0, or a row sits more than
+    one level deeper than the row before it, so its parent row is missing. Order the query so
+    every child row follows its parent.
+  summary: Fired when a table row's level skips past its parent's.
+  docs_topic: charts
+- code: ERR-TABLE-ROW-LEVEL-UNSUPPORTED
+  level: error
+  title: a table cannot indent its rows
+  template: '`row_level` indents the first column, but {reason}.'
+  doc: Fired when a table's `row_level` meets a table it cannot indent, such as one whose first
+    column is not left-aligned text or one drawn transposed.
+  summary: Fired when a table's row_level meets a table it cannot indent.
+  docs_topic: charts
 - code: ERR-TABLE-PIVOT-NO-MEASURES
   level: error
   title: a pivot has no measure columns
@@ -2231,6 +2303,18 @@
     (a gradient, a pattern, a `url()`) are never checked. The engine never repaints.
   summary: Fired when an author-typed data-mark color is too faint to see against the chart's background.
   docs_topic: charts
+- code: WARN-PERIOD-ORDER
+  level: warning
+  title: A category axis holds weekday or month names out of calendar order
+  template: 'Chart {chart_id!r}: the {column!r} axis holds {kind} names in the order {order}, which is not calendar order.'
+  fix: Order the query, for example ORDER BY a {kind} number, so the axis reads in calendar order.
+  doc: Fires once per chart when a category axis's distinct values are all weekday names or all month
+    names (long or short, any case, in the board's time locale) and, in axis order, they are neither the
+    calendar order, its reverse, nor a rotation of either (a fiscal year opening in July is a rotation).
+    Three or more distinct values are needed. Names sort alphabetically unless the query orders them.
+    The axis keeps the order the query gave it; the engine never reorders.
+  summary: Fired when a category axis of weekday or month names is not in calendar order.
+  docs_topic: charts
 - code: WARN-COLOR-BLIND-LOOKALIKE
   level: warning
   title: Two series look alike to a color-blind reader
@@ -2287,11 +2371,11 @@
   docs_topic: charts
 - code: ERR-ENGINE-REFUSED
   level: error
-  title: the render engine cannot draw this chart
-  template: 'The render engine cannot draw this chart, and retrying the same YAML fails
-    the same way: {message}'
-  fix: Change or remove the setting the message names, or use a chart type or option the
-    engine draws.
+  title: dbt Charts cannot draw this chart
+  template: 'dbt Charts cannot draw this chart, and retrying the same YAML fails the same
+    way: {message}'
+  fix: Change or remove the setting the message names, or use a chart type or option dbt
+    Charts supports.
   doc: Fired when the Rust render engine refuses a chart, either a shape it does not model
     yet or a value its own validation rejects. The same YAML always refuses the same way.
   docs_topic: charts
@@ -2444,7 +2528,7 @@
   fix: Give the layer's point mark a numeric `stroke_width` and a non-negative `size`, and
     color the layer with values the chart's color scale holds.
   doc: Fired when a layer's mark style leaves nothing to draw, such as a scatter layer whose
-    point size is negative or `auto` or whose stroke width is `auto`, or a layer color value
+    point size is negative or whose stroke width is `auto`, or a layer color value
     the chart's shared color scale has no ink for.
   summary: A layer mark style or color with no value to draw.
   docs_topic: charts
@@ -2528,23 +2612,23 @@
 - code: ERR-SCATTER-FRAME-HALO
   level: error
   title: A range-frame scatter has no halo
-  template: 'Scatter chart {chart_id} sets `style.frame: range` with `marks.point.halo` unset, and the frame rings every point in the canvas. Set `marks.point.halo` (for example 1), or remove `frame: range`.'
-  fix: 'Set `style.marks.point.halo`.'
-  doc: 'Fired when a scatter with `style.frame: range` leaves `marks.point.halo` unset, which the frame needs to ring every point in the canvas.'
-  summary: 'Fired when a range-frame scatter leaves the point halo unset.'
+  template: 'Scatter chart {chart_id} sets `style.frame: range` with `marks.point.halo` set to null, and the frame rings every point in the canvas. Set `marks.point.halo` to a width (for example 1), or remove `frame: range`.'
+  fix: 'Set `style.marks.point.halo` to a width.'
+  doc: 'Fired when a scatter with `style.frame: range` sets `marks.point.halo` to null, which the frame needs to ring every point in the canvas.'
+  summary: 'Fired when a range-frame scatter sets the point halo to null.'
   docs_topic: charts
 - code: ERR-SCATTER-FRAME-REQUIRED
   level: error
   title: A scatter sets ink only the range frame draws
   template: 'Scatter chart {chart_id} sets {what} without `style.frame: range`, and only the range frame draws it. Set `style.frame: range`, or remove {what}.'
-  fix: 'Set `style.frame: range`, or remove `style.series_symbols` and `style.marks.point.halo`.'
-  doc: 'Fired when a scatter without `style.frame: range` sets `style.series_symbols` or `style.marks.point.halo`. The series symbols and the canvas ring around each point belong to the range frame.'
-  summary: 'Fired when a scatter sets series symbols or a point halo without the range frame.'
+  fix: 'Set `style.frame: range`, or remove `style.series_symbols`.'
+  doc: 'Fired when a scatter without `style.frame: range` sets `style.series_symbols`. The series symbols belong to the range frame.'
+  summary: 'Fired when a scatter sets series symbols without the range frame.'
   docs_topic: charts
 - code: ERR-ENGINE-NEEDS-DATA
   level: error
-  title: the render engine was given no result for a query
-  template: 'The render engine was given no result for the query {query}'
+  title: No result came back for a query
+  template: 'No result came back for the query {query}, so its chart cannot be drawn.'
   doc: Fired when the Rust render engine draws a chart whose query has neither a result nor
     an execute error in the run it was given. The host runs every query before it renders, so
     this names a host that did not, not a mistake in the board.
@@ -2570,20 +2654,6 @@
     not `url(#local)`; `javascript:`; a null interpolated into any attribute; nesting past
     64 levels; or a DOCTYPE or ENTITY declaration. Nothing is stripped; the chart fails.'
   summary: Fired when a custom chart's output is malformed or uses disallowed SVG.
-  docs_topic: charts
-- code: WARN-CUSTOM-COLOR-MISMATCH
-  level: warning
-  title: Custom chart colors a category differently from the board's other charts
-  template: 'Chart {chart_id!r} (custom): color_for paints {values}.'
-  fix: Pin these values under `style.charts.category_colors.<column>`; color_for and the built-in
-    charts both paint a pinned value its pinned color.
-  doc: 'Fires when a `type: custom` chart''s `color_for(value, column)` returns a color other
-    than the one the board''s built-in charts paint that value of that column with. The built-in
-    charts share one category scale per column, ranked by the data; `color_for` hands out
-    palette colors in the order the template first asks, so the same category can land on
-    two colors on one board. Only a column the built-in charts share a scale for is checked.'
-  summary: Fired when a custom chart's color_for gives a category a color the board's built-in
-    charts don't use for it.
   docs_topic: charts
 - code: ERR-STEP-BAND-MULTI-SERIES
   level: error
@@ -2784,7 +2854,7 @@
   docs_topic: charts
 - code: ERR-ANNOTATION-PAYLOAD
   level: error
-  title: Annotation payload the render engine cannot draw
+  title: dbt Charts cannot draw this annotation
   template: 'Chart {chart_id!r}: annotation {index}: {reason}.'
   doc: 'Fired by the render engine when a resolved annotation breaks the payload contract:
     an anchor shape its type does not take, a value of the wrong type for its axis, a trend

@@ -3,11 +3,7 @@
 from pathlib import Path
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.engine.chart_facts import (
-    ChartFactsWire,
-    chart_facts,
-    chart_facts_report,
-)
+from dbt_charts.core.engine.chart_facts import ChartFactsWire, chart_facts_report
 from dbt_charts.core.engine.compile import engine_compile
 
 BOARD = """\
@@ -91,9 +87,8 @@ def _write(tmp_path: Path, board: str = BOARD) -> Path:
 
 
 def facts(tmp_path: Path) -> dict[str, ChartFactsWire]:
-    return chart_facts(
-        engine_compile(FilesystemProject(_write(tmp_path)).path("a.yml"))
-    )
+    compiled = engine_compile(FilesystemProject(_write(tmp_path)).path("a.yml"))
+    return chart_facts_report(compiled)["charts"]
 
 
 def test_every_chart_has_a_record(tmp_path: Path) -> None:
@@ -235,7 +230,8 @@ def gradient_facts(tmp_path: Path) -> dict[str, ChartFactsWire]:
         "sources:\n  wh:\n    type: duckdb\n    path: wh.duckdb\n", encoding="utf-8"
     )
     (tmp_path / "a.yml").write_text(GRADIENT_BOARD, encoding="utf-8")
-    return chart_facts(engine_compile(FilesystemProject(tmp_path).path("a.yml")))
+    compiled = engine_compile(FilesystemProject(tmp_path).path("a.yml"))
+    return chart_facts_report(compiled)["charts"]
 
 
 def test_a_plain_color_binds_as_a_series(tmp_path: Path) -> None:
@@ -349,11 +345,10 @@ rows:
 
 
 def test_the_authored_shape_of_a_chart_is_exported(tmp_path: Path) -> None:
-    got = chart_facts(
-        engine_compile(
-            FilesystemProject(_write(tmp_path, AUTHORED_SHAPE_BOARD)).path("a.yml")
-        )
+    compiled = engine_compile(
+        FilesystemProject(_write(tmp_path, AUTHORED_SHAPE_BOARD)).path("a.yml")
     )
+    got = chart_facts_report(compiled)["charts"]
     assert got["overlaid"]["layer_axis_positions"] == ["right", None]
     assert got["split"]["multiples"] is True
     assert got["overlaid"]["multiples"] is False

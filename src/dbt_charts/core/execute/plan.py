@@ -29,7 +29,7 @@ from functools import cache, partial
 from pathlib import (
     Path,  # noqa: TID251 — names the DuckDB/SQLite files on disk
 )
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import yaml
 from pydantic import ValidationError
@@ -41,7 +41,7 @@ from dbt_charts.cli.filesystem_project import (
 from dbt_charts.core.board_listings import resolve_listings
 from dbt_charts.core.dbt_ref_check import named_source_target_path
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_RELATIVE_PATH_NO_DATA_DIR,
     ERR_ADAPTER_UNAVAILABLE,
     ERR_FILE_SOURCE_NOT_FOUND,
@@ -78,7 +78,6 @@ from dbt_charts.core.execute.sql_literals import (
 )
 from dbt_charts.core.models.cache import CachePolicy
 from dbt_charts.core.project import Project, is_glob
-from dbt_charts.core.query.normalized import AnyQuery, is_sql_query
 from dbt_charts.core.query.sql_guard import sqlglot_dialect
 from dbt_charts.core.sources.models import (
     FILE_SOURCE_TYPES,
@@ -268,82 +267,6 @@ class QueryRun:
 def cache_policy(entry: PlannedQuery) -> CachePolicy:
     """The entry's resolved cache policy, as the stores and the data ages read it."""
     return CachePolicy(**entry["cache"])
-
-
-def _query_name_for(query: AnyQuery, registry: dict[str, AnyQuery]) -> str | None:
-    """Find the registry name for a query object, or None if not found."""
-    for name, q in registry.items():
-        if q is query:
-            return name
-    return None
-
-
-def resolve_query_references(
-    query: AnyQuery,
-    *,
-    all_queries: dict[str, AnyQuery],
-    query_name: str | None = None,
-) -> AnyQuery:
-    """Resolve ``{{ queries.* }}`` references in SQL as text, leaving variables untouched.
-
-    Resolves nested references in topological dependency order so that
-    multi-level query composition (e.g. style -> calc -> base) works, and
-    propagates ``setup_sql`` from referenced queries so their preambles run
-    before the dependent query. Execution and the ``--warehouse`` check share
-    this: a check that resolved only one hop would report a syntax error on the
-    unrendered ``{{ queries.X }}`` of SQL that renders fine.
-
-    Variables are NOT substituted here. They stay author-written so the
-    parameterized render on the way to the warehouse is the single render over
-    them — substituting here and rendering again would corrupt authored literals
-    that look like Jinja templates.
-
-    Args:
-        query: Query to resolve.
-        all_queries: Every query the reference could name — board and registry.
-        query_name: Name of this query (for dependency-ordered lookup).
-    """
-    # Only SQL queries can have query references
-    if not is_sql_query(query):
-        return query
-
-    # Collect setup_sql from the full dependency chain
-    from dbt_charts.core.execute.setup_sql import collect_setup_sql
-
-    setup_stmts = collect_setup_sql(
-        # We need a name to look up, but we may be called with an unnamed query.
-        # Pass the query's own name by searching all_queries; fallback to just
-        # using the query's own setup_sql.
-        _query_name_for(query, all_queries)
-        or "__anonymous__",  # type-state: silent_fallback — an unnamed query still needs a key in the setup_sql walk
-        {**all_queries, "__anonymous__": query},
-    )
-    merged_setup = "\n".join(setup_stmts) if setup_stmts else None
-
-    # Only inline {{ queries.X }} refs expand here; {{ queries.X.cache }}
-    # refs stay in place because the composer runs them over X's cached rows.
-    if "{{ queries." not in query.sql:
-        # No inline {{ queries.X }} refs to resolve, but may still need
-        # propagated setup_sql.
-        if merged_setup != query.setup_sql:
-            return query.model_copy(update={"setup_sql": merged_setup})
-        return query
-
-    from dbt_charts.core.template.jinja import expand_query_refs
-
-    # References only. Variables stay author-written so the parameterized
-    # render on the way to the warehouse is the single render over them.
-    resolved_sql = expand_query_refs(
-        query_name
-        or "",  # type-state: silent_fallback — an unnamed query has no registry entry to expand
-        all_queries,
-    )
-
-    updates: dict[str, Any] = {}  # type-state: explicit_any — model_copy field updates
-    updates["sql"] = resolved_sql
-    if merged_setup:
-        updates["setup_sql"] = merged_setup
-    return query.model_copy(update=updates)
 
 
 def get_query(ctx: ExecContext, query_name: str) -> PlannedQuery:

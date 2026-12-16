@@ -6,9 +6,7 @@ import pytest
 
 from dbt_charts.core.template.daterange import (
     BoardClock,
-    is_daterange_preset,
-    resolve_daterange_preset,
-    resolve_daterange_preset_iso,
+    parse_daterange_preset,
 )
 
 _TODAY = date(2026, 10, 20)  # a Tuesday
@@ -21,8 +19,8 @@ def _window(
     fiscal_start_month: int = 1,
     week_start: int = 1,
 ) -> tuple:
-    return resolve_daterange_preset(
-        preset, BoardClock(today, fiscal_start_month, week_start, "UTC")
+    return parse_daterange_preset(preset).window(
+        BoardClock(today, fiscal_start_month, week_start, "UTC")
     )
 
 
@@ -39,7 +37,7 @@ def _window(
     ],
 )
 def test_the_original_presets_keep_their_windows(preset: str, start: date) -> None:
-    assert resolve_daterange_preset(preset, _CLOCK) == (start, _TODAY)
+    assert parse_daterange_preset(preset).window(_CLOCK) == (start, _TODAY)
 
 
 @pytest.mark.parametrize(
@@ -69,7 +67,7 @@ def test_the_original_presets_keep_their_windows(preset: str, start: date) -> No
     ],
 )
 def test_the_grammar_forms(preset: str, window: tuple) -> None:
-    assert resolve_daterange_preset(preset, _CLOCK) == window
+    assert parse_daterange_preset(preset).window(_CLOCK) == window
 
 
 def test_a_monday_week_holds_a_sunday_in_the_week_before() -> None:
@@ -184,11 +182,11 @@ def test_last_and_before_forms_follow_the_fiscal_start_month() -> None:
     )
 
 
-def test_a_before_preset_is_an_open_ended_authored_range() -> None:
-    assert resolve_daterange_preset_iso("before_previous_1_month", _CLOCK) == [
-        "",
-        "2026-08-31",
-    ]
+def test_a_before_preset_is_open_ended() -> None:
+    assert parse_daterange_preset("before_previous_1_month").window(_CLOCK) == (
+        None,
+        date(2026, 8, 31),
+    )
 
 
 @pytest.mark.parametrize(
@@ -212,18 +210,10 @@ def test_a_before_preset_is_an_open_ended_authored_range() -> None:
     ],
 )
 def test_a_name_outside_the_grammar_states_the_grammar(name: str) -> None:
-    assert not is_daterange_preset(name)
     with pytest.raises(
         ValueError, match=rf"last_<N>_<unit>.*<unit>_to_date.*got {name!r}"
     ):
-        resolve_daterange_preset(name, _CLOCK)
-
-
-def test_a_preset_as_iso_is_an_authored_range() -> None:
-    assert resolve_daterange_preset_iso("month_to_date", _CLOCK) == [
-        "2026-10-01",
-        "2026-10-20",
-    ]
+        parse_daterange_preset(name)
 
 
 def test_the_grammar_text_allows_singular_and_plural_units() -> None:

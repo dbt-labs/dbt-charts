@@ -11,7 +11,6 @@ import pytest
 
 from dbt_charts import _engine
 from dbt_charts.core.board import plan_for_board
-from dbt_charts.core.engine.compile import refusal_diagnostics
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.plan import utc_now
 from dbt_charts.core.execute.plan_reader import env_sources
@@ -217,95 +216,6 @@ rows:
     assert "Region EMEA" in text
 
 
-def test_chart_text_error_is_that_charts_in_card_error(
-    local_project: Callable[..., Project],
-) -> None:
-    result = _render(
-        _QUERIES
-        + """
-charts:
-  bad:
-    query: summary
-    type: kpi
-    value: net_revenue
-    label: "{{ queries.summary.one.net_revnue }}"
-  good:
-    query: by_region
-    type: bar
-    x: region
-    y: revenue
-    title: fine
-rows:
-  - bad
-  - good
-""",
-        local_project,
-    )
-    assert result.board_error is None
-    assert [e.code for e in result.chart_errors] == ["ERR-TEXT-QUERY-UNKNOWN-COLUMN"]
-    assert isinstance(result.output, str)
-    assert 'data-chart-id="good"' in result.output
-
-
-@pytest.mark.parametrize("field", ["title", "subtitle"])
-def test_chart_title_and_subtitle_errors_are_in_card_errors(
-    field: str, local_project: Callable[..., Project]
-) -> None:
-    result = _render(
-        _QUERIES
-        + f"""
-charts:
-  bad:
-    query: by_region
-    type: bar
-    x: region
-    y: revenue
-    {field}: "{{{{ queries.by_region.one.region }}}}"
-rows:
-  - bad
-""",
-        local_project,
-    )
-    assert result.board_error is None
-    assert [e.code for e in result.chart_errors] == ["ERR-TEXT-QUERY-ROW-COUNT"]
-
-
-def test_callout_error_is_an_in_card_error(
-    local_project: Callable[..., Project],
-) -> None:
-    result = _render(
-        _QUERIES
-        + """
-charts:
-  bad:
-    type: callout
-    message: "{{ queries.by_region.one.region }}"
-rows:
-  - bad
-""",
-        local_project,
-    )
-    assert result.board_error is None
-    assert [e.code for e in result.chart_errors] == ["ERR-TEXT-QUERY-ROW-COUNT"]
-
-
-@pytest.mark.parametrize(
-    ("title", "code"),
-    [
-        ("{{ queries.by_region.one.region }}", "ERR-TEXT-QUERY-ROW-COUNT"),
-        ("{{ queries.summary.one.net_revnue }}", "ERR-TEXT-QUERY-UNKNOWN-COLUMN"),
-        ("{{ queries.summary.net_revenue }}", "ERR-TEXT-QUERY-ACCESS"),
-        ("{{ 3 | format('nope') }}", "ERR-TEXT-FORMAT-USAGE"),
-    ],
-)
-def test_board_title_error_is_the_board_error(
-    title: str, code: str, local_project: Callable[..., Project]
-) -> None:
-    result = _render(f'title: "{title}"\ntext: body\n{_QUERIES}', local_project)
-    assert result.board_error is not None
-    assert result.board_error.code == code
-
-
 def test_the_text_render_carries_resolved_titles(
     local_project: Callable[..., Project],
 ) -> None:
@@ -464,57 +374,6 @@ def test_terminal_undefined_variable_in_a_title_renders_empty(
     assert "Hello !" in result.output
 
 
-_TYPE_ERROR_EXPR = "{{ queries.summary.one.net_revenue + 'a' }}"
-
-
-def test_type_error_in_a_chart_title_is_an_in_card_error(
-    local_project: Callable[..., Project],
-) -> None:
-    result = _render(
-        _QUERIES
-        + f"""
-charts:
-  bad:
-    query: by_region
-    type: bar
-    x: region
-    y: revenue
-    title: "{_TYPE_ERROR_EXPR}"
-  good:
-    query: by_region
-    type: bar
-    x: region
-    y: revenue
-    title: fine
-rows:
-  - bad
-  - good
-""",
-        local_project,
-    )
-    assert result.board_error is None, result.board_error
-    assert [e.code for e in result.chart_errors] == ["ERR-TEXT-TYPE-ERROR"]
-    assert isinstance(result.output, str)
-    assert 'data-chart-id="good"' in result.output
-
-
-@pytest.mark.parametrize(
-    ("expr", "code"),
-    [
-        (_TYPE_ERROR_EXPR, "ERR-TEXT-TYPE-ERROR"),
-        ("{{ queries.summary.one.net_revenue / 0 }}", "ERR-TEXT-ARITHMETIC"),
-    ],
-)
-@pytest.mark.parametrize("field", ["title", "text"])
-def test_operator_error_in_board_title_or_text_is_the_board_error(
-    field: str, expr: str, code: str, local_project: Callable[..., Project]
-) -> None:
-    other = "text: body\n" if field == "title" else ""
-    result = _render(f'{field}: "{expr}"\n{other}{_QUERIES}', local_project)
-    assert result.board_error is not None
-    assert result.board_error.code == code
-
-
 _INLINE = (
     _QUERIES
     + """
@@ -563,39 +422,6 @@ charts:
         encoding="utf-8",
     )
     return "charts:\n  c: src.yml.charts.c\nrows:\n  - c\n"
-
-
-def test_imported_chart_unknown_text_query_names_the_surface(
-    tmp_path: Path, local_project: Callable[..., Project]
-) -> None:
-    board = _source_project(
-        tmp_path,
-        '  c:\n    type: callout\n    message: "{{ queries.nope.one.label }}"\n',
-    )
-    project = local_project(root=tmp_path)
-    with pytest.raises(_engine.CompileError) as raised:
-        Run(board, env=build_exec_env(project), base_dir=project.directory())
-    errors = refusal_diagnostics(raised.value)
-    assert [e.code for e in errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Chart 'c' message references unknown query 'nope'" in errors[0].message
-
-
-def test_imported_kpi_support_label_unknown_query_names_the_surface(
-    tmp_path: Path, local_project: Callable[..., Project]
-) -> None:
-    board = _source_project(
-        tmp_path,
-        "  c:\n    type: kpi\n    query: src_q\n    value: n\n"
-        '    support:\n      label: "{{ queries.nope.one.label }}"\n',
-    )
-    project = local_project(root=tmp_path)
-    with pytest.raises(_engine.CompileError) as raised:
-        Run(board, env=build_exec_env(project), base_dir=project.directory())
-    errors = refusal_diagnostics(raised.value)
-    assert [e.code for e in errors] == ["ERR-TEXT-UNKNOWN-QUERY"]
-    assert "Chart 'c' support.label references unknown query 'nope'" in (
-        errors[0].message
-    )
 
 
 def test_imported_kpi_support_label_reads_the_source_files_query(

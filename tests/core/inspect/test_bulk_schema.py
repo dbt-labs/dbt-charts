@@ -151,3 +151,17 @@ def test_format_bulk_schema_renders_tables_and_columns(
     assert "sales.orders" in text
     assert "customers" in text
     assert "channel" in text
+
+
+def test_bulk_schema_raises_not_implemented_for_a_type_with_no_dialect(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    (tmp_path / "kpis.csv").write_text("quarter,revenue\nQ1,100\n", encoding="utf-8")
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  specimens:\n    type: csv\n    files:\n      kpis: kpis.csv\n",
+        encoding="utf-8",
+    )
+    registry = build_exec_env(local_project(tmp_path), read_only=True)
+
+    with pytest.raises(NotImplementedError, match="csv"):
+        bulk_schema(source="specimens", env=registry)

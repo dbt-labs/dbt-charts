@@ -1,11 +1,13 @@
 """SQL statement-type guard for dbt_charts.core.
 
-Two public validators (plus `build_skeleton`, the Jinja skeletonizer they
+Public validators (plus `build_skeleton`, the Jinja skeletonizer they
 share with `core/inspect/relations.py`):
   validate_select_only(sql, dialect=None)  — read-only queries only
   validate_setup_sql(sql, dialect=None)    — TEMP CREATE + DuckDB MACRO only
+Both read `sql` as a Jinja template. Their `validate_rendered_*` twins take
+already-rendered SQL.
 
-Both raise MutatingSqlError on policy violation, UnparseableSqlError when
+All raise MutatingSqlError on policy violation, UnparseableSqlError when
 the SQL skeleton cannot be statically determined (Jinja shapes we don't model,
 or sqlglot parse failure). Callers decide what to do with each error type.
 
@@ -457,10 +459,12 @@ def _sqlglot_error_position(
     )
 
 
+def _strip_read_prefixes(sql: str) -> str:
+    return _strip_describe_variant_prefix(_strip_explain_prefix(sql))
+
+
 def _select_skeleton(sql: str, all_branches: bool = True, marker: str = "") -> str:
-    return _strip_describe_variant_prefix(
-        _strip_explain_prefix(build_skeleton(sql, all_branches, marker))
-    )
+    return _strip_read_prefixes(build_skeleton(sql, all_branches, marker))
 
 
 def _branch_join_is_the_artifact(
@@ -712,6 +716,18 @@ def validate_select_only(sql: str, dialect: str | None = None) -> None:
         and before.comments is not None
         and marker in before.comments
     }
+    _check_select_only(parsed, continues_statement, dialect)
+
+
+def validate_rendered_select_only(sql: str, dialect: str | None = None) -> None:
+    """`validate_select_only` for rendered SQL, parsed as SQL text, never as Jinja."""
+    skeleton = _strip_read_prefixes(sql)
+    _check_select_only(_parse(skeleton, dialect, lambda: skeleton), set(), dialect)
+
+
+def _check_select_only(
+    parsed: list[exp.Expr | None], continues_statement: set[int], dialect: str | None
+) -> None:
     statements = [s for s in as_expressions(parsed) if not isinstance(s, exp.Semicolon)]
 
     # BigQuery inline-UDF scripting pattern: one or more CREATE TEMP FUNCTION
@@ -760,10 +776,18 @@ def validate_setup_sql(sql: str, dialect: str | None = None) -> None:
 
     Rejects everything else, including non-TEMP CREATE, DROP, INSERT, etc.
     """
-    skeleton = build_skeleton(sql)
-    for stmt in as_expressions(
-        _parse(skeleton, dialect, lambda: build_skeleton(sql, False))
-    ):
+    _check_setup(
+        _parse(build_skeleton(sql), dialect, lambda: build_skeleton(sql, False))
+    )
+
+
+def validate_rendered_setup_sql(sql: str, dialect: str | None = None) -> None:
+    """`validate_setup_sql` for rendered SQL, parsed as SQL text, never as Jinja."""
+    _check_setup(_parse(sql, dialect, lambda: sql))
+
+
+def _check_setup(parsed: list[exp.Expr | None]) -> None:
+    for stmt in as_expressions(parsed):
         if isinstance(stmt, exp.Semicolon):
             continue
         if type(stmt) not in _ALLOWED_SETUP_NODES:

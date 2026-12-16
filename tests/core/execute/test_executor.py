@@ -12,7 +12,7 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MANIFEST_MISSING
+from dbt_charts.core.diagnostics.codes import ERR_DBT_MANIFEST_MISSING
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
 from dbt_charts.core.execute.env import build_exec_env

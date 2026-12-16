@@ -2,7 +2,7 @@
 //! ([`bind::style_tree`]), the swatches the design panel's color popover offers, and which named font a
 //! slot reads. The host decodes each; it never rebuilds a style model from them.
 
-use board_model::palette::{color_from_theme, palette_family, palette_list, palette_names_of, ThemeColors};
+use board_model::palette::{color_from_theme, palette_family, palette_list, palette_names_of, role_palette_list, role_stop_count, ThemeColors};
 use board_model::style::style::Style;
 use color::VARIANT_WORDS;
 use diagnostic::{diag, Diagnostic};
@@ -102,7 +102,7 @@ pub fn swatches(style: &Resolved<Style>) -> Result<Swatches, Diagnostic> {
             let family = palette_family(name).map_err(|e| diag::err_internal(e.0))?;
             let stops = match family {
                 "tone" | "pattern" | "line" => Vec::new(),
-                _ => palette_list(name).map_err(|e| diag::err_internal(e.0))?,
+                _ => role_palette_list(role, name, &theme).map_err(|e| diag::err_internal(e.0))?,
             };
             Ok((role.clone(), RolePalette { name: name.clone(), family: family.to_string(), stops }))
         })
@@ -129,6 +129,9 @@ pub fn palette_library() -> Result<Vec<LibraryFamily>, Diagnostic> {
         .map(|family| {
             let mut palettes = Vec::new();
             for name in palette_names_of(family).map_err(|e| diag::err_internal(e.0))? {
+                if role_stop_count(&name).map_err(|e| diag::err_internal(e.0))?.is_some() {
+                    continue;
+                }
                 palettes.push(LibraryPalette { stops: stops(&name)?, name: name.clone() });
                 if family == "categorical" {
                     for tier in VARIANT_WORDS {

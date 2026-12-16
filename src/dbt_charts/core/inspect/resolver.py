@@ -32,49 +32,34 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from dbt_charts.cli.filesystem_project import (
-    FilesystemProject,  # tach-ignore(core->cli: host-type guard; needs a non-cli signal on Project — deferred)
-)
 from dbt_charts.core.dbt_manifest import load_manifest
 from dbt_charts.core.diagnostics.base import DbtChartsError
 
 # ERR_SOURCE_NOT_FOUND is compile-owned (dropping the domain segment
 # collided the compile- and execute-side codes; compile's message_template
 # won).
-from dbt_charts.core.diagnostics.codes_compile import ERR_SOURCE_NOT_FOUND
-from dbt_charts.core.diagnostics.codes_execute import ERR_SOURCE_NOT_FOUND_EMPTY
-from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
-from dbt_charts.core.execute.drivers import DRIVER_SOURCE_TYPES
+from dbt_charts.core.diagnostics.codes import (
+    ERR_SOURCE_NOT_FOUND,
+    ERR_SOURCE_NOT_FOUND_EMPTY,
+)
 from dbt_charts.core.execute.plan_sources import list_sql_sources, resolve_source_config
 from dbt_charts.core.execute.source_resolver import AD_HOC_QUERY_NAME
-from dbt_charts.core.inspect.sources.dbt import (
-    DbtSchemaSource,
-    extract_all_relationships,
-)
-from dbt_charts.core.inspect.sources.driver import DriverSchemaSource
-from dbt_charts.core.inspect.sources.sqlite import SQLiteSchemaSource
-from dbt_charts.core.project import Project, is_absolute_any_os
+from dbt_charts.core.inspect.sources.dbt import extract_all_relationships
+from dbt_charts.core.project import Project
 from dbt_charts.core.sources.models import parse_source_config
 
 if TYPE_CHECKING:
     # SuperSchemaSource lives in the private dbt-charts-super-schema package.
     # Import only for type-checking; at runtime it is injected by the caller.
+    from dbt_charts.core.execute.backends.base import LiveSchemaSource
     from dbt_charts.core.execute.env import ExecEnv
     from dbt_charts_super_schema.inspect.sources.super_schema import SuperSchemaSource
 
 
-AdapterFactory = Callable[[dict[str, Any]], Any]
-_LiveSchemaSource = DbtSchemaSource | SQLiteSchemaSource | DriverSchemaSource
 SourceLayer = str  # "super_schema" / "dbt_adapter" / "dbt_manifest"
-
-
-def _schema_adapter_factory(cfg: dict[str, Any]) -> Any:
-    """Open file-backed DuckDB read-only for schema cold paths."""
-    return build_adapter(cfg, read_only=True)
 
 
 def _now_utc() -> datetime:
@@ -143,17 +128,11 @@ class LayeredSchemaResolver:
         cache: SuperSchemaSource | None = None,
         env: ExecEnv,
         project: Project,
-        adapter_factory: AdapterFactory | None = None,
     ) -> None:
         self.cache = cache
         self.env = env
         self.project = project
-        self._adapter_factory = adapter_factory or _schema_adapter_factory
-        # NOTE: adapter_factory is accepted for callers with custom dispatch
-        # (e.g. test fixtures). The default path reads the DuckDB config from
-        # the registry at adapter-build time in _dbt_for so all construction
-        # sites get the same posture without explicit wiring.
-        self._dbt_sources: dict[str, _LiveSchemaSource] = {}
+        self._dbt_sources: dict[str, LiveSchemaSource] = {}
         self._source_lookup_cache: dict[str, dict[str, Any]] | None = None
         # Cached manifest-relationship walk. Loaded directly from the
         # ``target/manifest.json`` file so cache-hit short-circuits don't
@@ -268,19 +247,16 @@ class LayeredSchemaResolver:
 
     # ---- DbtSchemaSource factory (D5) ---------------------------------------
 
-    def _dbt_for(self, source_name: str) -> _LiveSchemaSource:
-        """Build (and cache) the schema source for ``source_name``.
-
-        SQLite sources use ``SQLiteSchemaSource`` (stdlib sqlite3, no dbt
-        adapter needed) and driver sources use ``DriverSchemaSource``. All other
-        sources use ``DbtSchemaSource`` via ``build_adapter``.
+    def _dbt_for(self, source_name: str) -> LiveSchemaSource:
+        """Build (and cache) the live schema source for ``source_name`` on the
+        backend its kind routes to.
 
         Raises ``DbtChartsError`` (ERR-SOURCE-NOT-FOUND or
-        ERR-SOURCE-NOT-FOUND-EMPTY) if the registry can't resolve
-        the source config, or whatever ``build_adapter`` raises (typically
-        ``ImportError`` for a missing dbt-<warehouse> package). Callers
-        that need cache-only degradation should call ``_try_dbt_for`` and
-        check for ``None``.
+        ERR-SOURCE-NOT-FOUND-EMPTY) if the registry can't resolve the source
+        config, ERR-ADAPTER-UNAVAILABLE if no backend serves its kind, or
+        whatever the backend raises (typically ``ImportError`` for a missing
+        dbt-<warehouse> package). Callers that need cache-only degradation
+        should call ``_try_dbt_for`` and check for ``None``.
         """
         if source_name not in self._dbt_sources:
             cfg = resolve_source_config(
@@ -288,66 +264,13 @@ class LayeredSchemaResolver:
                 self.env.project,
                 source_name,
             )
-            if (
-                cfg.get(
-                    "type", ""
-                ).lower()  # type-state: silent_fallback — same read as the sqlite branch below
-                in DRIVER_SOURCE_TYPES
-            ):
-                self._dbt_sources[source_name] = DriverSchemaSource(
-                    parse_source_config(cfg)
-                )
-                return self._dbt_sources[source_name]
-            if cfg.get("type", "").lower() == "sqlite":
-                path = cfg.get("path")
-                if not path:
-                    raise ValueError(
-                        f"SQLite source '{source_name}' is missing the required 'path' field."
-                    )
-                # Resolve relative paths against project_root — mirrors DuckDB's
-                # behavior so ./data/bird.sqlite works from any cwd.
-                if is_absolute_any_os(path):
-                    resolved_path = path
-                else:
-                    if not isinstance(self.project, FilesystemProject):
-                        raise ValueError(
-                            f"SQLite source '{source_name}' has a relative path, "
-                            "which requires a local filesystem project; got "
-                            f"{type(self.project).__name__}. SQLite sources are "
-                            "not supported on non-filesystem hosts."
-                        )
-                    resolved_path = str(self.project.data_path(path))
-                self._dbt_sources[source_name] = SQLiteSchemaSource(path=resolved_path)
-            else:
-                # Mirror the env's DuckDB config so cold introspection
-                # and execute open the same file with the same config.
-                # DuckDB rejects a second connection with a different posture.
-                # This covers every LayeredSchemaResolver construction site
-                # without requiring each caller to thread factory plumbing.
-                introspection_cfg = self.env.schema_introspection_duckdb_config
-                if (
-                    introspection_cfg
-                    and self._adapter_factory is _schema_adapter_factory
-                ):
-                    merged = dict(cfg)
-                    merged_duckdb = dict(merged.get("duckdb_config") or {})
-                    merged_duckdb.update(introspection_cfg)
-                    merged["duckdb_config"] = merged_duckdb
-                    adapter = _schema_adapter_factory(merged)
-                else:
-                    adapter = self._adapter_factory(cfg)
-                # Pass db_path so DbtSchemaSource can resolve the correct DuckDB
-                # attach name via PRAGMA database_list (needed for file-backed DuckDB
-                # where list_relations(None, schema) returns an empty list).
-                db_path = (
-                    cfg.get("path") if cfg.get("type", "").lower() == "duckdb" else None
-                )
-                self._dbt_sources[source_name] = DbtSchemaSource(
-                    adapter=adapter, project=self.project, db_path=db_path
-                )
+            source = parse_source_config(cfg)
+            self._dbt_sources[source_name] = self.env.backends.for_source(
+                source
+            ).schema_source(source, self.project)
         return self._dbt_sources[source_name]
 
-    def _try_dbt_for(self, source_name: str) -> _LiveSchemaSource | None:
+    def _try_dbt_for(self, source_name: str) -> LiveSchemaSource | None:
         """Like ``_dbt_for`` but returns ``None`` on the build-time
         failure we can recover from: ``ImportError`` when the
         dbt-<dialect> package isn't installed. Runtime warehouse-connection
@@ -524,7 +447,7 @@ class LayeredSchemaResolver:
     ) -> tuple[
         dict[str, dict[str, Any]],
         dict[str, dict[str, Any]],
-        _LiveSchemaSource | None,
+        LiveSchemaSource | None,
         bool,
     ]:
         cache_list = None
@@ -557,7 +480,7 @@ class LayeredSchemaResolver:
         universe: list[str],
         cache_tables: dict[str, dict[str, Any]],
         dbt_tables: dict[str, dict[str, Any]],
-        dbt: _LiveSchemaSource | None,
+        dbt: LiveSchemaSource | None,
         dbt_has_manifest: bool,
         lineage_depth: int = 1,
     ) -> tuple[dict[str, Any], set[SourceLayer]]:
@@ -634,7 +557,7 @@ class LayeredSchemaResolver:
         schema: str,
         table: str,
         fresh: bool,
-        dbt: _LiveSchemaSource | None,
+        dbt: LiveSchemaSource | None,
         dbt_has_manifest: bool,
         lineage_depth: int = 1,
     ) -> tuple[dict[str, Any] | None, set[SourceLayer]]:

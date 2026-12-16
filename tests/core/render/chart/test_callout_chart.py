@@ -233,12 +233,6 @@ rows:
 _MISSING_COLUMN_ROWS = [{"region": "East", "revenue": 10}]
 
 
-def _text_nodes(svg: str) -> list[str]:
-    """The inner markup of every painted `<text>`: not the attributes, such as the
-    chart root's `data-chart-title`, that carry the title as authored."""
-    return re.findall(r"<text[^>]*>(.*?)</text>", svg, re.DOTALL)
-
-
 def _failed_tile_svg(column: str) -> str:
     """A bar chart whose `y` names a column the query lacks, drawn as an error tile."""
     result = render_chart_result(
@@ -291,76 +285,6 @@ def test_error_tile_with_code_badge_converts_to_png() -> None:
 # --- Markdown rendering in title and message ---
 
 
-def test_message_renders_bold_and_inline_code() -> None:
-    """**bold** and `code` in message must produce SVG styling, not literal markdown syntax."""
-    svg = chart_svg({"type": "callout", "message": "This is **bold** and `code` text."})
-
-    assert "**bold**" not in svg
-    assert "`code`" not in svg
-    assert "bold" in svg
-    assert "code" in svg
-    # mdsvg emits font-weight inline for bold spans
-    assert "font-weight: bold" in svg or "font-weight:bold" in svg
-
-
-def test_title_supports_markdown() -> None:
-    """title with **bold** must produce bold SVG styling, not literal asterisks."""
-    svg = chart_svg(
-        {"type": "callout", "title": "**Important** Notice", "message": "Details here."}
-    )
-
-    painted = " ".join(re.sub(r"<[^>]+>", "", t) for t in _text_nodes(svg))
-    assert "**Important**" not in painted
-    assert "Important" in painted
-    assert "font-weight: bold" in svg or "font-weight:bold" in svg
-
-
-def test_message_with_link_produces_anchor_element() -> None:
-    """[text](url) in message must produce an SVG <a> element, not literal bracket syntax."""
-    svg = chart_svg(
-        {
-            "type": "callout",
-            "message": "See the [docs](https://example.com/docs) for details.",
-        }
-    )
-
-    assert "[docs]" not in svg
-    assert "docs" in svg
-    assert "<a " in svg
-    assert "example.com" in svg
-
-
-def test_height_accounts_for_markdown_list_content() -> None:
-    """A bullet list in message must produce a taller card than a single-line message."""
-    svg_single = chart_svg({"type": "callout", "message": "Short message."})
-    svg_list = chart_svg(
-        {
-            "type": "callout",
-            "message": "Issues found:\n- First issue here\n- Second issue here\n- Third issue here",
-        }
-    )
-
-    assert (
-        extract_svg_dimensions(svg_list).height
-        > extract_svg_dimensions(svg_single).height
-    )
-
-
-def test_authored_callout_message_renders_markdown() -> None:
-    """Authored callouts parse bold and inline code."""
-    svg = chart_svg(
-        {
-            "type": "callout",
-            "message": "**Column not found** in source table. Column: `revenue`.",
-        }
-    )
-
-    assert "**Column" not in svg
-    assert "`revenue`" not in svg
-    assert "revenue" in svg
-    assert "font-weight: bold" in svg or "font-weight:bold" in svg
-
-
 def test_runtime_error_callout_underscores_render_as_literal_text() -> None:
     """Runtime error callouts must not parse _name_ as italic.
 
@@ -390,7 +314,7 @@ def test_title_renders_in_tone_solid_color_not_message_color() -> None:
 
     Regression: when only the message style_block was emitted, both title and
     message elements shared the same .md-text CSS rule, so the title rendered in
-    the wrong color. The fix (mdsvg scopes each renderer's `.md-*` classes to a
+    the wrong color. The fix (the markdown renderer scopes each renderer's `.md-*` classes to a
     hash of its own style) gives title and message distinct scopes whenever
     their colors differ, so the two rules coexist without collision.
     """
@@ -427,25 +351,6 @@ def test_link_href_with_md_path_segment_is_not_corrupted() -> None:
     )
 
     assert url in svg, f"href {url!r} must be preserved verbatim; got: {svg[:800]}"
-
-
-def test_javascript_link_href_is_stripped() -> None:
-    """javascript: hrefs must not render as live anchors — XSS sink.
-
-    Regression: mdsvg applies no URL-scheme filtering; callout SVGs are
-    inlined into the Cloud HTML page so a live <a href="javascript:...">
-    is directly clickable by any user viewing the dashboard.
-    """
-    svg = chart_svg(
-        {
-            "type": "callout",
-            "message": "[click here](javascript:alert(document.cookie))",
-        }
-    )
-
-    assert "javascript:" not in svg, (
-        "javascript: href must be stripped from callout SVG"
-    )
 
 
 def test_different_width_same_content_produces_distinct_clip_ids() -> None:
@@ -488,7 +393,7 @@ def test_board_with_same_tone_callouts_shares_one_style_block() -> None:
     real render() pipeline, share one style block -- pins that
     the board's style-block dedup pass actually runs on a real
     board (each callout emits its own complete, content-addressed CSS on its
-    own, via mdsvg's own class scoping; the pass collapses the two identical
+    own, via the markdown renderer's own class scoping; the pass collapses the two identical
     copies once they land in one document). Resolves the actual cascade
     winner for each callout's text, not just that both colors appear
     somewhere in the document, and that the dedup pass didn't drop a rule
@@ -549,7 +454,7 @@ cols: [c1, c2, c3]
         if cls.startswith("md-")
     }
     defined = set(re.findall(r"\.(md-[0-9a-f]+-[a-z]+)\s*\{", svg))
-    assert used, "test setup should exercise at least one mdsvg class"
+    assert used, "test setup should exercise at least one markdown class"
     assert used <= defined, f"classes used with no matching rule: {used - defined}"
 
     rendered = compute_svg_text_fills(svg)

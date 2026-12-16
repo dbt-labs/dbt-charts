@@ -1,8 +1,10 @@
 """A KPI value with no format prints at most two real decimals, never padded."""
 
+import re
+
 import pytest
 
-from dbt_charts.core.format_value import format_kpi_parts
+from ._engine_render import render_chart_svg
 
 
 @pytest.mark.parametrize(
@@ -12,5 +14,5 @@ from dbt_charts.core.format_value import format_kpi_parts
 def test_unformatted_value_prints_at_most_two_real_decimals(
     value: float, expected: str
 ) -> None:
-    _, number, suffix = format_kpi_parts(value, None)
-    assert number + suffix == expected
+    svg = render_chart_svg({"type": "kpi", "value": "v"}, [{"v": value}])
+    assert expected in re.findall(r">([^<>]*)</", svg)

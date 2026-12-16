@@ -4,7 +4,8 @@
 //! ([`crate::plot::pad`]), one column per band at the band's center, or per point of a line. Every shape it does not
 //! model is refused by name.
 
-use crate::geom::{Insets, Rect, Size};
+use bind::context::Context;
+use crate::geom::{Insets, EdgePad, Rect, Size};
 use crate::plot::pad::{pad, Reach};
 use crate::plot::support_table::{sub_band_center_offsets, sub_band_step, label_gap_growth, support_table_title_offset_correction};
 use crate::title::ChartTitle;
@@ -155,13 +156,13 @@ impl<'a> StripPlan<'a> {
     }
 
     /// Where each category stands on a plot `width` wide: a bar's band center, a line's point.
-    pub(crate) fn band_columns(&self, width: f64, period_centers: Option<&[Option<f64>]>, inset: f64) -> Result<Vec<Column>, Diagnostic> {
+    pub(crate) fn band_columns(&self, context: &Context, width: f64, period_centers: Option<&[Option<f64>]>, inset: EdgePad) -> Result<Vec<Column>, Diagnostic> {
         let centers = match &self.plane.x().kind {
             ScaleKind::Band(_) => {
                 let (band, _) = band_of(self.plane, 0, width)?;
                 (0..band.n).map(|i| period_centers.and_then(|centers| centers[i]).map_or(band.position(i) + band.bandwidth / 2.0, |at| crate::plot::band_axis::bucket_x(&band, band.n, at))).collect::<Vec<_>>()
             }
-            ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } => (0..domain.keys().len()).map(|slot| x_at(self.plane.x(), &Pos::Band(slot), 0.0, 0.0, width)).collect::<Result<Vec<_>, _>>()?,
+            ScaleKind::Point { domain, .. } | ScaleKind::Plateau { domain, .. } => (0..domain.keys().len()).map(|slot| x_at(context, self.plane.x(), &Pos::Band(slot), 0.0, 0.0, width)).collect::<Result<Vec<_>, _>>()?,
             ScaleKind::Linear(_) | ScaleKind::Padded(_) => self
                 .strip
                 .body
@@ -169,7 +170,7 @@ impl<'a> StripPlan<'a> {
                 .iter()
                 .map(|text| {
                     let value = text.parse::<f64>().map_err(|_| diag::err_internal(format!("the numeric axis read every x, but {text:?} is no number")))?;
-                    x_at(self.plane.x(), &Pos::Num(value), 0.0, inset, width)
+                    x_at(context, self.plane.x(), &Pos::Num(value), 0.0, inset, width)
                 })
                 .collect::<Result<Vec<_>, _>>()?,
             _ => return Err(diag::err_internal("a strip's category axis is a band or a point scale")),
@@ -204,16 +205,16 @@ impl<'a> StripPlan<'a> {
     /// without it: the error is `WARN-SUPPORT-TABLE-CELL-OVERFLOW`, which [`is_hidden`] names and
     /// the card's layout answers by planning the chart again with no strip. A dated strip keeps the columns `keep` marks and leaves its crowding to the
     /// caller's warning.
-    pub(crate) fn rows(&self, columns: &[Column], keep: Option<&[bool]>, width: f64, chart_id: &str, book: &FontBook) -> Result<(Vec<ComposedRow>, f64), Diagnostic> {
+    pub(crate) fn rows(&self, context: &Context, columns: &[Column], keep: Option<&[bool]>, width: f64, chart_id: &str, book: &FontBook) -> Result<(Vec<ComposedRow>, f64), Diagnostic> {
         if self.hidden {
             return Ok((Vec::new(), f64::INFINITY));
         }
         let ordered = bind::support_table::is_ordered(self.plane.x());
-        let rows = strip_rows(&self.strip.body, columns, book, &self.style, &self.strip.series_ink, self.links.as_ref())?;
+        let rows = strip_rows(context, &self.strip.body, columns, book, &self.style, &self.strip.series_ink, self.links.as_ref())?;
         let Some(mut rows) = fit_strip(chart_id, rows, self.style.row.padding.horizontal, ordered) else {
             return Err(diag::warn_support_table_cell_overflow(chart_id, String::new()));
         };
-        let aria = CellAria { x: self.aria_x()?, color_title: self.strip.color_title.clone() };
+        let aria = CellAria { x: self.aria_x(context)?, color_title: self.strip.color_title.clone() };
         rows.iter_mut().for_each(|row| row.describe(&aria));
         // A grouped bar's strip layers inherit its `xOffset` channel: a series-less row stands in the sub-band the missing value
         // opens ahead of the series, a `per_series` row's cells in their own series' sub-band. A rail's concat builds its strip
@@ -249,7 +250,7 @@ impl<'a> StripPlan<'a> {
     }
 
     /// Each bucket's description, led by the x axis's title: a category by its text, a date as its grain prints it.
-    fn aria_x(&self) -> Result<Vec<String>, Diagnostic> {
+    fn aria_x(&self, context: &Context) -> Result<Vec<String>, Diagnostic> {
         // A time axis that dropped its grain has no unit to print a bucket in: a bar's description is a bare date, as Vega-Lite's default prints it; a line's is the text the row has.
         // A line's dated point scale (an authored `type: ordinal`) texts a bucket as its grain prints it; a bar's dated band keeps the
         // bucket's ISO start, except under value labels, where its dates stand on a point scale by instant and print as the bare date.
@@ -265,8 +266,8 @@ impl<'a> StripPlan<'a> {
                 .domain
                 .iter()
                 .map(|text| {
-                    let date = bind::time_axis::parse_iso_date(text).ok_or_else(|| diag::err_internal(format!("a dated point scale's bucket {text:?} is no ISO date")))?;
-                    Ok(format!("{}: {}", self.strip.x_title, bind::temporal::default_time_unit_text(date, grain).map_err(diag::err_internal)?))
+                    let date = bind::time_axis::parse_iso_date(&context.zone, text).ok_or_else(|| diag::err_internal(format!("a dated point scale's bucket {text:?} is no ISO date")))?;
+                    Ok(format!("{}: {}", self.strip.x_title, bind::temporal::default_time_unit_text(context, date, grain).map_err(diag::err_internal)?))
                 })
                 .collect();
         }
@@ -280,7 +281,7 @@ impl<'a> StripPlan<'a> {
             .iter()
             .map(|text| {
                 let date = domain.axis.get(text).ok_or_else(|| diag::err_internal(format!("the time axis read every x, but not {text:?}")))?.date;
-                Ok(format!("{}: {}", self.strip.x_title, bind::temporal::default_time_unit_text(date, domain.grain()).map_err(diag::err_internal)?))
+                Ok(format!("{}: {}", self.strip.x_title, bind::temporal::default_time_unit_text(context, date, domain.grain()).map_err(diag::err_internal)?))
             })
             .collect()
     }
@@ -368,7 +369,7 @@ pub(crate) struct Padded {
 /// by the
 /// closed-form correction. `held_width` is the view width an earlier render
 /// settled on, which a height-corrected render keeps.
-pub(crate) fn pad_strip(
+pub(crate) fn pad_strip(context: &Context,
     plan: &StripPlan<'_>,
     cell: Size,
     padding: Insets,
@@ -394,9 +395,9 @@ pub(crate) fn pad_strip(
         // width only decides whether the strip hides, without a warning of its own.
         let corrected = passes.replace(passes.get() + 1) > 0;
         let (rows, gap) = if corrected {
-            diagnostic::collect(|| plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)).0?
+            diagnostic::collect(|| plan.rows(context, &columns, keep.as_deref(), view.width, chart_id, book)).0?
         } else {
-            plan.rows(&columns, keep.as_deref(), view.width, chart_id, book)?
+            plan.rows(context, &columns, keep.as_deref(), view.width, chart_id, book)?
         };
         let strip = plan.reach(&rows, view, label_block);
         let ink = Insets { top: axes.top.max(strip.ink.top) + legend_top + title_rise, right: axes.right.max(if plan.in_rail_column { 0.0 } else { strip.ink.right }) + legend_right + plan.rail_w, bottom: axes.bottom.max(strip.ink.bottom) + legend_bottom, left: axes.left.max(strip.ink.left) };

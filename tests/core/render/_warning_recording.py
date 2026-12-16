@@ -75,7 +75,7 @@ def _findings(
 def _found_run(spec: dict[str, Any], rows: Rows, code: str) -> list[dict[str, Any]]:
     """A case that shapes the run itself: `yaml` is the whole board text; `ceiling` lowers
     DCT_MAX_ROWS_CEILING; `stopped` makes the scripted fetch stop at that limit; `by_sql` answers each query by a fragment of its sql; `duckdb` runs a real
-    source; `cache` shares a persistent cache; `twice` reports the second render."""
+    source; `controls` renders for a host that can act on them (the filter grid is drawn only then); `cache` shares a persistent cache; `twice` reports the second render."""
     before = os.environ.get("DCT_MAX_ROWS_CEILING")
     if spec.get("ceiling"):
         os.environ["DCT_MAX_ROWS_CEILING"] = str(spec["ceiling"])
@@ -107,7 +107,12 @@ def _found_run(spec: dict[str, Any], rows: Rows, code: str) -> list[dict[str, An
             try:
                 for _ in range(2 if spec.get("twice") else 1):
                     run = Run(spec["yaml"], env=env, result_cache=cache)
-                    rendered = render(run.ctx, run.ledger, format="svg")
+                    rendered = render(
+                        run.ctx,
+                        run.ledger,
+                        format="svg",
+                        controls=bool(spec.get("controls")),
+                    )
             finally:
                 if cache is not None:
                     cache.close()

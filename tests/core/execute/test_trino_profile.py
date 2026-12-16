@@ -16,7 +16,6 @@ import yaml
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.config import ProjectSourcesConfig
 from dbt_charts.core.diagnostics.execution import ExecutionError
-from dbt_charts.core.execute.backends.dbt_profile import resolve_target_type
 from dbt_charts.core.execute.drivers import is_driver_source
 from dbt_charts.core.execute.env import make_exec_env
 from dbt_charts.core.execute.plan_sources import resolve_query_source
@@ -132,7 +131,6 @@ def test_a_project_whose_own_target_is_trino_resolves_to_the_driver_source(
     _write_profile(tmp_path, _TARGET)
     (tmp_path / "dbt_project.yml").write_text("name: analytics\nprofile: analytics\n")
     context = DbtContext(dbt_project_path=tmp_path, target="dev")
-    assert resolve_target_type(context) == "trino"
     registry = make_exec_env(project=FilesystemProject(tmp_path), dbt_context=context)
 
     resolved = resolve_query_source(

@@ -20,7 +20,7 @@ import re
 
 from ._engine_render import render_chart_svg
 
-_ALIAS_COMPACT = "number"  # → ".3~s" (trim flag set; round_aware_spec is a no-op)
+_ALIAS_COMPACT = "number"  # → ".3~s"
 _RESOLVED_COMPACT = ".3~s"
 
 
@@ -70,31 +70,23 @@ def test_pie_total_format_alias_resolves():
 # ── Contract: enum member vs inline d3, same spec, different output ──────────
 
 
+def _kpi_text(spec: str) -> str:
+    svg = render_chart_svg(
+        {"type": "kpi", "value": "v", "style": {"value": {"format": spec}}},
+        [{"v": 1_500_000_000.0}],
+    )
+    return "".join(re.findall(r">([^<>]*)</", svg))
+
+
 def test_predefined_format_member_gets_house_rules_inline_d3_gets_native() -> None:
     """The whole three-way contract in one test.
 
     "number" is an engine-owned predefined name that resolves with house rules:
-    round-aware trim + analytic notation register (1.5B for a billion).
+    round-aware trim + analytic notation register (1.5bn for a billion).
     Writing the resolved spec ".3~s" directly as an inline d3 string is a
     different authoring choice and must produce different output: the predefined
-    name gets notation registers (analytic "1.5B"), the inline d3 string gets
+    name gets notation registers (analytic "1.5bn"), the inline d3 string gets
     native d3 output ("1.5G" — d3's SI letter for a billion).
     """
-    from dbt_charts.core.format_value import format_value
-
-    # Predefined member: house rules apply (analytic notation register).
-    enum_output = format_value(1_500_000_000.0, "number")
-    # Inline d3 with same trimmed spec: native d3, no house notation.
-    # The billion letter distinguishes house analytic ("1.5B") from native d3 ("1.5G").
-    inline_output = format_value(1_500_000_000.0, _RESOLVED_COMPACT)
-
-    assert enum_output == "1.5B", (
-        f"predefined member 'number' must apply analytic notation; got {enum_output!r}"
-    )
-    assert inline_output == "1.5G", (
-        f"inline {_RESOLVED_COMPACT!r} must return native d3 (G for a billion); "
-        f"got {inline_output!r}"
-    )
-    assert enum_output != inline_output, (
-        "enum member and inline d3 with the same spec must produce different output"
-    )
+    assert "1.5bn" in _kpi_text(_ALIAS_COMPACT)
+    assert "1.5G" in _kpi_text(_RESOLVED_COMPACT)

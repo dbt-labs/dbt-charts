@@ -25,7 +25,7 @@ from dbt_charts.core.diagnostics import (
     Diagnostic,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ENGINE_REFUSED,
     ERR_IMAGE_REF_UNRESOLVED,
 )
@@ -61,6 +61,7 @@ from dbt_charts.core.render.engine_cell import (
     board_text_images,
     current_board,
     failure_wire,
+    query_error_wires,
     shaped_fonts,
     unwired_fields,
 )
@@ -111,7 +112,7 @@ class HostFacts(TypedDict):
     truncations: dict[str, JsonDict]
     focused_item: int | None
     chart_errors: dict[str, JsonDict]
-    query_errors: dict[str, str]
+    query_errors: dict[str, JsonDict]
     listings: dict[str, JsonDict]
     link_facts: Mapping[str, JsonDict]
     x_date_ranges: dict[str, dict[str, tuple[str, str]]]
@@ -742,7 +743,7 @@ def host_facts(
         truncations=query_cuts(engine.plan["queries"]),
         focused_item=engine.item_focus,
         chart_errors=chart_errors,
-        query_errors={key: str(error) for key, error in engine.errors.items()},
+        query_errors=query_error_wires(engine.errors),
         listings=_listings(
             facts.boards if engine.formats else _drawn_boards(facts, values, False),
             results,

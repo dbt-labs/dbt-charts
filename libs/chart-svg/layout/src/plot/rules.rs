@@ -128,6 +128,7 @@ impl Rules {
     }
 
     pub(crate) fn of(plot: &Plane, size: Size) -> Result<Self, Diagnostic> {
+    let context = plot.context();
         let (styles, fired) = (plot.axis_styles(), plot.baselines());
         // A horizontal bar's measure runs along x, so its zero and unity rules stand upright
         // (`horizontal.rs`: `rule_x`).
@@ -162,7 +163,7 @@ impl Rules {
             .map(|(_, datum)| {
                 let (color, width) = stroke(&styles.x.threshold)?;
                 let domain = match &plot.x().kind {
-                    ScaleKind::Padded(padded) => padded.domain_at(size.width)?,
+                    ScaleKind::Padded(padded) => padded.domain_at(context, size.width)?,
                     _ => linear(plot.x(), "x")?.domain.clone(),
                 };
                 Ok(Rule { at: pixel(&domain, datum, 0.0, size.width), color, width, zero: datum == 0.0 })

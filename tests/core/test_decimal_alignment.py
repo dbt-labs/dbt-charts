@@ -66,7 +66,7 @@ class TestTableDecimalAlignment:
         """
         import re
 
-        from d3_format import format as d3_fmt
+        from dbt_charts import _engine
 
         from ._engine_render import render_chart_svg
 
@@ -78,7 +78,9 @@ class TestTableDecimalAlignment:
             [{"amount": 1000.0}, {"amount": 0.5}],
             width=400,
         )
-        bare_whole = d3_fmt(",.1~f", 1000.0)  # "1,000"
+        bare_whole = _engine.format_number(
+            _engine.number_locale("en-US"), ",.1~f", 1000.0
+        )  # "1,000"
         # Find end-anchored tspan contents that contain the whole-number string.
         tspan_contents = re.findall(
             r'<tspan[^>]*text-anchor="end">([^<]*)</tspan>', svg

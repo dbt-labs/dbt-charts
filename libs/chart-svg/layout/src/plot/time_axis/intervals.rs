@@ -2,6 +2,7 @@
 //! the boundaries of a calendar period, each label centered on the slice of its period in view. The
 //! grained axis whose labels name a coarser period and the clock axis's day labels both read it.
 
+use bind::context::Context;
 use bind::temporal::{floor_to_bucket_start, next_bucket, TimeUnit};
 use d3rs::calendar::{civil_from_days, days_from_civil};
 use diagnostic::{diag, Diagnostic};
@@ -30,7 +31,7 @@ impl TimeAxis<'_> {
     /// `zoned`: the extent is instants and the periods are the board zone's, their boundaries and
     /// spans returned as instants.
     pub(super) fn intervals(
-        &self,
+        &self, context: &Context,
         period: TimeUnit,
         fiscal_start: u8,
         clip_width: f64,
@@ -39,15 +40,15 @@ impl TimeAxis<'_> {
         let (lo, hi) = self.extent;
         let at = |wall: f64| -> Result<f64, Diagnostic> {
             if zoned {
-                bind::time_zone::instant_day(wall).map_err(diag::err_internal)
+                bind::time_zone::instant_day(&context.zone, wall).map_err(diag::err_internal)
             } else {
                 Ok(wall)
             }
         };
         let (wall_lo, wall_hi) = if zoned {
             (
-                bind::time_zone::wall_day(lo).map_err(diag::err_internal)?,
-                bind::time_zone::wall_day(hi).map_err(diag::err_internal)?,
+                bind::time_zone::wall_day(&context.zone, lo).map_err(diag::err_internal)?,
+                bind::time_zone::wall_day(&context.zone, hi).map_err(diag::err_internal)?,
             )
         } else {
             (lo, hi)
@@ -81,7 +82,7 @@ impl TimeAxis<'_> {
             if slice_hi <= slice_lo {
                 continue;
             }
-            let rows = label_rows(
+            let rows = label_rows(context, 
                 date,
                 period,
                 spans.is_empty(),

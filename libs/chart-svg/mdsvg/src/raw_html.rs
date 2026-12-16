@@ -1,6 +1,5 @@
-//! `renderer.py::_sanitize_html` and `_XhtmlSerializer`: a raw HTML block under `allow_raw_html=True`, cleaned
-//! by the same ammonia that nh3 binds (pinned to the version the Python lockfile's nh3 was built with, so the
-//! allowlist walk is the same parser) and re-written as the well-formed XHTML a `<foreignObject>` holds.
+//! A raw HTML block under `allow_raw_html=True`, cleaned
+//! by ammonia and re-written as the well-formed XHTML a `<foreignObject>` holds.
 
 use std::collections::{HashMap, HashSet};
 

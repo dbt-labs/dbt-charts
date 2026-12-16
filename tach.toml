@@ -14,7 +14,7 @@ exclude = ["**/__pycache__", "**/*.egg-info"]
 # Packages excluded from the allowlist check. Three categories:
 #
 # 1. Peer packages: shipped inside the wheel via
-#    `dbt-charts/_build_backend.py`, not declared as deps.
+#    `dbt-charts/build_backend/backend.py`, not declared as deps.
 #
 # 2. Optional-extra deps: declared under [project.optional-dependencies] but
 #    not in [project] dependencies, so tach's allowlist doesn't see them.
@@ -27,8 +27,6 @@ exclude = ["**/__pycache__", "**/*.egg-info"]
 # or when the import is removed from source.
 [external]
 exclude = [
-    "mdsvg",
-    "d3_format",
     "mcp",
     "openai",
     "anthropic",
@@ -39,6 +37,8 @@ exclude = [
     "click",
     "pytest",
     "jsonschema",
+    # snowflake-connector-python's; the Snowflake live fixture loads its key with it.
+    "cryptography",
     "dbt_charts",
     # `dbt-charts.tests.*` — the outer, unrenamed workspace dir's own dotted
     # namespace (pytest consider_namespace_packages). Not the import package
@@ -139,12 +139,6 @@ exclude = [
     # second copy of the task-status vocabulary in the matrix_known_defects.yml
     # register guard.
     "tasks",
-    # `nh3` is imported by the peer mdsvg package (built into the wheel via
-    # `dbt-charts/_build_backend.py`),
-    # not by dbt-charts/src/dbt_charts/ directly.
-    # Declared in dbt-charts/pyproject.toml so pip-install pulls it as a
-    # direct runtime dep of the bundled mdsvg.
-    "nh3",
     # `cairosvg` is a test-only dev dep (declared in the root pyproject.toml's
     # dev group, imported through the shared workspace venv). Used by
     # dbt-charts/tests/core/render/test_svg_root_standalone_export.py to

@@ -19,7 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from dbt_charts.core.column_types import ColumnKind, ColumnType, column_type_error
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_COLUMN_NOT_FOUND,
     ERR_SCHEMA_NOT_FOUND,
     ERR_TABLE_NOT_FOUND,

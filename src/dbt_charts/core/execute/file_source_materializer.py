@@ -21,7 +21,7 @@ from dbt_charts.core.config import (
     resolve_file_source_max_tables,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BINDER_UNKNOWN_COLUMN,
     ERR_FILE_SOURCE_DECIMAL_TOO_WIDE,
     ERR_FILE_SOURCE_DUPLICATE_COLUMN,

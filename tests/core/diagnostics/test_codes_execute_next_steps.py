@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dbt_charts.core.diagnostics.codes_compile import ERR_FILE_NOT_FOUND
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_UNAVAILABLE,
     ERR_BOARD_QUERY_NOT_FOUND,
+    ERR_FILE_NOT_FOUND,
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_WAREHOUSE_RUNTIME,
 )

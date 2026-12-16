@@ -9,10 +9,10 @@ these values resolve *exactly* as dbt would: env_var defaults, the
 Behavior matches dbt's, deliberately:
 - A missing ``env_var()`` with no default raises (surfaced as ``ValueError`` —
   see :func:`_render`) for normal fields.
-- dbt's ``SecretRenderer`` *defers* rendering for ``password`` keypaths (real
-  passwords may contain ``{{``/``%`` characters), so a missing password env_var
-  is left as a literal and fails at connect time rather than at parse. We accept
-  dbt's contract here rather than re-deriving a stricter one.
+- dbt's ``SecretRenderer`` defers a ``password`` keypath only when its env_var is
+  missing (real passwords may contain ``{{``/``%`` characters): the literal is
+  kept and fails at connect time. A password env_var that is set renders. We
+  accept dbt's contract here rather than re-deriving a stricter one.
 
 A payload dbt would return byte-identical skips the call, and with it dbt-core's
 import; see :func:`nothing_to_render`. Such a payload is
@@ -21,12 +21,11 @@ must not write through the result.
 
 dbt reads env vars from a process-global *invocation context* (a ``ContextVar``
 it sets at CLI startup). dbt charts embeds dbt as a library, so we establish that
-context from the live environment per render.
+context from the ``env`` passed to each render.
 """
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Mapping
 from typing import Any
@@ -134,10 +133,7 @@ def _refresh_invocation_context(env: Mapping[str, str]) -> None:
 
 def render_dbt_jinja_in_dict(
     data: dict[str, Any],
-    *,
-    # noqa rationale: dbt env_var() resolves YAML macros from the live process
-    # environment by contract — this default is the composition root for that read.
-    env: Mapping[str, str] = os.environ,  # noqa: TID251 — env_var() YAML macro default
+    env: Mapping[str, str],
 ) -> dict[str, Any]:
     """Render dbt Jinja in every (recursively nested) string value of a dict.
 
@@ -145,9 +141,9 @@ def render_dbt_jinja_in_dict(
     secret-deferral (see module docstring); other fields raise ``ValueError`` on
     an unset env var with no default or on malformed/unresolvable Jinja.
 
-    ``env`` selects the environment ``env_var()`` resolves against: the live
-    ``os.environ`` (default) for trusted local config; pass ``{}`` to resolve
-    only author-supplied ``env_var()`` defaults without exposing the process
+    ``env`` selects the environment ``env_var()`` resolves against: pass
+    ``os.environ`` for trusted local config, ``{}`` to resolve only
+    author-supplied ``env_var()`` defaults without exposing the process
     environment — mandatory for untrusted/remote-committed input.
 
     dbt raises its own hierarchy (``EnvVarMissingError`` / ``CompilationError``);

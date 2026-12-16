@@ -20,7 +20,7 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.config import get_execution_config
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_BINDER_UNKNOWN_RELATION,
     ERR_WAREHOUSE_CONNECTION,
     ERR_WAREHOUSE_RESULT_WARNING,
@@ -331,7 +331,7 @@ def test_an_unclassified_failure_surfaces_as_a_warehouse_error(
 def test_a_backend_warning_is_the_error_not_a_silently_short_result(
     adapter: ExecEnv,
 ) -> None:
-    from dbt_charts.core.diagnostics.codes_execute import (
+    from dbt_charts.core.diagnostics.codes import (
         ERR_WAREHOUSE_RESULT_WARNING as code,
     )
 
@@ -351,7 +351,7 @@ def test_a_connect_failure_is_a_connection_error_not_a_query_rejection(
 
 
 def test_a_missing_extra_reports_its_install_command(adapter: ExecEnv) -> None:
-    from dbt_charts.core.diagnostics.codes_execute import ERR_ADAPTER_NOT_INSTALLED
+    from dbt_charts.core.diagnostics.codes import ERR_ADAPTER_NOT_INSTALLED
 
     missing = AdapterNotInstalledError.from_code(
         ERR_ADAPTER_NOT_INSTALLED,
@@ -373,7 +373,7 @@ def test_close_releases_every_open_session(adapter: ExecEnv) -> None:
 
 
 def _checksum_mismatch() -> ExecutionError:
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DRIVER_CHECKSUM_MISMATCH
+    from dbt_charts.core.diagnostics.codes import ERR_DRIVER_CHECKSUM_MISMATCH
 
     return ExecutionError.from_code(
         ERR_DRIVER_CHECKSUM_MISMATCH,
@@ -390,7 +390,7 @@ _DRIVER_PATH = "dbt_charts.core.execute.drivers._fetch.driver_path"
 def test_a_driver_download_verdict_keeps_its_own_code(adapter: ExecEnv) -> None:
     """A checksum mismatch can mean a tampered binary; it must not read as a
     warehouse connectivity problem."""
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DRIVER_CHECKSUM_MISMATCH
+    from dbt_charts.core.diagnostics.codes import ERR_DRIVER_CHECKSUM_MISMATCH
 
     with patch(_DRIVER_PATH, side_effect=_checksum_mismatch()):
         result = _run(adapter, _prepared())
@@ -399,7 +399,7 @@ def test_a_driver_download_verdict_keeps_its_own_code(adapter: ExecEnv) -> None:
 
 def test_test_connection_surfaces_a_driver_download_verdict() -> None:
     from dbt_charts.core.connections import test_connection as run_test_connection
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DRIVER_CHECKSUM_MISMATCH
+    from dbt_charts.core.diagnostics.codes import ERR_DRIVER_CHECKSUM_MISMATCH
 
     with (
         patch(_DRIVER_PATH, side_effect=_checksum_mismatch()),
@@ -411,7 +411,7 @@ def test_test_connection_surfaces_a_driver_download_verdict() -> None:
 
 def test_bulk_schema_surfaces_a_driver_download_verdict() -> None:
     from dbt_charts.core.connections import bulk_schema_for_config
-    from dbt_charts.core.diagnostics.codes_execute import ERR_DRIVER_CHECKSUM_MISMATCH
+    from dbt_charts.core.diagnostics.codes import ERR_DRIVER_CHECKSUM_MISMATCH
 
     with (
         patch(_DRIVER_PATH, side_effect=_checksum_mismatch()),
@@ -431,7 +431,7 @@ class _TimeoutDialect(LakeComputeDialect):
 def test_a_dialect_recognized_timeout_becomes_the_duration_error(
     adapter: ExecEnv,
 ) -> None:
-    from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_DURATION_EXCEEDED
+    from dbt_charts.core.diagnostics.codes import ERR_QUERY_DURATION_EXCEEDED
 
     connection = _Connection(RuntimeError("cancelled"))
     with (
@@ -467,7 +467,7 @@ class TestInterrupt:
     def test_interrupt_cancels_an_in_flight_driver_statement(
         self, adapter: ExecEnv
     ) -> None:
-        from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
+        from dbt_charts.core.diagnostics.codes import ERR_QUERY_INTERRUPTED
 
         connection = _BlockingConnection()
         out: list[Any] = []
@@ -485,7 +485,7 @@ class TestInterrupt:
     def test_an_interrupted_adapter_refuses_new_driver_queries(
         self, adapter: ExecEnv
     ) -> None:
-        from dbt_charts.core.diagnostics.codes_execute import ERR_QUERY_INTERRUPTED
+        from dbt_charts.core.diagnostics.codes import ERR_QUERY_INTERRUPTED
 
         adapter.backends.interrupt()
         with _opened(_Connection()) as opener:

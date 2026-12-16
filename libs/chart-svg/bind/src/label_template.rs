@@ -25,6 +25,9 @@
 //! `finalize` prints a NULL as empty text. A template's rendered text splits
 //! on `\n` into lines.
 
+use crate::context::Context;
+use crate::formats::{column_format, paint_parts, AuthoredFormat, Formats, Kind as FormatKind, Tiers};
+use diagnostic::Diagnostic;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -167,10 +170,15 @@ impl From<TemplateError> for String {
 pub struct RowScope<'a> {
     pub row: &'a Map<String, Value>,
     pub names: &'a [(&'a str, f64)],
+    /// Names the scope refuses, each with the one that replaces it, even beside a same-named column.
+    pub retired: &'a [(&'a str, &'a str)],
 }
 
 impl Lookup for RowScope<'_> {
     fn get(&self, name: &str) -> Result<Val, TemplateError> {
+        if let Some((_, new)) = self.retired.iter().find(|(old, _)| *old == name) {
+            return Err(TemplateError::Raised(format!("`{name}` no longer names a value here; use `{new}`")));
+        }
         if let Some((_, x)) = self.names.iter().find(|(n, _)| *n == name) {
             return Ok(Val::Float(*x));
         }
@@ -387,7 +395,7 @@ pub enum WhereError {
 }
 
 impl Where {
-    pub fn parse(source: &str) -> Result<Where, String> {
+    pub fn parse(context: &Context, source: &str) -> Result<Where, String> {
         let first = |errors: Vec<template::Diagnostic>| errors.into_iter().next().map_or_else(String::new, |e| e.message);
         let (clause, _) = template::where_clause(source).map_err(first)?;
         let info = template::parse(source, Kind::Where).map_err(first)?;
@@ -427,11 +435,12 @@ impl Where {
             }
             py_order::py_str(&value).ok_or_else(|| minijinja::Error::new(ErrorKind::InvalidOperation, "`~` of a value that is no scalar"))
         });
+        let context = context.clone();
         env.add_filter("format", move |value: JinjaValue, spec: JinjaValue| -> Result<String, minijinja::Error> {
             let Some(spec) = spec.as_str() else {
                 return Err(minijinja::Error::new(ErrorKind::InvalidOperation, "`format` with a spec that is no string"));
             };
-            where_format(&value, spec).map_err(|failure| match failure {
+            where_format(&context, &value, spec).map_err(|failure| match failure {
                 WhereFormat::Raised(message) => raise(message),
                 WhereFormat::Undefined => undefined(),
                 WhereFormat::Unmodeled(what) => minijinja::Error::new(ErrorKind::InvalidOperation, what),
@@ -482,12 +491,21 @@ impl Where {
     }
 }
 
-/// `format_d3(x, spec)` for a non-empty spec: a predefined native member, else d3-format.
-fn format_number(spec: &str, x: f64) -> Result<String, String> {
+/// `x` as a value label of format `name` prints it.
+fn format_named(formats: Formats<'_>, name: &str, x: f64) -> Result<String, Diagnostic> {
+    let format = column_format(FormatKind::Number, Tiers { own: Some(&AuthoredFormat::named(name)), ..Tiers::default() }, formats, None, None, &[])?;
+    if format.is_house_si() {
+        return format.paint_house(formats.locale, x);
+    }
+    paint_parts(x, &format, formats, formats.locale)
+}
+
+/// `x` through a non-empty spec: a predefined native member, else d3-format.
+fn format_number(context: &Context, spec: &str, x: f64) -> Result<String, String> {
     if let Some((number, unit)) = d3rs::native::predefined_native(spec, x)? {
         return Ok(format!("{number}{unit}"));
     }
-    crate::formats::locale::d3_format(spec, x)
+    crate::formats::locale::d3_format(&context.number_locale, spec, x)
 }
 
 enum WhereFormat {
@@ -496,13 +514,12 @@ enum WhereFormat {
     Unmodeled(String),
 }
 
-/// The `format` filter of the label environment (`labels_env.py::_format_filter`, which is
-/// `format_d3.py::format_d3`), in its order: `None` prints the house dash; an empty spec is
+/// The `format` filter of the label environment, in its order: `None` prints the house dash; an empty spec is
 /// `str(value)`; a predefined member formats `float(value)`; any other spec is parsed by d3-format
 /// (`D3FormatError` if it rejects it) before `float(value)` reads the value, which is where an
 /// undefined name raises. A string `float` cannot read raises `ValueError`; one it reads, or any
 /// string under a predefined member (`f"{value:.1f}"`), is not modeled.
-fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
+fn where_format(context: &Context, value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
     let unmodeled = |what: &str| WhereFormat::Unmodeled(format!("`format` of {what}"));
     if value.is_none() {
         return Ok(NULL_DISPLAY.to_string());
@@ -522,7 +539,7 @@ fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
             return Err(unmodeled(&format!("a {} under a predefined member", cell.py_type())));
         }
         return match cell.py_float() {
-            Ok(x) => format_number(spec, x).map_err(WhereFormat::Unmodeled),
+            Ok(x) => format_number(context, spec, x).map_err(WhereFormat::Unmodeled),
             Err(Failure::Raised(message)) => Err(WhereFormat::Raised(message)),
             Err(Failure::Unmodeled(what)) => Err(WhereFormat::Unmodeled(what)),
         };
@@ -539,7 +556,7 @@ fn where_format(value: &JinjaValue, spec: &str) -> Result<String, WhereFormat> {
         }
         _ => return Err(unmodeled("a value that is no scalar")),
     };
-    format_number(spec, x).map_err(WhereFormat::Unmodeled)
+    format_number(context, spec, x).map_err(WhereFormat::Unmodeled)
 }
 
 impl Template {
@@ -578,23 +595,23 @@ impl Template {
     }
 
     /// The byte length of each piece Jinja draws against the template output budget for one slice: a literal run, then each expression.
-    pub fn chunks(&self, scope: &impl Lookup) -> Result<Vec<usize>, TemplateError> {
+    pub fn chunks(&self, context: &Context, formats: Formats<'_>, scope: &impl Lookup) -> Result<Vec<usize>, TemplateError> {
         self.0
             .iter()
             .map(|part| match part {
                 Part::Text(text) => Ok(text.len()),
-                Part::Expr(expr) => expr.eval(scope).map(|printed| printed.len()),
+                Part::Expr(expr) => expr.eval(context, formats, scope).map(|printed| printed.len()),
             })
             .collect()
     }
 
     /// The template's rendered lines for one slice.
-    pub fn render(&self, scope: &impl Lookup) -> Result<Vec<String>, TemplateError> {
+    pub fn render(&self, context: &Context, formats: Formats<'_>, scope: &impl Lookup) -> Result<Vec<String>, TemplateError> {
         let mut text = String::new();
         for part in &self.0 {
             match part {
                 Part::Text(t) => text.push_str(t),
-                Part::Expr(e) => text.push_str(&e.eval(scope)?),
+                Part::Expr(e) => text.push_str(&e.eval(context, formats, scope)?),
             }
         }
         Ok(text.split('\n').map(str::to_string).collect())
@@ -602,7 +619,7 @@ impl Template {
 }
 
 impl Expr {
-    fn eval(&self, scope: &impl Lookup) -> Result<String, TemplateError> {
+    fn eval(&self, context: &Context, formats: Formats<'_>, scope: &impl Lookup) -> Result<String, TemplateError> {
         match self {
             Expr::Var(name) => Ok(scope.get(name)?.py_str()),
             Expr::PyFormat { prefix, spec, suffix, arg } => {
@@ -614,21 +631,26 @@ impl Expr {
                     Operand::Div(name, divisor) => (name, Some(*divisor)),
                 };
                 let val = scope.get(name)?;
-                // `format_d3`: a NULL prints the house dash; a divided NULL is
+                // A NULL prints the house dash; a divided NULL is
                 // Python's TypeError. Jinja divides before the filter runs, and the filter parses the spec before
                 // `float(value)` reads the value.
                 if val == Val::Null && divisor.is_none() {
                     return Ok(NULL_DISPLAY.to_string());
                 }
                 let divided = divisor.map(|d| val.as_f64(name).map(|x| x / d)).transpose()?;
-                if let Some(error) = spec_error(spec) {
+                // A format name, the engine's or the board's own, resolves as it does in any format slot.
+                let named = formats.defines(spec) || (d3rs::format_spec::is_number_name(spec) && !d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&spec.as_str()));
+                if let Some(error) = spec_error(spec).filter(|_| !named) {
                     return Err(TemplateError::Raised(format!("format '{spec}': {error}")));
                 }
                 let x = match divided {
                     Some(x) => x,
                     None => val.as_f64(name)?,
                 };
-                format_number(spec, x).map_err(|e| TemplateError::Unmodeled(format!("format '{spec}': {e}")))
+                if named {
+                    return format_named(formats, spec, x).map_err(|e| TemplateError::Raised(format!("format '{spec}': {e}")));
+                }
+                format_number(context, spec, x).map_err(|e| TemplateError::Unmodeled(format!("format '{spec}': {e}")))
             }
         }
     }
@@ -674,15 +696,16 @@ mod where_tests {
     use super::*;
     use column_types::ColumnType;
 
-    fn holds(source: &str, row: &str, index: usize) -> Result<bool, WhereError> {
+    fn holds(context: &Context, source: &str, row: &str, index: usize) -> Result<bool, WhereError> {
         let row: Map<String, Value> = serde_json::from_str(row).unwrap();
         let schema = ColumnTypes::default().with("label", ColumnType::String).with("n", ColumnType::Integer).with("note", ColumnType::String);
         let scope = Scope { row: &row, theta_field: "n", color_field: Some("label"), percent: 0.4, total: 10.0 };
-        Where::parse(source).unwrap().holds(&scope.where_scope(&Dataset { schema, ..Dataset::default() }, index, 3))
+        Where::parse(context, source).unwrap().holds(&scope.where_scope(&Dataset { schema, ..Dataset::default() }, index, 3))
     }
 
     #[test]
     fn a_where_is_a_jinja_expression_over_the_slice_scope() {
+    let context = &Context::default();
         let row = r#"{"label": "a", "n": 4, "note": null}"#;
         for (source, index, kept) in [
             ("{{ percent > 0.3 }}", 0, true),
@@ -698,29 +721,31 @@ mod where_tests {
             ("0 < n in [1]", 0, false),
             ("0 < n not in [1]", 0, true),
         ] {
-            assert_eq!(holds(source, row, index), Ok(kept), "{source} @ {index}");
+            assert_eq!(holds(context, source, row, index), Ok(kept), "{source} @ {index}");
         }
     }
 
     #[test]
     fn a_where_raises_what_python_raises() {
+    let context = &Context::default();
         let row = r#"{"label": "a", "n": 4, "note": null}"#;
         let raised = |message: &str| Err(WhereError::Raised(message.to_string()));
-        assert_eq!(holds("label > 1", row, 0), raised("TypeError: '>' not supported between instances of 'str' and 'int'"));
-        assert_eq!(holds("note < 'm'", row, 0), raised("TypeError: '<' not supported between instances of 'NoneType' and 'str'"));
-        assert_eq!(holds("percent <= 'x'", row, 0), raised("TypeError: '<=' not supported between instances of 'float' and 'str'"));
-        assert_eq!(holds("share > 0.2", row, 0), raised("UndefinedError: 'share' is undefined"));
+        assert_eq!(holds(context, "label > 1", row, 0), raised("TypeError: '>' not supported between instances of 'str' and 'int'"));
+        assert_eq!(holds(context, "note < 'm'", row, 0), raised("TypeError: '<' not supported between instances of 'NoneType' and 'str'"));
+        assert_eq!(holds(context, "percent <= 'x'", row, 0), raised("TypeError: '<=' not supported between instances of 'float' and 'str'"));
+        assert_eq!(holds(context, "share > 0.2", row, 0), raised("UndefinedError: 'share' is undefined"));
         // An undefined result is `None`, not an error.
-        assert_eq!(holds("share", row, 0), Ok(false));
-        assert_eq!(holds("is_first and share", row, 0), Ok(false));
+        assert_eq!(holds(context, "share", row, 0), Ok(false));
+        assert_eq!(holds(context, "is_first and share", row, 0), Ok(false));
         // Short-circuit: the undefined name is never read.
-        assert_eq!(holds("is_first or share > 1", row, 0), Ok(true));
+        assert_eq!(holds(context, "is_first or share > 1", row, 0), Ok(true));
     }
 
     #[test]
     fn a_where_this_engine_does_not_evaluate_is_named() {
+    let context = &Context::default();
         for source in ["{{ a }} and {{ b }}", "value >"] {
-            assert!(Where::parse(source).is_err(), "{source}");
+            assert!(Where::parse(context, source).is_err(), "{source}");
         }
     }
 }
@@ -729,17 +754,18 @@ mod where_tests {
 mod template_tests {
     use super::*;
 
-    fn render(source: &str, row: &str) -> Result<Vec<String>, TemplateError> {
+    fn render(context: &Context, source: &str, row: &str) -> Result<Vec<String>, TemplateError> {
         let row: Map<String, Value> = serde_json::from_str(row).unwrap();
-        Template::parse(source).unwrap().render(&RowScope { row: &row, names: &[] })
+        Template::parse(source).unwrap().render(context, Formats::new(&context.number_locale, None), &RowScope { row: &row, names: &[], retired: &[] })
     }
 
     #[test]
     fn a_template_raises_what_the_label_environment_raises_and_names_what_it_does_not_model() {
+    let context = &Context::default();
         let raised = |why: &str| Err(TemplateError::Raised(why.to_string()));
-        assert_eq!(render("{{ (x / 100) | format(',.0f') }}", r#"{"x": null}"#), raised("'x' is null, not a number"));
-        assert_eq!(render("{{ '{:,}'.format(x) }}", r#"{"x": null}"#), raised("'x' is null, not a number"));
-        assert!(matches!(render("{{ x | format('nonsense') }}", r#"{"x": 1}"#), Err(TemplateError::Raised(why)) if why.starts_with("format 'nonsense': ")), "a spec d3-format rejects");
-        assert!(matches!(render("{{ x | format(',.0f') }}", r#"{"x": true}"#), Err(TemplateError::Unmodeled(_))), "a bool");
+        assert_eq!(render(context, "{{ (x / 100) | format(',.0f') }}", r#"{"x": null}"#), raised("'x' is null, not a number"));
+        assert_eq!(render(context, "{{ '{:,}'.format(x) }}", r#"{"x": null}"#), raised("'x' is null, not a number"));
+        assert!(matches!(render(context, "{{ x | format('nonsense') }}", r#"{"x": 1}"#), Err(TemplateError::Raised(why)) if why.starts_with("format 'nonsense': ")), "a spec d3-format rejects");
+        assert!(matches!(render(context, "{{ x | format(',.0f') }}", r#"{"x": true}"#), Err(TemplateError::Unmodeled(_))), "a bool");
     }
 }

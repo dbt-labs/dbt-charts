@@ -6,6 +6,7 @@
 //! anything else prints as the text it is. [`Tooltip::rows`] is `tooltip_extra::rows_for`: one row's
 //! cells painted with them.
 
+use crate::context::Context;
 use column_types::{ColumnType, ColumnTypes};
 use d3rs::native::NULL_DISPLAY;
 use diagnostic::{diag, Diagnostic};
@@ -163,8 +164,9 @@ pub fn automatic_link<'a>(entries: &[TooltipField], base: &board_model::chart::C
 /// from the chart. A click cannot both pin the card and follow the chart's own `link:`, so the two are an error (`link: false`
 /// is no link).
 pub fn links(entries: &[TooltipField], placed: &Placed<'_>, authored: Option<&ChartLink>, board: &Board, query: Option<&QueryId>) -> Result<bool, Diagnostic> {
+    let context = placed.context;
     let aliases = crate::formats::aliases(&placed.style.formats);
-    let formats = Formats::new(Some(&aliases));
+    let formats = Formats::new(&context.number_locale, Some(&aliases));
     for entry in entries {
         let own = entry.format.as_ref().map(authored_format);
         if link_name(own.as_ref(), board, query, entry.column.as_str(), formats)?.is_some() {
@@ -179,16 +181,16 @@ pub fn links(entries: &[TooltipField], placed: &Placed<'_>, authored: Option<&Ch
 
 impl Tooltip {
     /// `rows_for`: the rows `row` adds to its hover card, each `ROLE_EXTRA label: value`.
-    pub fn rows(&self, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<Vec<String>, Diagnostic> {
-        Ok(self.entries(row, schema, locale)?.into_iter().map(|entry| format!("{}: {}", entry.title, entry.value)).collect())
+    pub fn rows(&self, context: &Context, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<Vec<String>, Diagnostic> {
+        Ok(self.entries(context, row, schema, locale)?.into_iter().map(|entry| format!("{}: {}", entry.title, entry.value)).collect())
     }
 
     /// The same rows as hover entries, each titled `ROLE_EXTRA label`.
-    pub fn entries(&self, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<Vec<crate::bound::TooltipEntry>, Diagnostic> {
+    pub fn entries(&self, context: &Context, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<Vec<crate::bound::TooltipEntry>, Diagnostic> {
         self.fields
             .iter()
             .map(|field| {
-                let (value, linked) = field.value(row, schema, locale)?;
+                let (value, linked) = field.value(context, row, schema, locale)?;
                 Ok(crate::bound::TooltipEntry { title: format!("{ROLE_EXTRA}{}{}", if linked { ROLE_LINK.to_string() } else { String::new() }, field.label), value })
             })
             .collect()
@@ -198,7 +200,7 @@ impl Tooltip {
 impl Field {
     /// `TooltipField.value` and `tooltip_extra::row`: a cell printed with its column's format, `;` escaped. A `url` or `email` cell is the
     /// href it implies and its row a link row (`true`); a blank one is an empty value, no link.
-    fn value(&self, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<(String, bool), Diagnostic> {
+    fn value(&self, context: &Context, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<(String, bool), Diagnostic> {
         let wrong = |why: String| diag::err_internal(format!("tooltip column {:?}: {why}", self.column));
         let cell = row.get(&self.column).ok_or_else(|| wrong("missing from the row".into()))?;
         let mut linked = false;
@@ -221,7 +223,7 @@ impl Field {
             (Value::String(text), Some(format)) if is_time_format(&format.spec) => {
                 let declared: &ColumnType = schema.get(&self.column).map_err(wrong)?;
                 match parse_temporal(text.trim(), declared) {
-                    Ok(Some(moment)) => strftime(moment, &format.spec).map_err(wrong)?,
+                    Ok(Some(moment)) => strftime(context, moment, &format.spec).map_err(wrong)?,
                     Ok(None) => return Err(wrong(format!("{text:?} is not a date"))),
                     Err(TemporalError::Invalid(why) | TemporalError::Unported(why)) => return Err(wrong(why)),
                 }
@@ -231,9 +233,14 @@ impl Field {
             (Value::Number(_) | Value::Bool(_), None) => cell.to_string(),
             (_, None) => return Err(wrong(format!("{cell} is not a scalar"))),
         };
-        if text.contains(SEMICOLON_ESCAPE) {
-            return Err(Diagnostic::refused(format!("tooltip column {:?}: {text:?} holds the character reserved to escape ';'", self.column)));
-        }
-        Ok((text.replace(';', &SEMICOLON_ESCAPE.to_string()), linked))
+        Ok((escape_semicolons(&text, &format!("tooltip column {:?}", self.column))?, linked))
     }
+}
+
+/// `text` as one hover row's value: each `;` becomes `SEMICOLON_ESCAPE`, and a text holding the escape itself refuses, naming `at`.
+pub fn escape_semicolons(text: &str, at: &str) -> Result<String, Diagnostic> {
+    if text.contains(SEMICOLON_ESCAPE) {
+        return Err(Diagnostic::refused(format!("{at}: {text:?} holds the character reserved to escape ';'")));
+    }
+    Ok(text.replace(';', &SEMICOLON_ESCAPE.to_string()))
 }

@@ -23,9 +23,7 @@ from dbt_charts.agent_api import (
     query as _query,
     validate as _validate,
 )
-from dbt_charts.agent_api.pack import apply_proposal
 from dbt_charts.cli.main import app
-from dbt_charts.core.pack.models import PackProposal
 
 _VALID_BOARD = """
 queries:
@@ -107,23 +105,6 @@ def test_list_boards_without_directory_raises_type_error() -> None:
 def test_validate_ejected_templates_without_target_dir_raises_type_error() -> None:
     with pytest.raises(TypeError):
         _inspect_api.validate_ejected_templates()  # type: ignore[call-arg]
-
-
-def _empty_proposal() -> PackProposal:
-    return PackProposal(
-        organization_mode="connector-first",
-        detected_sources=[],
-        folders=[],
-        partials=[],
-        uncertainty_notes=[],
-        planned_actions=[],
-    )
-
-
-def test_apply_proposal_requires_project() -> None:
-    proposal = _empty_proposal()
-    with pytest.raises(TypeError):
-        apply_proposal(proposal)  # type: ignore[call-arg]
 
 
 # --- CLI shim: dct validate <path> still works without --project-dir --------

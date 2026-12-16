@@ -13,11 +13,12 @@
 //! accepts. It is not a plot floor: the plan has none, and the ratio it
 //! estimates one by (`PLOT_HEIGHT_FLOOR_RATIO`, the draft quirk class Q2f-floor-legend) is not decided.
 
+use crate::board::cut_marker::CutMarker;
 use crate::board::align::Reading;
 use bind::bound::{self, Cartesian, Family as BoundFamily, Mark, Panels, Plane};
 use board_model::style::board::PaddingStyle;
 use crate::legend_view::pin_plot_box;
-use bind::formats::locale::NumberLocale;
+use bind::context::Context;
 use board_model::style::style::Style;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
@@ -28,11 +29,11 @@ use crate::families::Decisions;
 use crate::family::{card_extent, Align, Constraints, Family, Height, Layout};
 use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
+use crate::plot::seat::Seats;
 use crate::plot::bars::{bars, horizontal_floor, over_bars, painted_bar_layer};
 use crate::plot::cartesian::{canvas_hex, draw, floor, plan_at, plan_strip, plot_height, Env, Heading, Painted};
 use crate::plot::facet::{self, mirror_ghosts};
 pub use crate::plot::facet::DrawMemo;
-use crate::plot::layer_labels::LayerCaptions;
 use crate::plot::legend::Strip;
 use crate::plot::strip_plan::is_hidden;
 use crate::plot::pad::view_height_in_slot;
@@ -51,13 +52,15 @@ pub struct PlotCard<'a> {
     pub chart: &'a bound::Chart,
     /// The style of the board body that places the chart: its title slot picks the heading's face.
     pub style: &'a Style,
-    pub locale: &'a NumberLocale,
+    pub context: &'a Context,
     /// The board's `style.frame.card_padding`.
     pub card_padding: f64,
     /// Whether a `cols` row holds the card, which draws a strip card again at its row's height.
     pub in_cols: bool,
     /// The card width whose tier picks the title's face: the chart's first placement's under an equal style.
     pub title_width: f64,
+    /// A cut chart's marker, the last row of its title block.
+    pub cut: Option<&'a CutMarker>,
     /// The render's facet draws, shared by every card of it; `None` draws each time.
     pub draws: Option<&'a DrawMemo>,
 }
@@ -139,13 +142,13 @@ impl PlotCard<'_> {
         };
         let (rule, x_inset) = match (line, &layer.mark) {
             (Some(metrics), _) => (GutterRule::LINE_FIT, Some(metrics.pad)),
-            (None, Mark::Points { .. }) => (GutterRule::BAR_FIT, Some(edge_pad(plane)?)),
-            (None, Mark::Bars) => (GutterRule::BAR_FIT, plane.mark_style().bars.as_ref().and_then(|bars| bars.time.as_ref()).map(|time| time.pad)),
+            (None, Mark::Points { .. }) => (GutterRule::BAR_FIT, Some(edge_pad(plane)?.into())),
+            (None, Mark::Bars) => (GutterRule::BAR_FIT, plane.mark_style().bars.as_ref().and_then(|bars| bars.time.as_ref()).map(|time| time.pad.into())),
             (None, _) => (GutterRule::BAR_FIT, None),
         };
         let canvas = canvas_hex(frame);
-        let heading = (self.chart.title.is_some() || self.chart.subtitle.is_some()).then_some(Heading { chart_id: self.id, style: self.style, title: &frame.title, tier: self.title_width });
-        let env = |legend: Strip| Env { book, locale: self.locale, rule, card_padding: self.card_padding, x_inset, chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false };
+        let heading = (self.chart.title.is_some() || self.chart.subtitle.is_some() || self.cut.is_some()).then_some(Heading { chart_id: self.id, style: self.style, title: &frame.title, tier: self.title_width, cut: self.cut });
+        let env = |legend: Strip| Env { book, context: self.context, rule, card_padding: self.card_padding, x_inset, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false };
         let natural = plot_height(frame, crate::plot::bars::torn_growth(plane, frame.sizing.height), self.card_padding, c.width)?;
         // A horizontal bar's pane also grows to the height its categories need (`horizontal.rs`: `payload_height.max(derived)`).
         let natural = if plane.support().is_some() { natural.max(horizontal_floor(plane)?.unwrap_or(0.0)) } else { natural };
@@ -186,7 +189,7 @@ impl PlotCard<'_> {
             });
         }
         let strip = c.frozen.map_or(Strip::Decide, |frozen| Strip::Keep(frozen.legend));
-        let min_height = floor(self.chart, c.width, &env(strip))?;
+        let min_height = floor(self.chart, heading.as_ref(), c.width, &env(strip))?;
         // A strip pads its plot: the card grows around it, to a canvas the slot's height and the strip's overshoot decide.
         let (height, held_width) = match (c.height, plane.support()) {
             (Height::Fill(height), None) => (height, None),
@@ -273,6 +276,8 @@ impl PlotCard<'_> {
             let (y, height) = c.align.y.map_or((natural.y, natural.height), |y| (y.start, y.end - y.start));
             planned = plan_at(self.chart, heading.as_ref(), cell, Rect { x, y, width, height }, &env(strip))?;
         }
+        // The plan seated the ends a drawn line stands on, and the marks stand where its axes do.
+        let line = line.zip(planned.x_pad).map(|(metrics, pad)| Metrics { pad, spill: planned.x_spill, ..metrics });
         c.height.resolve(self.id, natural, min_height)?;
         crate::observed::y_rungs(self.id, planned.y.placement.rungs.iter().filter(|rung| rung.visible).map(|rung| rung.value).collect());
         // A single bar plot with no length along the measure draws nothing (`collapsed_bars`).
@@ -297,17 +302,17 @@ impl PlotCard<'_> {
                 // The layers' marks follow the base's, and the rules lie over them all.
                 for index in 1..plot.layers().len() {
                     painted.marks.extend(match &plot.layers()[index].mark {
-                        Mark::Dots(_) => layer_dots(plot, (index, 0), size, metrics.pad, (book, self.id), (&canvas, &painted.marks), Some((&scope, &mut clip_defined)))?,
+                        Mark::Dots(_) => layer_dots(plot, (index, 0), size, metrics.pad, (book, self.id), (&canvas, &painted.marks, &Seats::default()), Some((&scope, &mut clip_defined)))?,
                         Mark::BarLayer(mark) => {
                             bar_layers += 1;
-                            let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, 0), (&plot.layers()[index], mark), size, (&canvas, &scope), Some(metrics.pad), &mut clip_defined, (&mut undercoat, &painted.marks), (book, self.id))?;
+                            let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, 0), (&plot.layers()[index], mark), size, (&canvas, &scope), Some(metrics.pad), &mut clip_defined, (&mut undercoat, &painted.marks, &Seats::default()), (book, self.id))?;
                             painted_warnings.borrow_mut().extend(crowded);
                             nodes
                         }
                         _ => {
                             // The x scale's inset is the base's alone (`bake_edge_size`); the layer keeps its own stroke and points.
-                            let own = Metrics { pad: metrics.pad, ..Metrics::of_layer(plot, c.width, index)? };
-                            layer_lines(plot, (index, 0), Some(own), size, Some((&scope, &mut clip_defined)), (book, self.id), (&canvas, &painted.marks), &painted.line_slots)?
+                            let own = Metrics { pad: metrics.pad, spill: metrics.spill, ..Metrics::of_layer(plot, c.width, index)? };
+                            layer_lines(plot, (index, 0), Some(own), size, Some((&scope, &mut clip_defined)), (book, self.id), (&canvas, &painted.marks, &Seats::default()), &painted.line_slots)?
                         }
                     });
                     // A layer on a scale of its own nests its zero rule after its marks (`over_bars`); a line's halo is a layer of its own, which numbers the layers past it from 2.
@@ -335,20 +340,20 @@ impl PlotCard<'_> {
             None if matches!(layer.mark, Mark::Points { .. }) => {
                 // The plot's own base layer: a padded y domain has cut its points at the height it settled on.
                 let layer = &plot.layers()[0];
-                let mut marks = points(plot, (0, 0), layer, &layer.panels[0], size, &points_group(plot))?;
+                let mut marks = points(plot, (0, 0), layer, &layer.panels[0], size, &points_group(plot), &canvas)?;
                 let base_marks = marks.len();
                 let (mut undercoat, mut bar_layers, mut clip_defined) = (Vec::new(), 0, false);
                 let mut nested_rules = Vec::new();
                 for (index, over) in plot.layers().iter().enumerate().skip(1) {
                     marks.extend(match &over.mark {
-                        Mark::Dots(_) => layer_dots(plot, (index, 0), size, layer_pad(plot)?, (book, self.id), (&canvas, &marks), Some((&scope, &mut clip_defined)))?,
+                        Mark::Dots(_) => layer_dots(plot, (index, 0), size, layer_pad(plot)?, (book, self.id), (&canvas, &marks, &Seats::default()), Some((&scope, &mut clip_defined)))?,
                         Mark::BarLayer(mark) => {
                             bar_layers += 1;
-                            let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, 0), (over, mark), size, (&canvas, &scope), Some(layer_pad(plot)?), &mut clip_defined, (&mut undercoat, &marks), (book, self.id))?;
+                            let (nodes, crowded) = painted_bar_layer(plot, (index, bar_layers - 1, 0), (over, mark), size, (&canvas, &scope), Some(layer_pad(plot)?), &mut clip_defined, (&mut undercoat, &marks, &Seats::default()), (book, self.id))?;
                             painted_warnings.borrow_mut().extend(crowded);
                             nodes
                         }
-                        _ => layer_lines(plot, (index, 0), None, size, Some((&scope, &mut clip_defined)), (book, self.id), (&canvas, &marks), &[])?,
+                        _ => layer_lines(plot, (index, 0), None, size, Some((&scope, &mut clip_defined)), (book, self.id), (&canvas, &marks, &Seats::default()), &[])?,
                     });
                     // A layer on a scale of its own nests its zero rule after its marks.
                     if plot.y().len() > plot.layer_scales_from() {
@@ -364,17 +369,26 @@ impl PlotCard<'_> {
                 if mirrored {
                     marks.extend(mirror_ghosts(plot, (0, layer, &layer.panels[0]), None, size, &planned.y.labels.color)?);
                 }
-                let mut painted = Painted { marks, y_first: false, rules_at: 0, nested_rules, labels: Vec::new(), late, names: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
+                let mut painted = Painted { marks, y_first: false, rules_at: 0, nested_rules, labels: Vec::new(), late, names: None, early_ends: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
                 crate::plot::annotation::over_points(plot, 0, size, planned.ink, (book, self.id, &canvas, &scope), &mut painted)?;
                 Ok(painted)
             }
             None => {
-                let over = |painted: &mut Painted| over_bars(plot, 0, painted, &LayerCaptions::default(), size, (&canvas, &scope), (book, self.id));
+                let over = |painted: &mut Painted| over_bars(plot, 0, painted, &Seats::default(), size, (&canvas, &scope), (book, self.id));
                 let patterns = crate::plot::patterns::plan(plot, self.id)?;
-                let (mut painted, captions) = bars(plot, 0, 0, layer, &layer.panels[0], (size, cell), (&canvas, &scope, mirrored.then_some(planned.ghost_ink())), book, self.id, &patterns, strip_hidden, off, &over)?;
+                // An outermost bar's label may shift into the canvas past the plot's edge that no axis, legend or card edge takes.
+                let free = if plot.orient() == bind::bound::Orient::Horizontal {
+                    (0.0, 0.0)
+                } else {
+                    use board_model::style::legend::LegendEdge;
+                    let room = |reach: f64, edge: f64, legend: bool| if legend { 0.0 } else { (edge - reach - crate::plot::seat::FILL_GAP_PX).max(0.0) };
+                    let right = cell.width - planned.plot.x - planned.plot.width;
+                    (room(planned.ink.left, planned.plot.x, planned.legend_side() == Some(LegendEdge::Left)), room(planned.ink.right, right, planned.legend_side() == Some(LegendEdge::Right)))
+                };
+                let (mut painted, ahead) = bars(plot, 0, 0, layer, &layer.panels[0], (size, cell, free), (&canvas, &scope, mirrored.then_some(planned.ghost_ink())), book, self.id, &patterns, strip_hidden, off, &over)?;
                 // A lone plot's ghost rules follow its rules and lead its value labels, ahead of the axes (a facet's lie over them).
                 painted.labels.splice(0..0, std::mem::take(&mut painted.foreground));
-                over_bars(plot, 0, &mut painted, &captions, size, (&canvas, &scope), (book, self.id))?;
+                over_bars(plot, 0, &mut painted, &ahead, size, (&canvas, &scope), (book, self.id))?;
                 crate::plot::annotation::over_bars(plot, 0, size, planned.ink, (book, self.id, &canvas, &scope), &mut painted)?;
                 painted_warnings.borrow_mut().append(&mut painted.diagnostics);
                 Ok(painted)

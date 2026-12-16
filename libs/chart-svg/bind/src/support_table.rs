@@ -2,8 +2,8 @@
 //! it spells them in, and the guards its data must pass. Layout measures and draws what this
 //! resolves (`layout::plot::support_table`); no pixel is decided here.
 
+use crate::context::Context;
 use crate::constants::SUPPORT_TABLE_MAX_X_TICKS;
-use crate::formats::locale::active_number_locale;
 use crate::formats::{authored_over, column_format, inferred_number_format, resolve_format_parts, sub_unit_spec_for_value, AuthoredFormat, Formats, Kind, ResolvedFormat, Tiers};
 use board_model::chart::support_table::{SupportTableEntry as Authored, SupportTableSpec};
 use model_core::Tri;
@@ -46,6 +46,8 @@ struct RawSupportTableEntry {
     /// The column a `percent:` entry reads: a `source` entry whose values
     /// print as a share of the first stage's.
     percent: Option<String>,
+    /// The column a `change_of_previous:` entry reads: blank on stage rows, the step rate on ribbon rows.
+    change_of_previous: Option<String>,
     #[serde(default)]
     ink: Option<String>,
 }
@@ -69,6 +71,9 @@ pub struct SupportTableEntry {
     /// A funnel's `percent:` entry: `source` names the column, and each stage
     /// prints as a share of the first stage's value.
     pub percent: bool,
+    /// A funnel's `change_of_previous:` entry: `source` names the column, its stage rows stay
+    /// blank and each ribbon row prints the change over the stage above.
+    pub change_of_previous: bool,
     /// The header's ink when it names the layered series its column reads
     /// (resolve bakes it with the legend hidden); `None` keeps the style's label ink.
     pub ink: Option<String>,
@@ -83,15 +88,16 @@ impl SupportTableEntry {
 
 impl From<RawSupportTableEntry> for SupportTableEntry {
     fn from(raw: RawSupportTableEntry) -> Self {
-        if let Some(column) = raw.percent {
+        if let Some(column) = raw.percent.as_ref().or(raw.change_of_previous.as_ref()) {
             return SupportTableEntry {
-                source: Some(column),
+                source: Some(column.clone()),
                 aggregate: None,
                 format: raw.format,
                 label: raw.label,
                 per_series: None,
                 by_measure: false,
-                percent: true,
+                percent: raw.percent.is_some(),
+                change_of_previous: raw.change_of_previous.is_some(),
                 ink: raw.ink,
             };
         }
@@ -104,6 +110,7 @@ impl From<RawSupportTableEntry> for SupportTableEntry {
                 per_series: None,
                 by_measure: true,
                 percent: false,
+                change_of_previous: false,
                 ink: raw.ink,
             },
             per_series => SupportTableEntry {
@@ -114,6 +121,7 @@ impl From<RawSupportTableEntry> for SupportTableEntry {
                 per_series,
                 by_measure: false,
                 percent: false,
+                change_of_previous: false,
                 ink: raw.ink,
             },
         }
@@ -373,19 +381,21 @@ fn share_of_first(values: Vec<Option<CellValue>>, field: &str) -> Result<Vec<Opt
 }
 
 /// The change from each stage to the next, one value per pair, for the ribbon rows of
-/// a funnel's table: in the column's own units, or, on a `percent:` column, as a share
-/// of the stage it leaves. A pair with a missing or non-numeric stage has none.
+/// a funnel's table: in the column's own units, over the stage it leaves on a
+/// `change_of_previous:` column, and on a `percent:` column (whose stages are already shares
+/// of the first) the difference of the two shares, which adds up down the column.
+/// A pair with a missing or non-numeric stage has none.
 fn ribbon_changes(entry: &SupportTableEntry, stages: &[Option<CellValue>]) -> Result<Vec<Option<CellValue>>, Diagnostic> {
     stages
         .windows(2)
         .map(|pair| match (&pair[0], &pair[1]) {
             (Some(CellValue::Num(from)), Some(CellValue::Num(to))) if from.is_finite() && to.is_finite() => {
-                if !entry.percent {
+                if !entry.change_of_previous {
                     return Ok(Some(CellValue::Num(to - from)));
                 }
                 if *from == 0.0 {
                     return Err(format!(
-                        "support_table: percent: a stage of {:?} follows a stage of 0, so its change has no share",
+                        "support_table: change_of_previous: a stage of {:?} follows a stage of 0, so its change has no rate",
                         entry.source.as_deref().unwrap_or_default()
                     )
                     .into());
@@ -510,12 +520,12 @@ pub struct StripNumerals {
 
 impl StripNumerals {
     /// The numerals of a row of `values` formatted by `resolved`.
-    pub fn for_values(values: &[f64], resolved: &str) -> Result<StripNumerals, String> {
+    pub fn for_values(context: &Context, values: &[f64], resolved: &str) -> Result<StripNumerals, String> {
         let parts = d3rs::format::parse_parts(resolved).map_err(|e| format!("support_table: format {resolved:?}: {e}"))?;
-        let currency = if parts.symbol { vec![currency_lead()] } else { Vec::new() };
+        let currency = if parts.symbol { vec![currency_lead(context)] } else { Vec::new() };
         let spec = if parts.symbol { d3rs::format::without_symbol(resolved)? } else { resolved.to_string() };
         if parts.type_ != 's' {
-            let percent = if parts.type_ == '%' { active_number_locale().locale.percent.clone() } else { String::new() };
+            let percent = if parts.type_ == '%' { context.number_locale.locale.percent.clone() } else { String::new() };
             let unit = currency.into_iter().chain((!percent.is_empty()).then(|| percent.clone())).collect();
             return Ok(StripNumerals { digit_spec: spec, percent, plus: String::new(), grid: None, exact: None, unit });
         }
@@ -549,7 +559,7 @@ impl StripNumerals {
         let decimals = (significant - decimal_exponent(unit_floor / magnitude)).max(0);
         let digit_spec = format!(",.{decimals}~f");
         let plus = if matches!(parts.sign, '+' | ' ') { parts.sign.to_string() } else { String::new() };
-        let unit = currency.into_iter().chain([crate::formats::suffix_at_register(majority, true)?]).collect();
+        let unit = currency.into_iter().chain([crate::formats::suffix_at_register(&context.number_locale, majority, true)?]).collect();
         Ok(StripNumerals { digit_spec, percent: String::new(), plus, grid: Some((magnitude, decimals)), exact: None, unit })
     }
 
@@ -592,14 +602,14 @@ impl StripNumerals {
     }
 
     /// The text one cell paints: digits alone.
-    pub fn cell_text(&self, v: f64) -> Result<String, String> {
+    pub fn cell_text(&self, context: &Context, v: f64) -> Result<String, String> {
         let wrong = |e: String| format!("support_table: format {:?}: {e}", self.digit_spec);
         let text = if let Some(significant) = self.exact {
             // Rust's `Display` for `f64` is the shortest round-trip form, never exponent notation.
             let shortest = v.abs().to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len());
             let decimals = shortest.min((significant - decimal_exponent(v)).max(0) as usize);
             let spec = self.digit_spec.replacen("~f", &format!(".{decimals}f"), 1);
-            crate::formats::locale::d3_format(&spec, v).map_err(wrong)?
+            crate::formats::locale::d3_format(&context.number_locale, &spec, v).map_err(wrong)?
         } else if let Some((divisor, decimals)) = self.grid {
             let scaled = v.abs() / divisor;
             // Too small for the row's decimals: the grid's smallest step as a bound, never a
@@ -607,16 +617,16 @@ impl StripNumerals {
             // locale may print its own digits.
             let floored = v != 0.0 && (scaled * 10_f64.powi(decimals)).round() == 0.0;
             let shown = if floored { 10_f64.powi(-decimals) } else { scaled };
-            let digits = crate::formats::locale::d3_format(&self.digit_spec, shown).map_err(wrong)?;
+            let digits = crate::formats::locale::d3_format(&context.number_locale, &self.digit_spec, shown).map_err(wrong)?;
             let bound = match (floored, v > 0.0) {
                 (false, _) => "",
                 (true, true) => "<",
                 (true, false) => ">",
             };
-            let locale = active_number_locale();
+            let locale = &context.number_locale;
             format!("{bound}{}{digits}", if v < 0.0 { locale.locale.minus.as_str() } else { self.plus.as_str() })
         } else {
-            crate::formats::locale::d3_format(&self.digit_spec, v).map_err(wrong)?
+            crate::formats::locale::d3_format(&context.number_locale, &self.digit_spec, v).map_err(wrong)?
         };
         Ok(if self.percent.is_empty() { text } else { text.replacen(self.percent.as_str(), "", 1) })
     }
@@ -639,8 +649,8 @@ fn decimal_exponent(v: f64) -> i32 {
 }
 
 /// The currency symbol a row's unit names: the board's own.
-fn currency_lead() -> String {
-    let locale = active_number_locale();
+fn currency_lead(context: &Context) -> String {
+    let locale = &context.number_locale;
     let (lead, trail) = locale.composed_currency("$", false);
     if lead.is_empty() && trail.is_empty() {
         locale.locale.currency[0].clone()
@@ -649,7 +659,7 @@ fn currency_lead() -> String {
     }
 }
 
-pub fn format_cell(v: Option<&CellValue>, spec: Option<&str>) -> Result<String, String> {
+pub fn format_cell(context: &Context, v: Option<&CellValue>, spec: Option<&str>) -> Result<String, String> {
     match (v, spec) {
         (None, _) => Ok("-".to_string()),
         (Some(CellValue::Num(v)), _) if !v.is_finite() => Ok("-".to_string()),
@@ -657,7 +667,7 @@ pub fn format_cell(v: Option<&CellValue>, spec: Option<&str>) -> Result<String, 
         // y_field) — render the plain number.
         (Some(CellValue::Num(v)), None) => Ok(d3rs::js_math::js_number_string(*v)),
         (Some(CellValue::Num(v)), Some(spec)) => {
-            crate::formats::locale::d3_format(spec, *v).map_err(|e| format!("support_table: format {spec:?}: {e}"))
+            crate::formats::locale::d3_format(&context.number_locale, spec, *v).map_err(|e| format!("support_table: format {spec:?}: {e}"))
         }
         // Bare source column holding a string: painted verbatim
         // (`format_spec is None`).
@@ -686,7 +696,7 @@ pub struct EntryLines {
 /// chart's color field and series list, refused by name otherwise (the engine's
 /// own guard, `attach_support_table`, :1910-1921).
 #[allow(clippy::too_many_arguments)]
-pub fn entry_lines(
+pub fn entry_lines(context: &Context,
     entry: &SupportTableEntry,
     rows: &[serde_json::Map<String, Value>],
     x_field: &str,
@@ -720,11 +730,15 @@ pub fn entry_lines(
     } else {
         vec![entry_values(entry, rows, x_field, domain)?]
     };
+    if entry.change_of_previous && !ribbon_rows {
+        return Err(format!("support_table: change_of_previous: {:?} prints on the ribbon rows, and this chart draws no ribbons", entry.source.as_deref().unwrap_or_default()).into());
+    }
     let ribbons = if ribbon_rows && entry.aggregate.is_none() && entry.per_series.is_none() {
         ribbon_changes(entry, &lines[0])?
     } else {
         Vec::new()
     };
+    let lines = if entry.change_of_previous { vec![vec![None; lines[0].len()]] } else { lines };
     let nums: Vec<f64> = lines
         .iter()
         .flatten()
@@ -743,7 +757,7 @@ pub fn entry_lines(
     }
     let numerals = spec
         .map(|spec| {
-            let mut numerals = StripNumerals::for_values(&nums, spec)?;
+            let mut numerals = StripNumerals::for_values(context, &nums, spec)?;
             if let Some(slot) = &entry.format {
                 numerals.wrap_unit(&slot.prefix, &slot.suffix);
             }
@@ -856,14 +870,20 @@ pub fn bake(
                 let column = e.percent.clone().ok_or_else(|| diag::err_internal("a percent entry has its column"))?;
                 let spec = set(&e.format).map_or_else(|| Ok(AuthoredFormat { spec: Some(".0%".into()), ..AuthoredFormat::default() }), authored_format)?;
                 let share = reject_native(resolve_format_parts(&spec, formats)?, &field_path)?;
-                SupportTableEntry { source: Some(column), aggregate: None, format: Some(share), label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: true, ink: None }
+                SupportTableEntry { source: Some(column), aggregate: None, format: Some(share), label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: true, change_of_previous: false, ink: None }
+            }
+            Authored::ChangeOfPrevious(e) => {
+                let column = e.change_of_previous.clone().ok_or_else(|| diag::err_internal("a change_of_previous entry has its column"))?;
+                let spec = set(&e.format).map_or_else(|| Ok(AuthoredFormat { spec: Some(".0%".into()), ..AuthoredFormat::default() }), authored_format)?;
+                let rate = reject_native(resolve_format_parts(&spec, formats)?, &field_path)?;
+                SupportTableEntry { source: Some(column), aggregate: None, format: Some(rate), label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: false, change_of_previous: true, ink: None }
             }
             Authored::Source(e) => {
                 let column = e.source.clone().ok_or_else(|| diag::err_internal("a source entry has its column"))?;
                 let own = set(&e.format).map(authored_format).transpose()?.or_else(|| inherited(&column).cloned());
                 let column_values = column_numbers(rows, &column);
-                let format = entry_format(&column, true, own, &column_values, rows, declared, formats, &field_path)?;
-                SupportTableEntry { ink: header_inks.get(&column).cloned(), source: Some(column), aggregate: None, format, label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: false }
+                let format = entry_format(&column, true, set(&e.format).is_some(), own, &column_values, rows, declared, formats, &field_path)?;
+                SupportTableEntry { ink: header_inks.get(&column).cloned(), source: Some(column), aggregate: None, format, label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: false, change_of_previous: false }
             }
             Authored::Aggregate(e) => {
                 let column = e.source.clone().ok_or_else(|| diag::err_internal("an aggregate entry has its column"))?;
@@ -872,20 +892,20 @@ pub fn bake(
                 let keeps_unit = !matches!(op, "count" | "count_distinct");
                 let own = set(&e.format).map(authored_format).transpose()?.or_else(|| inherited(&column).cloned());
                 let values = if keeps_unit { column_numbers(rows, &column) } else { Vec::new() };
-                let format = entry_format(&column, keeps_unit, own, &values, rows, declared, formats, &field_path)?;
-                SupportTableEntry { source: Some(column), aggregate: Some(op.to_string()), format, label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: false, ink: None }
+                let format = entry_format(&column, keeps_unit, set(&e.format).is_some(), own, &values, rows, declared, formats, &field_path)?;
+                SupportTableEntry { source: Some(column), aggregate: Some(op.to_string()), format, label: label_text(set(&e.label))?, per_series: None, by_measure: false, percent: false, change_of_previous: false, ink: None }
             }
             Authored::PerSeries(e) => {
                 let column = e.per_series.clone().ok_or_else(|| diag::err_internal("a per_series entry has its column"))?;
                 let own = set(&e.format).map(authored_format).transpose()?.or_else(|| inherited(&column).cloned());
                 // A per_series entry votes over the chart's y column(s), not its own.
                 let values: Vec<f64> = y.iter().flat_map(|field| column_numbers(rows, field)).collect();
-                let format = entry_format(&column, true, own, &values, rows, declared, formats, &field_path)?;
+                let format = entry_format(&column, true, set(&e.format).is_some(), own, &values, rows, declared, formats, &field_path)?;
                 let label = label_text(set(&e.label))?;
                 if e.by_measure == Some(true) {
-                    SupportTableEntry { label: Some(label.unwrap_or_else(|| column.clone())), source: Some(column), aggregate: None, format, per_series: None, by_measure: true, percent: false, ink: None }
+                    SupportTableEntry { label: Some(label.unwrap_or_else(|| column.clone())), source: Some(column), aggregate: None, format, per_series: None, by_measure: true, percent: false, change_of_previous: false, ink: None }
                 } else {
-                    SupportTableEntry { source: None, aggregate: None, format, label, per_series: Some(column), by_measure: false, percent: false, ink: None }
+                    SupportTableEntry { source: None, aggregate: None, format, label, per_series: Some(column), by_measure: false, percent: false, change_of_previous: false, ink: None }
                 }
             }
         };
@@ -921,11 +941,13 @@ pub(crate) fn reject_native(
 }
 
 /// One non-percent entry's format: the strip paints one spec per row, compact (`resolve_support_table`).
-/// `own` is the entry's format after measure inheritance; `values` is what its row votes over.
+/// `own` is the entry's format after measure inheritance and `written` whether the entry spelled it, which then wins over
+/// the compact default; `values` is what its row votes over.
 #[allow(clippy::too_many_arguments)]
 fn entry_format(
     column: &str,
     keeps_unit: bool,
+    written: bool,
     mut authored: Option<AuthoredFormat>,
     values: &[f64],
     rows: &[serde_json::Map<String, Value>],
@@ -950,7 +972,7 @@ fn entry_format(
     let Some(mut format) = format else { return Ok(None) };
     // A name the board defined prints exactly its own spec, never a compact one.
     let board_defined = authored.as_ref().or(declared.as_ref()).and_then(|chosen| chosen.spec.as_deref()).is_some_and(|spelled| formats.defines(spelled));
-    if let Some(compact) = compact_counterpart(&format).filter(|_| !board_defined) {
+    if let Some(compact) = compact_counterpart(&format).filter(|_| !written && !board_defined) {
         format = resolve_format_parts(&compact, formats)?;
         authored = Some(compact);
     }
@@ -1171,7 +1193,7 @@ fn check_site(table: &SupportTableSpec, site: Site<'_>) -> Result<(), Diagnostic
 /// `query` the declared formats' home. `header_inks` is the ink each `source:` header takes from the layer mark that reads its
 /// column (`layers::series_header_inks`).
 #[allow(clippy::too_many_arguments)]
-pub fn bind(
+pub fn bind(context: &Context,
     table: &SupportTableSpec,
     style: &SupportTableStyle,
     site: Site<'_>,
@@ -1208,8 +1230,8 @@ pub fn bind(
     let (domain, plotted) = axis_keys(x, series, rows, p.x_field)?;
     // The engine inherits the chart's own `axis_y` format alone, and only for a single y column.
     let measure_format = AxisLadder::own_axis_format(AxisName::Y, &p.tiers);
-    let declared = |column: &str| declared_column_format(board, Some(query), &[column], p.formats(), false);
-    let config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats())?;
+    let declared = |column: &str| declared_column_format(board, Some(query), &[column], p.formats(context), false);
+    let config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats(context))?;
     let config = match site.prefold {
         Some((queried, measures)) => config.folded_from(queried, measures),
         None => config,
@@ -1220,7 +1242,7 @@ pub fn bind(
         (SeriesOrder::Baseline(order), ..) => order.to_vec(),
         _ => plotted,
     };
-    let body = strip(&config, rows, p.x_field, &domain, color_field, &series_order, (is_ordered(x), site.ribbon_rows))?;
+    let body = strip(context, &config, rows, p.x_field, &domain, color_field, &series_order, (is_ordered(x), site.ribbon_rows))?;
     let (cells, label) = bake_neutral_ink(style.font.color.as_ref(), style.label.font.color.as_ref(), site.stage_ink.unwrap_or(style.neutral_color.as_ref()));
     let ink = |ink: &str| Color::try_from(ink.to_string()).map_err(diag::err_internal);
     let mut style = style.clone();
@@ -1297,7 +1319,8 @@ pub struct SupportStrip {
 /// in axis order; a `per_series:` entry reads `color_field` over `series_order`.
 /// `ordered_x` is whether the x axis is ordered (temporal or quantitative), which lifts the
 /// tick cap ([`validate_against_data`]).
-pub fn strip(
+#[allow(clippy::too_many_arguments)]
+pub fn strip(context: &Context,
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
     x_field: &str,
@@ -1311,7 +1334,7 @@ pub fn strip(
     let entries = config
         .entries
         .iter()
-        .map(|entry| Ok(StripEntry { entry: entry.clone(), lines: entry_lines(entry, rows, x_field, domain, color_field, series_order, ribbon_rows)? }))
+        .map(|entry| Ok(StripEntry { entry: entry.clone(), lines: entry_lines(context, entry, rows, x_field, domain, color_field, series_order, ribbon_rows)? }))
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let carries = domain.iter().map(|x| rows.iter().any(|row| row.get(x_field).map(value_to_key).as_ref() == Some(x))).collect();
     Ok(StripBody { entries, domain: domain.to_vec(), carries, series: series_order.to_vec(), cell_copies: config.cell_copies(), retires_series_legend: config.retires_series_legend() })
@@ -1325,32 +1348,34 @@ mod numerals_tests {
     /// the analytic register (`$K`), whichever way the format would have declared it.
     #[test]
     fn a_bare_row_prints_digits_and_names_its_unit() {
-        let row = |vals: &[f64], spec: &str| StripNumerals::for_values(vals, spec).unwrap();
+    let context = &Context::default();
+        let row = |vals: &[f64], spec: &str| StripNumerals::for_values(context, vals, spec).unwrap();
         let money = row(&[412_000.0, 388_000.0, 406_000.0], "$.3~s");
         assert_eq!(money.labeled("Pipeline"), "Pipeline, $K");
-        assert_eq!(money.cell_text(412_000.0).unwrap(), "412");
-        assert_eq!(money.cell_text(388_000.0).unwrap(), "388");
-        assert_eq!(money.cell_text(0.0).unwrap(), "0");
+        assert_eq!(money.cell_text(context, 412_000.0).unwrap(), "412");
+        assert_eq!(money.cell_text(context, 388_000.0).unwrap(), "388");
+        assert_eq!(money.cell_text(context, 0.0).unwrap(), "0");
         assert_eq!(row(&[1_200_000.0, 3_400_000.0], ".3~s").labeled("Units"), "Units, M");
         let percent = row(&[0.232, 0.22], ".1%");
         assert_eq!(percent.labeled("Share"), "Share, %");
-        assert_eq!(percent.cell_text(0.232).unwrap(), "23.2");
+        assert_eq!(percent.cell_text(context, 0.232).unwrap(), "23.2");
         let whole = row(&[75404.0, 68400.0], "$,.0f");
         assert_eq!(whole.labeled("Revenue"), "Revenue, $");
-        assert_eq!(whole.cell_text(75404.0).unwrap(), "75,404");
+        assert_eq!(whole.cell_text(context, 75404.0).unwrap(), "75,404");
         let count = row(&[12.0, 9.0], ",d");
         assert_eq!(count.labeled("Deals"), "Deals");
-        assert_eq!(count.cell_text(12.0).unwrap(), "12");
+        assert_eq!(count.cell_text(context, 12.0).unwrap(), "12");
     }
 
     /// A label that already names part of the unit gets only the rest; one that names it all stays.
     #[test]
     fn a_row_label_is_given_only_the_unit_it_is_missing() {
-        let money = StripNumerals::for_values(&[412_000.0, 388_000.0], "$.3~s").unwrap();
+    let context = &Context::default();
+        let money = StripNumerals::for_values(context, &[412_000.0, 388_000.0], "$.3~s").unwrap();
         assert_eq!(money.labeled("Total $"), "Total $, K");
         assert_eq!(money.labeled("Pipeline, $K"), "Pipeline, $K");
         assert_eq!(money.labeled("Kids"), "Kids, $K", "a word that merely contains the letter names nothing");
-        let mut euros = StripNumerals::for_values(&[412_000.0, 388_000.0], ".3~s").unwrap();
+        let mut euros = StripNumerals::for_values(context, &[412_000.0, 388_000.0], ".3~s").unwrap();
         euros.wrap_unit("EUR ", "");
         assert_eq!(euros.labeled("Net"), "Net, EUR K");
     }
@@ -1360,32 +1385,34 @@ mod numerals_tests {
     /// or as the grid's smallest step when it is too small to show a digit.
     #[test]
     fn a_row_below_its_unit_prints_on_the_units_grid_or_its_floor() {
-        let row = StripNumerals::for_values(&[950_000.0, 812_000.0, 120.0], "$.3~s").unwrap();
-        assert_eq!(row.cell_text(950_000.0).unwrap(), "950");
-        assert_eq!(row.cell_text(120.0).unwrap(), "<1");
+    let context = &Context::default();
+        let row = StripNumerals::for_values(context, &[950_000.0, 812_000.0, 120.0], "$.3~s").unwrap();
+        assert_eq!(row.cell_text(context, 950_000.0).unwrap(), "950");
+        assert_eq!(row.cell_text(context, 120.0).unwrap(), "<1");
         assert_eq!(row.labeled("Revenue"), "Revenue, $K");
-        let spread = StripNumerals::for_values(&[1_234_567.0, 2_000_000.0, 4_500_000.0, 3.0, 15_670.0, 0.0, -3.0], "$.3~s").unwrap();
-        assert_eq!(spread.cell_text(1_234_567.0).unwrap(), "1.23");
-        assert_eq!(spread.cell_text(15_670.0).unwrap(), "0.02");
-        assert_eq!(spread.cell_text(3.0).unwrap(), "<0.01");
-        assert_eq!(spread.cell_text(0.0).unwrap(), "0");
-        assert_eq!(spread.cell_text(-3.0).unwrap(), ">\u{2212}0.01");
+        let spread = StripNumerals::for_values(context, &[1_234_567.0, 2_000_000.0, 4_500_000.0, 3.0, 15_670.0, 0.0, -3.0], "$.3~s").unwrap();
+        assert_eq!(spread.cell_text(context, 1_234_567.0).unwrap(), "1.23");
+        assert_eq!(spread.cell_text(context, 15_670.0).unwrap(), "0.02");
+        assert_eq!(spread.cell_text(context, 3.0).unwrap(), "<0.01");
+        assert_eq!(spread.cell_text(context, 0.0).unwrap(), "0");
+        assert_eq!(spread.cell_text(context, -3.0).unwrap(), ">\u{2212}0.01");
         assert_eq!(spread.labeled("Units"), "Units, $M");
-        let sliver = StripNumerals::for_values(&[4e-7, 2e-7], ".3~s").unwrap();
-        assert_eq!(sliver.cell_text(4e-7).unwrap(), "0.0000004", "a row with no tier keeps its digits");
+        let sliver = StripNumerals::for_values(context, &[4e-7, 2e-7], ".3~s").unwrap();
+        assert_eq!(sliver.cell_text(context, 4e-7).unwrap(), "0.0000004", "a row with no tier keeps its digits");
     }
 
     /// Values below every tier win any tie they are part of, as in a table column's vote: the
     /// row keeps its digits and names no tier.
     #[test]
     fn a_row_tied_with_tierless_values_keeps_its_digits() {
-        let row = StripNumerals::for_values(&[950_000.0, 120.0], "$.3~s").unwrap();
-        assert_eq!(row.cell_text(950_000.0).unwrap(), "950,000");
-        assert_eq!(row.cell_text(120.0).unwrap(), "120");
+    let context = &Context::default();
+        let row = StripNumerals::for_values(context, &[950_000.0, 120.0], "$.3~s").unwrap();
+        assert_eq!(row.cell_text(context, 950_000.0).unwrap(), "950,000");
+        assert_eq!(row.cell_text(context, 120.0).unwrap(), "120");
         assert_eq!(row.labeled("Revenue"), "Revenue, $");
-        let fine = StripNumerals::for_values(&[1.23456789, 2_000_000.0], ".3~s").unwrap();
-        assert_eq!(fine.cell_text(1.23456789).unwrap(), "1.23");
-        assert_eq!(fine.cell_text(2_000_000.0).unwrap(), "2,000,000");
+        let fine = StripNumerals::for_values(context, &[1.23456789, 2_000_000.0], ".3~s").unwrap();
+        assert_eq!(fine.cell_text(context, 1.23456789).unwrap(), "1.23");
+        assert_eq!(fine.cell_text(context, 2_000_000.0).unwrap(), "2,000,000");
         assert_eq!(fine.labeled("Units"), "Units");
     }
 
@@ -1393,30 +1420,32 @@ mod numerals_tests {
     /// digits: a float's representation noise is not data.
     #[test]
     fn full_digits_stop_at_the_specs_significant_digits() {
-        let tierless = StripNumerals::for_values(&[448.1915451070001, 463.92677327099994, 252.223], ".3~s").unwrap();
-        assert_eq!(tierless.cell_text(448.1915451070001).unwrap(), "448");
-        assert_eq!(tierless.cell_text(463.92677327099994).unwrap(), "464");
-        assert_eq!(tierless.cell_text(252.223).unwrap(), "252");
+    let context = &Context::default();
+        let tierless = StripNumerals::for_values(context, &[448.1915451070001, 463.92677327099994, 252.223], ".3~s").unwrap();
+        assert_eq!(tierless.cell_text(context, 448.1915451070001).unwrap(), "448");
+        assert_eq!(tierless.cell_text(context, 463.92677327099994).unwrap(), "464");
+        assert_eq!(tierless.cell_text(context, 252.223).unwrap(), "252");
         assert_eq!(tierless.labeled("Target"), "Target");
-        let small = StripNumerals::for_values(&[0.5, 1.5, 12.25], ".3~s").unwrap();
-        assert_eq!(small.cell_text(0.5).unwrap(), "0.5");
-        assert_eq!(small.cell_text(12.25).unwrap(), "12.3");
-        let sliver = StripNumerals::for_values(&[4.123456e-7, 2e-7], ".3~s").unwrap();
-        assert_eq!(sliver.cell_text(4.123456e-7).unwrap(), "0.000000412");
-        let no_precision = StripNumerals::for_values(&[0.3, 0.25], ".0~s").unwrap();
-        assert_eq!(no_precision.cell_text(0.3).unwrap(), "0.3");
+        let small = StripNumerals::for_values(context, &[0.5, 1.5, 12.25], ".3~s").unwrap();
+        assert_eq!(small.cell_text(context, 0.5).unwrap(), "0.5");
+        assert_eq!(small.cell_text(context, 12.25).unwrap(), "12.3");
+        let sliver = StripNumerals::for_values(context, &[4.123456e-7, 2e-7], ".3~s").unwrap();
+        assert_eq!(sliver.cell_text(context, 4.123456e-7).unwrap(), "0.000000412");
+        let no_precision = StripNumerals::for_values(context, &[0.3, 0.25], ".0~s").unwrap();
+        assert_eq!(no_precision.cell_text(context, 0.3).unwrap(), "0.3");
     }
 
     /// A signed row keeps one sign per cell, and a sliver prints its floor, never a zero cell.
     #[test]
     fn a_signed_row_prints_one_sign_per_cell() {
-        let row = StripNumerals::for_values(&[14_000_000.0, -14_000_000.0, 2_500_000.0, 0.0], "+.3~s").unwrap();
-        assert_eq!(row.cell_text(14_000_000.0).unwrap(), "+14");
-        assert_eq!(row.cell_text(-14_000_000.0).unwrap(), "\u{2212}14");
-        assert_eq!(row.cell_text(2_500_000.0).unwrap(), "+2.5");
-        assert_eq!(row.cell_text(0.0).unwrap(), "+0");
-        let sliver = StripNumerals::for_values(&[5_000_000.0, 3_000_000.0, 40.0], "+.3~s").unwrap();
-        assert_eq!(sliver.cell_text(40.0).unwrap(), "<+0.01");
+    let context = &Context::default();
+        let row = StripNumerals::for_values(context, &[14_000_000.0, -14_000_000.0, 2_500_000.0, 0.0], "+.3~s").unwrap();
+        assert_eq!(row.cell_text(context, 14_000_000.0).unwrap(), "+14");
+        assert_eq!(row.cell_text(context, -14_000_000.0).unwrap(), "\u{2212}14");
+        assert_eq!(row.cell_text(context, 2_500_000.0).unwrap(), "+2.5");
+        assert_eq!(row.cell_text(context, 0.0).unwrap(), "+0");
+        let sliver = StripNumerals::for_values(context, &[5_000_000.0, 3_000_000.0, 40.0], "+.3~s").unwrap();
+        assert_eq!(sliver.cell_text(context, 40.0).unwrap(), "<+0.01");
     }
 
     /// The board's words and decimal are the locale's: the unit names the analytic word.
@@ -1427,11 +1456,10 @@ mod numerals_tests {
         wire["thousands"] = serde_json::json!(".");
         wire["analytic"] = serde_json::json!(["\u{a0}k", "\u{a0}M", "\u{a0}Mrd", "\u{a0}Bio"]);
         let de: crate::formats::locale::NumberLocale = serde_json::from_value(wire).unwrap();
-        crate::formats::locale::with_number_locale(&de, || {
-            let row = StripNumerals::for_values(&[1_200_000.0, 3_400_000.0], "$.3~s").unwrap();
-            assert_eq!(row.cell_text(1_200_000.0).unwrap(), "1,2");
-            assert_eq!(row.labeled("Umsatz"), "Umsatz, $\u{a0}M");
-        });
+        let context = &Context::default().with_number_locale(de);
+        let row = StripNumerals::for_values(context, &[1_200_000.0, 3_400_000.0], "$.3~s").unwrap();
+        assert_eq!(row.cell_text(context, 1_200_000.0).unwrap(), "1,2");
+        assert_eq!(row.labeled("Umsatz"), "Umsatz, $\u{a0}M");
     }
 
     /// A locale that prints its own digits keeps true values: a floor is decided on the number.
@@ -1440,20 +1468,20 @@ mod numerals_tests {
         let mut wire = crate::formats::locale::en_us_wire();
         wire["numerals"] = serde_json::json!(["\u{660}", "\u{661}", "\u{662}", "\u{663}", "\u{664}", "\u{665}", "\u{666}", "\u{667}", "\u{668}", "\u{669}"]);
         let arabic: crate::formats::locale::NumberLocale = serde_json::from_value(wire).unwrap();
-        crate::formats::locale::with_number_locale(&arabic, || {
-            let row = StripNumerals::for_values(&[1_753_000.0, 2_000_000.0, 3.0], ".3~s").unwrap();
-            assert_eq!(row.cell_text(1_753_000.0).unwrap(), "\u{661}.\u{667}\u{665}");
-            assert_eq!(row.cell_text(3.0).unwrap(), "<\u{660}.\u{660}\u{661}");
-        });
+        let context = &Context::default().with_number_locale(arabic);
+        let row = StripNumerals::for_values(context, &[1_753_000.0, 2_000_000.0, 3.0], ".3~s").unwrap();
+        assert_eq!(row.cell_text(context, 1_753_000.0).unwrap(), "\u{661}.\u{667}\u{665}");
+        assert_eq!(row.cell_text(context, 3.0).unwrap(), "<\u{660}.\u{660}\u{661}");
     }
 
     /// A count compacted to a tier prints that tier's digits and names the tier in its label.
     #[test]
     fn a_compacted_count_row_names_its_tier_in_its_label() {
-        let units = StripNumerals::for_values(&[9511.0, 9691.0, 10924.0], ".3~s").unwrap();
+    let context = &Context::default();
+        let units = StripNumerals::for_values(context, &[9511.0, 9691.0, 10924.0], ".3~s").unwrap();
         assert_eq!(units.labeled("Units"), "Units, K");
-        assert_eq!(units.cell_text(9511.0).unwrap(), "9.51");
-        assert_eq!(units.cell_text(9691.0).unwrap(), "9.69");
+        assert_eq!(units.cell_text(context, 9511.0).unwrap(), "9.51");
+        assert_eq!(units.cell_text(context, 9691.0).unwrap(), "9.69");
     }
 }
 

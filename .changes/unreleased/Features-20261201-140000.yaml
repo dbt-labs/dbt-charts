@@ -1,3 +1,3 @@
 kind: Features
-body: A horizontal bar that runs past the value axis is cut at the card's right edge and ends in the same torn edge as a vertical one, naming its value, under the default torn outlier variant.
+body: A horizontal bar that runs past the value axis is cut at the card's right edge and ends in the same torn edge as a vertical one, naming its value, under the default torn outlier variant. Hovering it draws the bar at its true length, running straight right where the board has room and otherwise turning up or down past the card's right edge in a curl that never crosses the plot, while its labels stay where they are.
 time: 2026-12-01T14:00:00.000000000Z

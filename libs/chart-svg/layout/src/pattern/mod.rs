@@ -41,6 +41,8 @@ pub const INNER_RULE_W: f64 = 1.5;
 pub enum Paint {
     Color(String),
     Pattern(PatternPaint),
+    /// A bar or area the theme draws as the canvas under a [`OUTLINE_W`] outline in `ink`, the open step of the pattern ladder.
+    Hollow { canvas: String, ink: String },
 }
 
 /// What a value label drawn over a mark takes, by what fills the mark.
@@ -182,6 +184,7 @@ impl Paint {
         match self {
             Paint::Color(color) => color,
             Paint::Pattern(pattern) => &pattern.flat,
+            Paint::Hollow { ink, .. } => ink,
         }
     }
 
@@ -191,6 +194,7 @@ impl Paint {
         match self {
             Paint::Color(color) => color,
             Paint::Pattern(pattern) => &pattern.ink,
+            Paint::Hollow { ink, .. } => ink,
         }
     }
 
@@ -199,6 +203,7 @@ impl Paint {
         match self {
             Paint::Color(_) => LabelOn::Color,
             Paint::Pattern(pattern) => pattern.label.clone(),
+            Paint::Hollow { .. } => LabelOn::Canvas,
         }
     }
 
@@ -207,6 +212,7 @@ impl Paint {
         match self {
             Paint::Color(color) => color,
             Paint::Pattern(pattern) => pattern.flat,
+            Paint::Hollow { ink, .. } => ink,
         }
     }
 
@@ -216,6 +222,7 @@ impl Paint {
     pub fn for_mark(&self, short_side: f64, stroke: &str, stroke_w: f64) -> MarkPaint {
         match self {
             Paint::Color(color) => MarkPaint { fill: color.clone(), stroke: stroke.to_string(), stroke_w, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color },
+            Paint::Hollow { canvas, ink } => MarkPaint { fill: canvas.clone(), stroke: ink.clone(), stroke_w: OUTLINE_W, ink: Some(ink.clone()), ink_heavy: false, anchored: false, label_on: LabelOn::Canvas },
             Paint::Pattern(pattern) => {
                 let tiled = pattern.tile_at(short_side);
                 let fill = if let Some(tile) = tiled {
@@ -250,7 +257,7 @@ impl Paint {
     /// with its own ink outline.
     pub fn swatch(&self, stroke: &str, stroke_w: f64) -> MarkPaint {
         match self {
-            Paint::Color(_) => self.for_mark(f64::INFINITY, stroke, stroke_w),
+            Paint::Color(_) | Paint::Hollow { .. } => self.for_mark(f64::INFINITY, stroke, stroke_w),
             Paint::Pattern(pattern) => MarkPaint { fill: format!("url(#{})", pattern.key), stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: false, label_on: LabelOn::Color },
         }
     }
@@ -404,6 +411,21 @@ impl PatternPlan {
             }
             Some(spec) => Err(format!("pattern on {:?}: a {:?} scale paints ramp steps, not category slots", spec.field, spec.scale)),
             None => Ok(Paint::Color(hue.to_string())),
+        }
+    }
+
+    /// The fill of the `rank`th series among those that take the light end of the ladder: the open step first, then the lightest
+    /// rungs of the ladder's longest count, whatever number of series share the chart. A plan with no ladder is an error.
+    pub fn light_end(&self, rank: usize, hue: &str) -> Result<Paint, String> {
+        match &self.spec {
+            Some(ResolvedPattern { ladder: Some(name), .. }) => {
+                let longest = self.lib.ladders[name].len() + 2;
+                if rank >= longest {
+                    return Err(format!("pattern ladder {name:?} has {longest} steps; {} series asked for its light end", rank + 1));
+                }
+                self.category(rank, longest - 1 - rank, longest, hue)
+            }
+            _ => Err("a light end is asked of a plan with no ladder".to_string()),
         }
     }
 

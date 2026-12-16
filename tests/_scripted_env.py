@@ -95,6 +95,7 @@ class ScriptedBackend:
             return typed._replace(rows=rows, truncated_reason=reason)
 
         self.execute = Mock(side_effect=answer)
+        self.schema_source = Mock(side_effect=NotImplementedError)
         self.interrupt = Mock()
         self.close = Mock()
 

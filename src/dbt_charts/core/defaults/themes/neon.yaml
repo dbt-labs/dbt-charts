@@ -155,10 +155,6 @@ style:
         title:
           font:
             color: *high
-    bar:
-      axis_x:                      # inward-align horizontal-bar row labels (resolve scopes to left/right edge)
-        labels:
-          align: inward
     scatter:
       key:
         visible: true
@@ -195,9 +191,6 @@ style:
       color:
         gradient:
           palette: sequence
-      axis_y:                      # inward-align heatmap row labels (y is always nominal)
-        labels:
-          align: inward
     table:
       header:
         divider:

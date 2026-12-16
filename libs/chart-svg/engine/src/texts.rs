@@ -239,12 +239,13 @@ fn fill_layout(layout: &mut Layout, shown: &BTreeSet<BoardId>, drawn: &DrawnSet,
 
 /// `text` of the board `board` rendered against the variables, the results of the queries it reads and what its listing calls return.
 fn words(text: &str, board: &BoardId, style: &layout::board::assemble::StylePatch, styles: &ChartStyles, run: &RunResult, ledger: Option<Ledger>) -> Result<String, Diagnostic> {
+    let context = &styles.context;
     let queries = bind::display_text::text_datasets(text, None, styles, run)?;
     let listings = run.listings.get(board).cloned().unwrap_or_default();
     let formats = bind::formats::aliases_patch(&style.formats);
-    let words = bind::display_text::render_text_in(text, &run.variables, &run.builtins, &queries, &listings, &formats)?;
+    let words = bind::display_text::render_text_in(context, text, &run.variables, &run.builtins, &queries, &listings, &formats)?;
     if let Some(key) = ledger {
-        run.env.record(key, bind::display_text::text_chunks(text, &run.variables, &run.builtins, &queries, &listings, &formats)?);
+        run.env.record(key, bind::display_text::text_chunks(context, text, &run.variables, &run.builtins, &queries, &listings, &formats)?);
     }
     Ok(words)
 }

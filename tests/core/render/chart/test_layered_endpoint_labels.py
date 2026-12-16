@@ -16,7 +16,7 @@ is refused, see test_dual_axis_layer_raises below).
 
 from __future__ import annotations
 
-from dbt_charts.core.diagnostics.codes_render import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_LAYER_AXIS_POSITION_ENDPOINT_LABELS,
 )
 

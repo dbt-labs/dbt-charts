@@ -90,7 +90,7 @@ def yaml_syntax_error(
     ``yaml.error.MarkedYAMLError``, not the plain ``yaml.YAMLError`` base, so
     this is a genuine type-narrowing check on a third-party exception.
     """
-    from dbt_charts.core.diagnostics.codes_compile import ERR_YAML_SYNTAX
+    from dbt_charts.core.diagnostics.codes import ERR_YAML_SYNTAX
 
     if not (isinstance(e, yaml.error.MarkedYAMLError) and e.problem_mark is not None):
         return ParseError.from_code(
@@ -142,7 +142,7 @@ def _empty_document_error() -> ParseError:
     once it knows one (``load_yaml_mapping`` only ever sees raw content, never a
     board's identity).
     """
-    from dbt_charts.core.diagnostics.codes_compile import ERR_EMPTY_YAML_DOCUMENT
+    from dbt_charts.core.diagnostics.codes import ERR_EMPTY_YAML_DOCUMENT
 
     err = ParseError("Empty YAML document")
     err.code = ERR_EMPTY_YAML_DOCUMENT

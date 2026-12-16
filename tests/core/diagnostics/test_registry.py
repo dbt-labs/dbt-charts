@@ -16,7 +16,7 @@ from pathlib import Path
 
 from dbt_charts.core.diagnostics.registry import DiagnosticCode
 
-from ..._paths import DBT_CHARTS_DIR, DBT_CHARTS_PKG_DIR
+from ..._paths import DBT_CHARTS_DIR
 
 
 def _hint_generator_missing_params(dc: DiagnosticCode) -> set[str]:
@@ -355,41 +355,8 @@ class TestStructureGate:
         with pytest.raises(ValueError, match="error code"):
             validate_suppression_codes([error_code], source="test")
 
-    def test_registry_length_equals_declaration_count(self) -> None:
-        """REGISTRY.all() matches declarations parsed from codes_*.py (relational check)."""
-        from dbt_charts.core.diagnostics import REGISTRY
-
-        declared = _parse_declared_codes()
-        registered = set(REGISTRY.codes())
-        assert registered == declared, (
-            f"Registry and declarations out of sync. "
-            f"Only-in-registry: {registered - declared}, "
-            f"Only-in-declarations: {declared - registered}"
-        )
-
 
 # ──────────────────────────────── Emission scan ──────────────────────────────
-
-
-def _parse_declared_codes() -> set[str]:
-    """AST-walk codes_*.py to extract all DiagnosticCode/ErrorCode/WarningCode declarations."""
-    codes_dir = DBT_CHARTS_PKG_DIR / "core" / "diagnostics"
-    declared: set[str] = set()
-    for codes_file in sorted(codes_dir.glob("codes_*.py")):
-        src = codes_file.read_text(encoding="utf-8")
-        tree = ast.parse(src)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call):
-                func = node.func
-                if isinstance(func, ast.Name) and func.id in (
-                    "DiagnosticCode",
-                    "ErrorCode",
-                    "WarningCode",
-                ):
-                    for kw in node.keywords:
-                        if kw.arg == "code" and isinstance(kw.value, ast.Constant):
-                            declared.add(kw.value.value)
-    return declared
 
 
 def _find_emitted_codes(root_dirs: list[Path]) -> set[str]:
@@ -408,7 +375,7 @@ def _find_emitted_codes(root_dirs: list[Path]) -> set[str]:
 
     Skipped entirely:
     - test files
-    - ``codes_*.py`` (declarations, not emitters)
+    - ``codes.py`` and ``codes_retired.py`` (declarations, not emitters)
     - ``diagnostics/__init__.py`` and ``diagnostics/registry.py`` (re-export/
       infrastructure: symbol names there are imports, not emission sites).
     """
@@ -416,7 +383,7 @@ def _find_emitted_codes(root_dirs: list[Path]) -> set[str]:
     str_re = re.compile(r"^(ERR|WARN)-[A-Z0-9]+(-[A-Z0-9]+)*$")
     # Files in core/diagnostics/ that only re-export or implement the registry —
     # not genuine emission sites.
-    _DIAG_NON_EMITTERS = frozenset({"__init__.py", "registry.py"})
+    _DIAG_NON_EMITTERS = frozenset({"__init__.py", "registry.py", "codes.py"})
     emitted: set[str] = set()
     for root in root_dirs:
         for py_file in root.rglob("*.py"):
@@ -523,3 +490,16 @@ def test_doc_url_names_the_topic_page_of_the_generated_reference() -> None:
     assert build_doc_url(code).endswith(
         f"/reference/errors/{topic}/#err-binder-unknown-relation"
     )
+
+
+def test_every_codes_constant_holds_the_code_its_name_spells() -> None:
+    from dbt_charts.core.diagnostics import codes
+
+    constants = {
+        name: value
+        for name, value in vars(codes).items()
+        if name.isupper() and name != "REGISTRY"
+    }
+    assert constants
+    for name, constant in constants.items():
+        assert constant.code == name.replace("_", "-"), name

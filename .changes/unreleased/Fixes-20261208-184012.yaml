@@ -1,0 +1,3 @@
+kind: Fixes
+body: A custom chart's color_for paints a category the board's charts color by with the same color they do, whatever order the template asks in, and a template's style.background and style.charts.background are the hex colors painted behind the chart, never transparent.
+time: 2026-12-08T18:40:12.545874011Z

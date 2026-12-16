@@ -14,8 +14,7 @@ from pydantic import BaseModel
 
 # Image suffix → MIME type: the images a project can commit and reference from
 # board markdown, embedded as ``data:`` URIs at render. Parity with the formats
-# libs/markdown-svg can size (mdsvg._parse_image_dimensions: PNG/JPEG/GIF/WebP/
-# BMP) plus SVG.
+# the engine can size (``_engine.image_size``: PNG/JPEG/GIF/WebP/BMP) plus SVG.
 IMAGE_SUFFIXES: dict[str, str] = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -134,9 +133,8 @@ class UniqueKeyLoader(BoardLoader):
 def to_plain_dict(obj: object) -> Any:
     """Recursively convert Pydantic models and nested objects to plain Python containers.
 
-    This is the emit-boundary converter: typed Vega-Lite contract models
-    (Config, Transform, etc.) are serialized to plain dicts here, just
-    before they enter the final Vega-Lite spec dict for JSON emission.
+    Pydantic models are dumped by alias with unset fields excluded, so the result
+    holds only what was authored.
     """
     if isinstance(obj, BaseModel):
         return obj.model_dump(by_alias=True, exclude_unset=True)
@@ -177,11 +175,10 @@ def deep_merge_dict(
 ) -> dict[str, Any]:  # type-state: explicit_any — untyped YAML
     """Recursively merge *overlay* onto *base*, returning a new dict.
 
-    The plain-dict counterpart to ``merge_patches`` — for
-    config sections and Vega-Lite config dicts, which have no BaseModel shape
-    to dispatch on. Rebuilds only the branches touched by the overlay; overlay
-    leaves are deep-copied so later mutation cannot bleed back into reusable
-    defaults.
+    The plain-dict counterpart to ``merge_patches`` — for config sections, which
+    have no BaseModel shape to dispatch on. Rebuilds only the branches touched by
+    the overlay; overlay leaves are deep-copied so later mutation cannot bleed back
+    into reusable defaults.
     """
     result = dict(base)
     for key, value in overlay.items():

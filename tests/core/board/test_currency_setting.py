@@ -4,78 +4,14 @@ its currency template prints, at the locale's placement."""
 from __future__ import annotations
 
 import re
-from collections.abc import Generator
-from contextlib import contextmanager
 from typing import Any
 
 import pytest
 import yaml
 
-from dbt_charts.core.format_value import format_kpi_parts, format_value
-from dbt_charts.core.models.primitives import (
-    FormatConfig,
-    FormatTable,
-    NumberLocale,
-    Regional,
-    RegionalLocale,
-)
-from dbt_charts.core.text.currencies import CURRENCIES, CurrencyCode
-from dbt_charts.core.text.format_d3 import NumberLocaleName, regional_scope
-
 from .._svg_render import render_board_to_svg
 
 _NBSP = "\u00a0"
-
-
-@contextmanager
-def _regional(
-    locale: NumberLocaleName | NumberLocale = "en-US",
-    currency: CurrencyCode | None = None,
-) -> Generator[FormatTable]:
-    """The board's locale in scope, and its format table."""
-    regional = Regional(locale=RegionalLocale(number=locale), currency=currency)
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-    ):
-        yield FormatTable(aliases={}, currency=currency)
-
-
-def test_every_money_name_and_an_authored_dollar_print_the_currency() -> None:
-    with _regional("de-DE", "USD") as formats:
-        assert format_value(1234.5, "currency_whole", formats) == f"1.235{_NBSP}$"
-        assert format_value(1234567, "currency", formats) == f"1,23{_NBSP}M{_NBSP}$"
-        assert format_value(1234.5, "$,.0f", formats) == f"1.235{_NBSP}$"
-
-
-def test_an_affix_composes_around_the_currency() -> None:
-    with _regional("en-US", "EUR"):
-        inline = FormatConfig(spec="currency", prefix="US ")
-        assert format_value(12400, inline) == "US €12.4K"
-    with _regional("de-DE"):
-        net = FormatConfig(spec="currency_whole", suffix=" net")
-        assert format_value(1234.5, net) == f"1.235{_NBSP}€ net"
-
-
-def test_a_board_redefinition_prints_what_it_wrote() -> None:
-    with _regional("en-US", "EUR"):
-        dollar = FormatTable(aliases={"currency": "$,.0f"}, currency="EUR")
-        assert format_value(1234.5, "currency", dollar) == "€1,235"
-        own = {"currency": FormatConfig(spec=".3~s", prefix="£")}
-        pound = FormatTable(aliases=own, currency="EUR")
-        assert format_value(0.67, "currency", pound) == "£670m"
-
-
-def test_kpi_parts_paint_the_currency_in_its_lanes() -> None:
-    with _regional("de-DE") as formats:
-        prefix, _, suffix = format_kpi_parts(1234567, "currency", formats)
-        assert prefix == "" and suffix.endswith("€")
-        prefix, _, suffix = format_kpi_parts(
-            1234567, "currency", formats, anchored=True
-        )
-        assert prefix == "€" and "€" not in suffix
 
 
 _CUSTOM: dict[str, Any] = {
@@ -85,16 +21,6 @@ _CUSTOM: dict[str, Any] = {
     "currency": ["", " EUR"],
     "percent": " %",
 }
-
-
-def test_a_custom_locale_formats_like_d3() -> None:
-    locale = NumberLocale.model_validate(_CUSTOM)
-    assert locale.minus == "\u2212"
-    with _regional(locale) as formats:
-        assert format_value(-1234.5, "currency_full", formats) == "−1.234,50 EUR"
-        assert format_value(0.25, ".0%", formats) == "25 %"
-    with _regional(locale, "GBP") as formats:
-        assert format_value(1234.5, "currency_full", formats) == "1.234,50 £"
 
 
 _PLACEMENT_BOARD = """
@@ -198,28 +124,6 @@ def test_a_negative_anchored_tick_leads_with_the_currency_then_the_sign() -> Non
     assert cells, svg
 
 
-def test_a_table_lane_keeps_the_locales_currency_gap() -> None:
-    with _regional("de-DE") as formats:
-        every = FormatConfig(spec="currency_whole", repeat="every")
-        parts = format_kpi_parts(1500000, every, formats, default_number=True)
-    assert parts == ("", "1.500.000", f"{_NBSP}€")
-    custom = NumberLocale.model_validate(_CUSTOM)
-    with _regional(custom) as formats:
-        money = format_kpi_parts(1500000, every, formats, default_number=True)
-        share = format_kpi_parts(0.184, ".1%", formats, default_number=True)
-    assert money[2] == " EUR" and share[2] == " %"
-
-
-def _money(
-    value: float,
-    name: str = "currency_full",
-    locale: NumberLocaleName = "en-US",
-    currency: CurrencyCode | None = None,
-) -> str:
-    with _regional(locale, currency) as formats:
-        return format_value(value, name, formats)
-
-
 def _board(
     chart: dict[str, Any],
     regional: dict[str, Any] | None,
@@ -297,41 +201,6 @@ def _placement_cells(chart: str) -> list[str]:
     svg = render_board_to_svg(_PLACEMENT_BOARD.format(chart=chart))
     cells = re.findall(r"<text[^>]*>(.*?)</text>", svg, re.S)
     return [re.sub(r"<[^>]+>", "", c) for c in cells if "€" in c]
-
-
-@pytest.mark.parametrize(
-    ("locale", "currency", "expected"),
-    [
-        ("en-US", None, "$1,234.50"),
-        ("de-DE", None, f"1.234,50{_NBSP}€"),
-        ("en-US", "EUR", "€1,234.50"),
-        ("de-DE", "USD", f"1.234,50{_NBSP}$"),
-        ("en-US", "CHF", f"CHF{_NBSP}1,234.50"),
-        ("de-CH", "USD", f"1'234,50{_NBSP}$"),
-    ],
-)
-def test_the_locale_places_any_currency(
-    locale: NumberLocaleName, currency: CurrencyCode | None, expected: str
-) -> None:
-    assert _money(1234.5, "currency_full", locale, currency) == expected
-
-
-def test_under_one_swaps_to_plain_digits() -> None:
-    assert _money(0.67, "currency", "en-US", "EUR") == "€0.67"
-    assert _money(-0.67, "currency", "de-DE") == f"−0,67{_NBSP}€"
-
-
-def test_jpy_has_no_minor_unit() -> None:
-    assert _money(1234.5, "currency_full", "en-US", "JPY") == "¥1,235"
-    assert _money(1234.5, "currency_whole", "en-US", "JPY") == "¥1,235"
-
-
-@pytest.mark.parametrize("code", sorted(CURRENCIES))
-def test_every_supported_code_formats_every_money_name(code: CurrencyCode) -> None:
-    for name in ("currency", "currency_whole", "currency_full"):
-        text = _money(1234.5, name, "en-US", code)
-        assert CURRENCIES[code].symbol in text
-        assert ("$" in text) == ("$" in CURRENCIES[code].symbol)
 
 
 @pytest.mark.parametrize("regional", sorted(_REGIONALS))
@@ -436,15 +305,19 @@ def test_a_comma_decimal_locale_pads_trimmed_digits_on_their_decimal_mark() -> N
     assert "1.234,5" in strip and "2,75" in strip, strip
 
 
-@pytest.mark.parametrize("name", ["currency_whole", "currency"])
-def test_a_support_strip_names_its_unit_whatever_its_repeat(name: str) -> None:
-    """A strip compacts `currency_whole` like `currency`; `repeat` does not touch its bare cells."""
+@pytest.mark.parametrize(
+    ("name", "header"), [("currency_whole", "V, €"), ("currency", f"V, €{_NBSP}M")]
+)
+def test_a_support_strip_names_its_unit_whatever_its_repeat(
+    name: str, header: str
+) -> None:
+    """An entry's own `currency_whole` prints whole units; `repeat` does not touch its bare cells."""
     cells = _placement_cells(
         "    query: q\n    type: bar\n    x: m\n    y: v\n    support_table:\n"
         f"      - source: v\n        format:\n          spec: {name}\n"
         "          repeat: every\n        label: V\n"
     )
-    assert cells == [f"V, €{_NBSP}M"], cells
+    assert cells == [header], cells
 
 
 def test_a_nested_board_draws_in_its_roots_currency() -> None:

@@ -27,7 +27,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_METRICFLOW_BUNDLE_INVALID,
     ERR_METRICFLOW_COMPILE_FAILED,
     ERR_METRICFLOW_NOT_INSTALLED,

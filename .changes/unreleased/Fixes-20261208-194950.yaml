@@ -1,0 +1,5 @@
+kind: Fixes
+body: Select, multiselect and date range popovers and the link modal now follow the board theme, so they stay readable under dark themes such as `neon`.
+time: 2026-12-08T19:49:50.048537632Z
+custom:
+    DbtChartsIssue: "190"

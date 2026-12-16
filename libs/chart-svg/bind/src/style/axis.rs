@@ -69,6 +69,9 @@ pub(super) struct Layer<'a> {
     pub(super) own: bool,
 }
 
+/// The low and high ends of an authored date domain in days, an unset end `None`.
+pub type DayEnds = (Option<f64>, Option<f64>);
+
 impl<'a> Layer<'a> {
     fn patch(rung: AxisRung<'a>) -> Self {
         Self {
@@ -605,6 +608,11 @@ pub struct AxisLadder<'a> {
     pub(crate) horizontal_bar: bool,
     /// The domain an outlier's tear bakes onto the axis: it seats only the ends the author left open.
     baked_domain: Option<[DomainBound; 2]>,
+    /// `scale.continuous.domain` once its templated ends are rendered (`render_domain`): an end that rendered empty is `None`,
+    /// which follows the data.
+    rendered_domain: Option<[Option<DomainBound>; 2]>,
+    /// Which ends (low, high) of `rendered_domain` came from a template, whose run variable moved them.
+    variable_ends: [bool; 2],
     /// The chart whose axis this is, which names it in the errors a one-sided domain raises.
     pub(crate) chart: String,
     /// Each scope the rungs were laid over, with the ruler flag, and what they made of it: a chart reads its axis's style
@@ -692,6 +700,8 @@ impl<'a> AxisLadder<'a> {
             ignores_visibility: false,
             horizontal_bar: false,
             baked_domain: None,
+            rendered_domain: None,
+            variable_ends: [false; 2],
             chart: String::new(),
             laid: Default::default(),
         }
@@ -913,8 +923,8 @@ impl<'a> AxisLadder<'a> {
 
     /// `fiscal_year_start_month`: the month a fiscal year opens in, `None` for a calendar year. An axis that states none
     /// follows the board's `regional.fiscal_year_start_month`.
-    pub fn fiscal_start(&self) -> Option<crate::bound::Month> {
-        let set = self.merged.fiscal_start().map_or_else(crate::time_locale::active_fiscal_year_start, |month| u8::try_from(*month).expect("the model bounds the fiscal start month to 1..=12"));
+    pub fn fiscal_start(&self, context: &crate::context::Context) -> Option<crate::bound::Month> {
+        let set = self.merged.fiscal_start().map_or(context.fiscal_year_start, |month| u8::try_from(*month).expect("the model bounds the fiscal start month to 1..=12"));
         let month = crate::bound::Month::new(set).expect("the model bounds the fiscal start month to 1..=12");
         (month.get() != 1).then_some(month)
     }
@@ -982,6 +992,9 @@ impl<'a> AxisLadder<'a> {
 
     /// One end of `scale.continuous.domain`, else the end a tear baked.
     fn domain_end(&self, max: bool) -> Option<&DomainBound> {
+        if let Some(rendered) = &self.rendered_domain {
+            return rendered[usize::from(max)].as_ref();
+        }
         self.merged.domain_end(max).or_else(|| self.baked_domain.as_ref().map(|baked| &baked[usize::from(max)]))
     }
 
@@ -996,9 +1009,47 @@ impl<'a> AxisLadder<'a> {
         numeric(self.domain_end(false), self.domain_end(true))
     }
 
-    /// `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`): a number
+    /// Renders each `{{ }}` end of `scale.continuous.domain` through `render` (the run's variables): an end that renders empty
+    /// (or holds none) follows the data, any other must be an ISO date.
+    pub fn render_domain(&mut self, render: impl Fn(&str) -> Result<String, Diagnostic>) -> Result<(), Diagnostic> {
+        let template = |max| match self.domain_end(max) {
+            Some(DomainBound::Text(text)) if text.contains("{{") => Some(text.clone()),
+            _ => None,
+        };
+        let templates = [false, true].map(template);
+        if templates.iter().all(Option::is_none) {
+            return Ok(());
+        }
+        let mut ends = [false, true].map(|max| self.domain_end(max).cloned());
+        for (end, template) in ends.iter_mut().zip(&templates) {
+            let Some(template) = template else { continue };
+            let rendered = render(template)?;
+            let text = rendered.trim();
+            *end = match text {
+                // An end the variable holds none of prints as Python's `None`.
+                "" | "None" => None,
+                _ if crate::time_axis::date_text_day(text).is_some() => Some(DomainBound::Text(text.to_string())),
+                _ => return Err(diag::err_axis_scale_invalid(format!("chart {}'s x axis domain {template:?} rendered {text:?}, which is not an ISO date", self.chart))),
+            };
+        }
+        self.rendered_domain = Some(ends);
+        self.variable_ends = templates.map(|template| template.is_some());
+        Ok(())
+    }
+
+    /// Whether the axis carries a time field.
+    pub fn is_temporal(&self) -> bool {
+        self.channel == ChannelType::Temporal
+    }
+
+    /// Which ends (low, high) of `scale.continuous.domain` a run variable set.
+    pub fn variable_ends(&self) -> [bool; 2] {
+        self.variable_ends
+    }
+
+    /// `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`), an unset end `None`: a number
     /// is milliseconds, a text an ISO date. `family` heads the error a text that names no date raises.
-    pub fn day_domain(&self, family: &str) -> Result<Option<(f64, f64)>, Diagnostic> {
+    pub fn day_domain(&self, family: &str) -> Result<Option<DayEnds>, Diagnostic> {
         // The engine's bar reads the authored domain through the scatter axis first, which names itself.
         let family = if family == "bar" { "scatter" } else { family };
         let day = |bound: &DomainBound| match bound {
@@ -1006,9 +1057,8 @@ impl<'a> AxisLadder<'a> {
             DomainBound::Text(text) => crate::time_axis::date_text_day(text).ok_or_else(|| diag::err_axis_scale_invalid(format!("the {family} x axis's authored date domain value {text:?} is not an ISO date"))),
         };
         match (self.domain_end(false), self.domain_end(true)) {
-            (Some(low), Some(high)) => Ok(Some((day(low)?, day(high)?))),
             (None, None) => Ok(None),
-            _ => Err(diag::err_internal(format!("a {family} x axis reached `day_domain` with a one-sided `scale.continuous.domain`, which `unwalked_leaf` refuses first"))),
+            (low, high) => Ok(Some((low.map(day).transpose()?, high.map(day).transpose()?))),
         }
     }
 

@@ -22,7 +22,7 @@ from dbt_charts.core.dbt_manifest import (
     ref_index,
 )
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_TARGET_PATH_INVALID
+from dbt_charts.core.diagnostics.codes import ERR_DBT_TARGET_PATH_INVALID
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.project import Project
 
@@ -531,7 +531,7 @@ class TestErrorPaths:
         re-wrapping it would tell the author to rebuild with `dbt parse` for a
         file-size problem.
         """
-        from dbt_charts.core.diagnostics.codes_execute import ERR_DBT_MANIFEST_MISSING
+        from dbt_charts.core.diagnostics.codes import ERR_DBT_MANIFEST_MISSING
 
         project = in_memory_project(
             tmp_path, {"target/manifest.json": _MINIMAL_MANIFEST}

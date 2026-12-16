@@ -15,7 +15,7 @@ import nanoarrow as na
 import pyarrow as pa
 import pytest
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_WAREHOUSE_RESULT_WARNING
+from dbt_charts.core.diagnostics.codes import ERR_WAREHOUSE_RESULT_WARNING
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.execute.drivers._cdn import (
     CdnDriverConnection,

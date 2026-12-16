@@ -428,7 +428,7 @@ rows:
 
     def test_cartesian_numeric_range_sub_1_number_paints_digits(self, make_chart):
         """A bare sub-1 "number" range reads like a KPI or table cell:
-        ``format_value(0.2, "number")`` is "0.20", never SI milli.
+        a `number` cell of 0.2 is "0.20", never SI milli.
         """
         data = [
             {"month": "Jan", "revenue": 0.2},
@@ -1918,7 +1918,7 @@ rows:
 _GENRE_BOARD = (
     _ONE_QUERY
     + """\
-__FOCUS__charts:
+charts:
   trend:
     query: q
     type: line
@@ -1963,44 +1963,26 @@ def _genre_rows(top: str) -> list[dict]:
     ]
 
 
-def _custom_drawn(top: str, focus: str = "") -> tuple[str, str]:
-    output = _render_yaml_text(
-        _GENRE_BOARD.replace("__FOCUS__", focus), _genre_rows(top)
-    )
+def _custom_drawn(top: str) -> str:
+    output = _render_yaml_text(_GENRE_BOARD, _genre_rows(top))
     entry = output.split("(custom)\n", 1)[1]
     (line,) = [ln for ln in entry.splitlines() if ln.startswith("- drawn: ")]
-    return line, output
+    return line
 
 
 class TestCustomChartDrawn:
     """A custom chart's ``drawn:`` line states the colors its template asked
-    ``color_for`` for and its labels as they land, ranked; the engine warns
-    when ``color_for`` paints a category otherwise than the board's charts."""
+    ``color_for`` for and its labels as they land, ranked."""
 
     def test_the_edge_labels_rank_as_they_land(self) -> None:
-        hip_hop_on_top, _ = _custom_drawn("Hip-hop")
-        pop_on_top, _ = _custom_drawn("Pop")
+        hip_hop_on_top = _custom_drawn("Hip-hop")
+        pop_on_top = _custom_drawn("Pop")
         assert "| right edge, top to bottom: 1 Hip-hop #" in hip_hop_on_top
         assert ", 2 Pop #" in hip_hop_on_top
         assert "| right edge, top to bottom: 1 Pop #" in pop_on_top
         assert ", 2 Hip-hop #" in pop_on_top
 
     def test_color_for_states_each_value_it_painted_by_column(self) -> None:
-        line, _ = _custom_drawn("Hip-hop")
+        line = _custom_drawn("Hip-hop")
         assert line.startswith("- drawn: color_for genre: Hip-hop #"), line
         assert ", Pop #" in line and ", Rock #" in line
-
-    def test_color_for_against_the_board_scale_warns(self) -> None:
-        _, output = _custom_drawn("Hip-hop")
-        (warning,) = [
-            ln for ln in output.splitlines() if "WARN-CUSTOM-COLOR-MISMATCH" in ln
-        ]
-        assert "`Rock`" in warning, warning
-
-    def test_the_custom_chart_rendered_alone_still_warns(self) -> None:
-        _, output = _custom_drawn("Hip-hop", focus="chart_focus: drawn\n")
-        assert "(line)" not in output and "(area)" not in output
-        warnings = [
-            ln for ln in output.splitlines() if "WARN-CUSTOM-COLOR-MISMATCH" in ln
-        ]
-        assert len(warnings) == 1 and "`Rock`" in warnings[0], output

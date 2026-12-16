@@ -26,11 +26,19 @@ pub fn build_fontdb(fonts_dir: &Path) -> Result<Database, String> {
 }
 
 /// Parse `svg` with usvg, shaping text from `fonts_dir`.
+///
+/// Only `data:` images draw: usvg's default resolver reads any other `href` as a path
+/// on this host, so a board could export the worker's files or hang it on `/dev/zero`.
+/// Nested SVG images already resolve no path (`Tree::from_data_nested`).
 pub fn parse_svg(svg: &str, fonts_dir: &Path) -> Result<usvg::Tree, String> {
     let mut options = usvg::Options {
         font_resolver: usvg::FontResolver {
             select_font: Box::new(select_font),
             select_fallback: usvg::FontResolver::default_fallback_selector(),
+        },
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
         },
         ..usvg::Options::default()
     };

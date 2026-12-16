@@ -26,7 +26,7 @@ from dbt_charts.core.column_types import (
 )
 from dbt_charts.core.connections import classify_connection_error
 from dbt_charts.core.diagnostics.base import DbtChartsError, Operation
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_UNAVAILABLE,
     ERR_BINDER_GROUP_BY,
     ERR_BINDER_TYPE_MISMATCH,

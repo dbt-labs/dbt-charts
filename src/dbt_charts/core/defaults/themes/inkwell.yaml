@@ -1,9 +1,12 @@
 # Theme: inkwell
 # One ink on one canvas: text, chrome and pattern fills are the `ink` role, so
-# a board that sets `style.roles.ink` recolors them. The series color lists name
-# no role and hold the ink itself. Series are told apart by fill pattern and
-# line style, not hue. No scale at rest: values sit on the marks. Hidden from
-# every theme list; a board reaches it with `extends: inkwell`.
+# a board that sets `style.roles.ink` recolors them. The series color lists are
+# the ink role, the categorical list repeating it, and the `category` role is
+# bound to the ink-12 palette, so every `category[N]` a many-color board names,
+# up to 12, is the ink, in an authored palette list too. Series are told apart
+# by fill pattern and line style, not hue. No scale at rest: values sit on
+# the marks. Hidden from every theme list; a board reaches it with
+# `extends: inkwell`.
 
 extends: _base
 notes: one ink on cream, series told apart by pattern and line style, values on the marks
@@ -14,6 +17,7 @@ style:
     accent: ink
   background: "#FEFCF9"
   palettes:
+    category: ink-12
     sequence: dbt-seq-gray
     fill_category: pattern-one-ink
     line_category: line-one-ink
@@ -72,6 +76,24 @@ style:
         rule:
           stroke:
             color: *ink
+        text:
+          box:
+            radius: 0
+    band:
+      marks:
+        text:
+          box:
+            radius: 0
+    note:
+      marks:
+        text:
+          box:
+            radius: 0
+    trend:
+      marks:
+        text:
+          box:
+            radius: 0
 
   charts:
     title:
@@ -80,8 +102,9 @@ style:
         weight: 600
     color:
       categorical:
-        palette: &series_ink ["#2A2A2A"]
-        single_series_palette: *series_ink
+        palette: [ink, ink, ink, ink, ink, ink, ink, ink, ink, ink, ink, ink]
+        single_series_palette: [ink]
+        gray_series: light_ink
     axis:
       line:
         color: *ink
@@ -117,6 +140,7 @@ style:
       legend:
         border:
           color: *ink
+          radius: 0
         label:
           font:
             color: *ink
@@ -125,6 +149,20 @@ style:
             color: *ink
 
     table:
+      # The scroll thumb alone says rows scroll: no shade under the header.
+      scroll_shadow:
+        visible: false
+      scrollbar:
+        thumb_color: *ink
+      # Every pager glyph is the ink; the current page stands out by weight.
+      paginator:
+        color_active: *ink
+        color_inactive: *ink
+        color_disabled: *ink
+      spark:
+        columns:
+          border:
+            radius: 0
       header:
         divider:
           color: *ink
@@ -169,6 +207,7 @@ style:
           font:
             weight: 500
       line:
+        halo_pad: 2.5
         labels:
           visible: [first, last]
           font:
@@ -180,6 +219,14 @@ style:
             color: *ink
       geoshape:
         fill: theme.background
+      slice:
+        corner_radius: 0
+        labels:
+          font:
+            size: 11
+          default_template:
+            with_color: "{{ percent | format('.0%') }} {{ color }}"
+            no_color: "{{ percent | format('.0%') }}"
 
     tooltip:
       background: theme.background
@@ -194,6 +241,20 @@ style:
 
     hover_emphasis:
       drop_line_color: *ink
+
+    callout:
+      border:
+        radius: 0
+
+    histogram:
+      marks:
+        bar:
+          border:
+            radius: 0
+
+    spark_bar:
+      border:
+        radius: 0
 
     support_table:
       neutral_color: *ink
@@ -210,7 +271,10 @@ style:
     bar:
       max_thickness:
         horizontal: 64
-        vertical: 33.33%
+        vertical: 64
+      marks:
+        bar:
+          band_width: 0.857
       labels_above:
         max_share: 0.45
       pattern:
@@ -238,9 +302,11 @@ style:
         value:
           font:
             color: *ink
+            size: 14
         label:
           font:
             color: *ink
+            weight: 400
 
     scatter:
       frame: range
@@ -262,9 +328,6 @@ style:
           position:
             edge: top
       series_symbols: [hollow_circle, plus, open_triangle, cross, diamond, tripod, square, asterisk]
-      marks:
-        point:
-          halo: 1
     heatmap:
       color:
         gradient:

@@ -6,10 +6,11 @@ from __future__ import annotations
 import pytest
 
 from dbt_charts.core.column_types import literal_schema
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_ADAPTER_DUCKDB_CONFIG_APPLY_FAILED,
     ERR_BINDER_UNKNOWN_COLUMN,
     ERR_BINDER_UNKNOWN_RELATION,
+    ERR_INTERNAL,
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_WAREHOUSE_AUTH,
     ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
@@ -17,7 +18,6 @@ from dbt_charts.core.diagnostics.codes_execute import (
     ERR_WAREHOUSE_PERMISSION,
     ERR_WAREHOUSE_RUNTIME,
 )
-from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure

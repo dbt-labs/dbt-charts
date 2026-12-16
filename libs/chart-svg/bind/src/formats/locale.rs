@@ -1,20 +1,12 @@
 //! The number vocabulary of the board being drawn: the engine's
-//! `HouseLocale` (`core/text/format_d3.py`), a d3 `formatLocale` definition
+//! `HouseLocale`, a d3 `formatLocale` definition
 //! plus the words its magnitudes print in each register.
 //!
-//! The engine reads it from the `number_locale_scope` context variable; every
-//! `d3_format` under it speaks the board's `regional` locale. The renderer
-//! does the same: [`with_number_locale`] opens the scope for one render and
-//! [`d3_format`] is the single formatting entry every family goes through.
-//! The engine opens the board's own `regional.locale.number`. Outside any scope the
-//! locale is en-US, the engine's `HOUSE_EN_US`: the default of unit tests and of callers that open no scope.
+//! A board's lives on its [`Context`](crate::context::Context): the board's own
+//! `regional.locale.number`, en-US for a board with none. [`d3_format`] is the single
+//! formatting entry every family goes through, and takes the locale it speaks.
 //!
-//! The board's locale is `board_style.format_locale`; the active-scope `d3_format` is
-//! what the renderer's families still print through. See `docs/laws-shared.md`
-//! § Number formatting.
-
-use std::cell::RefCell;
-use std::rc::Rc;
+//! See `docs/laws-shared.md` § Number formatting.
 
 use d3rs::format::{Grouping, Locale};
 use serde::{Deserialize, Serialize};
@@ -234,7 +226,7 @@ impl NumberLocale {
         serde_json::from_str(EN_US_WIRE).expect("data/format_locale_en_us.json is a valid format_locale")
     }
 
-    /// `currency_suffix(spec)` (`text/format_d3.py`): the text the locale's
+    /// `currency_suffix(spec)`: the text the locale's
     /// currency places after the digits of `spec`.
     pub fn currency_suffix(&self, spec: &str) -> &str {
         if spec.contains('$') {
@@ -244,7 +236,7 @@ impl NumberLocale {
         }
     }
 
-    /// `currency_front` (`text/format_d3.py`): the locale's currency ahead of
+    /// `currency_front`: the locale's currency ahead of
     /// the digits; a word keeps a gap (`kr 12`).
     pub fn currency_front(&self) -> String {
         let [before, after] = &self.locale.currency;
@@ -281,16 +273,13 @@ impl NumberLocale {
             .chain(self.analytic.iter().chain(&self.narrative).map(|word| word.trim()))
     }
 
-    /// `HouseLocale.magnitudes(register)[letter]` (`text/format_d3.py`):
+    /// `HouseLocale.magnitudes(register)[letter]`:
     /// the word for d3's SI letter (`k M G T` take the register's word,
     /// `P E Z Y` d3's own letter at both registers, whatever the locale), or
     /// `None` for any other letter (milli, micro, ...), which d3 prints as is.
     pub fn magnitude_word(&self, letter: &str, notation: &str) -> Result<Option<String>, String> {
-        let words = match notation {
-            "analytic" => &self.analytic,
-            "narrative" => &self.narrative,
-            other => return Err(format!("format notation {other:?} is neither analytic nor narrative")),
-        };
+        check_notation(notation)?;
+        let words = if notation == "analytic" { &self.analytic } else { &self.narrative };
         Ok(match letter {
             "k" => Some(words[0].clone()),
             "M" => Some(words[1].clone()),
@@ -302,43 +291,25 @@ impl NumberLocale {
     }
 }
 
-thread_local! {
-    static ACTIVE: RefCell<Rc<NumberLocale>> = RefCell::new(Rc::new(NumberLocale::en_us()));
-}
-
-/// Restores the enclosing scope's locale when the render ends, panic or not.
-struct Restore(Rc<NumberLocale>);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        ACTIVE.with(|active| *active.borrow_mut() = Rc::clone(&self.0));
+/// A format's `notation` names one of the two registers a magnitude word is spelled in.
+pub fn check_notation(notation: &str) -> Result<(), String> {
+    match notation {
+        "analytic" | "narrative" => Ok(()),
+        other => Err(format!("format notation {other:?} is neither analytic nor narrative")),
     }
 }
 
-/// Run `render` with `locale` as the active number locale
-/// (`number_locale_scope`).
-pub fn with_number_locale<T>(locale: &NumberLocale, render: impl FnOnce() -> T) -> T {
-    let previous = ACTIVE.with(|active| active.replace(Rc::new(locale.clone())));
-    let _restore = Restore(previous);
-    render()
-}
-
-/// `active_format_locale()`.
-pub fn active_number_locale() -> Rc<NumberLocale> {
-    ACTIVE.with(|active| Rc::clone(&active.borrow()))
-}
-
-/// `d3_format(spec)(value)`: `d3rs`'s formatter under the active locale.
-pub fn d3_format(spec: &str, value: f64) -> Result<String, String> {
-    d3rs::format::format(&active_number_locale().locale, spec, value)
+/// `d3_format(spec)(value)`: `d3rs`'s formatter under `locale`.
+pub fn d3_format(locale: &NumberLocale, spec: &str, value: f64) -> Result<String, String> {
+    d3rs::format::format(&locale.locale, spec, value)
 }
 
 /// Whether `values` printed through `digit_spec` reach more than one number of fractional digits: the gate on which
 /// the engine bakes a column's decimal pad table (`frac_depths`).
-pub fn mixed_fraction_depths(digit_spec: &str, values: &[f64]) -> Result<bool, String> {
+pub fn mixed_fraction_depths(locale: &NumberLocale, digit_spec: &str, values: &[f64]) -> Result<bool, String> {
     let mut first = None;
     for &value in values {
-        let text = d3_format(digit_spec, value)?;
+        let text = d3_format(locale, digit_spec, value)?;
         let depth = text.split_once('.').map_or(0, |(_, fraction)| fraction.len());
         if *first.get_or_insert(depth) != depth {
             return Ok(true);
@@ -357,9 +328,9 @@ pub fn vega_tick_spec(step: f64) -> String {
 }
 
 /// The value a [`d3_format`] result (`".0f"`, `".1~f"`: no grouping) reads as,
-/// under the active locale's numerals, decimal mark and minus sign.
-pub fn parse_printed(text: &str) -> Result<f64, String> {
-    let locale = &active_number_locale().locale;
+/// under `locale`'s numerals, decimal mark and minus sign.
+pub fn parse_printed(locale: &NumberLocale, text: &str) -> Result<f64, String> {
+    let locale = &locale.locale;
     let digits: String = text
         .chars()
         .map(|c| match &locale.numerals {
@@ -395,7 +366,7 @@ pub fn en_us_with_words(analytic: [&str; 4], narrative: [&str; 4]) -> NumberLoca
 
 /// What Vega paints for one category: a number-like text through the axis's number format (`category_label_text`), then
 /// `upper` or `lower` case.
-pub fn category_label_text(text: &str, spec: Option<&str>, case: board_model::style::font::LetterCase) -> Result<String, diagnostic::Diagnostic> {
+pub fn category_label_text(locale: &NumberLocale, text: &str, spec: Option<&str>, case: board_model::style::font::LetterCase) -> Result<String, diagnostic::Diagnostic> {
     let mut painted = text.to_string();
     if let Some(spec) = spec.filter(|_| crate::x_errors::reads_as_number(&serde_json::Value::String(text.to_string()))) {
         let trimmed = text.trim();
@@ -403,14 +374,14 @@ pub fn category_label_text(text: &str, spec: Option<&str>, case: board_model::st
         // The natives paint their own unit and carry no d3 spec (`bytes` in the board's locale, `duration` in the house words).
         painted = match spec {
             "bytes" => {
-                let (number, unit) = d3rs::native::bytes(number, d3_format).map_err(diagnostic::diag::err_internal)?;
+                let (number, unit) = d3rs::native::bytes(number, |spec, value| d3_format(locale, spec, value)).map_err(diagnostic::diag::err_internal)?;
                 format!("{number}{unit}")
             }
             "duration" => {
                 let (number, unit) = d3rs::native::predefined_native("duration", number).map_err(diagnostic::diag::err_internal)?.expect("duration is an engine native");
                 format!("{number}{unit}")
             }
-            _ => d3_format(spec, number).map_err(diagnostic::diag::err_internal)?,
+            _ => d3_format(locale, spec, number).map_err(diagnostic::diag::err_internal)?,
         };
     }
     match case {
@@ -481,8 +452,8 @@ mod tests {
     #[test]
     fn a_number_like_category_paints_through_a_native_format() {
         let none = board_model::style::font::LetterCase::None;
-        assert_eq!(category_label_text("120", Some("duration"), none).unwrap(), "2m");
-        assert_eq!(category_label_text("2048", Some("bytes"), none).unwrap(), "2.05 kB");
+        assert_eq!(category_label_text(&NumberLocale::en_us(), "120", Some("duration"), none).unwrap(), "2m");
+        assert_eq!(category_label_text(&NumberLocale::en_us(), "2048", Some("bytes"), none).unwrap(), "2.05 kB");
     }
 
     #[test]
@@ -497,13 +468,5 @@ mod tests {
         assert_eq!(de.magnitude_word("P", "narrative").unwrap().as_deref(), Some("P"));
         assert_eq!(de.magnitude_word("m", "narrative").unwrap(), None);
         assert!(de.magnitude_word("k", "loud").is_err());
-    }
-
-    #[test]
-    fn the_scope_restores_the_enclosing_locale() {
-        let de = wire_with(|w| w["decimal"] = json!(",")).unwrap();
-        assert_eq!(d3_format(".1f", 1.5).unwrap(), "1.5");
-        with_number_locale(&de, || assert_eq!(d3_format(".1f", 1.5).unwrap(), "1,5"));
-        assert_eq!(d3_format(".1f", 1.5).unwrap(), "1.5");
     }
 }

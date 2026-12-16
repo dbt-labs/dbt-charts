@@ -19,7 +19,8 @@
 
 use std::cell::Cell;
 
-use bind::links::{expand_channels, setter};
+use bind::links::expand_channels;
+use board_model::primitives::link_setter;
 use d3rs::color::{byte, format_hex, parse_color, parse_hex, Color};
 use dbt_charts_color::{recede_share, wcag_contrast};
 use scene::Attrs;
@@ -104,7 +105,7 @@ pub struct LegendLink<'a> {
 impl LegendLink<'_> {
     pub fn href(&self) -> String {
         if self.clears {
-            let (name, _) = setter(self.link).expect("a series link sets one variable");
+            let (name, _) = link_setter(self.link).expect("a series link sets one variable");
             return format!("?{name}=");
         }
         series_href(self.link, self.key)
@@ -118,7 +119,7 @@ fn series_href(link: &str, series: &str) -> String {
 impl SeriesLink {
     fn of<E>(link: Option<&str>, keys: &[(&str, &str)], held: impl Fn(&str) -> Result<Option<String>, E>) -> Result<Option<Self>, E> {
         let Some(link) = link else { return Ok(None) };
-        let Some((name, "color")) = setter(link) else { return Ok(None) };
+        let Some((name, "color")) = link_setter(link) else { return Ok(None) };
         if !keys.iter().any(|(key, _)| *key == "color") {
             return Ok(None);
         }
@@ -169,7 +170,7 @@ impl Selection {
         recede: impl FnOnce() -> Result<Option<Recede>, E>,
     ) -> Result<Option<Active>, E> {
         let Some(link) = link else { return Ok(None) };
-        let Some((name, channel)) = setter(link) else { return Ok(None) };
+        let Some((name, channel)) = link_setter(link) else { return Ok(None) };
         if !keys.iter().any(|(key, _)| *key == channel) || PROBE.get().off || magnitude_colored {
             return Ok(None);
         }

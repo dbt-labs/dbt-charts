@@ -19,7 +19,7 @@ import pytest
 from dbt_charts._engine import CompileError
 from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.diagnostics.codes_execute import ERR_VARIABLE_OPTIONS_FAILED
+from dbt_charts.core.diagnostics.codes import ERR_VARIABLE_OPTIONS_FAILED
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.engine.compile import wire_diagnostic
 from dbt_charts.core.execute.query_plan import QueryPlan

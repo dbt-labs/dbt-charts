@@ -23,11 +23,11 @@ Layer 2 — execution, with row-level expectations. DuckDB and SQLite (bound
 parameters, the adapters' own path) and Postgres (a throwaway cluster on the
 machine's own binaries, `pg_cluster` in tests/conftest.py) run everywhere,
 locally and on every PR. BigQuery (a dry run through WIF), Databricks, Redshift
-and Snowflake run nightly in warehouse-nightly.yml; locally they skip until their
-variables are set. BigQuery uses Application Default Credentials:
+and Snowflake carry `warehouse`, run nightly in warehouse-nightly.yml, and fail
+without their variables. BigQuery uses Application Default Credentials:
 
     DCT_TEST_BIGQUERY_PROJECT=<gcp project> \
-    uv run pytest tests/core/test_variable_sql_cross_dialect.py
+    uv run pytest tests/core/test_variable_sql_cross_dialect.py::TestBigQueryDryRun
 
 Postgres executes the inlined literals; BigQuery dry-runs them, which scans
 nothing and is the one engine here that rejects a mistyped comparison.
@@ -566,15 +566,13 @@ def _bigquery_fixture_cte() -> str:
 
 @pytest.fixture(scope="module")
 def bigquery() -> tuple[Any, Any]:
-    project = os.environ.get("DCT_TEST_BIGQUERY_PROJECT")
-    if not project:
-        pytest.skip("DCT_TEST_BIGQUERY_PROJECT not set")
-    bq = pytest.importorskip("google.cloud.bigquery")
-    return bq.Client(project=project), bq.QueryJobConfig(
-        dry_run=True, use_query_cache=False
-    )
+    from google.cloud import bigquery as bq
+
+    client = bq.Client(project=os.environ["DCT_TEST_BIGQUERY_PROJECT"])
+    return client, bq.QueryJobConfig(dry_run=True, use_query_cache=False)
 
 
+@pytest.mark.warehouse
 class TestBigQueryDryRun:
     @pytest.mark.parametrize(("case", "column"), _case_params())
     def test_accepted(self, bigquery: tuple[Any, Any], case: Case, column: str) -> None:
@@ -598,12 +596,10 @@ def _values_fixture_cte(dialect_name: str) -> str:
 
 @pytest.fixture(scope="module")
 def databricks() -> Iterator[Any]:
-    host = os.environ.get("DCT_TEST_DATABRICKS_HOST")
-    if not host:
-        pytest.skip("DCT_TEST_DATABRICKS_HOST not set")
-    sql = pytest.importorskip("databricks.sql")
+    from databricks import sql
+
     con = sql.connect(
-        server_hostname=host,
+        server_hostname=os.environ["DCT_TEST_DATABRICKS_HOST"],
         http_path=os.environ["DCT_TEST_DATABRICKS_HTTP_PATH"],
         access_token=os.environ["DCT_TEST_DATABRICKS_TOKEN"],
     )
@@ -611,6 +607,7 @@ def databricks() -> Iterator[Any]:
     con.close()
 
 
+@pytest.mark.warehouse
 class TestDatabricks:
     @pytest.mark.parametrize(("case", "column"), _case_params())
     def test_rows(self, databricks: Any, case: Case, column: str) -> None:
@@ -623,12 +620,10 @@ class TestDatabricks:
 
 @pytest.fixture(scope="module")
 def redshift() -> Iterator[Any]:
-    host = os.environ.get("DCT_TEST_REDSHIFT_HOST")
-    if not host:
-        pytest.skip("DCT_TEST_REDSHIFT_HOST not set")
-    redshift_connector = pytest.importorskip("redshift_connector")
+    import redshift_connector
+
     con = redshift_connector.connect(
-        host=host,
+        host=os.environ["DCT_TEST_REDSHIFT_HOST"],
         port=5439,
         database=os.environ["DCT_TEST_REDSHIFT_DATABASE"],
         user=os.environ["DCT_TEST_REDSHIFT_USER"],
@@ -644,6 +639,7 @@ def redshift() -> Iterator[Any]:
     con.close()
 
 
+@pytest.mark.warehouse
 class TestRedshift:
     """Inlined literals against a temp table: Redshift has no VALUES row source."""
 
@@ -655,16 +651,14 @@ class TestRedshift:
 
 @pytest.fixture(scope="module")
 def snowflake() -> Iterator[Any]:
-    account = os.environ.get("DCT_TEST_SNOWFLAKE_ACCOUNT")
-    if not account:
-        pytest.skip("DCT_TEST_SNOWFLAKE_ACCOUNT not set")
-    connector = pytest.importorskip("snowflake.connector")
-    serialization = pytest.importorskip("cryptography.hazmat.primitives.serialization")
+    from cryptography.hazmat.primitives import serialization
+    from snowflake import connector
+
     key = serialization.load_pem_private_key(
         os.environ["DCT_TEST_SNOWFLAKE_PRIVATE_KEY"].encode(), password=None
     )
     con = connector.connect(
-        account=account,
+        account=os.environ["DCT_TEST_SNOWFLAKE_ACCOUNT"],
         user=os.environ["DCT_TEST_SNOWFLAKE_USER"],
         private_key=key.private_bytes(
             encoding=serialization.Encoding.DER,
@@ -679,6 +673,7 @@ def snowflake() -> Iterator[Any]:
     con.close()
 
 
+@pytest.mark.warehouse
 class TestSnowflake:
     @pytest.mark.parametrize(("case", "column"), _case_params())
     def test_rows(self, snowflake: Any, case: Case, column: str) -> None:

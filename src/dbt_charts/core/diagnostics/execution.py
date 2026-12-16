@@ -6,7 +6,6 @@ Purpose: Define error types for query execution failures.
 These errors are raised during:
 - Query execution (QueryError)
 - Adapter resolution/execution (AdapterError)
-- Connection failures (ConnectionError)
 - SQL-shape validation, at compile time and execute time (MutatingSqlError,
   UnparseableSqlError — see dbt_charts.core.query.sql_guard)
 
@@ -19,7 +18,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from dbt_charts.core.diagnostics.ansi import strip_ansi
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes_execute import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_MUTATING_SQL,
     ERR_UNPARSEABLE_SQL,
 )
@@ -50,7 +49,7 @@ class ExecutionError(DbtChartsError):
             self.fields["query_name"] = query_name
         super().__init__(self._format_message())
         if self.code is None:
-            from dbt_charts.core.diagnostics.codes_unknown import ERR_INTERNAL
+            from dbt_charts.core.diagnostics.codes import ERR_INTERNAL
 
             self.code = ERR_INTERNAL
 
@@ -112,27 +111,6 @@ class AdapterError(ExecutionError):
     def __init__(self, message: str, adapter_type: str | None = None) -> None:
         self.adapter_type = adapter_type
         super().__init__(f"Adapter error: {message}")
-
-
-class ConnectionError(ExecutionError):
-    """Error connecting to data source.
-
-    Raised when:
-    - Database connection fails
-    - File not found
-
-    Example:
-        >>> try:
-        ...     execute(ctx, ["db_query"], {}).execute_query("db_query", {})
-        ... except ConnectionError as e:
-        ...     print(f"Connection failed: {e}")
-    """
-
-    source: str | None = None
-
-    def __init__(self, message: str, source: str | None = None) -> None:
-        self.source = source
-        super().__init__(f"Connection failed: {message}")
 
 
 class MutatingSqlError(ExecutionError):

@@ -3,17 +3,21 @@ injectable fetcher."""
 
 from __future__ import annotations
 
+import contextvars
 import http.client
 import io
 import json
+import threading
 import urllib.request
 from collections.abc import Iterator
 from email.message import Message
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import pytest
 
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.remote_geometry import allow_remote_geometry
 from dbt_charts.core.render.geo import loader
 from dbt_charts.core.render.geo.loader import (
     FETCH_TIMEOUT_SECONDS,
@@ -219,3 +223,50 @@ def test_bundled_nyc_neighborhoods_loads_without_network() -> None:
     assert {"Williamsburg", "Greenwich Village"} <= {
         f["properties"]["ntaname"] for f in document["features"]
     }
+
+
+@pytest.fixture
+def local_geo_server() -> Iterator[tuple[str, list[str]]]:
+    hits: list[str] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            hits.append(self.path)
+            body = b'{"type": "Topology"}'
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_port}/geo.json", hits
+    server.shutdown()
+
+
+def test_the_process_default_refuses_a_url_until_a_host_opts_in(
+    local_geo_server: tuple[str, list[str]],
+) -> None:
+    url, hits = local_geo_server
+
+    def load_in_fresh_context() -> str:
+        return load_geometry_text(url)
+
+    try:
+        allow_remote_geometry(False)
+        with pytest.raises(ChartDataError) as refused:
+            contextvars.Context().run(load_in_fresh_context)
+        assert refused.value.code.code == "ERR-GEO-SOURCE-UNAVAILABLE"
+        assert hits == []
+
+        allow_remote_geometry(True)
+        assert (
+            contextvars.Context().run(load_in_fresh_context) == '{"type": "Topology"}'
+        )
+        assert hits == ["/geo.json"]
+
+        allow_remote_geometry(False)
+        with pytest.raises(ChartDataError):
+            contextvars.Context().run(load_in_fresh_context)
+    finally:
+        allow_remote_geometry(False)

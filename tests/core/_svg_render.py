@@ -14,6 +14,7 @@ from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import make_context
 from dbt_charts.core.execute.plan_reader import env_sources
 from dbt_charts.core.project import InMemoryBoard, Project
+from dbt_charts.core.project_roots import find_project_root
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
 from dbt_charts.core.render_format import RenderFormat
@@ -35,6 +36,28 @@ charts:
 rows:
   - c1
 """
+
+
+_GROUP_TAG = re.compile(r"<g\b[^>]*?(/?)>|</g>")
+_FOLD_ALT = re.compile(r'<g\b[^>]*data-dbt-fold-alt="[^"]*"[^>]*>')
+
+
+def without_fold_alt(svg: str) -> str:
+    """``svg`` without the form of the filters a board draws hidden beside the one it
+    starts in (``data-dbt-fold-alt``): what a reader sees before folding or unfolding."""
+    kept: list[str] = []
+    at = 0
+    while found := _FOLD_ALT.search(svg, at):
+        kept.append(svg[at : found.start()])
+        depth = 1
+        at = found.end()
+        while depth:
+            tag = _GROUP_TAG.search(svg, at)
+            assert tag, "an unclosed <g>"
+            at = tag.end()
+            depth += -1 if tag.group().startswith("</") else 0 if tag.group(1) else 1
+    kept.append(svg[at:])
+    return "".join(kept)
 
 
 PINNED_RENDER_TIME = datetime(2001, 2, 3, 4, 5, 6, tzinfo=UTC)
@@ -177,7 +200,9 @@ def render_board_file(
     session = (
         ProjectSession.from_project(project)
         if project is not None
-        else ProjectSession.from_board(path)
+        else ProjectSession.open(
+            find_project_root(Path(path).resolve().parent, boundary=None)
+        )
     )
     try:
         board = session.project.path_for_fspath(path).read_board()

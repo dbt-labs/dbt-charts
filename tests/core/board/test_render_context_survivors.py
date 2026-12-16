@@ -24,43 +24,20 @@ import pytest
 from jinja2.environment import Template
 
 from dbt_charts.core.dialects import get_dialect
-from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.registered_views.expander import _TEMPLATE_ENV, render_template
 from dbt_charts.core.template.environment import BoardTemplateEnvironment
-from dbt_charts.core.template.jinja import (
-    RESERVED_FILTER_HELPER_NAMES,
-    _filter_date_range_helper,
-    _filter_helper,
-    _jinja_env,
-    _jinja_env_lenient,
-    _jinja_env_text,
-    resolve_jinja_template,
-)
-from dbt_charts.core.template.labels_env import (
-    _format_filter,
-    label_jinja_env,
-)
-from dbt_charts.core.template.listings import BoardListing, TextListings
 from dbt_charts.core.template.parameterized import (
     make_filter_date_range_helper,
     make_filter_helper,
     render_parameterized,
 )
-from dbt_charts.core.template.query_result import (
-    QueryResult,
-    QueryResults,
-    QueryRow,
-)
+from dbt_charts.core.template.query_result import QueryResult, QueryRow
 
 _BASELINE_ENV = BoardTemplateEnvironment()
 
 
 def _rows(*cells: dict[str, Any]) -> list[QueryRow]:
     return QueryResult("columns", list(cells)).rows
-
-
-def _format_cell(value: Any, spec: str) -> str:
-    return f"{value}:{spec}"
 
 
 def _new_or_overridden(
@@ -138,182 +115,6 @@ def _capture_render_calls(monkeypatch: pytest.MonkeyPatch) -> list[_RenderCall]:
     return captured
 
 
-class TestResolveJinjaTemplateContext:
-    """compile/template/jinja.py: resolve_jinja_template's board-text context."""
-
-    def test_context_with_queries_is_exactly_variables_plus_survivors(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured = _capture_render_calls(monkeypatch)
-        resolve_jinja_template(
-            "{{ region }}",
-            variables={"region": "north"},
-            queries={"orders": {"sql": "SELECT 1"}},
-            strict=True,
-        )
-        [call] = captured
-        assert call.context_keys == {"region", "queries", "filter", "filter_date_range"}
-        assert call.new_or_overridden_globals == {}
-        assert call.new_or_overridden_tests == {}
-
-    def test_context_without_queries_omits_the_queries_key(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured = _capture_render_calls(monkeypatch)
-        resolve_jinja_template("{{ region }}", variables={"region": "north"})
-        [call] = captured
-        assert call.context_keys == {"region", "filter", "filter_date_range"}
-
-    def test_bound_filter_helpers_replace_the_stubs_not_just_the_names(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """A caller-bound filter_helpers mapping must actually replace the
-        stub functions, not merely occupy the same two keys — a key-set-only
-        assertion would stay green if ``context.update(filter_helpers)`` were
-        deleted, since the stubs already occupy those names."""
-        captured = _capture_render_calls(monkeypatch)
-        dialect = get_dialect("postgres")
-        bound_filter = make_filter_helper(lambda v: "$1", dialect)
-        bound_filter_date_range = make_filter_date_range_helper(lambda v: "$1", dialect)
-        resolve_jinja_template(
-            "{{ region }}",
-            variables={"region": "north"},
-            strict=True,
-            filter_helpers={
-                "filter": bound_filter,
-                "filter_date_range": bound_filter_date_range,
-            },
-        )
-        [call] = captured
-        assert call.context_keys == {"region", "filter", "filter_date_range"}
-        assert call.context["filter"] is bound_filter
-        assert call.context["filter_date_range"] is bound_filter_date_range
-
-    def test_bound_filter_helpers_rejects_an_unreserved_name(self) -> None:
-        """filter_helpers is not a general mechanism for adding a new context
-        callable — only RESERVED_FILTER_HELPER_NAMES may be bound. Without
-        this guard, a future caller widening the mapping (today's one
-        production caller is execute/backends/dbt_profile.py) would pass
-        every helper it names into every board-SQL render silently."""
-        assert {"filter", "filter_date_range"} == RESERVED_FILTER_HELPER_NAMES
-        with pytest.raises(CompilationError, match="filter_helpers"):
-            resolve_jinja_template(
-                "{{ region }}",
-                variables={"region": "north"},
-                strict=True,
-                filter_helpers={"boom": lambda: "x"},
-            )
-
-    def test_singleton_environments_add_or_override_nothing(self) -> None:
-        """jinja.py's module-level environments are singletons, so a
-        stray mutation in one test (e.g. registering a global) would leak
-        into every other test in the process — cheap enough to pin
-        directly rather than only through a render's own environment."""
-        for env in (_jinja_env, _jinja_env_lenient, _jinja_env_text):
-            assert _new_or_overridden(env.globals, _BASELINE_ENV.globals) == {}
-            assert _new_or_overridden(env.filters, _BASELINE_ENV.filters) == {}
-            assert _new_or_overridden(env.tests, _BASELINE_ENV.tests) == {}
-
-
-class TestBoardTextQueryResultsContext:
-    """resolve_jinja_template with ``query_results=``: the board-text path."""
-
-    def test_context_is_variables_plus_query_results_plus_survivors(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured = _capture_render_calls(monkeypatch)
-        results = {"summary": QueryResult("summary", [{"x": 1}])}
-        resolve_jinja_template(
-            "{{ region }}",
-            variables={"region": "north"},
-            strict=False,
-            query_results=results,
-            format_cell=_format_cell,
-        )
-        [call] = captured
-        assert call.context_keys == {"region", "queries", "filter", "filter_date_range"}
-        queries = call.context["queries"]
-        assert type(queries) is QueryResults
-        assert queries["summary"] is results["summary"]
-        assert call.new_or_overridden_globals == {}
-        assert call.new_or_overridden_tests == {}
-
-    def test_listings_add_exactly_the_two_listing_callables(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured = _capture_render_calls(monkeypatch)
-        listings = TextListings(
-            boards={"*": [BoardListing(path="/a", title="A", notes="", tags=[])]}
-        )
-        resolve_jinja_template(
-            "{{ region }}",
-            variables={"region": "north"},
-            strict=False,
-            query_results={},
-            format_cell=_format_cell,
-            listings=listings,
-        )
-        [call] = captured
-        assert call.context_keys == {
-            "region",
-            "queries",
-            "filter",
-            "filter_date_range",
-            "glob_boards",
-            "glob_folders",
-        }
-        assert call.context["glob_boards"]("*") == [
-            {"path": "/a", "title": "A", "notes": "", "tags": []}
-        ]
-        assert call.new_or_overridden_globals == {}
-
-    def test_listings_without_query_results_raise(self) -> None:
-        with pytest.raises(ValueError, match="listings"):
-            resolve_jinja_template("x", strict=False, listings=TextListings())
-
-    def test_format_filter_is_the_injected_callable(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        captured = _capture_render_calls(monkeypatch)
-        resolve_jinja_template(
-            "{{ 1 | format('x') }}",
-            strict=False,
-            query_results={},
-            format_cell=_format_cell,
-        )
-        [call] = captured
-        assert call.new_or_overridden_filters == {"format": _format_cell}
-
-    def test_the_shared_text_environment_is_not_mutated(self) -> None:
-        resolve_jinja_template(
-            "{{ 1 | format('x') }}",
-            strict=False,
-            query_results={},
-            format_cell=_format_cell,
-        )
-        assert _new_or_overridden(_jinja_env_text.filters, _BASELINE_ENV.filters) == {}
-
-    def test_strict_board_text_is_rejected(self) -> None:
-        with pytest.raises(ValueError, match="strict"):
-            resolve_jinja_template(
-                "{{ missing }}", query_results={}, format_cell=_format_cell
-            )
-
-    @pytest.mark.parametrize(
-        "kwargs",
-        [
-            {"query_results": {}},
-            {"format_cell": _format_cell},
-            {"query_results": {}, "format_cell": _format_cell, "queries": {"q": {}}},
-        ],
-    )
-    def test_incomplete_or_conflicting_arguments_raise(
-        self, kwargs: dict[str, Any]
-    ) -> None:
-        with pytest.raises(ValueError, match="query_results"):
-            resolve_jinja_template("{{ 1 }}", strict=False, **kwargs)
-
-
 class TestRenderParameterizedContext:
     """compile/template/parameterized.py: the parameterized SQL render context."""
 
@@ -360,50 +161,6 @@ class TestRenderParameterizedContext:
             "filter_date_range",
             "identifier",
         }
-
-
-class TestLabelsEnvContext:
-    """compile/template/labels_env.py + resolve/chart/label_data.py: chart-label
-    templates and where: expressions.
-
-    ``prepare_pie_label_data`` is the one production caller of
-    ``prepare_label_data`` today; its ``context_extras`` adds ``percent``,
-    ``value``, ``total``, ``color`` on top of the raw row and the three
-    always-present index markers.
-    """
-
-    def test_environment_adds_no_global_and_overrides_only_format(self) -> None:
-        env = label_jinja_env()
-        assert _new_or_overridden(env.globals, _BASELINE_ENV.globals) == {}
-        assert _new_or_overridden(env.filters, _BASELINE_ENV.filters) == {
-            "format": _format_filter
-        }
-        assert _new_or_overridden(env.tests, _BASELINE_ENV.tests) == {}
-
-    def test_format_filter_is_our_override_not_jinja_builtin_format(self) -> None:
-        """``format`` is already a Jinja builtin (printf-style ``%``
-        formatting) — labels_env replaces it with a d3-format callable of
-        our own. Pinned by identity, since a name-diff can't see an
-        override of an existing name."""
-        assert label_jinja_env().filters["format"] is _format_filter
-        assert BoardTemplateEnvironment().filters["format"] is not _format_filter
-
-    def test_finalize_hook_renders_none_as_empty_not_the_word_none(self) -> None:
-        """The registered finalize hook is itself a context-adjacent callable
-        (runs on every rendered expression) — pin its one behavior change
-        from Jinja's default (str(None) -> "None")."""
-        assert label_jinja_env().from_string("{{ value }}").render(value=None) == ""
-
-    def test_display_text_finalize_is_print_text_value(self) -> None:
-        """The display-text environment's finalize decides how a multiselect,
-        mapping or daterange prints in every title and text — pinned by
-        identity so a swap or removal trips the gate."""
-        from dbt_charts.core.template.jinja import (
-            _jinja_env_text,
-            _print_text_value,
-        )
-
-        assert _jinja_env_text.finalize is _print_text_value
 
 
 class TestExpanderTemplateEnvContext:
@@ -460,14 +217,6 @@ class TestSurvivorsValidateAndReturnStrings:
     ``_BASELINE_ENV``'s docstring above.)
     """
 
-    def test_filter_stub_raises_a_coded_error_rather_than_leaking_anything(
-        self,
-    ) -> None:
-        with pytest.raises(CompilationError):
-            _filter_helper("region", "north")
-        with pytest.raises(CompilationError):
-            _filter_date_range_helper("region", "2024-01-01", "2024-01-31")
-
     def test_real_filter_helper_returns_string_and_validates_column(self) -> None:
         helper = make_filter_helper(lambda v: "$1", get_dialect("postgres"))
         result = helper("region", "north")
@@ -488,12 +237,6 @@ class TestSurvivorsValidateAndReturnStrings:
                 "created_at; DROP TABLE x",
                 [_date(2024, 1, 1), _date(2024, 1, 31)],
             )
-
-    def test_format_filter_returns_string(self) -> None:
-        env = label_jinja_env()
-        result = env.from_string("{{ value | format('$,.0f') }}").render(value=1000)
-        assert isinstance(result, str)
-        assert result == "$1,000"
 
     def test_expander_view_helpers_return_plain_data_not_objects(self) -> None:
         """Not literally strings (lists/dicts of strings), but the same
@@ -540,8 +283,8 @@ class TestSurvivorsValidateAndReturnStrings:
         Its own public surface is pinned directly (``dir()``, not just
         ``isinstance``) so a future added public attribute is deliberate.
 
-        This applies to ``resolve_jinja_template``'s ``queries`` (always a
-        ``_QueryNamespace``); ``render_parameterized`` instead passes
+        ``render_parameterized_with_queries`` wraps the registry in a
+        ``_QueryNamespace``; ``render_parameterized`` itself passes
         ``variables["queries"]`` through verbatim, so its shape there is
         whatever the caller put there — see AGENTS.md.
         """

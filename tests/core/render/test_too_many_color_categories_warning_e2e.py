@@ -10,11 +10,8 @@ import pytest
 from dbt_charts.core.render import render
 
 from ..._run import Run
+from ..._scripted_env import ScriptedBackend, scripted_env
 from ._warning_recording import Case, assert_recorded, found
-from .test_area_unstacked_reads_as_stacked_warning_e2e import (
-    ScriptedBackend,
-    scripted_env,
-)
 
 _CODE = "WARN-TOO-MANY-COLOR-CATEGORIES"
 

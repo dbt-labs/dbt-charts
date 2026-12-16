@@ -1,8 +1,9 @@
-//! `format_d3` (`text/format_d3.py`): a value printed through a resolved format
+//! The painter: a value printed through a resolved format
 //! under the board's number locale. The d3 digits, an SI letter respelled at the
 //! format's notation, then the affix with the sign placed against the prefix. Every
 //! painter takes the locale it prints in.
 
+use crate::context::Context;
 use diagnostic::Diagnostic;
 
 use super::locale::NumberLocale;
@@ -52,7 +53,7 @@ impl ResolvedFormat {
     /// integer-digit count) pads to the run's places; any other trims its trailing zeros, up to
     /// `decimals`. A nonzero label below 1 in those units takes one significant digit instead
     /// (`0.8`), so the shared places never print it as `0` or `1`.
-    pub fn paint_bare(&self, value: f64, run: BareRun) -> Result<String, String> {
+    pub fn paint_bare(&self, locale: &NumberLocale, value: f64, run: BareRun) -> Result<String, String> {
         let BareRun { exponent, decimals, ordinary_digits, pad } = run;
         let parts = d3rs::format::parse_parts(&self.spec).map_err(|e| format!("mark label format {:?}: {e}", self.spec))?;
         if !matches!(parts.type_, 's' | '%') {
@@ -73,7 +74,7 @@ impl ResolvedFormat {
         } else {
             (format!("{sign},.{decimals}~f"), scaled)
         };
-        let painted = super::locale::d3_format(&spec, scaled).map_err(|e| format!("format {spec:?} on {scaled}: {e}"))?;
+        let painted = super::locale::d3_format(locale, &spec, scaled).map_err(|e| format!("format {spec:?} on {scaled}: {e}"))?;
         Ok(format!("{painted}{}", self.suffix))
     }
 
@@ -85,13 +86,16 @@ impl ResolvedFormat {
             .then(|| ResolvedFormat { spec: self.spec.replace('%', "~%"), ..self.clone() })
     }
 
-    /// The format value labels with none of their own take from this, their value axis's. A
-    /// `run` (the values of labels on every mark beside a visible axis) under a house percent axis prints bare percent
-    /// digits (`percent_run_format`); an axis that is not a house SI one lends its format, a house `percent` trimmed;
-    /// a house SI axis lends its own, painted in the narrative register.
-    /// The run, beside a house SI axis, is the second element: layout decides it once it draws the axis's ladder.
-    pub fn label_fallback(&self, run: Option<&[f64]>, axis_shown: bool) -> Result<(ResolvedFormat, Option<LabelRun>), Diagnostic> {
-        if let Some(values) = run.filter(|_| axis_shown && self.is_house() && self.spec.ends_with('%')) {
+    /// The format value labels with none of their own take from this, their value axis's. `set` is the values the labels
+    /// print, `None` where they print something else (normalized shares). A `run` (labels on every mark) beside a visible
+    /// house percent axis prints bare percent digits (`percent_run_format`), and beside a house SI one joins the axis's
+    /// ladder, which layout decides (the second element). Otherwise the set shares its places: a house SI format each
+    /// label with its own letter, a house percent each with its own sign, and a house fixed-point one at the places its
+    /// values need (`shared_places`).
+    pub fn label_fallback(&self, set: Option<&[f64]>, run: bool, axis_shown: bool) -> Result<(ResolvedFormat, Option<LabelRun>), Diagnostic> {
+        let percent = self.is_house() && self.spec.ends_with('%');
+        let joins = run && axis_shown;
+        if let Some(values) = set.filter(|_| joins && percent) {
             let precision = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
             if let Some(decimals) = d3rs::numeral_scale::percent_run_decimals(values, precision) {
                 let (ordinary_digits, pad) = d3rs::numeral_scale::bare_run_grid(values, -2, decimals, false);
@@ -100,13 +104,43 @@ impl ResolvedFormat {
             return Ok((self.clone(), None));
         }
         if self.is_house_si() {
-            return match run {
+            return match set.filter(|_| run) {
                 Some(values) if axis_shown => Ok((self.clone(), Some(LabelRun { format: self.clone(), values: values.to_vec() }))),
                 Some(values) => Ok((self.suffixed_run(values)?, None)),
                 None => Ok((self.clone(), None)),
             };
         }
-        Ok((self.trimmed_house_percent().unwrap_or_else(|| self.clone()), None))
+        match set {
+            Some(values) if self.is_house() => Ok((self.shared_places(values)?, None)),
+            _ => Ok((self.trimmed_house_percent().unwrap_or_else(|| self.clone()), None)),
+        }
+    }
+
+    /// This percent or fixed-point format at the places `values` share (`bare_run_grid`: dropped where every ordinary
+    /// label is whole there), zeros included. A fixed-point format's own places are a floor, or a ceiling where it trims
+    /// them (`,.2~f`: up to two). A set a percent run cannot share keeps the trimmed house percent, and any other format
+    /// is unchanged.
+    pub fn shared_places(&self, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
+        // A native format (`duration`, `bytes`) paints its own unit and has no d3 places.
+        if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&self.spec.as_str()) {
+            return Ok(self.clone());
+        }
+        let parts = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?;
+        let places = match parts.type_ {
+            '%' => d3rs::numeral_scale::percent_run_decimals(values, parts.precision).map(|decimals| d3rs::numeral_scale::bare_run_grid(values, -2, decimals, false).1),
+            'f' => parts.precision.zip(d3rs::numeral_scale::fixed_run_decimals(values, house_sig_figs()?)).map(|(own, needed)| {
+                let own = own as u32;
+                let shared = d3rs::numeral_scale::bare_run_grid(values, 0, if parts.trim { needed.min(own) } else { needed }, false).1;
+                if parts.trim { shared } else { shared.max(own) }
+            }),
+            _ => return Ok(self.clone()),
+        };
+        let Some(places) = places else {
+            return Ok(self.trimmed_house_percent().unwrap_or_else(|| self.clone()));
+        };
+        let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
+        let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        Ok(ResolvedFormat { spec: format!("{}.{places}{}", &self.spec[..dot], self.spec[dot + 1 + digits..].trim_start_matches('~')), places_shared: true, ..self.clone() })
     }
 
     /// `run_label_format`: the format a run of labels beside a value axis whose ruler is at `10^exponent` prints in,
@@ -135,8 +169,28 @@ impl ResolvedFormat {
         Ok(ResolvedFormat { spec: d3rs::format::without_symbol(&self.spec).map_err(Diagnostic::refused)?, prefix: String::new(), bare: run, ..self.clone() })
     }
 
-    /// `format_d3(value, spec, prefix, suffix, notation, placement)`.
+    /// A value label's text: `paint` of `value`, except that a [`Self::floors_under_one`] format prints a nonzero value
+    /// under 1 as the bound `<$1`. Hovers and axes paint the value itself.
+    pub fn floored<E>(&self, value: f64, paint: impl Fn(f64) -> Result<String, E>) -> Result<String, E> {
+        if self.floors_under_one && value != 0.0 && value.abs() < 1.0 {
+            return Ok(crate::value_labels::bound(value, &paint(1f64.copysign(value))?));
+        }
+        paint(value)
+    }
+
+    /// [`Self::paint_house`] as a value label ([`Self::floored`]).
+    pub fn paint_label(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        self.floored(value, |v| self.paint_house(locale, v))
+    }
+
+    /// The value painted through the spec, prefix, suffix, notation and sign placement.
     pub fn paint(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        if self.places_shared && value == 0.0 && !self.spec.contains('~') {
+            let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
+            let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+            let trimmed = format!("{}~{}", &self.spec[..dot + 1 + digits], &self.spec[dot + 1 + digits..]);
+            return self.paint_as(locale, &trimmed, self.notation, value);
+        }
         self.paint_as(locale, &self.spec, self.notation, value)
     }
 
@@ -152,7 +206,7 @@ impl ResolvedFormat {
     /// from 1 up at its notation, else the narrative register. Any other format is [`Self::paint`].
     pub fn paint_house(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
         if let Some(run) = self.bare {
-            return self.paint_bare(value, run).map_err(Diagnostic::refused);
+            return self.paint_bare(locale, value, run).map_err(Diagnostic::refused);
         }
         if !self.is_house_si() {
             return self.paint(locale, value);
@@ -258,8 +312,9 @@ impl ResolvedFormat {
     /// The rungs Vega draws on an axis the engine does not bake: d3's ticks from `start` to
     /// `stop` at Vega's count for `target` (capped by `min_step`), each labeled by
     /// [`Self::label_unbaked`].
+    #[allow(clippy::too_many_arguments)]
     pub fn unbaked_rungs(
-        &self,
+        &self, context: &Context,
         locale: &NumberLocale,
         (start, stop): (f64, f64),
         target: usize,
@@ -269,7 +324,7 @@ impl ResolvedFormat {
     ) -> Result<Vec<Rung>, Diagnostic> {
         let count = d3rs::ticks::vega_tick_count(start, stop, target, min_step);
         let ticks = d3rs::ticks::d3_ticks(start, stop, count);
-        self.label_unbaked(locale, ticks, labeling, top_baked)
+        self.label_unbaked(context, locale, ticks, labeling, top_baked)
     }
 
     /// The rungs of a numeric x whose domain depends on the plot's width, `ticks` (d3's at Vega's count for its target), each
@@ -281,7 +336,7 @@ impl ResolvedFormat {
         ticks
             .into_iter()
             .map(|value| {
-                let text = if bare { crate::formats::locale::d3_format(&self.spec, value).map_err(diagnostic::diag::err_internal)? } else { self.paint_tick(locale, value)? };
+                let text = if bare { crate::formats::locale::d3_format(locale, &self.spec, value).map_err(diagnostic::diag::err_internal)? } else { self.paint_tick(locale, value)? };
                 Ok(Rung::spelled(value, Spelling::plain(text)))
             })
             .collect()
@@ -290,7 +345,7 @@ impl ResolvedFormat {
     /// `ticks` labeled as Vega's axis labels a ladder the engine does not bake: a house SI ladder
     /// at one shared tier, any other format's rungs each by [`Self::paint_unbaked_rung`].
     pub fn label_unbaked(
-        &self,
+        &self, context: &Context,
         locale: &NumberLocale,
         ticks: Vec<f64>,
         labeling: &AxisLabeling,
@@ -300,7 +355,7 @@ impl ResolvedFormat {
             // A house SI ladder drawn at render time is labeled at one shared tier, as a baked
             // one is (`AxisStyle::labeling`'s ladderless arm, then `rung_text`), its affix and
             // currency symbol included.
-            let texts = crate::families::cartesian::rung_text(self, labeling, &ticks, &ticks, top_baked)?;
+            let texts = crate::families::cartesian::rung_text(context, self, labeling, &ticks, &ticks, top_baked)?;
             return Ok(ticks.into_iter().zip(texts).map(|(value, spelling)| Rung::spelled(value, spelling)).collect());
         }
         let total = ticks.len();
@@ -347,6 +402,8 @@ impl ResolvedFormat {
                 "format spec is empty — an affixed or notated format needs a d3 spec",
             ));
         }
+        let cents = self.cents_spec(locale, spec, value)?;
+        let spec = cents.as_deref().unwrap_or(spec);
         let d3 = |spec: &str, value: f64| d3rs::format::format(&locale.locale, spec, value);
         // The two natives with a Vega arm (`VEGA_ARMS`); `bytes` speaks the board's
         // locale, `duration` has no digits a locale changes.
@@ -379,7 +436,23 @@ impl ResolvedFormat {
         })
     }
 
-    /// `affix_signed` (`text/format_d3.py`): `body` inside the prefix and suffix,
+    /// The two-decimal spec (none under a currency with no minor unit) that replaces a house money
+    /// format's significant digits for `value`; `None` where they stand.
+    fn cents_spec(&self, locale: &NumberLocale, spec: &str, value: f64) -> Result<Option<String>, Diagnostic> {
+        if !self.is_house_money() || !d3rs::format::money_prints_cents(value) {
+            return Ok(None);
+        }
+        let parts = d3rs::format::parse_parts(spec).map_err(Diagnostic::refused)?;
+        if !matches!(parts.type_, 's' | 'r') {
+            return Ok(None);
+        }
+        let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
+        let symbol = if parts.symbol { "$" } else { "" };
+        let places = if locale.whole_currency { 0 } else { 2 };
+        Ok(Some(format!("{sign}{symbol},.{places}f")))
+    }
+
+    /// `affix_signed`: `body` inside the prefix and suffix,
     /// `sign` placed against the prefix.
     fn wear(&self, placement: SignPlacement, sign: &str, body: &str) -> String {
         if self.prefix.is_empty() {
@@ -392,7 +465,7 @@ impl ResolvedFormat {
     }
 }
 
-/// `default_sign_placement` (`text/format_d3.py`): a prefix ending in whitespace is a
+/// `default_sign_placement`: a prefix ending in whitespace is a
 /// word or code (`CHF −500`), anything else a glued symbol (`−US$500`).
 fn default_placement(prefix: &str) -> SignPlacement {
     if prefix.chars().next_back().is_some_and(d3rs::py_str::is_py_space) {
@@ -438,8 +511,8 @@ pub fn split_si_suffix(s: &str) -> (&str, &str) {
 }
 
 /// A hover's share of its whole (`%: 49.5%`): the `.0%` a share's axis reads, at a hover's digits ([`ResolvedFormat::paint_hover`]).
-pub fn hover_share(share: f64) -> Result<String, Diagnostic> {
-    ResolvedFormat { spec: ".0%".into(), ..ResolvedFormat::default() }.paint_hover(&super::locale::active_number_locale(), share)
+pub fn hover_share(locale: &NumberLocale, share: f64) -> Result<String, Diagnostic> {
+    ResolvedFormat { spec: ".0%".into(), ..ResolvedFormat::default() }.paint_hover(locale, share)
 }
 
 /// `spec` at one more digit of precision, trimmed (`,.1f` -> `,.2~f`): [`ResolvedFormat::paint_hover`]'s spec. A spec with no
@@ -456,10 +529,16 @@ fn hover_spec(spec: &str) -> String {
     format!("{}.{}~{tail}", &spec[..dot], precision + 1)
 }
 
+/// The significant figures a house value label carries: the house `number` format's.
+fn house_sig_figs() -> Result<usize, Diagnostic> {
+    let spec = d3rs::format::predefined_spec("number").ok_or_else(|| Diagnostic::refused("the house `number` format is missing".to_string()))?;
+    d3rs::format::parse_parts(spec.d3).map_err(Diagnostic::refused)?.precision.ok_or_else(|| Diagnostic::refused(format!("the house `number` format {:?} sets no figures", spec.d3)))
+}
+
 #[cfg(test)]
 mod suffixed_run_tests {
     use super::*;
-    use crate::formats::locale::active_number_locale;
+    use crate::formats::locale::NumberLocale;
 
     const DAILY30: [f64; 6] = [4920.0, 5100.0, 5700.0, 10830.0, 11010.0, 9990.0];
 
@@ -468,12 +547,12 @@ mod suffixed_run_tests {
     }
 
     fn painted(format: &ResolvedFormat, values: &[f64]) -> Vec<String> {
-        values.iter().map(|value| format.paint_house(&active_number_locale(), *value).unwrap()).collect()
+        values.iter().map(|value| format.paint_house(&NumberLocale::en_us(), *value).unwrap()).collect()
     }
 
     #[test]
     fn a_suffixed_run_beside_no_axis_prints_the_runs_places_and_keeps_a_larger_labels_own_zero() {
-        let (format, _) = house(".3~s").label_fallback(Some(&DAILY30), false).unwrap();
+        let (format, _) = house(".3~s").label_fallback(Some(&DAILY30), true, false).unwrap();
         assert_eq!(painted(&format, &DAILY30), ["4.92k", "5.10k", "5.70k", "10.8k", "11.0k", "9.99k"]);
     }
 
@@ -486,7 +565,7 @@ mod suffixed_run_tests {
     #[test]
     fn a_suffixed_run_shortens_a_stray_and_trims_its_zeros() {
         let values = [412_000.0, 380_000.0, 455_000.0, 8040.0];
-        let (format, _) = house("$.3~s").label_fallback(Some(&values), false).unwrap();
+        let (format, _) = house("$.3~s").label_fallback(Some(&values), true, false).unwrap();
         assert_eq!(painted(&format, &values), ["$412k", "$380k", "$455k", "$8k"]);
     }
 }

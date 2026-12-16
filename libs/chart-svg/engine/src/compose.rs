@@ -17,6 +17,7 @@
 //! `width:` takes the width its title and text ask for (`Facts::own`). A nested board's own title, text and variables
 //! band draw under one `header` block, inside its border. A `cols` row draws a pie no taller than it sizes.
 
+use layout::board::cut_marker::CutMarker;
 use bind::bound::{self, Family};
 use bind::run::RunResult;
 use bind::variables::Controls;
@@ -27,13 +28,16 @@ use board_model::board::{items, Board};
 use board_model::chart::Chart as ModelChart;
 use board_model::ids::{BoardId, ChartId, ItemId};
 use board_model::style::page::TimestampPosition;
+use board_model::style::variables::VariablesPosition;
 use board_model::style::style::Style;
 use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
+use display_text::language::tr;
 use layout::board::assemble::{board_geometry, Laid, LaidBoard, LaidItem, Placed, PlacedBoard};
 use layout::board::band::TitleShift;
 use layout::board::bands::{self, Page};
 use layout::board::prose_plan::{Plan, ProsePlans};
+use layout::board::prose::ContentBox;
 use layout::board::tree::Kind;
 use layout::board::{card, chrome, contrast, frame, prose, variables};
 use layout::families::callout::{CalloutCard, CalloutStyle};
@@ -233,6 +237,12 @@ fn padded(
     [boxes.to_vec(), translated(content, px(left), px(top))].concat()
 }
 
+/// A rectangle as `(x, y, width, height)` or insets as `(left, right, top, bottom)`.
+type Quad = (f64, f64, f64, f64);
+
+/// A pie's or map's card: its height, its `<svg>`, the card's inner box and the title's warnings.
+type DrawnCard = (f64, Node, Quad, Vec<Diagnostic>);
+
 /// The box a card is laid out in, and what a height below the card's `min_height` means.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CardBox {
@@ -249,7 +259,7 @@ pub(crate) fn kpi_card(
     placed: &Style,
     kpi: &bind::bound::Kpi,
     id: &str,
-    row_labeled: bool,
+    (row_labeled, cut): (bool, Option<&CutMarker>),
     pad: (f64, f64, f64, f64),
     cell: CardBox,
     book: &FontBook,
@@ -269,6 +279,7 @@ pub(crate) fn kpi_card(
             left,
         },
         row_labeled,
+        cut,
     };
     let Laying {
         nodes,
@@ -277,6 +288,18 @@ pub(crate) fn kpi_card(
     } = laid(&card, cell, None, book)?;
     let (extent, content) = card_svg(nodes)?;
     Ok((extent, content, warnings))
+}
+
+/// A card's `children` under `marker` at its top: the outer selection box grows by the band, and the rest moves down it.
+fn atop_marker(children: Vec<Node>, marker: &CutMarker, card_padding: f64) -> Result<Vec<Node>, Diagnostic> {
+    let mut rest = children.into_iter();
+    let Some(mut outer) = rest.next() else { return Err(diag::err_internal("a card leads with its outer selection box")) };
+    match &mut outer.shape {
+        scene::Shape::Rect { h, .. } => *h += marker.height,
+        _ => return Err(diag::err_internal("a card leads with its outer selection box")),
+    }
+    let marked = marker.node((card_padding, card_padding));
+    Ok([vec![outer, marked], translated(rest.collect(), 0.0, marker.height)].concat())
 }
 
 /// The view root of a Vega-family chart's card is the `<svg class="marks">` the page runtime finds its marks by: a root whose layout drew it bare (a heatmap's, a facet's) takes it here.
@@ -298,13 +321,11 @@ fn marks_root(nodes: Vec<Node>) -> Vec<Node> {
 pub(crate) fn callout_card(
     placed: &Style,
     body: &BoardBody,
-    callout: &bind::bound::Callout,
-    id: &str,
-    images: &bind::run::Images,
-    scope: Option<&RefCell<mdsvg::StyleScope>>,
+    source: CalloutSource<'_>,
     cell: CardBox,
     book: &FontBook,
 ) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+    let CalloutSource { callout, id, images, scope } = source;
     let style = CalloutStyle::of(&placed.charts.callout, total_style(body)?)?;
     let card = CalloutCard {
         callout,
@@ -320,6 +341,14 @@ pub(crate) fn callout_card(
     } = laid(&card, cell, None, book)?;
     let (extent, content) = card_svg(nodes)?;
     Ok((extent, content, warnings))
+}
+
+/// What a callout's card reads besides its style.
+pub(crate) struct CalloutSource<'a> {
+    pub callout: &'a bind::bound::Callout,
+    pub id: &'a str,
+    pub images: &'a bind::run::Images,
+    pub scope: Option<&'a RefCell<mdsvg::StyleScope>>,
 }
 
 /// A spark_bar's card at `width`, drawn `height` tall (a board's cell already holds its row's `band.body_dy`; a
@@ -398,6 +427,14 @@ fn laid<F: CardFamily>(
 /// What a row's `stretch` may be before it counts: the layout's own arithmetic leaves float noise at zero.
 const STRETCH_NOISE: f64 = 1e-9;
 
+/// Where a pie's card is drawn: its box, whether its row stretched it, and the title's shift.
+#[derive(Clone, Copy)]
+pub(crate) struct PieCell {
+    pub cell: CardBox,
+    pub stretched: bool,
+    pub shift: TitleShift,
+}
+
 /// A pie's card in a box `width` wide and `height` tall, or at its natural height with no height: the
 /// height it draws to, its own `<svg>`, the inner selection box and the warnings its layout raised. The
 /// natural pass decides the mode in the slot's own box, and a cols row aligns a pie no taller than it
@@ -412,13 +449,11 @@ pub(crate) fn pie_card(
     sized: &crate::slot::ChartSite,
     heights: &crate::slot::Heights,
     pie: &bind::bound::Pie,
-    CardBox { width, height }: CardBox,
-    stretched: bool,
-    shift: TitleShift,
+    PieCell { cell: CardBox { width, height }, stretched, shift }: PieCell,
     book: &FontBook,
-) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
+) -> Result<DrawnCard, Diagnostic> {
     let card = crate::slot::pie_card(site, sized, heights, pie)?;
-    let natural = crate::slot::pie_natural_height(sized, heights, width)?;
+    let natural = crate::slot::pie_natural_height(sized, heights, width)? + site.cut.map_or(0.0, |marker| marker.height);
     let authored = matches!(site.chart, ModelChart::Pie(c) | ModelChart::Donut(c) if c.radial.height.is_some());
     let wheel = match height {
         Some(height) if authored => height,
@@ -485,7 +520,7 @@ pub(crate) fn geoshape_card(
     cell: CardBox,
     shift: TitleShift,
     book: &FontBook,
-) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
+) -> Result<DrawnCard, Diagnostic> {
     let card = crate::slot::geoshape_card(site, heights, geo, cell.width)?;
     let pad = card.pad;
     let laying = laid(&card, cell, Some(shift), book)?;
@@ -509,7 +544,7 @@ pub(crate) fn point_map_card(
     cell: CardBox,
     shift: TitleShift,
     book: &FontBook,
-) -> Result<(f64, Node, (f64, f64, f64, f64), Vec<Diagnostic>), Diagnostic> {
+) -> Result<DrawnCard, Diagnostic> {
     let card = crate::slot::point_map_card(site, heights, map, cell.width)?;
     let pad = card.pad;
     let laying = laid(&card, cell, Some(shift), book)?;
@@ -577,10 +612,20 @@ pub(crate) fn title_text(body: &BoardBody) -> Option<&str> {
     body.title.as_ref().map(|title| title.as_str())
 }
 
+/// The prose plan, pictures and style scope a header's text is built with.
+pub(crate) struct HeaderProse<'a, 's> {
+    pub plan: Option<Plan>,
+    pub pictures: prose::Pictures<'a>,
+    pub scope: &'s mut mdsvg::StyleScope,
+}
 /// The board's own title and text above its layout: their nodes, in
 /// the page's frame, and the height they stack to.
 pub(crate) struct Header {
     pub nodes: Vec<Node>,
+    /// What the header draws over the layout: the float chip.
+    pub overlay: Vec<Node>,
+    /// Whether the filters can fold and unfold: the layout below them is `data-dbt-below-variables`.
+    pub folds: bool,
     pub non_layout_height: f64,
     pub gap_before_layout: f64,
     /// Whether the title and the controls share one band.
@@ -589,6 +634,28 @@ pub(crate) struct Header {
     pub pad: f64,
     /// What drawing the controls reports.
     pub warnings: Vec<Diagnostic>,
+}
+
+/// What a board draws under its filters, in a group of its own when they can fold: the runtime moves it by the
+/// difference between the two forms' heights.
+fn below_variables(nodes: Vec<Node>, folds: bool) -> Vec<Node> {
+    if folds {
+        vec![Node::group(
+            Role::Chrome,
+            Attrs::new().set("data-dbt-below-variables", "true"),
+            nodes,
+        )]
+    } else {
+        nodes
+    }
+}
+
+/// The form of the filters a board draws hidden beside the one it starts in.
+enum Alt {
+    /// The other form of the filters on the title's line.
+    Beside(variables::BesideTitle),
+    /// A strip on its own line under the title and text, open or folded.
+    Stacked(Node),
 }
 
 /// A tagged authoring block: a block's selection boxes and content in a group that starts one
@@ -703,10 +770,10 @@ impl Header {
         book: &FontBook,
         controls: &Controls,
         content_width: f64,
-        plan: Option<Plan>,
-        pictures: prose::Pictures<'_>,
-        scope: &mut mdsvg::StyleScope,
+        canvas: Option<&str>,
+        prose: HeaderProse<'_, '_>,
     ) -> Result<Self, Diagnostic> {
+        let HeaderProse { plan, pictures, scope } = prose;
         let Words {
             title: title_words,
             text: text_words,
@@ -735,6 +802,7 @@ impl Header {
         let heading = title.as_ref().map(|t| variables::Headline {
             height: title_height,
             baseline: t.baseline,
+            first_line_middle: t.first_line_middle,
             one_line_width: t.one_line_width,
         });
         // `should_use_title_inline_band`: the controls share the title's row when they fit beside it.
@@ -792,50 +860,191 @@ impl Header {
                 .unwrap_or_default(),
         ]
         .concat();
-        let strip = if controls.list.is_empty() || inline.is_some() {
+        // A float board is a chip over the board's corner, drawn once and never folded. Every other board has
+        // two forms of its filters, open and folded, and a reader can switch between them: the board is laid out
+        // as the form it starts in, the other is drawn hidden beside it.
+        let vars_style = &total.variables;
+        let floats = vars_style.position == VariablesPosition::Float;
+        let has_controls = !controls.list.is_empty();
+        let start_folded = vars_style.collapsed.unwrap_or(floats);
+        let titled = title_words.is_some();
+        // "Inline" is beside the title when the fields fit its line, `block` otherwise: a live strip that did not fit
+        // is drawn exactly as `block` draws it. An export keeps its one line of read-out whichever it is.
+        let as_block = (controls.live && has_controls && titled && inline.is_none() && vars_style.position == VariablesPosition::Inline).then(|| {
+            let mut block = total.clone();
+            block.variables.position = VariablesPosition::Block;
+            block
+        });
+        let strip_style = as_block.as_ref().unwrap_or(total);
+        let draw_open = || {
+            let (width, align) = variables::standalone(titled, content_width, card_padding, strip_style, false);
+            variables::band(controls, width, align, &variables_path, strip_style, book)
+        };
+        let draw_folded = || {
+            let (width, align) = variables::standalone(titled, content_width, card_padding, strip_style, false);
+            variables::folded::bar(controls, width, align, &variables_path, strip_style, book)
+        };
+        let mut overlay_start = None;
+        if floats && has_controls {
+            let canvas = canvas.ok_or_else(|| {
+                diag::err_style_css_value_invalid(
+                    "a float filter bar needs a solid board background to fill its menu with; \
+                     style.background is a gradient, pattern or url()",
+                )
+            })?;
+            // A nested board's chip says which section it opens; the board's says Filters.
+            let filters = tr("controls.filters", None, &[]).map_err(diag::err_internal)?;
+            let label = match (header_path, title_words) {
+                (HeaderPath::Nested(_), Some(title)) => title,
+                _ => &filters,
+            };
+            // The chip keeps the title's one line, and the gap after it, free of readout.
+            let reserve = heading.as_ref().map_or(0.0, |t| t.one_line_width + vars_style.gap);
+            let (width, _) = variables::standalone(titled, content_width, card_padding, total, true);
+            overlay_start = Some(if controls.live {
+                // The page draws the chip itself, at the window's edge and the UI's own size.
+                variables::folded::overlay(controls, width, label, &variables_path, canvas, !start_folded, total, book)?
+            } else {
+                variables::folded::chip(controls, width, label, &variables_path, canvas, total, book, reserve)?
+            });
+        }
+        // An export has no runtime to fold the strip: it draws the one line of read-out alone.
+        let foldable = has_controls && !floats && controls.live;
+        // The beside-the-title twin of the inline band, when the title shares its line with the controls.
+        let mut beside = match (&inline, &heading) {
+            (Some(open), Some(heading)) if foldable => Some(variables::inline_folded(open, heading, controls, &variables_path, total, book)?),
+            _ => None,
+        };
+        // Starting folded beside the title: the folded bar takes the band's place, the open strip becomes the alt.
+        if start_folded {
+            if let (Some(band), Some(folded)) = (inline.as_mut(), beside.as_mut()) {
+                std::mem::swap(&mut band.strip, &mut folded.strip);
+                std::mem::swap(&mut band.strip_dy, &mut folded.strip_dy);
+                std::mem::swap(&mut band.height, &mut folded.height);
+            }
+        }
+        let strip = if !has_controls || floats || inline.is_some() {
             None
         } else {
-            let (width, align) =
-                variables::standalone(title_words.is_some(), content_width, card_padding, total);
-            let (strip, height, strip_warnings) =
-                variables::band(controls, width, align, &variables_path, total, book)?;
-            warnings.extend(strip_warnings);
+            let (strip, height) = if !controls.live {
+                let (width, align) = variables::standalone(titled, content_width, card_padding, total, false);
+                let (strip, height, _) = variables::folded::export_bar(controls, width, align, total, book)?;
+                (strip, height)
+            } else if start_folded {
+                draw_folded()?
+            } else {
+                let (strip, height, strip_warnings) = draw_open()?;
+                warnings.extend(strip_warnings);
+                (strip, height)
+            };
             Some((strip, height))
         };
         let variables_height = strip.as_ref().map_or(0.0, |(_, height)| *height);
         let inline_height = inline.as_ref().map_or(0.0, |band| band.height);
         let shift = frame.shift;
-        // Text that opens a nested board with no title is its row's title: it moves onto the shared baseline as a title
-        // would, and the card is as much taller (the text shift).
-        let text_shift = if text.is_some() && (title.is_none() || inline_used) {
-            frame.shift.title_dy
-        } else {
-            0.0
-        };
-        let stacked_title_height = if inline.is_some() {
-            0.0
-        } else if title.is_some() {
-            title_height + shift.body_dy
-        } else {
-            title_height
-        };
         // The space above the variables band: a nested board's is `style.variables.gap`, the root's its board gap.
         let variables_gap = if frame.nested {
             total.variables.gap
         } else {
             pitch
         };
-        let band = prose::content_box(
-            stacked_title_height,
-            inline_height,
-            text_height + text_shift,
-            variables_height,
-            pitch,
-            variables_gap,
-            has_items,
-            frame.opens_with_text,
-            card_padding,
-        );
+        // What stacking the header comes to with the filters in a form that shares the title's band
+        // (`inline_used`, `inline_height`) or sits under it (`variables_height`).
+        let box_of = |inline_used: bool, inline_height: f64, variables_height: f64| {
+            // Text that opens a nested board with no title is its row's title: it moves onto the shared baseline as a title
+            // would, and the card is as much taller (the text shift).
+            let text_shift = if text.is_some() && (title.is_none() || inline_used) {
+                frame.shift.title_dy
+            } else {
+                0.0
+            };
+            let stacked_title_height = if inline_used {
+                0.0
+            } else if title.is_some() {
+                title_height + shift.body_dy
+            } else {
+                title_height
+            };
+            (
+                prose::content_box(
+                    stacked_title_height,
+                    inline_height,
+                    text_height + text_shift,
+                    variables_height,
+                    pitch,
+                    variables_gap,
+                    has_items,
+                    frame.opens_with_text,
+                    card_padding,
+                ),
+                text_shift,
+            )
+        };
+        let (band, text_shift) = box_of(inline_used, inline_height, variables_height);
+        // The other form, drawn hidden, and what a reader's switch moves: `fold_open_height` and
+        // `fold_folded_height` are what each form adds to the header beyond a board with no filters.
+        let fold = if !foldable {
+            None
+        } else {
+            let (form, alt_box, alt) = if let Some(beside) = beside {
+                let form = if start_folded { "open" } else { "folded" };
+                (form, box_of(true, beside.height, 0.0).0, Alt::Beside(beside))
+            } else if start_folded {
+                let (node, height, open_warnings) = draw_open()?;
+                warnings.extend(open_warnings);
+                ("open", box_of(false, 0.0, height).0, Alt::Stacked(node))
+            } else {
+                let (node, height) = draw_folded()?;
+                ("folded", box_of(false, 0.0, height).0, Alt::Stacked(node))
+            };
+            let adds = |b: ContentBox| {
+                let none = box_of(false, 0.0, 0.0).0;
+                let rounded = |h: f64| float_repr((h * 100.0).round() / 100.0);
+                rounded(
+                    b.non_layout_height + b.gap_before_layout
+                        - none.non_layout_height
+                        - none.gap_before_layout,
+                )
+            };
+            let (open, folded) = if form == "open" {
+                (adds(alt_box), adds(band))
+            } else {
+                (adds(band), adds(alt_box))
+            };
+            let marks = Attrs::new()
+                .set("data-dbt-fold-start", if start_folded { "folded" } else { "open" })
+                .set("data-dbt-fold-open-height", open)
+                .set("data-dbt-fold-folded-height", folded)
+                .set("data-dbt-fold-text", tr("controls.fold_filters", None, &[]).map_err(diag::err_internal)?)
+                .set("data-dbt-unfold-text", tr("controls.unfold_filters", None, &[]).map_err(diag::err_internal)?);
+            Some((form, alt_box, alt, marks))
+        };
+        // Under `inline` the text follows the band, whose height a swap changes: the text moves with the layout.
+        let text_follows_band = inline_used && fold.is_some();
+        let under_band = |nodes: Vec<Node>| below_variables(nodes, text_follows_band);
+        let mark = |node: Node| match &fold {
+            Some((_, _, _, marks)) => variables::marked(node, marks.clone()),
+            None => Ok(node),
+        };
+        let inline_dx = inline.as_ref().map(|band| band.strip_dx);
+        let inline = match inline {
+            Some(band) => Some(variables::Inline { strip: mark(band.strip)?, ..band }),
+            None => None,
+        };
+        let strip = match strip {
+            Some((node, height)) => Some((mark(node)?, height)),
+            None => None,
+        };
+        let hidden = |form: &str, node: Node, (x, y): (f64, f64)| {
+            Node::group(
+                Role::Chrome,
+                Attrs::new()
+                    .set("data-dbt-fold-alt", form)
+                    .set("display", "none"),
+                vec![node],
+            )
+            .translate(px(x), px(y))
+        };
         let (x, mut y) = (
             page_padding + card_padding,
             frame.origin.1 + band.content_top,
@@ -941,11 +1150,11 @@ impl Header {
                 band.content_top
             };
             if matches!(header_path, HeaderPath::Nested(_)) {
-                pieces.push(piece("text", text.nodes, y));
+                pieces.extend(under_band(vec![piece("text", text.nodes, y)]));
             } else if matches!(header_path, HeaderPath::Pathless) {
-                nodes.extend(translated(text.nodes, px(x), px(y)));
+                nodes.extend(under_band(translated(text.nodes, px(x), px(y))));
             } else {
-                nodes.push(tagged(
+                nodes.extend(under_band(vec![tagged(
                     "text",
                     "text",
                     text.nodes,
@@ -953,7 +1162,7 @@ impl Header {
                     (prose_width, text_height),
                     (card_padding, card_padding, top),
                     None,
-                ));
+                )]));
             }
             y += text_height;
         }
@@ -981,15 +1190,53 @@ impl Header {
                 mark,
             ));
         }
+        let after_text = y;
+        // Title or text above a strip: one gap (`compute_board_content_box`).
+        let strip_gap = if title_words.is_some() || text_words.is_some() {
+            variables_gap
+        } else {
+            0.0
+        };
         if let Some((strip, _)) = strip {
-            // Title or text above it: one gap (`compute_board_content_box`).
-            if title_words.is_some() || text_words.is_some() {
-                y += variables_gap;
-            }
+            y += strip_gap;
             nodes.extend(translated(vec![strip], px(x), px(y)));
+        }
+        // The float chip's row is centered on the middle of the title's first line, else it opens at the
+        // content top; it is drawn after the layout so no card covers it.
+        let mut overlay = Vec::new();
+        if let Some(chip) = overlay_start {
+            let top = frame.origin.1 + band.content_top;
+            let chip_y = match &heading {
+                Some(heading) => {
+                    top + shift.title_dy + heading.first_line_middle - total.variables.container_height / 2.0
+                }
+                None => top,
+            };
+            overlay.extend(translated(vec![chip], px(x), px(chip_y)));
+        }
+        let mut folds = false;
+        if let Some((form, alt_box, alt, _)) = fold {
+            folds = true;
+            match alt {
+                Alt::Beside(beside) => nodes.push(hidden(
+                    form,
+                    beside.strip,
+                    (
+                        page_padding + inline_dx.ok_or_else(|| diag::err_internal("a folded bar beside the title follows an inline band"))?,
+                        header_start + beside.strip_dy,
+                    ),
+                )),
+                Alt::Stacked(node) => nodes.push(hidden(
+                    form,
+                    node,
+                    (x, after_text - band.content_top + alt_box.content_top + strip_gap),
+                )),
+            }
         }
         Ok(Header {
             nodes,
+            overlay,
+            folds,
             non_layout_height: band.non_layout_height,
             gap_before_layout: band.gap_before_layout,
             inline: inline_used,
@@ -1000,7 +1247,7 @@ impl Header {
 }
 
 /// The four bands of width `[top, right, bottom, left]` inside `(x, y, w, h)`, the top and bottom spanning it and the sides between them.
-fn ring((x, y, w, h): (f64, f64, f64, f64), [top, right, bottom, left]: [f64; 4]) -> [(&'static str, f64, (f64, f64, f64, f64)); 4] {
+fn ring((x, y, w, h): (f64, f64, f64, f64), [top, right, bottom, left]: [f64; 4]) -> [(&'static str, f64, Quad); 4] {
     let between = h - top - bottom;
     [
         ("top", top, (x, y, w, top)),
@@ -1057,24 +1304,29 @@ struct Composer<'a, F> {
     spacing: RefCell<Vec<SpaceBox>>,
 }
 
+/// What the board's painted render reads: the board, its bound form, its slot plan and layout, and the run.
+pub(crate) struct Painted<'a> {
+    pub board: &'a Board,
+    pub bound: &'a bound::Board,
+    pub slots: &'a Slots<'a>,
+    pub laid: &'a Laid,
+    pub run: &'a RunResult,
+}
+
+type Composed = (
+    Vec<Node>,
+    Vec<Diagnostic>,
+    BTreeMap<ItemId, f64>,
+    Vec<(String, layout::plot::plot_height::Facts)>,
+);
+
 pub(crate) fn board<F: EngineFacts>(
-    board: &Board,
-    bound: &bound::Board,
-    slots: &Slots,
-    laid: &Laid,
-    run: &RunResult,
+    painted: Painted<'_>,
     pictures: prose::Pictures<'_>,
     facts: &F,
     book: &FontBook,
-) -> Result<
-    (
-        Vec<Node>,
-        Vec<Diagnostic>,
-        BTreeMap<ItemId, f64>,
-        Vec<(String, layout::plot::plot_height::Facts)>,
-    ),
-    Diagnostic,
-> {
+) -> Result<Composed, Diagnostic> {
+    let Painted { board, bound, slots, laid, run } = painted;
     let style = facts.style(&board.body)?;
     let body = &board.body;
     let total = total_style(body)?;
@@ -1102,7 +1354,7 @@ pub(crate) fn board<F: EngineFacts>(
         spacing: RefCell::new(Vec::new()),
     };
     let content_width = (laid.width - 2.0 * page_padding).max(0.0);
-    let controls = bind::variables::controls(body, run, total, slots.styles)?;
+    let controls = bind::variables::controls(&slots.styles.context, body, run, total, slots.styles)?;
     // The root's layout keeps the items it hides and then draws as an empty rectangle
     // with the gap before it: a layout "has items" when it authors any, hidden ones included.
     let has_items = crate::slot::authored_items(body);
@@ -1132,9 +1384,12 @@ pub(crate) fn board<F: EngineFacts>(
         book,
         &controls,
         content_width,
-        laid.prose.get(&ItemId::root()),
-        pictures,
-        &mut composer.scope.borrow_mut(),
+        root_canvas.as_deref(),
+        HeaderProse {
+            plan: laid.prose.get(&ItemId::root()),
+            pictures,
+            scope: &mut composer.scope.borrow_mut(),
+        },
     )?;
     if let Some(ink) = slots.styles.board_inks.get(&ItemId::root()) {
         composer
@@ -1144,7 +1399,7 @@ pub(crate) fn board<F: EngineFacts>(
     }
     // The root's title is resolved once more by the title_inline check, and its band resolves it five times in
     // place of a stacked title's three passes (`should_use_title_inline_band`).
-    let checked = total.variables.position == board_model::style::variables::VariablesPosition::TitleInline && words.title.is_some() && !controls.list.is_empty();
+    let checked = total.variables.position == board_model::style::variables::VariablesPosition::Inline && words.title.is_some() && !controls.list.is_empty();
     let failed: std::collections::BTreeSet<ItemId> = bound.drawn().charts(board).into_iter().filter(|(at, _)| bound.charts().get(at).is_some_and(|chart| chart.family.is_err())).map(|(at, _)| at).collect();
     crate::charges::painting(board, bound.drawn(), &failed, crate::charges::TitlePasses { checked, banded: header.inline }, run)?;
     composer.header_spacing(
@@ -1174,6 +1429,7 @@ pub(crate) fn board<F: EngineFacts>(
     let actual_height = header.non_layout_height + header.gap_before_layout + layout_height;
     let mut layout = header.nodes;
     // The layout's own rectangle, under its items.
+    let mut below = Vec::new();
     if has_items {
         let layout_bg = Node::new(
             Role::Chrome,
@@ -1190,14 +1446,16 @@ pub(crate) fn board<F: EngineFacts>(
                 rx: 4.0,
             },
         );
-        layout.extend(translated(
+        below = translated(
             [vec![layout_bg], items].concat(),
             px(page_padding),
             px(page_padding + header.non_layout_height + header.gap_before_layout),
-        ));
+        );
     }
+    layout.extend(below_variables(below, header.folds));
+    layout.extend(header.overlay);
     let total_width = laid.width.max(content_width + 2.0 * page_padding);
-    let stamp = bands::stamp_text(total, run.env.data_as_of.unwrap_or(run.env.rendered_at))?;
+    let stamp = bands::stamp_text(&slots.styles.context, total, run.env.data_as_of.unwrap_or(run.env.rendered_at))?;
     let footer_height = bands::footer_height(total, book, total_width, &stamp)?;
     let total_height = laid.height.max(actual_height + 2.0 * page_padding) + footer_height;
     let chrome = facts.chrome();
@@ -1558,6 +1816,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
     /// chart's is the error card on the error path (no padding inset);
     /// a KPI's is its card inset by the card padding and its own.
     fn chart(&self, placed: &Placed) -> Result<(Vec<Node>, f64), Diagnostic> {
+        let context = &self.slots.styles.context;
         let id = placed.chart.as_str();
         let before = self.warnings.borrow().len();
         let slot = self.slots.get(&placed.item)?;
@@ -1594,17 +1853,28 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             }
             other => other,
         };
-        // A cut chart's marker takes a band off the foot of its slot, which the family draws above. It follows the bound
-        // chart, as its natural height did, so a wide error card keeps it too.
+        // A cut chart's marker follows the bound chart, as its natural height did, so a wide error card keeps it too. A
+        // family with a chart title draws it in its header; any other card takes its band off the top of its slot.
         let marker = match drawn.map(|chart| &chart.family) {
             Some(Ok(_)) => crate::slot::cut_marker(self.facts, slot, placed.width, self.book)?,
             _ => None,
         };
-        let above = Placed {
-            height: placed.height - marker.as_ref().map_or(0.0, |marker| marker.height),
+        let atop = marker.as_ref().filter(|_| {
+            !matches!(
+                body,
+                Some(Ok(Family::Cartesian(_)
+                    | Family::Heatmap(_)
+                    | Family::Pie(_)
+                    | Family::Geoshape(_)
+                    | Family::PointMap(_)
+                    | Family::Kpi(_)))
+            )
+        });
+        let below = Placed {
+            height: placed.height - atop.map_or(0.0, |marker| marker.height),
             ..placed.clone()
         };
-        let placed = &above;
+        let placed = &below;
         // A live table placed on a board opens rows in place, and its card grows with them.
         let grows = self.run.env.page_runtime && matches!(body, Some(Ok(Family::Table(_))));
         // A family's own plan or draw that refuses is this chart's refusal; the error card's is the board's.
@@ -1663,7 +1933,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         slot.placed,
                         kpi,
                         id,
-                        slot.row_labeled,
+                        (slot.row_labeled, marker.as_ref()),
                         pad,
                         CardBox {
                             width: inner_width,
@@ -1696,6 +1966,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
                     let pad = crate::slot::additive_padding(card_padding, &chart_style.padding);
                     let card = TableCard {
+                        context,
                         table: bound_table,
                         style: chart_style,
                         faces: &faces,
@@ -1747,17 +2018,20 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     let (height, svg, inner, warnings) = pie_card(
                         &crate::slot::ChartSite {
                             placement,
+                            cut: marker.as_ref(),
                             ..slot.site()?
                         },
                         &sized,
                         &heights,
                         bound_pie,
-                        CardBox {
-                            width: placed.width,
-                            height: Some(placed.height),
+                        PieCell {
+                            cell: CardBox {
+                                width: placed.width,
+                                height: Some(placed.height),
+                            },
+                            stretched: placed.stretch > STRETCH_NOISE,
+                            shift: placed.shift,
                         },
-                        placed.stretch > STRETCH_NOISE,
-                        placed.shift,
                         self.book,
                     )?;
                     self.warnings.borrow_mut().extend(warnings);
@@ -1787,6 +2061,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     let (height, svg, inner, warnings) = geoshape_card(
                         &crate::slot::ChartSite {
                             placement,
+                            cut: marker.as_ref(),
                             ..slot.site()?
                         },
                         &crate::slot::Heights::of_patch(style)?,
@@ -1822,6 +2097,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     let (height, svg, inner, warnings) = point_map_card(
                         &crate::slot::ChartSite {
                             placement,
+                            cut: marker.as_ref(),
                             ..slot.site()?
                         },
                         &crate::slot::Heights::of_patch(style)?,
@@ -1865,7 +2141,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         bound_spark.title.as_deref(),
                         bound_spark.subtitle.as_deref(),
                         slot.placed,
-                        placed.width,
+                        slot.tier()?,
                     )?;
                     let (extent, content, warnings) = spark_bar_card(
                         slot.placed,
@@ -1900,10 +2176,12 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     let (extent, content, warnings) = callout_card(
                         slot.placed,
                         slot.body,
-                        callout,
-                        id,
-                        &self.run.images,
-                        Some(&self.scope),
+                        CalloutSource {
+                            callout,
+                            id,
+                            images: &self.run.images,
+                            scope: Some(&self.scope),
+                        },
                         CardBox {
                             width: placed.width,
                             height: Some(placed.height),
@@ -1921,7 +2199,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 }
                 Some(Ok(Family::Custom(custom))) => {
                     let heights = crate::slot::Heights::of_patch(style)?;
-                    let inputs = crate::custom_card::Inputs::of(
+                    let inputs = crate::custom_card::Inputs::of(context,
                         slot.placed,
                         bind::derived::scoped_ink(
                             slot.placed,
@@ -1961,7 +2239,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                             },
                             self.book,
                         )
-                        .map_err(|error| crate::custom_card::failed(&placed.item, error))?;
+                        .map_err(|error| crate::custom_card::failed(&placed.item, *error))?;
                     let used = print::print(&planned.nodes).len() as u64;
                     if !self.run.env.charge(used as usize) {
                         // `draw_down_template_output`: the framed SVG crossed the ceiling, which is that chart's `ERR-CUSTOM-RENDER`.
@@ -2029,6 +2307,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         card_padding,
                         placed.in_cols,
                         slot.tier()?,
+                        marker.as_ref(),
                         placed.align.clone(),
                     )?;
                     self.warnings.borrow_mut().extend(warnings);
@@ -2073,7 +2352,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         .ok_or_else(|| diag::err_internal("a heatmap carries its frame"))?;
                     let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
                     let laying = laid(
-                        &crate::slot::heatmap_card(slot, heat, card_padding, placement)?,
+                        &crate::slot::heatmap_card(slot, heat, card_padding, placement, marker.as_ref())?,
                         CardBox {
                             width: placed.width,
                             height: Some(placed.height),
@@ -2111,13 +2390,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             }
         })?;
         self.claim_placement(id, placed.width, before, sunk);
-        let (extent_height, children) = match &marker {
+        let (extent_height, children) = match atop {
             Some(marker) => (
                 extent_height + marker.height,
-                children
-                    .into_iter()
-                    .chain([marker.node(extent_height)])
-                    .collect(),
+                atop_marker(children, marker, leaf(style.frame.card_padding, "style.frame.card_padding")?)?,
             ),
             None => (extent_height, children),
         };
@@ -2156,7 +2432,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             .ok_or_else(|| diag::err_internal(format!("no public id for chart {id}")))?;
         let chart_path = match &slot.authored_in {
             // A chart a `charts:` ref brought in is declared in another file: it is no handle here.
-            _ if self.slots.styles.imported_charts.contains(&id.to_string()) => None,
+            _ if self.slots.styles.imported_charts.contains(id) => None,
             Some(board) if self.slots.styles.pathless(board) => None,
             Some(board) => Some(format!(
                 "{}.charts.{id}",
@@ -2265,6 +2541,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         let attrs = match &canvas {
             Some(canvas) => attrs.set("data-dbt-chart-canvas", canvas.as_str()),
             None => attrs,
+        };
+        let attrs = match bind::draws_light_ink(self.slots.styles.at(&placed.item)?)? {
+            true => attrs.set("data-dbt-light-ink", frame::light_ink_json()?),
+            false => attrs,
         };
         // The chart's view param and its value, for a host that replaces its variable state and for Reset: a chart that
         // draws no entry to change it still holds the view.
@@ -2705,6 +2985,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             padding.top + stroke,
             padding.bottom + stroke,
         );
+        let background = leaf(style.background.as_ref(), "style.background")?.as_str();
+        // This board's own fill over its parent's is what its text paints on, and its items too: the layout inside paints no fill of its own.
+        let parent_canvas = self.canvas.borrow().clone();
+        let own_canvas = contrast::composite_over_canvas(background, parent_canvas.as_deref());
         let controls = self.slots.controls.get(&placed.item);
         let words = self
             .slots
@@ -2735,7 +3019,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             );
             let content_width = placed.width - geometry.chrome().0;
             let header = Header::of(
-                &words,
+                words,
                 &frame,
                 self.book,
                 controls.unwrap_or(&Controls {
@@ -2743,11 +3027,15 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     reset_enabled: false,
                     language: None,
                     dropped: None,
+                    live: true,
                 }),
                 content_width,
-                self.prose.get(&placed.item),
-                self.pictures,
-                &mut self.scope.borrow_mut(),
+                own_canvas.as_deref(),
+                HeaderProse {
+                    plan: self.prose.get(&placed.item),
+                    pictures: self.pictures,
+                    scope: &mut self.scope.borrow_mut(),
+                },
             )?;
             self.header_spacing(
                 &frame,
@@ -2760,10 +3048,6 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         } else {
             None
         };
-        let background = leaf(style.background.as_ref(), "style.background")?.as_str();
-        // This board's own fill over its parent's is what its text paints on, and its items too: the layout inside paints no fill of its own.
-        let parent_canvas = self.canvas.borrow().clone();
-        let own_canvas = contrast::composite_over_canvas(background, parent_canvas.as_deref());
         *self.canvas.borrow_mut() = contrast::items_canvas(background, parent_canvas.as_deref());
         let band = header.as_ref().map_or(0.0, Header::band);
         let base = self.origin.get();
@@ -2881,12 +3165,20 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 },
             ));
         }
-        if let Some(header) = header {
-            group.extend(header.nodes);
-        }
-        if !placed.layout.items.is_empty() {
-            group.extend(translated(layout, px(inset_left), px(inset_top + band)));
-        }
+        let (folds, overlay) = match header {
+            Some(header) => {
+                group.extend(header.nodes);
+                (header.folds, header.overlay)
+            }
+            None => (false, Vec::new()),
+        };
+        let below = if placed.layout.items.is_empty() {
+            Vec::new()
+        } else {
+            translated(layout, px(inset_left), px(inset_top + band))
+        };
+        group.extend(below_variables(below, folds));
+        group.extend(overlay);
         let total_height = board_height + margin_vertical;
         self.board_spacing(&geometry, (placed.width, total_height));
         let children = translated(group, px(margin.left), px(margin.top));

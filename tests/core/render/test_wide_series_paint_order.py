@@ -62,6 +62,8 @@ def series_ink(
         painted = {
             _SERIES.findall(tag)[0].lower(): _FILL.findall(tag)[0]
             for tag in _DIRECT_LABEL.findall(svg)
+            # A value label names its series too, in gray.
+            if 'data-dct-role="text"' not in tag
         }
         painted.update({name.lower(): ink for ink, name in _LEGEND_SWATCH.findall(svg)})
         return painted

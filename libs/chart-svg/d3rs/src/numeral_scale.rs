@@ -1,11 +1,11 @@
 //! The laws that label a value-axis ladder with numerals, shared by the resolve stage that bakes
-//! them and the renderer that re-derives them once a legend view refits the axis
-//! (`core/text/numeral_scale.py`'s ladder slice): does a ladder compact and at what magnitude,
+//! them and the renderer that re-derives them once a legend view refits the axis:
+//! does a ladder compact and at what magnitude,
 //! and the fixed-point precision a ladder that does not compact writes its rungs with.
 
 use crate::invariant::at;
 
-/// `text/numeral_scale.py`'s `_D3_PREFIX_BY_EXPONENT` keys — the SI tiers a
+/// The exponents of d3's SI prefixes — the tiers a
 /// shared scale may land on.
 pub const TIERS: &[i32] = &[3, 6, 9, 12];
 
@@ -467,6 +467,15 @@ pub fn bare_run_decimals(values: &[f64], axis_exponent: i32, sig_figs: Option<us
     Ok((sig_figs.unwrap_or(6) as i64 - exponent).max(0) as u32)
 }
 
+/// The decimal places a set of unscaled labels shares: enough for `sig_figs` figures at the integer-digit count most
+/// labels of 1 or more have, and never more than any label carries (`4.5` stays `4.5`, not `4.50`). `None` when no
+/// label is 1 or more.
+pub fn fixed_run_decimals(values: &[f64], sig_figs: usize) -> Option<u32> {
+    let ordinary = most_common(values.iter().filter(|value| value.abs() >= 1.0).map(|value| integer_digit_count(*value)))?;
+    let carried = values.iter().map(|value| value.abs().to_string().split_once('.').map_or(0, |(_, places)| places.len() as u32)).max().unwrap_or(0);
+    Some((sig_figs as u32).saturating_sub(ordinary).min(carried))
+}
+
 /// `percent_run_decimals`: the decimals a run under a percent axis prints in percent units, `None` when a
 /// nonzero label would print below 0.1 and the run keeps its `%`.
 pub fn percent_run_decimals(values: &[f64], precision: Option<usize>) -> Option<u32> {
@@ -532,7 +541,7 @@ impl SuffixedRun {
     }
 }
 
-/// `Counter.most_common(1)`: the most frequent item, the first seen on a tie.
+/// The most frequent digit count, the larger on a tie, so a run prints the same whatever its row order.
 fn most_common(items: impl Iterator<Item = u32>) -> Option<u32> {
     let mut counts: Vec<(u32, usize)> = Vec::new();
     for item in items {
@@ -541,10 +550,7 @@ fn most_common(items: impl Iterator<Item = u32>) -> Option<u32> {
             None => counts.push((item, 1)),
         }
     }
-    counts.iter().fold(None, |best: Option<(u32, usize)>, &(item, count)| match best {
-        Some((_, most)) if most >= count => best,
-        _ => Some((item, count)),
-    }).map(|(item, _)| item)
+    counts.into_iter().max_by_key(|&(item, count)| (count, item)).map(|(item, _)| item)
 }
 
 #[cfg(test)]
@@ -617,8 +623,13 @@ mod run_tests {
     }
 
     #[test]
-    fn a_tie_takes_the_first_count_seen() {
-        assert_eq!(most_common([2, 1, 1, 2].into_iter()), Some(2));
+    fn a_digit_count_tie_prints_alike_in_either_row_order() {
+        let low_first = [9_400.0, 9_800.0, 10_200.0, 10_800.0];
+        let high_first = [10_200.0, 10_800.0, 9_400.0, 9_800.0];
+        for run in [low_first, high_first] {
+            assert_eq!(bare_run_decimals(&run, 3, Some(3)), Ok(1), "{run:?}");
+            assert_eq!(bare_run_grid(&run, 3, 1, true), (2, 1), "{run:?}");
+        }
     }
 }
 

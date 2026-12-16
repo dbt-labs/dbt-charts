@@ -1,4 +1,4 @@
-//! A value cut into the lanes it draws in (`core/format_value.py`'s `format_kpi_parts`): the prefix, the
+//! A value cut into the lanes it draws in: the prefix, the
 //! number, and the suffix (the magnitude word, a percent sign, an authored suffix). The one copy of the lane
 //! law: the KPI, the table and the custom filters all paint through it.
 
@@ -39,7 +39,7 @@ impl ColumnScale {
 /// Python's `str.strip()` / `.lstrip()` / `.rstrip()`: the whitespace set is
 /// `str.isspace`, not Rust's `trim`. `format_kpi_parts` merges an affix lane
 /// with `.lstrip()` (prefix) and `.rstrip()` (suffix) under `keep_affix_gaps`
-/// (`core/format_value.py`) and with `.strip()` otherwise; the KPI
+/// and with `.strip()` otherwise; the KPI
 /// and the table share these.
 pub fn py_strip(s: &str) -> &str {
     s.trim_matches(d3rs::py_str::is_py_space)
@@ -53,7 +53,7 @@ pub fn py_rstrip(s: &str) -> &str {
     s.trim_end_matches(d3rs::py_str::is_py_space)
 }
 
-/// The affix step of `format_kpi_parts` (`core/format_value.py`):
+/// The affix step of `format_kpi_parts`:
 /// the `(prefix, suffix)` lanes of a numeric cell from its authored and
 /// d3-embedded pieces. Under `keep_affix_gaps` only the far edge of each lane
 /// is stripped (`.lstrip()` / `.rstrip()`), so an authored gap against the
@@ -84,7 +84,7 @@ pub fn merge_affix_lanes(
     (prefix, suffix)
 }
 
-/// The affix step of a native formatter (`format_value.py`): the
+/// The affix step of a native formatter: the
 /// authored prefix is `.lstrip()`ped under `keep_affix_gaps` (`.strip()`ped
 /// otherwise) and the suffix is the unit followed by the `.rstrip()`ped
 /// authored suffix.
@@ -147,7 +147,7 @@ pub struct PartsOptions<'a> {
 }
 
 /// `format_kpi_parts`' lanes, and the same pieces as `format_value` wraps
-/// them (`format_d3(value, spec, prefix, suffix)`): the authored affixes raw,
+/// them (value, spec, prefix, suffix): the authored affixes raw,
 /// outer whitespace included, around the number and its magnitude word, which
 /// is what a width measurement reads.
 #[derive(Debug, Clone, PartialEq)]
@@ -161,14 +161,14 @@ pub struct KpiParts {
 
 /// Format a numeric cell into its `(prefix, number, suffix)` lanes.
 ///
-/// Mirrors `format_kpi_parts` (`core/format_value.py`), the one
+/// Mirrors `format_kpi_parts`, the one
 /// reading of the lane law for the KPI (no shared scale, no
 /// anchor, the sign placed into the prefix) and the table's numeric lanes
 /// (`keep_affix_gaps`, `anchored`, the column's shared
 /// scale). The currency and percent affixes are the active locale's: d3 never
 /// sees the `$`, so a suffix currency (`1.235 €`) and a percent with a gap
 /// (`50,0 %`) land in the suffix lane with their gap.
-pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result<KpiParts, Diagnostic> {
+pub fn format_kpi_parts(locale: &locale::NumberLocale, value: f64, f: &FormatParts, o: &PartsOptions) -> Result<KpiParts, Diagnostic> {
     let (explicit_prefix, explicit_suffix) = (f.prefix, f.suffix);
     // The spec is resolved; the house rules key on the predefined name it was
     // resolved from (`parts.raw` / `is_house`).
@@ -211,7 +211,6 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
 
     check_percent_range(value, o.cell, &format_spec)?;
 
-    let locale = locale::active_number_locale();
     let mut d3_prefix = String::new();
     // As `format_value` prints it, gap included; the lanes carry it stripped.
     let mut magnitude_word = String::new();
@@ -223,9 +222,9 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
         // other float through `,.2f`, under the board's locale; d3 supplies
         // the house minus.
         number_str = if value == value.trunc() && value.abs() < 1e15 {
-            locale::d3_format(",d", if value == 0.0 { 0.0 } else { value })?
+            locale::d3_format(locale, ",d", if value == 0.0 { 0.0 } else { value })?
         } else {
-            locale::d3_format(d3rs::format::SUB_UNIT_NUMBER_SPEC, value)?
+            locale::d3_format(locale, d3rs::format::SUB_UNIT_NUMBER_SPEC, value)?
         };
     } else {
         if format_spec.contains('$') {
@@ -243,7 +242,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
         if let Some(scale) = &o.shared_scale {
             // The column's one baked magnitude, never the value's own SI
             // letter.
-            number_str = locale::d3_format(scale.digit_spec, value / 10_f64.powi(scale.exponent))?;
+            number_str = locale::d3_format(locale, scale.digit_spec, value / 10_f64.powi(scale.exponent))?;
             if value != 0.0 && !number_str.chars().any(|c| ('1'..='9').contains(&c)) {
                 // Too small for the column's decimals: the grid's smallest
                 // step as a bound, never a bare zero.
@@ -252,7 +251,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
                     .ok_or_else(|| format!("baked digit spec {:?} has no precision", scale.digit_spec))?;
                 let step = 10_f64.powi(-(decimals as i32)).copysign(value);
                 let bound = if value > 0.0 { "<" } else { ">" };
-                number_str = format!("{bound}{}", locale::d3_format(scale.digit_spec, step)?);
+                number_str = format!("{bound}{}", locale::d3_format(locale, scale.digit_spec, step)?);
             }
             if value != 0.0 {
                 let analytic = match f.notation {
@@ -265,10 +264,10 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
                         )))
                     }
                 };
-                magnitude_word = suffix_at_register(scale.exponent, analytic)?;
+                magnitude_word = suffix_at_register(locale, scale.exponent, analytic)?;
             }
         } else if format_spec_clean.ends_with('s') {
-            let raw_formatted = locale::d3_format(&format_spec_clean, value)?;
+            let raw_formatted = locale::d3_format(locale, &format_spec_clean, value)?;
             let (num_part, si_char) = split_si_suffix(&raw_formatted);
             number_str = num_part.to_string();
             if !MAGNITUDE_CHARS.contains(&si_char) {
@@ -282,10 +281,10 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
             } else if o.native || effective_notation.is_none() {
                 magnitude_word = si_char.to_string();
             } else {
-                magnitude_word = printed_magnitude_word(si_char, effective_notation.as_deref().unwrap_or(""))?;
+                magnitude_word = printed_magnitude_word(locale, si_char, effective_notation.as_deref().unwrap_or(""))?;
             }
         } else {
-            number_str = locale::d3_format(&format_spec_clean, value)?;
+            number_str = locale::d3_format(locale, &format_spec_clean, value)?;
         }
         if format_spec.contains('%') {
             if let Some(stripped) = number_str.strip_suffix(locale.locale.percent.as_str()) {
@@ -296,7 +295,7 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
     }
 
     // The lane drops the word's leading gap: the painter carries it as
-    // geometry (format_value.py's `.strip()`).
+    // geometry.
     let magnitude_suffix = py_strip(&magnitude_word);
     let measured_prefix = format!("{explicit_prefix}{d3_prefix}");
     let measured_suffix = format!("{magnitude_word}{d3_suffix}{explicit_suffix}");
@@ -316,13 +315,12 @@ pub fn format_kpi_parts(value: f64, f: &FormatParts, o: &PartsOptions) -> Result
     Ok(KpiParts { prefix, number, suffix, measured_prefix, measured_suffix })
 }
 
-// SI prefixes the engine splits out of a magnitude suffix (format_d3.py's
-// analytic and narrative keys). Anything else stays glued to the
-// number string, unstripped — matches the engine loop, which only
+// SI prefixes the engine splits out of a magnitude suffix (the analytic and narrative keys).
+// Anything else stays glued to the number string, unstripped — matches the engine loop, which only
 // recognizes these characters.
 const MAGNITUDE_CHARS: [&str; 8] = ["k", "M", "G", "T", "P", "E", "Z", "Y"];
 
-/// `_check_percent_range` (`format_value.py`): a `%` spec that does not
+/// `_check_percent_range`: a `%` spec that does not
 /// open with `+` (the delta formats) is fed ratios, so a value of 10 or more
 /// is a forgotten division by 100 and refuses; a negative value is a real loss ratio and never does. The refusal quotes the value
 /// as Python's `repr` prints it (`{value!r}`): the cell's own number when the caller
@@ -340,8 +338,8 @@ pub fn check_percent_range(
     Err(Diagnostic::new(&codes::ERR_PERCENT_RANGE, [("format_spec", serde_json::json!(format_spec)), ("value", quoted)]))
 }
 
-/// `_sign_into_prefix` (`format_value.py`): the number's leading sign
-/// (`split_leading_sign`, `text/format_d3.py`: `−`, `+` or `-`) moves
+/// `_sign_into_prefix`: the number's leading sign
+/// (`split_leading_sign`: `−`, `+` or `-`) moves
 /// ahead of both prefixes, or, `after_prefix` with an authored prefix, sits
 /// between it and d3's `$`, which joins the number lane. No prefix: untouched.
 fn sign_into_prefix(
@@ -368,7 +366,7 @@ fn sign_into_prefix(
 /// carries its own gap, none for en-US (analytic `"K"`, narrative `"k"`). An
 /// exponent outside the four tiers a shared scale can land on is refused by
 /// name.
-pub fn suffix_at_register(exponent: i32, analytic: bool) -> Result<String, String> {
+pub fn suffix_at_register(locale: &locale::NumberLocale, exponent: i32, analytic: bool) -> Result<String, String> {
     let letter = match exponent {
         3 => "k",
         6 => "M",
@@ -377,7 +375,7 @@ pub fn suffix_at_register(exponent: i32, analytic: bool) -> Result<String, Strin
         _ => return Err(format!("magnitude exponent {exponent} is not a shared-scale tier (3/6/9/12)")),
     };
     let notation = if analytic { "analytic" } else { "narrative" };
-    Ok(locale::active_number_locale()
+    Ok(locale
         .magnitude_word(letter, notation)?
         .expect("k, M, G and T are magnitude letters"))
 }
@@ -385,7 +383,7 @@ pub fn suffix_at_register(exponent: i32, analytic: bool) -> Result<String, Strin
 /// The active locale's magnitude word for d3's SI letter at `notation`, as
 /// `format_value` prints it, behind the gap it carries (a no-break space or
 /// none; `display-text/locale/magnitude_words.json`). Any other letter is returned as is.
-fn printed_magnitude_word(d3_suffix: &str, notation: &str) -> Result<String, String> {
-    Ok(locale::active_number_locale().magnitude_word(d3_suffix, notation)?.unwrap_or_else(|| d3_suffix.to_string()))
+fn printed_magnitude_word(locale: &locale::NumberLocale, d3_suffix: &str, notation: &str) -> Result<String, String> {
+    Ok(locale.magnitude_word(d3_suffix, notation)?.unwrap_or_else(|| d3_suffix.to_string()))
 }
 

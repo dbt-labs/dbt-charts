@@ -3,22 +3,18 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
+from dbt_charts import _engine
 from dbt_charts.core.models.primitives import (
     Regional,
     RegionalLocale,
     TimeLocale,
 )
-from dbt_charts.core.text.format_d3 import (
-    TimeLocaleName,
-    portable_strftime,
-    regional_scope,
-    time_locale_definition,
-)
+from dbt_charts.core.text.board_text import TimeLocaleName
 
 from ._svg_render import render_board_to_svg
 
@@ -34,8 +30,12 @@ def test_the_time_locale_must_have_a_d3_time_set() -> None:
     assert RegionalLocale.model_validate({"number": "pt-PT"}).number == "pt-PT"
 
 
+def _time_locale_definition(name: TimeLocaleName) -> dict[str, Any]:
+    return json.loads(_engine.time_locale(name))
+
+
 def test_an_authored_time_locale_needs_seven_days_and_twelve_months() -> None:
-    definition = time_locale_definition("de-DE")
+    definition = _time_locale_definition("de-DE")
     authored = {
         "date_time": definition["dateTime"],
         "date": definition["date"],
@@ -50,66 +50,6 @@ def test_an_authored_time_locale_needs_seven_days_and_twelve_months() -> None:
     assert TimeLocale.model_validate(authored)
     with pytest.raises(ValidationError):
         TimeLocale.model_validate({**authored, "months": definition["months"][:11]})
-
-
-def test_an_authored_time_locale_reaches_the_engine_as_a_d3_definition() -> None:
-    definition = time_locale_definition("fr-FR")
-    authored = TimeLocale.model_validate(
-        {
-            "date_time": definition["dateTime"],
-            "date": definition["date"],
-            "time": definition["time"],
-            "periods": definition["periods"],
-            "days": definition["days"],
-            "short_days": definition["shortDays"],
-            "months": definition["months"],
-            "short_months": definition["shortMonths"],
-            "week_start": "sunday",
-        }
-    )
-    regional = Regional(locale=RegionalLocale(time=authored))
-    assert regional.time_locale == definition
-
-
-def test_the_default_time_locale_is_en_us() -> None:
-    assert Regional().time_locale == time_locale_definition("en-US")
-
-
-def test_a_percent_in_a_locale_word_prints_literally() -> None:
-    definition = time_locale_definition("en-US")
-    months = ["100%"] + definition["shortMonths"][1:]
-    custom = TimeLocale.model_validate(
-        {
-            "date_time": definition["dateTime"],
-            "date": definition["date"],
-            "time": definition["time"],
-            "periods": definition["periods"],
-            "days": definition["days"],
-            "short_days": definition["shortDays"],
-            "months": definition["months"],
-            "short_months": months,
-            "week_start": "sunday",
-        }
-    )
-    regional = Regional(locale=RegionalLocale(time=custom))
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-    ):
-        assert portable_strftime(datetime(2023, 1, 5), "%b") == "100%"
-
-
-def test_a_padding_modifier_on_a_name_directive_still_names_it() -> None:
-    regional = Regional(locale=RegionalLocale(time="de-DE"))
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-    ):
-        assert portable_strftime(datetime(2023, 3, 5), "%-b") == "Mrz"
 
 
 _BOARD = """
@@ -145,7 +85,7 @@ def test_a_de_de_board_names_its_axis_months_in_german() -> None:
 
 
 def _authored_time(**overrides: object) -> dict[str, object]:
-    d = time_locale_definition("en-US")
+    d = _time_locale_definition("en-US")
     return {
         "date_time": d["dateTime"],
         "date": d["date"],
@@ -188,22 +128,6 @@ def test_a_composite_pattern_may_not_expand_into_itself(
 ) -> None:
     with pytest.raises(ValidationError):
         TimeLocale.model_validate(_authored_time(**{field: pattern}))
-
-
-def test_a_nested_composite_expands_through_the_locale() -> None:
-    custom = TimeLocale.model_validate(
-        _authored_time(date_time="%x %X", date="%d.%m.%Y", time="%H:%M")
-    )
-    regional = Regional(locale=RegionalLocale(time=custom))
-    with regional_scope(
-        regional.format_locale,
-        regional.time_locale,
-        regional.week_start,
-        regional.zone,
-    ):
-        assert (
-            portable_strftime(datetime(2023, 3, 5, 14, 7), "%c") == "05.03.2023 14:07"
-        )
 
 
 _NESTED = """

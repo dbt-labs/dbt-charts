@@ -55,14 +55,14 @@ def test_served_stylesheet_is_generated_from_the_registry() -> None:
 
 
 def test_serif_italic_measures_narrower_than_upright() -> None:
-    """Italic Source Serif is narrower than its upright — mdsvg's default assumes wider.
+    """Italic Source Serif is narrower than its upright.
 
     Pins the direction of the correction, not a magic number: the shipped fallback
     ratio (0.52 against a 0.48 regular) claimed italic runs ~8% *wider*, so any board
     with italic prose wrapped short by roughly a fifth of an em per character.
     """
+    from dbt_charts._engine import FontMeasurer
     from dbt_charts.core.fonts import SOURCE_SERIF_4_FONT_FAMILY, get_face
-    from mdsvg.fonts import FontMeasurer
 
     sample = "The quick brown fox jumps over the lazy dog"
     upright = FontMeasurer(str(get_face(SOURCE_SERIF_4_FONT_FAMILY).measure_path))
@@ -76,7 +76,7 @@ def test_serif_italic_measures_narrower_than_upright() -> None:
 # Characters a board full of statistics actually sets: Greek used as notation, the
 # comparison and aggregation operators, and the trend arrows. Not an alphabet — a
 # vocabulary, which is why it is pinned by character rather than by block.
-_CHART_VOCABULARY = "μσαβΔπ≤≥≈≠±×÷∑√∞−‰°²₂→←↑↓"
+_CHART_VOCABULARY = "μσαβΔπ≤≥≈≠±×÷∑√∞−‰°²₂→←↑↓▲▼■"
 
 
 def _served_text_faces() -> list[VendoredFace]:

@@ -83,7 +83,7 @@ def test_build_agent_system_prompt_uses_descriptions_not_full_bodies(
 ) -> None:
     """Real (unmocked) prompt carries skill descriptions, not their bodies, and
     no longer inlines the full YAML reference."""
-    from dbt_charts.agent_api.skills import skill_description
+    from dbt_charts.agent_api.skills import get_skill
     from dbt_charts.ai import agent
 
     context = DbtChartsAIContext(
@@ -92,7 +92,7 @@ def test_build_agent_system_prompt_uses_descriptions_not_full_bodies(
     prompt = agent.build_agent_system_prompt(context)
 
     # chart's live frontmatter description is present...
-    assert skill_description("chart") in prompt
+    assert get_skill("chart").description in prompt
     # ...but its body text is not.
     assert "# dbt Charts" not in prompt
     # The YAML reference is not pasted in full, and no `docs` tool is offered.

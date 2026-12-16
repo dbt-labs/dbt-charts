@@ -33,14 +33,7 @@ def favicon_href() -> str:
 
 
 def _get_jinja_env() -> Environment:
-    """Get or create Jinja environment for templates.
-
-    Holds templates only. The ``@font-face`` block used to be compiled in here as a
-    DictLoader entry, which froze one answer for the life of the process — fine while
-    every board declared the whole registry, wrong once a board declares the boards it
-    paints with. It is rendered per board now and passed in as a value; see
-    ``render/font_selection.py``.
-    """
+    """Get or create Jinja environment for templates."""
     global _jinja_env
 
     if _jinja_env is None:

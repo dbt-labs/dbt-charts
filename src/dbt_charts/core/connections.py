@@ -582,7 +582,7 @@ def test_connection(
     return True, None
 
 
-def bulk_schema_for_config(source_config: SourceConfig) -> SchemaTree:
+def bulk_schema_for_config(source_config: ResolvedSourceConfig) -> SchemaTree:
     """Return source_config's whole schema tree from a single warehouse query.
 
     Connection-scoped sibling of ``bulk_schema`` — same SQL builder and
@@ -640,7 +640,7 @@ def bulk_tables_for_config(
 
 
 def _bulk_rows_for_config(
-    source_config: SourceConfig,
+    source_config: ResolvedSourceConfig,
     build_sql: Callable[[SQLDialect, str], str],
     *,
     label: str,

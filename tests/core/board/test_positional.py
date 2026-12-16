@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.codes_compile import (
+from dbt_charts.core.diagnostics.codes import (
     ERR_CHART_CHANNELS_INCOMPLETE,
     ERR_CHART_CHANNELS_NO_QUERY,
     ERR_CHART_CHANNELS_UNBOUND,

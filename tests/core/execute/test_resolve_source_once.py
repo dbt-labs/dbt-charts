@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Never
 from unittest.mock import MagicMock
 
 import nanoarrow as na
@@ -35,6 +36,9 @@ class _RowsBackend:
 
     def execute(self, source: ResolvedSourceConfig, query: ResolvedQuery) -> na.Array:
         return na.Array(pa.table({"ts": [1], "val": [10]}))
+
+    def schema_source(self, source: object, project: object) -> Never:
+        raise NotImplementedError
 
     def interrupt(self) -> None:
         pass

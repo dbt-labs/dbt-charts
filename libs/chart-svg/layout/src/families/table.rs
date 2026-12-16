@@ -21,6 +21,7 @@
 //! binds the controls). A host that ships the page runtime (`Table::page_runtime`) embeds no script: the table pools its
 //! rows for the runtime (`Pool`), up to `ROW_POOL_CAP`, and past that draws the page it opens on. [`TableFaces::of`] reads the body and header faces off the chart's total `TableChartStyle`.
 
+use bind::context::Context;
 use std::borrow::Cow;
 use bind::table::sanitize_color;
 use bind::table_conditional::glyph_run as glyph_run_text;
@@ -44,6 +45,8 @@ use crate::family::TOLERANCE;
 use crate::board::height::TABLE_PAGINATION_CONTROL_HEIGHT;
 use crate::board::width::IntrinsicWidth;
 use crate::contract;
+use crate::pattern::library;
+use bind::tooltip::escape_semicolons;
 use crate::family::{Constraints, Family, Height, Layout};
 use crate::chrome::font::RawWidth;
 use crate::title::{chart_title_spec, TitleMetrics, TITLE_ASCENT_RATIO};
@@ -258,6 +261,7 @@ fn table_subtitle(text: &str, style: &TableChartStyle, placed: &Style) -> TableS
 
 #[derive(Debug, Clone, Copy)]
 pub struct TableCard<'a> {
+    pub context: &'a Context,
     pub table: &'a Table,
     pub style: &'a TableChartStyle,
     pub faces: &'a TableFaces,
@@ -669,6 +673,7 @@ impl Family for TableCard<'_> {
     /// `height:` is. The `band` is the `cols` row's title shift; the `align` is honored in none of its
     /// fields. The pagers are built here, once, and not in the measuring plan.
     fn layout(&self, c: &Constraints<TableDecisions>, book: &FontBook) -> Result<Layout<TableDecisions>, Diagnostic> {
+        let context = self.context;
         c.align.refuse_unhonored("a table")?;
         let slot = match c.height {
             Height::Natural => None,
@@ -687,7 +692,7 @@ impl Family for TableCard<'_> {
         }
         let mut diagnostics = if c.frozen.is_some() { Vec::new() } else { planned.warnings(self) };
         let title = planned.title_metrics().map(|(ascent, tail)| TitleMetrics { ascent, tail });
-        let (nodes, cuts) = draw(self, book, &planned)?;
+        let (nodes, cuts) = draw(context, self, book, &planned)?;
         // layout.rs:`lay_out`: the cuts of a chart with an id, one warning naming every column cut.
         if let (Some(cell), false) = (self.cell, c.frozen.is_some()) {
             diagnostics.extend(truncation_warning(cell.id, &cuts));
@@ -797,7 +802,8 @@ pub fn count_cut(truncations: &std::cell::RefCell<Vec<(String, usize)>>, name: &
 /// layout.rs:`cut_cell`: `text` cut with an ellipsis to `content` (the column's content area less the glyph run), whitespace normalization
 /// alone counting as a cut (`display_value != pre_trunc`); a cut counts against `counted`'s column, when there is one.
 pub fn cut_cell(text: &str, content: f64, font_size: f64, measurer: &measure::fonts::FontMeasurer, counted: Option<(&std::cell::RefCell<Vec<(String, usize)>>, &str)>) -> String {
-    let cut = measure::fonts::truncate_text_precise(text, content, font_size, measurer, true, true);
+    let normalized = d3rs::py_str::normalize_whitespace(text.trim_matches(d3rs::py_str::is_py_space));
+    let cut = measure::fit::truncate(&normalized, content, |t| Ok::<_, std::convert::Infallible>(measure::fonts::measure_text_precise(t, font_size, measurer))).unwrap_or_else(|never| match never {});
     if let (true, Some((truncations, name))) = (cut != text, counted) {
         count_cut(truncations, name);
     }
@@ -869,6 +875,16 @@ struct Type {
     header: f64,
 }
 
+impl TableCard<'_> {
+    /// How far column `col`'s text in `row` sits in from its start: its `row_level` steps, in the first column alone.
+    fn indent(&self, col: usize, row: usize) -> f64 {
+        match self.table.row_levels.get(row) {
+            Some(&level) if col == 0 => f64::from(level) * self.style.row.level.indent,
+            _ => 0.0,
+        }
+    }
+}
+
 impl Type {
     fn of(card: &TableCard) -> Self {
         Self { font: card.faces.body.size, header: card.faces.header.size }
@@ -880,12 +896,13 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
     card.table
         .columns
         .iter()
-        .map(|column| {
+        .enumerate()
+        .map(|(col, column)| {
             // layout.rs:`column_inputs`: a swatch cell holds a color, not text: the painted square sets the width.
             if column.swatch {
                 return Ok(Column { name: column.key.clone(), demand: SWATCH_CELL_DEMAND + 2.0 * pad, header_demand: SWATCH_CELL_DEMAND, word_floor: SWATCH_CELL_DEMAND + 2.0 * pad, cell_floor: SWATCH_CELL_DEMAND + 2.0 * pad, header_word: None, max_width: fixed_cap(column), max_share: share_cap(column), spark: false, wrapping: false, spark_floor: None });
             }
-            let cell_demand = measure::column_demand_of(column.cells.iter().zip(&column.paint).map(|(cell, paint)| measure.cell_advance(column, cell, &glyphed(paint, measure.demand_text(cell)), font_size)), pad).map_err(diag::err_internal)?;
+            let cell_demand = measure::column_demand_of(column.cells.iter().zip(&column.paint).enumerate().map(|(row, (cell, paint))| Ok(card.indent(col, row) + measure.cell_advance(column, cell, &glyphed(paint, measure.demand_text(cell)), font_size)?)), pad).map_err(diag::err_internal)?;
             // layout.rs:`spark_bar_demand`: a horizontal bar asks for its own width (`spark.width`, else the theme's bar width) plus the
             // inset it draws inside, whatever its text demands.
             let cell_demand = match &column.spark {
@@ -896,8 +913,8 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             let header_visible = card.style.header.visible;
             let (header_token, header_word) = if header_visible { measure::widest_word_with(&column.header, |t| measure.advance(t, true, header_size)).map_err(diag::err_internal)? } else { (0.0, "") };
             let mut token = 0.0_f64;
-            for cell in column.cells.iter().take(SAMPLE_ROWS) {
-                token = token.max(measure::widest_word_with(&measure.demand_text(cell), |t| measure.cell_advance(column, cell, t, font_size)).map_err(diag::err_internal)?.0);
+            for (row, cell) in column.cells.iter().enumerate().take(SAMPLE_ROWS) {
+                token = token.max(card.indent(col, row) + measure::widest_word_with(&measure.demand_text(cell), |t| measure.cell_advance(column, cell, t, font_size)).map_err(diag::err_internal)?.0);
             }
             // layout.rs:`column_inputs`: in a column that can paint a glyph, each cell's glyph run and its own widest word, which
             // cannot break away from it, both in the body face, compete too.
@@ -911,7 +928,7 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             let cell_token = token;
             let token = token.max(header_token);
             let header_word = (header_token > 0.0 && header_token >= cell_token).then(|| header_word.to_string());
-            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? + if sortable(poolable(card), column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 } } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
+            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? + if sortable(poolable(card), card, column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 } } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
             // layout.rs:`column_inputs`: a `spark.value` column asks for its value lane and its mark's width, and never narrows past
             // the lane and the mark's authored width (else the minimum).
             if let Some((spark, lane)) = column.spark.as_ref().and_then(|spark| spark.value_lane.map(|lane| (spark, lane))) {
@@ -926,9 +943,10 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
         .collect()
 }
 
-/// A pooled header the runtime can sort: a swatch has nothing to sort, and a linked header or a spark is no sort control.
-fn sortable(pooled: bool, column: &bind::bound::TableColumn) -> bool {
-    pooled && !column.swatch && column.header_link.is_none() && column.spark.is_none()
+/// A pooled header the runtime can sort: a swatch has nothing to sort, a linked header or a spark is no sort control, and a
+/// sort would tear a `row_level` table's children from their parents.
+fn sortable(pooled: bool, card: &TableCard, column: &bind::bound::TableColumn) -> bool {
+    pooled && card.table.row_levels.is_empty() && !column.swatch && column.header_link.is_none() && column.spark.is_none()
 }
 
 /// The page runtime pools a table's rows (layout.rs:`lay_out`): it ships, the rows fit the pool, and no summary row sits among the value rows.
@@ -1440,7 +1458,7 @@ fn cut_filters(
         italic: false,
         features: &[],
     };
-    measure::fit::truncate_label_by(line, width - 2.0 * outer, |text| {
+    measure::fit::truncate(line, width - 2.0 * outer, |text| {
         book.raw_advance(text, &measured)
             .map_err(diag::err_internal)
     })
@@ -1984,7 +2002,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     let mut taller_warnings = Vec::new();
     let mut warned_cuts: Vec<Vec<bool>> = Vec::new();
     let word_inputs = column_inputs(card, &measure, alloc_pad, alloc_type)?;
-    for ((column, &w), input) in card.table.columns.iter().zip(&widths).zip(&word_inputs) {
+    for (col, ((column, &w), input)) in card.table.columns.iter().zip(&widths).zip(&word_inputs).enumerate() {
         let content = w - 2.0 * pad;
         // layout.rs:`lay_out`: an auto column under `fit` squeezed under its widest word would break words mid-glyph, so its cells
         // stay on one line and paint cuts them with an ellipsis. A `width` the author wrote below the word keeps wrapping.
@@ -2001,7 +2019,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             let text = cell.text();
             // The glyph shares the first line, so the text alone wraps and cuts against the width it leaves.
             let glyph_width = column.paint[row].glyph.as_deref().map_or(Ok(0.0), |glyph| measure.cell_advance(column, cell, &glyph_run_text(Some(glyph)), font_size)).map_err(diag::err_internal)?;
-            let available = content - glyph_width;
+            let available = content - glyph_width - card.indent(col, row);
             // layout.rs:`paint_data_rows`: with `wrap: false` every text cell is cut at paint, a wrapping one only when its single
             // line still overruns; a numeral-face cell is cut at paint and never wraps.
             let overruns = !text.is_empty() && measure.cell_advance(column, cell, &text, font_size).map_err(diag::err_internal)? > available;
@@ -2573,6 +2591,16 @@ fn lane_cell(book: &FontBook, cell: &TableCell, lane: &Lane, pad_units: Option<&
     crate::text::node(book, Role::Label, (x, y), attrs, runs).map_err(diag::err_internal)
 }
 
+/// A tipped cell is a data mark of the chart hover runtime: its text carries the card's rows as its `aria-label`, in the chart
+/// wire format (the cell's whole text under its column's header, then the column's `tooltip` rows), and sits in a `.role-mark`
+/// group of its own. The cell keeps its own `data-dct-role`.
+fn tip_attrs(header: &str, whole: &str, extra: &[String]) -> Result<(Attrs, Attrs), Diagnostic> {
+    let escaped = |text: &str| escape_semicolons(text, "table cell tooltip");
+    let label = std::iter::once(format!("{}: {}", escaped(header)?, escaped(whole)?)).chain(extra.iter().cloned()).collect::<Vec<_>>().join("; ");
+    let label = contract::cell_label_attrs(&label).map_err(diag::err_internal)?.without(&["data-dct-role"]);
+    Ok((label, contract::mark_group_attrs("text", "tip", false).map_err(diag::err_internal)?))
+}
+
 /// The board's font color as a linked cell and a row band paint it: one is required and a color that
 /// is no hex is refused.
 fn link_ink(color: &str) -> Result<String, Diagnostic> {
@@ -2580,7 +2608,7 @@ fn link_ink(color: &str) -> Result<String, Diagnostic> {
 }
 
 /// The table as nodes: its root `<svg>`, drawn at the plan's size.
-fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Vec<(String, usize)>), Diagnostic> {
+fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Vec<(String, usize)>), Diagnostic> {
     let (style, faces) = (card.style, card.faces);
     let pad = plan.pad;
     // layout.rs:`lay_out`: the card rect only when the table authors a background, reaching back out over the cell's padding
@@ -2646,7 +2674,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
         let levels = card.table.header_spans.iter().map(|level| level.iter().map(|span| (span.label.as_str(), span.first, span.columns)));
         header.extend(header_bands(book, &band_face, (plan.outer, plan.title_height, plan.view_width - 2.0 * plan.outer, plan.header_height), pad, label_offset, &plan.columns, levels)?);
     }
-    if let Some(fill) = header_fill {
+    if let Some(fill) = &header_fill {
         header.push(Node::rect(Role::Chrome, (plan.outer, plan.leaf_top, plan.content_width, plan.header_height), Attrs::new().quick("fill", fill)));
     }
     let header_rule = &style.header.divider.divider;
@@ -2674,7 +2702,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
         let (tx, anchor) = if column.align == CellAlign::Center || (column.has_lane() && !column.is_left_run()) { (x + w / 2.0, "middle") } else { (x + pad, "start") };
         // layout.rs:`emit_header_labels`: a pooled header the runtime can sort is its whole cell: the group takes the click and
         // the menu's anchor, so its focus ring frames the cell rather than the label's glyphs. A swatch has nothing to sort, and a linked header is no sort control, nor is a spark.
-        let sortable = sortable(plan.pool.is_some(), column);
+        let sortable = sortable(plan.pool.is_some(), card, column);
         let attrs = Attrs::new()
             .quick("data-dct-role", "table-header")
             .set_if(plan.pool.is_some() && !sortable, "data-col", (col + first_col).to_string())
@@ -2831,8 +2859,11 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 }
                 if column.swatch {
                     // layout.rs:`paint_data_rows`: the square sits 4px in from the column, centered on the row's first line (`first_line_mid`).
-                    let square = Node::new(Role::Mark { layer: 0, series: None, datum: Some(row) }, Attrs::new().quick("fill", column.cells[row].text()), scene::Shape::Rect { x: 0.0, y: 0.0, w: SWATCH_SIZE, h: SWATCH_SIZE, rx: 3.0 });
-                    cells.push(Node::group(Role::Chrome, Attrs::new().quick_some("class", inert), vec![square]).translate((x + 4.0).round_ties_even(), text_y - style.text_baseline_offset - SWATCH_SIZE / 2.0));
+                    // A pattern key draws at its own size with square corners, centered where the square would be.
+                    let fill = column.cells[row].text();
+                    let (w, h, rx) = if library::is_key(&fill) { (library::KEY_W, library::KEY_H, 0.0) } else { (SWATCH_SIZE, SWATCH_SIZE, 3.0) };
+                    let square = Node::new(Role::Mark { layer: 0, series: None, datum: Some(row) }, Attrs::new().quick("fill", fill), scene::Shape::Rect { x: 0.0, y: 0.0, w, h, rx });
+                    cells.push(Node::group(Role::Chrome, Attrs::new().quick_some("class", inert), vec![square]).translate((x + 4.0 + (SWATCH_SIZE - w) / 2.0).round_ties_even(), text_y - style.text_baseline_offset - h / 2.0));
                     continue;
                 }
                 // layout.rs:`paint_data_rows`: a spark cell with a mark draws it ahead of the fill and the link, the mark centered on the
@@ -2888,11 +2919,22 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 let ink = &*ink;
                 let weight = paint.weight.as_deref().or(row_weight.as_deref()).or(cell_link.map(|_| "500"));
                 let class = if cell_link.is_some() { Some("dbt-table-link-text") } else { band.map(|_| "dbt-table-cell-inert") };
-                let wrap = |text: Node| match cell_link {
-                    None => text,
-                    Some(link) => {
-                        let group = Node::group(Role::Chrome, Attrs::new().quick("class", "dbt-table-link").quick("style", format!("color: {ink}")), vec![text]);
-                        contract::link(Attrs::new().quick("href", link.href.as_str()), link.open, vec![group])
+                let tip = column.tips.get(row).and_then(Option::as_ref).map(|extra| tip_attrs(&column.header, &column.cells[row].text(), extra)).transpose()?;
+                let wrap = |text: Node| {
+                    let text = match &tip {
+                        Some((label, _)) => Node { attrs: text.attrs.without(&["data-dbt-full"]).extend(label.clone()), ..text },
+                        None => text,
+                    };
+                    let text = match cell_link {
+                        None => text,
+                        Some(link) => {
+                            let group = Node::group(Role::Chrome, Attrs::new().quick("class", "dbt-table-link").quick("style", format!("color: {ink}")), vec![text]);
+                            contract::link(Attrs::new().quick("href", link.href.as_str()), link.open, vec![group])
+                        }
+                    };
+                    match &tip {
+                        Some((_, mark)) => Node::group(Role::Chrome, mark.clone(), vec![text]),
+                        None => text,
                     }
                 };
                 // A null in a date column has no lane: it paints in the body face at the column's midpoint.
@@ -2928,7 +2970,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 let (tx, anchor) = match (&*cell, column.align) {
                     (TableCell::Null | TableCell::TabularNull, _) | (_, CellAlign::Center) => (x + w / 2.0, "middle"),
                     (_, CellAlign::Right) => (x + w - pad, "end"),
-                    (_, CellAlign::Left) => (x + pad, "start"),
+                    (_, CellAlign::Left) => (x + pad + card.indent(col, row), "start"),
                 };
                 // layout.rs:`paint_data_rows`: a list opens downward from the row's one-line baseline, each value cut to the column
                 // like any one-line cell.
@@ -2968,7 +3010,7 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 let Some(lines) = &plan.cell_lines[col][row] else {
                     // layout.rs:`paint_data_rows`: a numeral-face cell is cut, less the glyph run, and the host reveals its whole text on hover.
                     let whole = cell.text();
-                    let shown = if plan.cuts[col][row] || matches!(*cell, TableCell::Tabular(_) | TableCell::Date(_)) { cut_to(&column.key, w - 2.0 * pad - glyph_width(paint), &whole) } else { whole.to_string() };
+                    let shown = if plan.cuts[col][row] || matches!(*cell, TableCell::Tabular(_) | TableCell::Date(_)) { cut_to(&column.key, w - 2.0 * pad - glyph_width(paint) - card.indent(col, row), &whole) } else { whole.to_string() };
                     let attrs = attrs.quick_some("data-dbt-full", (shown != *whole).then_some(&*whole));
                     let mut runs: Vec<Run> = glyph_run(paint).into_iter().collect();
                     runs.push(Run::Chars(Chars::new(shown.as_str(), Escape::Quick)));
@@ -3085,14 +3127,22 @@ fn draw(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Ve
                 .as_ref()
                 .map(|pinned| Ok::<_, Diagnostic>(Node::group(Role::Chrome, Attrs::new().quick("data-dbt-pinned", scroll.id.as_str()), paint_rows(drawn_rows..n_rows, plan.pool.as_ref().map(|pool| pool.page_rows), all_columns)?).translate(0.0, pinned.y)))
                 .transpose()?;
-            let mut content: Vec<Node> = nodes.into_iter().chain(scroll_panes(card, plan, scroll, Panes { header, corner, rows, frozen: frozen_rows })).chain(pinned_rows).chain(scroll_pager).chain(tail).collect();
+            // The frozen edge starts at the table's top: a filled or banded header's, else its labels' capitals.
+            let edge_top = if header_fill.is_some() || plan.band_rows > 0 || !style.header.visible {
+                plan.title_height
+            } else {
+                let lines = plan.header_lines.iter().map(|header| header.lines.len()).max().unwrap_or(1);
+                let cap = book.cap_height_em(measure::stand_in_family(&header_family)).map_err(diag::err_internal)? * plan.header_size;
+                (plan.header_baseline - (lines - 1) as f64 * plan.header_line_height - cap).floor()
+            };
+            let mut content: Vec<Node> = nodes.into_iter().chain(scroll_panes(card, plan, scroll, Panes { header, corner, rows, frozen: frozen_rows }, edge_top)).chain(pinned_rows).chain(scroll_pager).chain(tail).collect();
             // layout.rs:`lay_out`'s `embed_table_scroll_script`: a host that ships the page runtime binds the panes itself.
             if !plan.runtime {
                 content.push(script(table_scroll_script()));
             }
-            pool_root(card, book, plan, cut, content)?
+            pool_root(context, card, book, plan, cut, content)?
         }
-        None => pool_root(card, book, plan, cut, nodes.into_iter().chain(header).chain(rows).chain(tail).collect())?,
+        None => pool_root(context, card, book, plan, cut, nodes.into_iter().chain(header).chain(rows).chain(tail).collect())?,
     };
     let children = background
         .into_iter()
@@ -3152,13 +3202,13 @@ fn pool_runtime_words(cut: Option<pager::PagerCut>) -> Result<String, Diagnostic
 }
 
 /// layout.rs:`calendar_time_locale`: the month and day names and first weekday a date column's calendar prints.
-fn calendar_time_locale() -> Result<String, Diagnostic> {
-    let locale = bind::time_locale::active_time_locale().map_err(diag::err_internal)?;
+fn calendar_time_locale(context: &Context) -> Result<String, Diagnostic> {
+    let locale = &context.time_locale;
     Ok(serde_json::json!({
         "months": locale.months,
         "days": locale.days,
         "shortDays": locale.short_days,
-        "weekStart": bind::time_locale::active_week_start(),
+        "weekStart": context.week_start,
     })
     .to_string())
 }
@@ -3199,7 +3249,7 @@ fn filter_note_line(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(f
 
 /// layout.rs:`lay_out`'s pool root: the group naming the table, its open page and where its rows sit, which the page runtime
 /// reads to sort, filter and page the rows it pools; a table with no pool is its content.
-fn pool_root(card: &TableCard, book: &FontBook, plan: &Plan, cut: Option<pager::PagerCut>, mut content: Vec<Node>) -> Result<Vec<Node>, Diagnostic> {
+fn pool_root(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan, cut: Option<pager::PagerCut>, mut content: Vec<Node>) -> Result<Vec<Node>, Diagnostic> {
     let Some(pool) = &plan.pool else { return Ok(content) };
     // The runtime fills this empty target with "n of N rows × Clear filters" while a filter is on: at the card's right content
     // edge, in the subtitle's face, on the first title or subtitle line with room for it. An untitled table has no title line to hold it.
@@ -3231,7 +3281,7 @@ fn pool_root(card: &TableCard, book: &FontBook, plan: &Plan, cut: Option<pager::
         .quick_some("data-dbt-rows-end-max", pool.rows_end_max.map(|end| end.to_string()))
         .quick("data-dbt-summary-gap", plan.summary_gap.to_string())
         .quick("data-dbt-language", pool_runtime_words(cut)?)
-        .quick_some("data-dbt-time-locale", days.then(calendar_time_locale).transpose()?);
+        .quick_some("data-dbt-time-locale", days.then(|| calendar_time_locale(context)).transpose()?);
     Ok(vec![Node::group(Role::Chrome, attrs, content)])
 }
 
@@ -3253,7 +3303,8 @@ const SCROLL_MIN_THUMB: f64 = 24.0;
 const SCROLL_SHADOW: f64 = 6.0;
 /// table.rs:`FREEZE_MAX_SHARE`: the widest share of its slot a table's frozen columns may take.
 const FREEZE_MAX_SHARE: f64 = 0.5;
-/// layout.rs:`EDGE_SHADE_OPACITY`: the opacity of the shade at the frozen edge, fading to none over `SCROLL_SHADOW` pixels.
+/// layout.rs:`EDGE_SHADE_OPACITY`: the opacity a shade starts at, under the header and beside the frozen edge, fading to none
+/// over `SCROLL_SHADOW` pixels.
 const EDGE_SHADE_OPACITY: f64 = 0.12;
 
 /// The nodes `scroll_panes` splits into panes: the header past the pinned columns, the corner with theirs (and the
@@ -3309,10 +3360,11 @@ fn mark_rules(nodes: Vec<Node>) -> Vec<Node> {
 /// The header pane moves on x, the rows pane on x and y as the table needs, and `table_scroll.js` translates the
 /// `data-dbt-scroll` groups. A transparent rect over the viewport takes the wheel and the drag. The scrollbars are drawn
 /// in place, so a static export shows how much is out of view: the x bar in the band `Plan::bar_band` reserves under
-/// the rows, the y bar in the band the rows' width gave up (`row_scrollbar_band`), and a shadow under the header once rows
-/// scroll beneath it. The frozen edge is a hairline flush with the pinned columns and a shade stepped a pixel at a time
-/// beside it, shown once content scrolls beneath it, with the rules that cross it painted again above it.
-fn scroll_panes(card: &TableCard, plan: &Plan, scroll: &Scroll, panes: Panes) -> Vec<Node> {
+/// the rows, the y bar in the band the rows' width gave up (`row_scrollbar_band`). The frozen edge is a hairline flush
+/// with the pinned columns from `edge_top` down, with the rules that cross it painted again above it. A shade stepped a
+/// pixel at a time fades from the header over the rows once rows scroll beneath it, and from the frozen edge over the
+/// columns once columns do; where the two meet, each pixel takes the darker of the shades shown.
+fn scroll_panes(card: &TableCard, plan: &Plan, scroll: &Scroll, panes: Panes, edge_top: f64) -> Vec<Node> {
     let (id, max_x) = (scroll.id.as_str(), scroll.max_x);
     let max_y = scroll.max_y;
     let (scroll_x, scroll_y) = (max_x > 0.0, max_y > 0.0 || scroll.page_overflow);
@@ -3327,13 +3379,18 @@ fn scroll_panes(card: &TableCard, plan: &Plan, scroll: &Scroll, panes: Panes) ->
     // An axis that does not scroll clips nothing on it.
     let (rows_left, rows_right) = if scroll_x { (frozen_right, view_right) } else { (0.0, plan.width) };
     let pinned = scroll.frozen.is_some();
+    // The hairline's crisp pixel ends here and the shades start, each on whole pixels so no two of them share one. It
+    // snaps right, over where the rows pane starts, so it never opens a gap beside the pinned columns.
+    let edge = frozen_right.ceil();
     let clips = [
         ("rows", (rows_left, body_top, rows_right, body_bottom), true),
         ("frozen", (view_left, body_top, frozen_right, body_bottom), pinned),
         ("header", (frozen_right, header_top, view_right, body_top), scroll_x),
         ("corner", (view_left, header_top, frozen_right, body_top), pinned),
-        ("edge-head", (frozen_right - 1.0, header_top, frozen_right + SCROLL_SHADOW, body_top), pinned),
-        ("edge-body", (frozen_right - 1.0, body_top, frozen_right + SCROLL_SHADOW, body_bottom), pinned),
+        // A pixel past the hairline and the shade each side, so a board drawn at a scale off the pixel grid still covers
+        // them whole where the clip's edge blends.
+        ("edge-head", (edge - 2.0, header_top, edge + SCROLL_SHADOW + 1.0, body_top), pinned),
+        ("edge-body", (edge - 2.0, body_top, edge + SCROLL_SHADOW + 1.0, body_bottom), pinned),
     ]
     .into_iter()
     .filter(|clip| clip.2)
@@ -3385,24 +3442,39 @@ fn scroll_panes(card: &TableCard, plan: &Plan, scroll: &Scroll, panes: Panes) ->
     if let Some(frozen_rows) = panes.frozen {
         children.push(pane("frozen", Attrs::new().set_if(scroll_y, "data-dbt-scroll", "y").quick("data-dbt-rows-frozen", "true"), frozen_rows));
     }
-    if scroll_y {
-        let attrs = Attrs::new().quick("data-dbt-scroll-shadow", "y").quick("fill", "#000000").quick("fill-opacity", "0.06").quick("opacity", "0").quick("pointer-events", "none");
-        children.push(Node::rect(Role::Chrome, (view_left, body_top, view_right - view_left, SCROLL_SHADOW), attrs));
-    }
-    if let Some((head_rules, body_rules)) = edge_rules {
-        let height = body_bottom - header_top;
-        let edge_color = bar.edge_color.as_str();
-        let hairline = Attrs::new().quick("fill", edge_color).quick("shape-rendering", "crispEdges").quick("pointer-events", "none");
-        children.push(Node::rect(Role::Chrome, (frozen_right - 1.0, header_top, 1.0, height), hairline));
-        let shade_color = card.style.header.divider.divider.color.as_str();
-        let steps = SCROLL_SHADOW as usize;
-        let shade: Vec<Node> = (0..steps)
-            .map(|i| {
-                let attrs = Attrs::new().quick("fill", shade_color).num("fill-opacity", EDGE_SHADE_OPACITY * (steps - i) as f64 / steps as f64).quick("shape-rendering", "crispEdges");
-                Node::rect(Role::Chrome, (frozen_right + i as f64, header_top, 1.0, height), attrs)
+    let shade_color = card.style.header.divider.divider.color.as_str();
+    let steps = SCROLL_SHADOW as usize;
+    let ramp = |step: usize| EDGE_SHADE_OPACITY * (steps - step) as f64 / steps as f64;
+    let shade = |(x1, y1, x2, y2): (f64, f64, f64, f64), step: usize| {
+        (x2 > x1 && y2 > y1).then(|| Node::rect(Role::Chrome, (x1, y1, x2 - x1, y2 - y1), Attrs::new().quick("fill", shade_color).num("fill-opacity", ramp(step)).quick("shape-rendering", "crispEdges")))
+    };
+    // `table_scroll.js` shows a shadow once its axis scrolls, and one naming a rest axis only while that one has not.
+    let shadow = |axis: &str, rest: Option<&str>, nodes: Vec<Node>| Node::group(Role::Chrome, Attrs::new().quick("data-dbt-scroll-shadow", axis).quick_some("data-dbt-scroll-shadow-rest", rest).quick("opacity", "0").quick("pointer-events", "none"), nodes);
+    // Where the frozen edge's shade shows it knocks the header's out: the header's shade skips the edge's columns, and fills
+    // them alone while the columns rest.
+    let header_shade = scroll_y && card.style.scroll_shadow.visible;
+    let corner = pinned && header_shade;
+    let edge_end = edge + SCROLL_SHADOW;
+    if header_shade {
+        let rows = (0..steps)
+            .flat_map(|j| {
+                let y = body_top + j as f64;
+                let spans = if corner { vec![(view_left, edge), (edge_end, view_right)] } else { vec![(view_left, view_right)] };
+                spans.into_iter().filter_map(move |(x1, x2)| shade((x1, y, x2, y + 1.0), j))
             })
             .collect();
-        children.push(Node::group(Role::Chrome, Attrs::new().quick("data-dbt-scroll-shadow", "x").quick("opacity", "0").quick("pointer-events", "none"), shade));
+        children.push(shadow("y", None, rows));
+    }
+    if let Some((head_rules, body_rules)) = edge_rules {
+        let edge_color = bar.edge_color.as_str();
+        let hairline = Attrs::new().quick("fill", edge_color).quick("shape-rendering", "crispEdges").quick("pointer-events", "none");
+        children.push(Node::rect(Role::Chrome, (edge - 1.0, edge_top, 1.0, body_bottom - edge_top), hairline));
+        let columns = (0..steps).filter_map(|i| shade((edge + i as f64, edge_top, edge + (i + 1) as f64, body_bottom), i)).collect();
+        children.push(shadow("x", None, columns));
+        if corner {
+            let header_alone = (0..steps).filter_map(|j| shade((edge, body_top + j as f64, edge_end, body_top + (j + 1) as f64), j)).collect();
+            children.push(shadow("y", Some("x"), header_alone));
+        }
         // The black rules cross the edge unbroken: their copy over it moves with the pane it came from.
         children.push(pane("edge-head", Attrs::new().quick("data-dbt-scroll", "x"), head_rules));
         children.push(pane("edge-body", Attrs::new().quick("data-dbt-scroll", axes).quick("data-dbt-rules-edge", "true"), body_rules));

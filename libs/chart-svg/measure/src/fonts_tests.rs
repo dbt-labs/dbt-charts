@@ -1,23 +1,6 @@
-// Transliterated from libs/markdown-svg/tests/test_fonts.py. Included into
-// fonts.rs's `#[cfg(test)] mod tests`.
-//
-// Not ported (see fonts.rs's module doc for why): TestFontMeasurer's
-// `test_system_font_found`/`test_system_default` (get_system_font/
-// system_default not ported — OS-detection unreached by the Python host);
-// TestPreciseWrapper (exercises `create_precise_wrapper`, not ported —
-// covered here instead directly via `fit_with`, its callee);
-// TestGoogleFonts (network download, not ported); TestCachedMeasurer /
-// TestCachedMeasurerWeight (`_cached_measurer` itself IS ported, as
-// `cached_measurer` — these two classes pin `lru_cache`-specific behavior
-// the Rust port's plain `Mutex<HashMap>` doesn't reproduce: `cache_clear`,
-// and per-path object identity via `is`/`Arc::ptr_eq`); TestUsedFaces
-// (belongs to `renderer.rs`'s `SVGRenderer`, ported there as
-// `renderer_tests.rs`); TestResolveFontsDir
-// (a Python-repo-layout fixture helper in conftest.py, not part of mdsvg
-// itself); `test_hvar_advances_match_full_instancing` (pins against
-// fontTools' `instantiateVariableFont`, which has no Rust equivalent here —
-// covered instead by the harness's differential against Python mdsvg on
-// the ladder strings).
+// Included into fonts.rs's `#[cfg(test)] mod tests`. Wrapping is covered
+// directly through `fit_with`; there is no test of full variable-font
+// instancing, which has no Rust equivalent here.
 
 use super::*;
 use std::path::PathBuf;
@@ -298,7 +281,7 @@ fn test_skin_tone_modifier_folds_into_its_base() {
     );
 }
 
-// --- TestRuntControl (test_runts.py) ---
+// --- runt control ---
 //
 // A runt is a wrapping problem, not a packing one -- fixed by choosing a
 // different break inside the paragraph, not by moving lines between boxes.
@@ -358,8 +341,8 @@ fn test_gives_up_rather_than_strand_the_penultimate_line() {
 
 // --- TestHvarExact ---
 //
-// Pins the Rust HVAR delta arithmetic against Python mdsvg's own
-// FontMeasurer (fontTools) to the LAST printed digit — never a tolerance.
+// Pins the Rust HVAR delta arithmetic against fontTools'
+// to the LAST printed digit — never a tolerance.
 // A prior version measured through ttf-parser's typed hvar module, which
 // truncates the normalized weight coordinate to F2Dot14 (1/16384) before
 // summing in f32; these five combinations are exactly the review's
@@ -400,8 +383,7 @@ fn test_source_serif4_italic_600_m_matches_fonttools() {
     assert_eq!(m.measure("m", 1000.0), 840.2004272200184);
 }
 
-// fonts.py: `_is_wide_east_asian`/`_is_zero_advance_wide_mark` — an
-// unmapped East Asian Wide/Fullwidth codepoint books a full em-square
+// An unmapped East Asian Wide/Fullwidth codepoint books a full em-square
 // advance (matching how CJK-capable fonts actually measure it), except the
 // small set of Wide/Fullwidth combining marks that stack onto their base
 // character at zero advance.
@@ -432,7 +414,7 @@ fn an_unmapped_narrow_codepoint_still_books_the_placeholder_quarter_em() {
     assert_eq!(m.measure("\u{0378}", 1000.0), 250.0);
 }
 
-// --- test_wrap_glue.py: a glued piece never starts a line ---
+// --- a glued piece never starts a line ---
 
 fn glue_piece(text: &str, width: f64, separator_width: f64, glued: bool) -> WrapPiece {
     WrapPiece {
@@ -491,8 +473,7 @@ fn test_glue_carry_never_exceeds_max_width() {
     }
 }
 
-// Not in the Python tests: the runt pass must leave a glued penultimate piece
-// alone (fonts.py `not penultimate[-1].glued`).
+// The runt pass must leave a glued penultimate piece alone.
 #[test]
 fn test_runt_pass_does_not_move_a_glued_penultimate_piece() {
     let pieces = vec![
@@ -505,17 +486,7 @@ fn test_runt_pass_does_not_move_a_glued_penultimate_piece() {
     assert_eq!(line_texts(&lines), vec![vec!["aaaa", "bbbb", ","], vec!["cccc"]]);
 }
 
-// `fonts.py::truncate_text_precise`: `text[:mid].rstrip() + suffix` strips
-// `\x1c`-`\x1f` too, which `str::trim_end` does not.
-#[test]
-fn truncation_strips_the_trailing_python_spaces_of_a_candidate() {
-    let m = inter();
-    let width = m.measure("ab\x1c…", 14.0);
-    let truncated = truncate_text_precise("ab\x1c\x1ccdefgh", width, 14.0, &m, true, false);
-    assert_eq!(truncated, "ab…");
-}
-
-// --- `fonts.py::_line_width` adds with CPython's `sum()` ---
+// --- A line's width adds with CPython's `sum()` ---
 
 // Ten 0.1 pieces add to 0.9999999999999999 left to right and to 1.0 under
 // `sum()`'s compensation. The carried glued chain is kept only while its
@@ -535,4 +506,93 @@ fn test_wrap_boundary_reads_the_compensated_chain_width() {
     pieces.push(glue_piece("p", 0.1, 0.0, true));
     let lines = wrap_measured_pieces(&pieces, 0.999_999_999_999_999_9, false);
     assert_eq!(lines.iter().map(Vec::len).collect::<Vec<_>>(), [10, 1]);
+}
+
+// --- FontMeasurer features, NFD kana, serif italic, the curated emoji, `try_from_bytes` ---
+
+#[test]
+fn tnum_gives_every_digit_one_advance() {
+    let m = inter();
+    let tnum = ["tnum".to_string()];
+    let widths = |features: &[String]| -> Vec<u64> {
+        "0123456789".chars().map(|d| m.measure_featured(&d.to_string(), 16.0, features).unwrap().to_bits()).collect()
+    };
+    let mut proportional = widths(&[]);
+    let mut tabular = widths(&tnum);
+    proportional.sort_unstable();
+    proportional.dedup();
+    tabular.sort_unstable();
+    tabular.dedup();
+    assert!(proportional.len() > 1);
+    assert_eq!(tabular.len(), 1);
+}
+
+#[test]
+fn a_tag_the_font_lacks_changes_nothing() {
+    let m = inter();
+    assert_eq!(m.measure_featured("1,000", 16.0, &["zzzz".to_string()]).unwrap(), m.measure("1,000", 16.0));
+}
+
+#[test]
+fn a_malformed_feature_tag_is_refused() {
+    let err = inter().measure_featured("1", 16.0, &["tn".to_string()]).unwrap_err();
+    assert!(err.contains("4-character"), "{err}");
+}
+
+#[test]
+fn an_nfd_kana_syllable_measures_as_its_nfc_form() {
+    let m = inter();
+    assert!(!m.has_glyph('\u{304B}'), "Inter should not carry the kana under test");
+    assert_eq!(m.measure("\u{304B}\u{3099}", 16.0), m.measure("\u{304C}", 16.0));
+}
+
+#[test]
+fn serif_italic_measures_narrower_than_upright() {
+    let measurer = |file: &str| FontMeasurer::new(fonts_dir().join(file).to_str().unwrap(), 0, None);
+    let sample = "The quick brown fox jumps over the lazy dog";
+    let upright = measurer("SourceSerif4Variable.ttf");
+    let italic = measurer("SourceSerif4-Italic.ttf");
+    assert!(italic.is_available() && upright.is_available());
+    assert!(italic.measure(sample, 14.0) < upright.measure(sample, 14.0));
+}
+
+#[test]
+fn every_curated_emoji_spelling_is_consumed_as_one_cluster() {
+    let groups = [
+        "✅❌⚠️🚫⛔❗❓ℹ️",
+        "📈📉📊⬆️⬇️➡️⬅️↗️↘️🔺🔻",
+        "⏰⌛⏳📅🗓️🕐",
+        "💰💵💲💳🏦🧾📦🛒",
+        "🚀🔧🔨⚙️🛠️🐛🔥⚡💡🔍📌📍",
+        "👤👥🏢🌍🌎🌏",
+        "⭐🏆🥇🎯✨💯",
+        "📄📁📋📝✏️🔗",
+        "😀🙂😐🙁😞",
+        "☀️🌧️❄️",
+    ];
+    let mut checked = 0;
+    for group in groups {
+        let chars: Vec<char> = group.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let end = if chars.get(i + 1) == Some(&'\u{FE0F}') { i + 2 } else { i + 1 };
+            let spelling: Vec<u32> = chars[i..end].iter().map(|&c| c as u32).collect();
+            assert_eq!(emoji_cluster_length(&spelling, 0), spelling.len(), "{spelling:x?}");
+            checked += 1;
+            i = end;
+        }
+    }
+    assert!(checked > 50);
+}
+
+#[test]
+fn try_from_bytes_refuses_a_weight_on_a_static_font() {
+    let path = fonts_dir().join("SourceCodePro-Regular.ttf");
+    let err = FontMeasurer::try_from_bytes("static", std::fs::read(path).unwrap(), 0, Some(700.0)).err().unwrap();
+    assert!(err.contains("'wght' axis"), "{err}");
+}
+
+#[test]
+fn try_from_bytes_of_no_font_is_unavailable() {
+    assert!(!FontMeasurer::try_from_bytes("missing", Vec::new(), 0, None).unwrap().is_available());
 }

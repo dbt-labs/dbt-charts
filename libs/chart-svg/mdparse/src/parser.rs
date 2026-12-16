@@ -1,12 +1,8 @@
 //! Markdown parser that produces an AST.
 //!
-//! Transliterated from `libs/markdown-svg/src/mdsvg/parser.py`. Same regex
-//! patterns, same method names and branch order, so the two can be read side
-//! by side. Python's `str.strip()`/`.startswith()` etc. translate to Rust's
-//! `str::trim`/`starts_with`; indices are byte offsets on ASCII/marker
-//! characters only, so they carry the same meaning as Python's codepoint
-//! offsets everywhere they are used (list-marker indentation, block-starter
-//! prefixes).
+//! Indices are byte offsets on ASCII/marker characters only, so they mean the
+//! same as codepoint offsets everywhere they are used (list-marker indentation,
+//! block-starter prefixes).
 
 use regex::Regex;
 use std::sync::OnceLock;
@@ -43,8 +39,7 @@ macro_rules! regex_field {
     };
 }
 
-// Regex patterns for block-level elements — same patterns as the Python
-// class-level constants, same names lower_snake_cased for Rust fn form.
+// Regex patterns for block-level elements, one `fn` per pattern.
 regex_field!(heading_pattern, r"^(#{1,6})\s+(.+)$");
 regex_field!(fenced_code_start, r"^```(\w*)\s*$");
 regex_field!(fenced_code_end, r"^```\s*$");
@@ -54,7 +49,7 @@ regex_field!(ordered_list_item, r"^(\s*)(\d+)\.\s+(.+)$");
 regex_field!(blockquote_re, r"^>\s?(.*)$");
 regex_field!(table_row, r"^\|(.+)\|$");
 regex_field!(table_separator, r"^\|[\s\-:|]+\|$");
-/// `parser.py::_IMAGE_SIZE_ATTRS`: `{width=X height=Y}` after an image, captured
+/// `{width=X height=Y}` after an image, captured
 /// only when the braces hold nothing but numeric sizes — any other braces are
 /// the author's text.
 macro_rules! image_size_attrs {
@@ -81,7 +76,7 @@ regex_field!(inline_code, r"`([^`]+)`");
 regex_field!(strike_re, r"~~(.+?)~~");
 regex_field!(task_marker, r"^\[([ xX])\]\s+(\S.*)$");
 // CommonMark: an underscore inside a word (snake_case) is never emphasis.
-// Python's `(?<!\w)` / `(?!\w)` lookarounds become a consumed non-word edge
+// The `(?<!\w)` / `(?!\w)` lookarounds are a consumed non-word edge
 // (or the text's ends); group 2 is the delimited run, so the match still
 // starts and ends at the underscores (`emphasis_bounds`).
 regex_field!(
@@ -122,7 +117,7 @@ fn ascii_digits(text: &str) -> String {
         .collect()
 }
 
-/// `parser.py::_parse_image_attrs`: the optional `{width=X height=Y}` of a
+/// The optional `{width=X height=Y}` of a
 /// standalone or inline image.
 fn parse_image_attrs(attrs: Option<&str>) -> (Option<f64>, Option<f64>) {
     let (mut width, mut height) = (None, None);
@@ -785,7 +780,7 @@ impl MarkdownParser {
                 };
             }
 
-            // Priority order matches the Python: code, image, link,
+            // Priority order: code, image, link,
             // bold_italic, bold, italic — later checks only win on a
             // strictly earlier start.
             consider!(inline_code(), "code");
@@ -865,7 +860,7 @@ impl MarkdownParser {
 
 // A backslash escape (CommonMark) hides its punctuation mark from the inline
 // patterns as a plane-16 private-use stand-in, restored once spans are built
-// (`parser.py::_hide_escapes`). One left-to-right pass skips code spans, which
+//. One left-to-right pass skips code spans, which
 // bind first and take a backslash literally; an escape before a backtick still
 // keeps it from opening one. Text that already holds a character of the
 // stand-in block keeps it behind `STAND_IN_MARK`, so no text is refused.
@@ -929,7 +924,7 @@ fn is_italic(span: &Span) -> bool {
 }
 
 impl MarkdownParser {
-    /// `parser.py::_link_spans`: the link spans of a *label*, one per inline
+    /// The link spans of a *label*, one per inline
     /// run, keeping its code and emphasis, so neither backticks nor asterisks
     /// reach the page.
     fn link_spans(&self, label: &str, url: &str, title: Option<String>) -> Vec<Span> {
@@ -950,7 +945,7 @@ impl MarkdownParser {
             .collect()
     }
 
-    /// `parser.py::_emphasis_spans`: plain runs take *span_type*; any other
+    /// Plain runs take *span_type*; any other
     /// run (code, a link, nested emphasis) keeps its type and inherits the
     /// emphasis.
     fn emphasis_spans(&self, inner: &str, span_type: SpanType) -> Vec<Span> {
@@ -979,8 +974,7 @@ impl Default for MarkdownParser {
     }
 }
 
-/// Parse Markdown text into a document AST. Convenience function mirroring
-/// the Python module-level `parse()`.
+/// Parse Markdown text into a document AST. Convenience function.
 pub fn parse(text: &str) -> Document {
     MarkdownParser::new().parse(text)
 }

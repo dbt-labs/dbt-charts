@@ -77,8 +77,8 @@ def assert_no_new_unstamped_raises(
     unlisted = sorted(key for key in found if key not in allowlist)
     assert not unlisted, (
         f"New unstamped raise(s) in the {root_label} module — stamp it with "
-        "<Domain>Error.from_code(ERR_..., ...) using a code from the matching "
-        "diagnostics/codes_*.py, or add a justified ALLOWLIST entry:\n"
+        "<Domain>Error.from_code(ERR_..., ...) using a code from "
+        "diagnostics/codes.py, or add a justified ALLOWLIST entry:\n"
         + "\n".join(
             f"  {rel}:{found[(rel, qualname)]} in {qualname}"
             for rel, qualname in unlisted

@@ -49,8 +49,7 @@ extend-select = [
 # vulture-whitelist.py is input to vulture, not runnable Python (bare names,
 # no imports) -- B018 (useless expression) and F821 (undefined name) both
 # false-fire on every entry. "**/" matches both the monorepo path
-# (oss/vulture-whitelist.py) and the post-export path (vulture-whitelist.py
-# at the standalone repo root).
+# (dbt-charts/scripts/) and the post-export path (scripts/).
 "**/vulture-whitelist.py" = ["B018", "F821", "I002"]
 # "Annotate everything" is enforced on shipped source; tests are unannotated.
 "**/conftest.py" = ["ANN"]
@@ -73,8 +72,6 @@ known-first-party = [
     "dbt-charts",
     "dbt_charts",
     "dbt_charts_super_schema",
-    "d3_format",
-    "mdsvg",
     "nimble",
     "tasks",
 ]

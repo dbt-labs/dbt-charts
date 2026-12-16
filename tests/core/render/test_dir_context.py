@@ -447,7 +447,7 @@ def _make_board_with_template(path: Path, template: str) -> None:
 class TestDirContextInFaceText:
     """Integration tests: markdown board text resolves the built-in variables.
 
-    We use single-line text values to avoid mdsvg wrapping the output across
+    We use single-line text values to avoid the markdown renderer wrapping the output across
     tspan elements (which would split e.g. 'dir_name=reports' mid-word).
     """
 

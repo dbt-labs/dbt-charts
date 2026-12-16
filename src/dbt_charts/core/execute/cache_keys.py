@@ -26,7 +26,7 @@ import secrets
 from collections.abc import Callable
 from typing import Any
 
-from dbt_charts.core.diagnostics.codes_execute import ERR_CACHE_SOURCE_TYPE_UNKNOWN
+from dbt_charts.core.diagnostics.codes import ERR_CACHE_SOURCE_TYPE_UNKNOWN
 from dbt_charts.core.diagnostics.execution import ExecutionError
 from dbt_charts.core.sources.models import BaseSourceConfig
 

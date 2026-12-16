@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 from dbt_charts.core.render.chart_interactivity import hover_runtime_source
 from dbt_charts.core.render.comment_stripping import strip_js_comments
 from dbt_charts.core.render.template_loader import render_template
-from dbt_charts.core.text.format_d3 import board_word, language_scope
+from dbt_charts.core.text.board_text import board_word, language_scope
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -34,10 +34,10 @@ _INTERACTIVE: ContextVar[bool] = ContextVar("dct_interactive_controls", default=
 def interactive_controls(enabled: bool) -> Generator[None]:
     """Hang the behavior payload on the drawn controls, for one render.
 
-    The *drawing* never varies: a picture must not depend on who is looking at
-    it, so the same board renders the same chrome live or exported. What varies
-    is the payload a runtime needs and an artifact cannot use — a select's full
-    option list, which is data the board fetched and deliberately did not draw.
+    A live render hangs the payload a page runtime needs: the strip's fields to
+    overlay and fold, and a select's full option list. An export carries neither:
+    the engine draws its filters as one line of read-out, and the option list is
+    data the board fetched and deliberately did not draw.
 
     A context manager rather than a parameter because the decision is the
     host's and the reader is eight frames down.

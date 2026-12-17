@@ -20,7 +20,7 @@ use crate::title::TitleMetrics;
 pub const TABLE_PAGINATION_CONTROL_HEIGHT: f64 = 28.0;
 
 /// What a chart needs at a width: its natural height there, card padding
-/// included but not the shift its `cols` row gives it, and where its
+/// included but not the shift its title band gives it, and where its
 /// title sits from its top, `None` for a chart that takes no part in a row's
 /// title band (a kpi, a callout, an untitled chart).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -53,12 +53,12 @@ pub struct Measured {
 struct Slot {
     width: f64,
     /// What the item needs: a chart's natural height at `width`, a board's
-    /// height with any details bar above it, and the body shift its `cols` row
+    /// height with any details bar above it, and the body shift its title band
     /// gives it.
     content: f64,
     /// A chart's title metrics; a board's are on its node.
     title: Option<TitleMetrics>,
-    /// Where the item's title and body move in its `cols` row.
+    /// Where the item's title and body move in its title band.
     shift: TitleShift,
     /// A nested board's measure; `None` for a chart, or while collapsed.
     board: Option<Measured>,
@@ -73,7 +73,7 @@ pub struct Boxed {
     pub y: f64,
     pub width: f64,
     pub height: f64,
-    /// The shift its `cols` row gives the item. A board's band and layout area
+    /// The shift its title band gives the item. A board's band and layout area
     /// sit `body_dy` below where its chrome puts them.
     pub shift: TitleShift,
     /// How much taller its `cols` row makes the chart than its own natural height, the row's title
@@ -214,7 +214,7 @@ fn titled_widths(item: &Item, placed: &Placed, widths: &mut Vec<f64>) {
     }
 }
 
-/// Gives every `cols` row's titled cells their shifts, inner boards first: a
+/// Gives every title band's titled cells their shifts (a `cols` row, or the cards that start on one grid row), inner boards first: a
 /// row inside an untitled `cols` wrapper shares its parent's band, so the
 /// parent's shift is the one that stands.
 ///
@@ -230,28 +230,38 @@ fn shift_rows(board: &Node, measured: &mut Measured) -> Result<(), Diagnostic> {
             }
         }
     }
-    if board.kind != Kind::Cols {
-        return Ok(());
-    }
-    let mut targets = Vec::new();
-    for (at, (item, slot)) in board.items.iter().zip(&measured.items).enumerate() {
-        if let Some(slot) = slot {
-            title_targets(item, slot, &mut vec![at], 0.0, &mut targets);
+    // A `cols` row is one band; a grid's band is the cards that start on one row.
+    let mut bands: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (at, slot) in measured.items.iter().enumerate() {
+        if slot.is_none() {
+            continue;
         }
+        let start = match board.kind {
+            Kind::Cols => 0,
+            Kind::Grid { .. } => measured.cells[at].expect("a grid places every drawn item").row,
+            _ => return Ok(()),
+        };
+        bands.entry(start).or_default().push(at);
     }
-    let shifts = row_shifts(&targets.iter().map(|(_, m)| *m).collect::<Vec<_>>());
-    for ((path, _), shift) in targets.iter().zip(shifts) {
-        // A heading-text card moves by `title_dy` and is that much taller (`boards.py`'s `text_shift`): the row's
-        // `body_dy` below its heading is not its own, as it has no title block to move the body under.
-        let text_card = matches!(item_at(board, path).content, Content::Board(Node { title: Title::OwnText(_), .. }));
-        let shift = if text_card { TitleShift { title_dy: shift.title_dy, body_dy: shift.title_dy } } else { shift };
-        let slot = slot_at(measured, path);
-        slot.shift = shift;
+    for band in bands.into_values() {
+        let mut targets = Vec::new();
+        for &at in &band {
+            let slot = measured.items[at].as_ref().expect("a band holds drawn items");
+            title_targets(&board.items[at], slot, &mut vec![at], 0.0, &mut targets);
+        }
+        let shifts = row_shifts(&targets.iter().map(|(_, m)| *m).collect::<Vec<_>>());
+        for ((path, _), shift) in targets.iter().zip(shifts) {
+            // A heading-text card moves by `title_dy` and is that much taller (`boards.py`'s `text_shift`): the row's
+            // `body_dy` below its heading is not its own, as it has no title block to move the body under.
+            let text_card = matches!(item_at(board, path).content, Content::Board(Node { title: Title::OwnText(_), .. }));
+            let shift = if text_card { TitleShift { title_dy: shift.title_dy, body_dy: shift.title_dy } } else { shift };
+            slot_at(measured, path).shift = shift;
+        }
     }
     Ok(())
 }
 
-/// The items that draw a `cols` cell's titles, as paths from the row, with the
+/// The items that draw a band cell's titles, as paths from the row, with the
 /// title metrics each has from the cell's top. A titled chart or board draws its
 /// own. An untitled board that only wraps a `cols` draws one title per item, and
 /// one that only wraps a `rows` draws its first item's; those items are the
@@ -320,7 +330,7 @@ fn slot_at<'a>(measured: &'a mut Measured, path: &[usize]) -> &'a mut Slot {
 }
 
 /// Folds heights bottom-up: a chart is its natural height and its shift; a
-/// board its band, layout and chrome, and its own shift when a `cols` row
+/// board its band, layout and chrome, and its own shift when a title band
 /// gave it one.
 fn finish(board: &Node, measured: &mut Measured, card_gap: f64) {
     let gap = board.gap + card_gap;
@@ -510,7 +520,7 @@ fn held_shift(item: &Item, slot: &Slot) -> f64 {
     }
 }
 
-/// How much a chart's cell grows by its `cols` row's title shift: its body's `body_dy`, less the `title_dy` a plot takes inside its own
+/// How much a chart's cell grows by its title band's shift: its body's `body_dy`, less the `title_dy` a plot takes inside its own
 /// height, where the plot's title is drawn lower and its body shorter in the same cell; a plot of facet panels grows its cell by
 /// nothing, its panels giving up the whole shift.
 fn grown_by_shift(item: &Item, slot: &Slot) -> f64 {
@@ -812,7 +822,7 @@ fn shift_inside(item: &Item, slot: &Slot) -> f64 {
     }
 }
 
-/// What a stacked item takes of the stack's height: its content without the title shift its `cols` row gave it, plus what
+/// What a stacked item takes of the stack's height: its content without the title shift its band gave it, plus what
 /// it is drawn taller for that shift.
 fn drawn_cost(d: &Drawn) -> f64 {
     d.slot.content - shift_inside(d.item, d.slot) + growth(d.item, d.slot)

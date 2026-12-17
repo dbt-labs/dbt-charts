@@ -394,11 +394,11 @@ fn grid_of(heat: &bind::bound::Heatmap) -> Result<&Grid, Diagnostic> {
     }
 }
 
-/// A title inside its panel's budget: an axis title wraps to two lines by raw advances at the weight it
+/// A title inside its panel's budget: an axis title wraps to two lines by shaped advances at the weight it
 /// paints (`wrap_axis_title`), warning of text it cuts. The lines are one `\n`-joined text, as a horizontal bar's row title.
 pub(super) fn wrapped_title(text: &str, face: &crate::plot::cartesian::Ink, (extent, panels): (f64, f64), key: &str, env: &Env) -> Result<String, Diagnostic> {
     let font = face.font();
-    let (lines, truncated) = wrap_axis_title(text, extent, panels, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    let (lines, truncated) = wrap_axis_title(text, extent, panels, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
     if truncated {
         diagnostic::warn(diag::warn_axis_title_truncated(env.chart_id, key, text));
     }
@@ -410,7 +410,7 @@ pub(super) fn wrapped_title(text: &str, face: &crate::plot::cartesian::Ink, (ext
 fn y_parts_for_budget(context: &Context, heat: &bind::bound::Heatmap, style: &bind::bound::AxisStyle, book: &FontBook) -> Result<f64, Diagnostic> {
     let parts = parts(style, true, heat.y.title.as_deref(), AuthoredAngle::Ignored)?;
     let font = parts.labels.font();
-    let widest = parts.band_texts(context, "y", &heat.y.domain)?.iter().try_fold(0.0_f64, |widest, text| book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
+    let widest = parts.band_texts(context, "y", &heat.y.domain)?.iter().try_fold(0.0_f64, |widest, text| book.run(text, &font).map(|run| run.advance).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
     Ok(widest.min(parts.limit))
 }
 

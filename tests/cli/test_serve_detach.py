@@ -101,9 +101,9 @@ def test_detach_prints_board_urls_and_stop_ends_the_server(
     result = runner.invoke(app, ["serve", "--detach", "--port", str(port)])
 
     assert result.exit_code == 0, result.output
-    assert f"http://localhost:{port}/good/\n" in result.output
+    assert f"http://localhost:{port}/charts/good/\n" in result.output
     assert f"dct serve --stop --port {port}" in result.output
-    assert _status(f"http://localhost:{port}/good/") == 200
+    assert _status(f"http://localhost:{port}/charts/good/") == 200
 
     stopped = runner.invoke(app, ["serve", "--stop", "--port", str(port)])
 
@@ -124,9 +124,9 @@ def test_detach_runs_no_board_and_lists_broken_ones_too(
 
     assert result.exit_code == 0, result.output
     for stem in ("bad", "good", "typo"):
-        assert f"http://localhost:{port}/{stem}/\n" in result.output
+        assert f"http://localhost:{port}/charts/{stem}/\n" in result.output
     assert "ERR-" not in result.output
-    assert _status(f"http://localhost:{port}/bad/") == 500
+    assert _status(f"http://localhost:{port}/charts/bad/") == 500
 
 
 def test_second_detach_reuses_the_running_server(project: Path, port: int) -> None:
@@ -173,8 +173,8 @@ def test_detach_replaces_another_projects_detached_server(
     assert second.exit_code == 0, second.output
     assert f"Replaced the server for {project.resolve()}" in second.output
     assert _pid(second.output) != _pid(first.output)
-    assert _status(f"http://localhost:{port}/second/") == 200
-    assert _status(f"http://localhost:{port}/good/") == 404
+    assert _status(f"http://localhost:{port}/charts/second/") == 200
+    assert _status(f"http://localhost:{port}/charts/good/") == 404
 
 
 class _OtherServer(BaseHTTPRequestHandler):

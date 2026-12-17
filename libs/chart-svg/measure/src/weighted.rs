@@ -1,10 +1,7 @@
-//! The width of text set in one weighted, possibly italic or tabular face: the
-//! HVAR-exact `mdsvg` measurer Python's `get_weighted_font_measurer` models.
-
-use crate::FontBook;
+//! The families `FONT_REGISTRY` vendors.
 
 /// `fonts.registry_family` (`core/fonts.py`): the first stack entry, with any
-/// `Source Serif` spelling naming the one vendored cut.
+/// `Source Serif` spelling naming the one vendored cut and an alias naming its family.
 pub fn registry_family(family: &str) -> &str {
     let primary = family
         .split(',')
@@ -13,13 +10,23 @@ pub fn registry_family(family: &str) -> &str {
         .trim()
         .trim_matches(|c| c == '\'' || c == '"');
     if primary.starts_with("Source Serif") {
-        "Source Serif 4"
-    } else {
-        primary
+        return "Source Serif 4";
     }
+    aliased(primary)
 }
 
-/// `FONT_REGISTRY`'s families, pinned by `tests/fixtures/registry_families.json`.
+/// The registry family `name` is an alias of, else `name`.
+pub fn aliased(name: &str) -> &str {
+    REGISTRY_ALIASES
+        .iter()
+        .find(|(alias, _)| alias.eq_ignore_ascii_case(name))
+        .map_or(name, |(_, family)| family)
+}
+
+/// `FONT_REGISTRY`'s aliases: a further `@font-face` name for a family's files.
+const REGISTRY_ALIASES: &[(&str, &str)] = &[("Inter", "Inter Variable")];
+
+/// `FONT_REGISTRY`'s families, pinned with [`REGISTRY_ALIASES`] by `tests/fixtures/registry_families.json`.
 pub const REGISTRY_FAMILIES: &[&str] = &[
     "Inter Variable",
     "Noto Emoji",
@@ -33,35 +40,6 @@ pub fn is_registry_family(family: &str) -> bool {
     REGISTRY_FAMILIES.contains(&registry_family(family))
 }
 
-/// The vendored font `get_weighted_font_measurer` measures with: the family's
-/// italic when one is registered (Inter Variable, Source Serif 4), else
-/// `get_font_path` (`core/fonts.py`) — Source Serif keeps its own file, every other family is Inter.
-pub fn font_file(family: &str, italic: bool) -> &'static str {
-    match (registry_family(family), italic) {
-        ("Source Serif 4", true) => "Source Serif 4 Italic",
-        ("Inter Variable", true) => "Inter Variable Italic",
-        ("Source Serif 4", false) => "Source Serif 4",
-        _ => "Inter Variable",
-    }
-}
-
-/// `get_weighted_font_measurer(family, weight, italic=)`
-/// (`core/font_measure.py`) at `size`, through the HVAR-exact `mdsvg` measurer, with the slot's
-/// OpenType `features` on.
-pub fn weighted_width(
-    book: &FontBook,
-    family: &str,
-    features: &[String],
-    weight: &str,
-    italic: bool,
-    size: f64,
-    text: &str,
-) -> Result<f64, String> {
-    let file = book.measurer(font_file(family, italic))?;
-    let axis = crate::fonts::css_weight_axis(weight)?;
-    crate::fonts::cached_measurer(&file.font_path, 0, axis).measure_featured(text, size, features)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,13 +50,5 @@ mod tests {
         assert_eq!(registry_family("\"Georgia\", serif"), "Georgia");
         assert_eq!(registry_family("Source Serif Pro, serif"), "Source Serif 4");
         assert_eq!(registry_family(""), "");
-    }
-
-    #[test]
-    fn the_font_file_follows_family_and_italic() {
-        assert_eq!(font_file("'Source Serif Pro', serif", true), "Source Serif 4 Italic");
-        assert_eq!(font_file("Source Serif 4", false), "Source Serif 4");
-        assert_eq!(font_file("Inter Variable, sans-serif", true), "Inter Variable Italic");
-        assert_eq!(font_file("Georgia", false), "Inter Variable");
     }
 }

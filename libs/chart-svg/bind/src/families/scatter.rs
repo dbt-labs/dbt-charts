@@ -258,10 +258,7 @@ fn point_style(chart: &ScatterChart, colored: bool) -> Result<PointStyle, Diagno
         Engine::Value(size) => Some(size),
         Engine::Rule(_) => None,
     };
-    let stroke_width = match point.stroke_width {
-        Engine::Value(width) => width,
-        Engine::Rule(_) => 0.0,
-    };
+    let stroke_width = cartesian::ring_width(&point.stroke_width);
     let ring = match &point.color {
         Engine::Value(color) => color.as_str(),
         Engine::Rule(_) => VL_DEFAULT_MARK_COLOR,
@@ -745,8 +742,9 @@ fn date_text<'a>(x: &XCell<'a>) -> Result<std::borrow::Cow<'a, str>, Diagnostic>
 }
 
 /// The date a hover names for `instant`: at the data's grain, or the time of day over rows of one or two days.
-fn date_header(context: &Context, domain: &TimeDomain, instant: &Instant, hours24: bool) -> Result<String, Diagnostic> {
-    match domain.clock_header(context, hours24)? {
+/// `clock` is the domain's [`TimeDomain::clock_header`], read once per chart.
+fn date_header(context: &Context, domain: &TimeDomain, clock: Option<time::ClockHeader>, instant: &Instant) -> Result<String, Diagnostic> {
+    match clock {
         Some(clock) => clock.text(context, instant.at).map_err(diag::err_internal),
         None => crate::temporal::tooltip_header_date(context, instant.date, domain.header_grain()).map_err(diag::err_internal),
     }
@@ -772,7 +770,8 @@ fn time_x(context: &Context, id: &ChartId, dataset: &Dataset, p: &Prelude<'_>, d
         .iter()
         .map(|text| domain.axis.get(text).ok_or_else(|| diag::err_internal(format!("the time axis read every x, but not {text:?}"))))
         .collect::<Result<Vec<&Instant>, _>>()?;
-    let text = instants.iter().map(|instant| date_header(context, &domain, instant, p.x_ladder.hours24())).collect::<Result<_, _>>()?;
+    let clock = domain.clock_header(context, p.x_ladder.hours24())?;
+    let text = instants.iter().map(|instant| date_header(context, &domain, clock, instant)).collect::<Result<_, _>>()?;
     let at = instants.into_iter().map(|instant| Pos::Time(instant.clone())).collect();
     Ok(PlacedX { kind: ScaleKind::Time(domain), threshold: false, unity: false, at, text, layer_slots: None })
 }
@@ -869,11 +868,10 @@ pub fn bind(
     }
     let (temporal, x_nominal, y_nominal) = (x_type == ChannelType::Temporal, x_type == ChannelType::Nominal, !y_number);
     let prelude = |x_type| {
-        let mut p = match &wide {
+        let p = match &wide {
             Some(wide) => Prelude::wide(&chart.cartesian, board, x_type, y_type, wide.measures, placed),
             None => Prelude::of(&chart.cartesian, board, x_type, y_type, placed),
         }?;
-        p.render_x_domain(id, run)?;
         Ok::<_, Diagnostic>(p)
     };
     let mut p = prelude(x_type)?;
@@ -1561,7 +1559,7 @@ pub fn bind(
         }
     };
 
-    let mut shape = match &chart.shape {
+    let shape = match &chart.shape {
         Some(channel) => Shape::Channel(shape_scale(channel.as_str(), color_field, mirror, dataset, &decoded, &drawn_rows, &p.style.font)?),
         None => Shape::Symbol(point_symbol(chart)?),
     };
@@ -1670,24 +1668,6 @@ pub fn bind(
         x_threshold: !independent && x.threshold,
         x_unity: !independent && x.unity,
     };
-    // Vega-Lite gives every fired rule a point mark carrying the shape scale's `undefined` category, which sorts
-    // ahead of every string and so shifts each symbol (`shape_scale_domain`); that layer also keeps the shape
-    // legend apart from the color one (`shape_merges_into_color`).
-    if let Shape::Channel(scale) = &mut shape {
-        let fired = [(baselines.zero, 0.0, &p.y_hover), (baselines.unity, 1.0, &p.y_hover), (baselines.x_threshold, 0.0, &p.x_hover), (baselines.x_unity, 1.0, &p.x_hover)];
-        // The engine describes a rule's point only where the hover is on: not a wide fold's, nor a date y's, which no scatter base binds.
-        let hovers = fired
-            .into_iter()
-            .filter(|(fires, ..)| *fires)
-            .map(|(_, datum, title)| if wide_fold { Ok(None) } else { x_tooltip.paint_hover(locale, datum).map(|value| Some(format!("{title}: {value}; {}: undefined", scale.title))) })
-            .collect::<Result<Vec<_>, Diagnostic>>()?;
-        if !hovers.is_empty() {
-            if !wide_fold && y_tooltip.spec.is_empty() {
-                return Err(diag::err_internal("a scatter's tooltip format resolves to a spec beside a shape and a baseline rule"));
-            }
-            scale.add_rule_layer(hovers);
-        }
-    }
     let mut legend_warning = None;
     let shows_legend = derived.key_visible;
     let (series, legends) = match colors {
@@ -1784,6 +1764,10 @@ pub fn bind(
             // Layers over a category y stand on scales of their own, which floor at zero.
             _ => 0.0,
         };
+        let clock = match &x.kind {
+            ScaleKind::Time(domain) => domain.clock_header(context, p.x_ladder.hours24())?,
+            _ => None,
+        };
         for (layer_no, ((((layer, of), values), (ds, layer_keys)), layer_format)) in over.iter().zip(&claimed.layers).zip(&layer_values).zip(layer_ds.iter().zip(&layer_decoded)).zip(&layer_formats).enumerate() {
             // A layer on a scale of its own runs its fill from that scale's zero, clipped where it leaves the domain; on the shared one the fill stops at the scale's floor.
             let floor = if pinned { 0.0 } else { area_floor };
@@ -1804,7 +1788,7 @@ pub fn bind(
                         match (&x.kind, &x.layer_slots) {
                             (ScaleKind::Time(domain), _) => {
                                 let instant = domain.axis.get(&text).ok_or_else(|| diag::err_internal(format!("the time axis read every layer x, but not {text:?}")))?;
-                                header = Some(date_header(context, domain, instant, p.x_ladder.hours24())?);
+                                header = Some(date_header(context, domain, clock, instant)?);
                                 Some(Pos::Time(instant.clone()))
                             }
                             // An ordinal x reads its dates as categories: a layer's date stands in the band of its bucket, an off-start date is refused upstream.
@@ -2219,7 +2203,7 @@ fn shape_scale(
             domain.binary_search(&text).map(|category| (row, category)).map_err(|_| diag::err_internal(format!("the shape {text:?} is outside its domain")))
         })
         .collect::<Result<BTreeMap<_, _>, Diagnostic>>()?;
-    Ok(ShapeScale { title: field.to_string(), domain, on_color: color == Some(field) && !mirror, by_row, font: font.family.as_ref().to_string(), font_features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(), rule_hovers: Vec::new() })
+    Ok(ShapeScale { title: field.to_string(), domain, on_color: color == Some(field) && !mirror, by_row, font: font.family.as_ref().to_string(), font_features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect() })
 }
 
 /// A bar layer paints from zero, which the zero rule's gate counts as one of its values wherever the shared domain holds zero (`scatter/layout.rs`).

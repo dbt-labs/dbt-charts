@@ -2,12 +2,13 @@
 //! fit reserves for it, the nodes it paints as, and the card's [`FrameTitle`]. It lives in
 //! `layout` so a family crate (`custom`) shares one copy.
 
-use crate::chrome::font::{Font, RawWidth, TitleWidths};
+use crate::chrome::font::Font;
 use crate::chrome::title_style::{effective_title_style, TitleStyle};
 use crate::title::TitleInk;
 use board_model::primitives::LineLimit;
 use diagnostic::{codes, Diagnostic};
 use measure::fit::{fit_without_orphan, fit_lines, FittedText};
+use measure::shaped::FontBook;
 use scene::{Attrs, Node, Role};
 use serde_json::json;
 
@@ -15,22 +16,32 @@ use serde_json::json;
 /// for `all`). A payload that carries no limit takes two lines. A whitespace-only string survives
 /// a one-line limit, so Vega reserves its full band; the wrapping limits join an empty list into
 /// `""`, which reserves nothing (probe: title group origin y 49 for `"   "` against 21 for `""`).
-/// Callers measure in Inter —
-/// regardless of the family the text paints in.
+/// The text is measured shaped in the face it paints in.
 pub fn prepare_title_lines(
     text: &str,
     max_lines: Option<LineLimit>,
     limit: f64,
-    font_size: f64,
-    family: &str,
-    fonts: &impl RawWidth,
+    font: &measure::shaped::Font,
+    fonts: &FontBook,
 ) -> Result<FittedText, String> {
     let limit_lines = max_lines.unwrap_or(DEFAULT_TITLE_WRAP);
-    let mut fitted = fit_lines(text, limit, &|t| fonts.raw_width(t, family, font_size), limit_lines.max_lines())?;
+    let mut fitted = fit_lines(text, limit, &|t| fonts.run(t, font).map(|run| run.advance), limit_lines.max_lines())?;
     if fitted.lines.is_empty() && limit_lines.is_one_line() {
         fitted.lines = vec![text.to_string()];
     }
     Ok(fitted)
+}
+
+/// `font` as the shaped measurer takes it at `size`: the family it paints in (`default_family` when the slot
+/// sets none), its painted weight, slant and features.
+fn painted<'a>(font: &'a Font, size: f64, default_family: &'a str) -> Result<measure::shaped::Font<'a>, String> {
+    Ok(measure::shaped::Font {
+        family: font.family_or(default_family),
+        size,
+        weight: measure::fonts::css_weight_axis(&font.weight_str())?,
+        italic: font.style.as_deref() == Some("italic"),
+        features: &font.features,
+    })
 }
 
 /// The lines a title or subtitle takes when its payload carries no `max_lines`.
@@ -74,8 +85,7 @@ pub struct TitleBlock {
 ///
 /// `cased_title` is the title with `font.case` already applied (the case
 /// is applied at spec-build time; the subtitle never takes one).
-/// Both wraps measure in Inter whatever family the text paints in: no
-/// family is passed, so the measurer resolves InterVariable regardless.
+/// The wrap, the ink and the clip measure each row shaped in the face it paints in.
 ///
 /// `title_font_size` is the size the title PAINTS at (the width-resolved
 /// `style.title_font.size`). The pre-pass wrap, the reserved `ink`, the native
@@ -87,14 +97,15 @@ pub fn wrap_title_block(
     style: Option<&TitleStyle>,
     title_font_size: f64,
     avail_w: f64,
-    fonts: &impl TitleWidths,
+    fonts: &FontBook,
 ) -> Result<TitleBlock, String> {
-    const WRAP_MEASURE_FAMILY: &str = "Inter";
     // `compute_title_limit`: `int(width − l − r)`, and no processing at all
     // when that is non-positive.
     let limit = (avail_w.trunc() > 0.0).then(|| avail_w.trunc());
-    let wrap = |text: &str, max_lines: Option<LineLimit>, font_size: f64, limit: f64| {
-        prepare_title_lines(text, max_lines, limit, font_size, WRAP_MEASURE_FAMILY, fonts).map(|fitted| (fitted.lines, fitted.cut))
+    let default_font = Font::default();
+    let title_font = painted(style.map_or(&default_font, |ts| &ts.font), title_font_size, "serif")?;
+    let wrap = |text: &str, max_lines: Option<LineLimit>, font: &measure::shaped::Font, limit: f64| {
+        prepare_title_lines(text, max_lines, limit, font, fonts).map(|fitted| (fitted.lines, fitted.cut))
     };
     let (wrap_lines, title_truncated) = match (cased_title, limit) {
         (None, _) => (vec![], false),
@@ -102,29 +113,28 @@ pub fn wrap_title_block(
         (Some(text), Some(limit)) => wrap(
             text,
             style.and_then(|ts| ts.max_lines),
-            title_font_size,
+            &title_font,
             limit,
         )?,
     };
     let sub_style = style.and_then(|ts| ts.subtitle.as_ref());
     // The subtitle falls back to the title's paint size when its slot carries none.
     let sub_fs = sub_style.and_then(|f| f.font.size).unwrap_or(title_font_size);
+    let sub_font = painted(sub_style.map_or(&default_font, |f| &f.font), sub_fs, "sans-serif")?;
     let (wrap_sub_lines, subtitle_truncated) = match (subtitle, limit) {
         (None, _) => (vec![], false),
         (Some(sub), None) => (vec![sub.to_string()], false),
         (Some(sub), Some(limit)) => {
             let max_lines = sub_style.and_then(|f| f.max_lines);
-            let fitted = prepare_title_lines(sub, max_lines, limit, sub_fs, WRAP_MEASURE_FAMILY, fonts)?;
+            let fitted = prepare_title_lines(sub, max_lines, limit, &sub_font, fonts)?;
             let fitted = if fitted.natural_lines == 2 && !fitted.cut {
-                fit_without_orphan(sub, limit, &|t| fonts.raw_width(t, WRAP_MEASURE_FAMILY, sub_fs), None)?
+                fit_without_orphan(sub, limit, &|t| fonts.run(t, &sub_font).map(|run| run.advance), None)?
             } else {
                 fitted
             };
             (fitted.lines, fitted.cut)
         }
     };
-    let family = style.and_then(|ts| ts.font.family.as_deref()).unwrap_or("serif");
-    let sub_family = sub_style.and_then(|f| f.font.family.as_deref()).unwrap_or("sans-serif");
     let offset = style
         .and_then(|ts| ts.position.as_ref())
         .and_then(|pos| pos.offset)
@@ -132,16 +142,14 @@ pub fn wrap_title_block(
     // An overflowing row reserves the `limit` the spec carries, exactly
     // — Vega bounds the mark at its limit, not at the ellipsized string
     // it drew (probe: limit 320, the truncated string measures 314
-    // standalone, the laid-out title reserves 320.0). The wrap measures
-    // in Inter and the ink in the row's own family, so a wider family
-    // can keep one line and still overrun. Measured off the pre-native-clip
+    // standalone, the laid-out title reserves 320.0). Measured off the pre-native-clip
     // lines — the reservation is unaffected by whether the DRAWN text below
     // gets shortened further; it was already `min`-ed to `limit` here
     // regardless.
-    let widest = |lines: &[String], family: &str, size: f64| -> Result<f64, String> {
+    let widest = |lines: &[String], font: &measure::shaped::Font| -> Result<f64, String> {
         let mut width = 0.0_f64;
         for line in lines {
-            width = width.max(fonts.raw_width(line, family, size)?);
+            width = width.max(fonts.run(line, font)?.advance);
         }
         Ok(limit.map_or(width, |l| width.min(l)))
     };
@@ -153,13 +161,13 @@ pub fn wrap_title_block(
             sub_fs,
             wrap_sub_lines.len(),
             offset,
-            widest(&wrap_sub_lines, sub_family, sub_fs)?,
+            widest(&wrap_sub_lines, &sub_font)?,
         )),
         (false, true) => Some(crate::title::TitleInk::with_lines(
             title_font_size,
             wrap_lines.len(),
             offset,
-            widest(&wrap_lines, family, title_font_size)?,
+            widest(&wrap_lines, &title_font)?,
         )),
         (false, false) => Some(crate::title::TitleInk::with_subtitle_lines(
             title_font_size,
@@ -167,38 +175,28 @@ pub fn wrap_title_block(
             sub_fs,
             wrap_sub_lines.len(),
             offset,
-            widest(&wrap_lines, family, title_font_size)?,
-            widest(&wrap_sub_lines, sub_family, sub_fs)?,
+            widest(&wrap_lines, &title_font)?,
+            widest(&wrap_sub_lines, &sub_font)?,
         )),
     };
-    // Vega draws every title/subtitle text mark with `limit` set and
-    // enforces it NATIVELY at render time, in the row's own paint family —
-    // a separate mechanism from the wrap pass above, which
-    // measures in Inter. A row that fits under Inter's
-    // estimate can still overflow in its own, usually wider, family; Vega
-    // clips it with an ellipsis at render time regardless of what the
-    // pre-pass decided. Probed: `dual-y-axis-lab/revenue_vs_conversion_
-    // auto_split`'s compiled spec carries `limit: 568` with the FULL title
-    // text (Python's own pre-pass measured ~550px in Inter and left it
-    // alone), yet the reference SVG draws "...Only …" — ellipsized by Vega
-    // itself. `measure::fit::truncate` cuts it, measured shaped, as Vega
-    // measures it itself. This
-    // runs AFTER `ink` (which reserves the wrap pass's own `limit`-capped
-    // width regardless of what ends up drawn) — the DRAWN row can only get
-    // shorter here, never wider, so the reservation above already covers it.
+    // Vega draws every title/subtitle text mark with `limit` set and enforces it at render time:
+    // `measure::fit::truncate` cuts a row over the limit with an ellipsis. The wrap measured in the
+    // painted face, so this cut only shortens a row the wrap left over the limit. It runs AFTER `ink`,
+    // which reserves the `limit`-capped width whatever ends up drawn.
+    let advance = |font: &measure::shaped::Font, text: &str| fonts.run(text, font).map(|run| run.advance);
     let (title_lines, sub_lines) = match limit {
         None => (wrap_lines, wrap_sub_lines),
         Some(l) => {
-            let clip = |lines: Vec<String>, fam: &str, fs: f64| -> Result<Vec<String>, String> {
-                lines.into_iter().map(|line| measure::fit::truncate(&line, l, |s| fonts.shaped_width(s, measure::Typeface::plain(fam), fs))).collect()
+            let clip = |lines: Vec<String>, font: &measure::shaped::Font| -> Result<Vec<String>, String> {
+                lines.into_iter().map(|line| measure::fit::truncate(&line, l, |text| advance(font, text))).collect()
             };
-            (clip(wrap_lines, family, title_font_size)?, clip(wrap_sub_lines, sub_family, sub_fs)?)
+            (clip(wrap_lines, &title_font)?, clip(wrap_sub_lines, &sub_font)?)
         }
     };
-    let painted = |lines: &[String], family: &str, size: f64| -> Result<Vec<f64>, String> {
-        lines.iter().map(|line| fonts.shaped_width(line, measure::Typeface::plain(family), size)).collect()
+    let drawn = |lines: &[String], font: &measure::shaped::Font| -> Result<Vec<f64>, String> {
+        lines.iter().map(|line| advance(font, line)).collect()
     };
-    let (title_widths, sub_widths) = (painted(&title_lines, family, title_font_size)?, painted(&sub_lines, sub_family, sub_fs)?);
+    let (title_widths, sub_widths) = (drawn(&title_lines, &title_font)?, drawn(&sub_lines, &sub_font)?);
     Ok(TitleBlock { title_lines, sub_lines, title_widths, sub_widths, ink, title_truncated, subtitle_truncated })
 }
 
@@ -349,7 +347,7 @@ impl FrameTitle {
         title_font: Option<&Font>,
         title_style: Option<&TitleStyle>,
         wrap_w: f64,
-        fonts: &impl TitleWidths,
+        fonts: &FontBook,
     ) -> Result<Self, String> {
         let style = effective_title_style(title_font, title_style)
             .or_else(|| title_style.cloned());

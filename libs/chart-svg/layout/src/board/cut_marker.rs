@@ -43,7 +43,7 @@ pub fn cut_marker(placed: &Style, reason: TruncationReason, book: &FontBook) -> 
     let weight = Weight::of(&font.weight).attr();
     let label = display_text::language::tr("chart.cut_marker", None, &[("reason", &reason_text(reason)?)]).map_err(diag::err_internal)?;
     let face = crate::title::painted_font(placed.font.family.as_str(), &[], font.size, &font.weight, false)?;
-    let label_width = book.raw_advance(&label, &face).map_err(diag::err_internal)?;
+    let label_width = book.run(&label, &face).map(|run| run.advance).map_err(diag::err_internal)?;
     let tooltip = display_text::language::tr("chart.cut_tooltip", None, &[]).map_err(diag::err_internal)?;
     let attrs = Attrs::new()
         .set("class", "dbt-chart-cut-label")

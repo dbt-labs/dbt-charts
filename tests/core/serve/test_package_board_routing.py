@@ -93,7 +93,7 @@ class TestPackageDirectoryListing:
         ) as client:
             response = client.get("/")
         assert response.status_code == 200
-        assert 'href="/pkg_a/"' in response.text.split('class="dbt-sidebar"')[1]
+        assert 'href="/charts/pkg_a/"' in response.text.split('class="dbt-sidebar"')[1]
 
 
 class TestHostBoardShadowsPackageBoard:
@@ -330,9 +330,9 @@ class TestHostDirectoryMergesWithPackage:
         with client:
             response = client.get("/pkg_a/")
             root = client.get("/")
-        assert response.text.count('<a href="/pkg_a/overview">') == 1
-        assert '<a href="/pkg_a/other">' in response.text
-        assert root.text.count('<a href="/pkg_a/">') == 1
+        assert response.text.count('<a href="/charts/pkg_a/overview">') == 1
+        assert '<a href="/charts/pkg_a/other">' in response.text
+        assert root.text.count('<a href="/charts/pkg_a">') == 1
 
     def test_host_namespace_board_shadows_package_index(self, tmp_path: Path) -> None:
         with self._client(tmp_path, host_ns_file=True) as client:

@@ -165,6 +165,8 @@ fn read(
         return Ok(None);
     }
     external.resolve_refs(&mut node, &path, imports, "")?;
+    let deps = crate::expressions::apply(&mut node, external.values).map_err(HoistError::File)?;
+    imports.expressions.extend(deps);
     let parsed = parse::<Board>(&node, None);
     let regional = parsed.twin.regional;
     let mut body = parsed.twin.body;

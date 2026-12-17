@@ -122,6 +122,17 @@ def _decimal_shape(values: list[Decimal], strip_zeros: bool) -> tuple[int, int]:
     return integer_digits + scale, scale
 
 
+class DecimalTooWideError(ValueError):
+    """No DECIMAL of the query engine's precision holds the values exactly."""
+
+    def __init__(self, precision: int) -> None:
+        super().__init__(
+            f"Decimal needs precision {precision}, more than the "
+            f"{_MAX_DECIMAL_PRECISION} the query engine's DECIMAL holds"
+        )
+        self.precision = precision
+
+
 def decimal_precision_scale(values: list[Decimal]) -> tuple[int, int]:
     """(precision, scale) of the narrowest DECIMAL holding every value exactly."""
     precision, scale = _decimal_shape(values, strip_zeros=False)
@@ -131,10 +142,7 @@ def decimal_precision_scale(values: list[Decimal]) -> tuple[int, int]:
         # trailing zeros carry no value.
         precision, scale = _decimal_shape(values, strip_zeros=True)
     if precision > _MAX_DECIMAL_PRECISION:
-        raise ValueError(
-            f"Decimal needs precision {precision}, more than the "
-            f"{_MAX_DECIMAL_PRECISION} the query engine's DECIMAL holds"
-        )
+        raise DecimalTooWideError(precision)
     return precision, scale
 
 

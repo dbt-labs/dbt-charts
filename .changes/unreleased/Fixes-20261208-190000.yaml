@@ -1,0 +1,3 @@
+kind: Fixes
+body: A donut or pie key under a narrow card now wraps a long category name inside the card instead of clipping the name and the value column.
+time: 2026-12-08T19:00:00.000000-08:00

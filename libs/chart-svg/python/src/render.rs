@@ -26,15 +26,13 @@ fn load_shaped_fonts(py: Python<'_>, fonts_dir: &str) -> PyResult<ShapedFonts> {
         .map_err(PyValueError::new_err)
 }
 
-/// A drawn board: its SVG, each chart's own `<svg>` (keyed by its wrapper's `data-chart-id`, with `#2` for a second placement; a chart drawn inline has none), the report's diagnostics, finished (`code`, `params`, `chart`, `path`, `related`, `field`, and a warning's `message` and `fix`), each placed chart's
-/// cell (`id`, then `id#2` for a second placement) and the board's sized extent.
+/// A drawn board: its SVG, each chart's own `<svg>` (keyed by its wrapper's `data-chart-id`, with `#2` for a second placement; a chart drawn inline has none), the report's diagnostics, finished (`code`, `params`, `chart`, `path`, `related`, `field`, and a warning's `message` and `fix`), and the board's sized extent.
 #[pyclass(frozen, module = "dbt_charts._engine")]
 pub struct RenderedBoard {
     #[pyo3(get)]
     svg: String,
     charts: Value,
     diagnostics: Value,
-    boxes: Value,
     horizontal: Value,
     text_lines: Value,
     #[pyo3(get)]
@@ -62,11 +60,6 @@ impl RenderedBoard {
     #[getter]
     fn text_lines<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         json_to_py(py, &self.text_lines)
-    }
-
-    #[getter]
-    fn boxes<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        json_to_py(py, &self.boxes)
     }
 
     /// `{public chart id: bool}`: whether each cartesian chart the engine bound and drew is horizontal.
@@ -250,7 +243,7 @@ impl RunVariables {
 /// `image_failures` why the host could not read each other one the board's text writes, `{reference: reason}` `builtins` the host's
 /// directory variables a custom chart's template reads (`{name: JSON value}`), `derived_formats` `{plan key: {column: format}}` the formats the host
 /// read off the dbt columns each query selects, and `geo` the geo sources the board's maps
-/// draw as JSON text, `{source a chart names: GeoInput}` ([`bind::geo_source::geo_inputs`]; `{}` for a board that draws no map). A `PreparedBoard` draws each chart over it.
+/// draw as JSON text, `{source a chart names: GeoInput}` ([`bind::geo_source::geo_inputs`]; `{}` for a board that draws no map).
 #[pyclass(frozen, module = "dbt_charts._engine")]
 pub struct RunFacts {
     facts: host::RunFacts,
@@ -412,7 +405,6 @@ fn render_board(py: Python<'_>, request: &Bound<'_, BoardRequest>, fonts: &Bound
         charts: Value::Object(rendered.charts.into_iter().map(|(key, svg)| (key, Value::String(svg))).collect()),
         svg: rendered.svg,
         diagnostics: Value::Array(report.diagnostics),
-        boxes: Value::Object(report.boxes),
         text_lines: Value::Object(report.text_lines),
         width: report.width,
         height: report.height,
@@ -453,92 +445,6 @@ fn document(compiled: &normalize::CompiledBoard, facts: engine::host::RunFacts, 
     }
 }
 
-/// One chart drawn in a cell: its own `<svg>`, that `<svg>`'s height and the chart's diagnostics
-/// (`code`, `params`, `chart`).
-#[pyclass(frozen, module = "dbt_charts._engine")]
-pub struct RenderedCell {
-    #[pyo3(get)]
-    svg: String,
-    #[pyo3(get)]
-    height: f64,
-    diagnostics: Value,
-}
-
-#[pymethods]
-impl RenderedCell {
-    #[getter]
-    fn diagnostics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        json_to_py(py, &self.diagnostics)
-    }
-}
-
-/// `PreparedBoard(board, run, fonts)`: one render's board and run, prepared once for every chart the host draws in a cell.
-/// `run` is the whole-board render's [`RunFacts`]; a `PreparedBoard` reads only the fields [`RunFacts`] lists, as each draw carries the rest.
-/// A refusal of the board raises `RenderDiagnosticError`; a wire text that is not `render_board`'s, a
-/// `ValueError`. The GIL is released while preparing.
-#[pyclass(frozen, module = "dbt_charts._engine")]
-pub struct PreparedBoard {
-    board: std::sync::Mutex<host::CellBoard>,
-    fonts: Py<ShapedFonts>,
-}
-
-#[pymethods]
-impl PreparedBoard {
-    #[new]
-    #[pyo3(signature = (board, run, fonts))]
-    fn new(py: Python<'_>, board: &Bound<'_, CompiledBoard>, run: &Bound<'_, RunFacts>, fonts: Py<ShapedFonts>) -> PyResult<Self> {
-        let (compiled, derived) = (&board.get().0, &board.get().1);
-        let facts = run.get().facts();
-        // `Ok` is the engine's diagnostic, `Err` a wire text that is the host's bug.
-        let prepared = py.detach(|| -> Result<host::CellBoard, Result<diagnostic::Diagnostic, String>> {
-            let (board, styles) = (derived.board(compiled).map_err(Ok)?, derived.styles(compiled).map_err(Ok)?);
-            let board = host::widened(&board, &facts.derived_formats).map_err(Err)?.map_or(board, std::sync::Arc::new);
-            let board = host::CellBoard::new(compiled, board, styles, facts).map_err(Err)?;
-            board.check_presets().map_err(Ok)?;
-            Ok(board)
-        });
-        let board = prepared.map_err(|e| match e {
-            Ok(d) => coded_error(py, &d),
-            Err(text) => PyValueError::new_err(text),
-        })?;
-        Ok(Self { board: std::sync::Mutex::new(board), fonts })
-    }
-
-    /// `draw(placement, width, height, inset, title_shift, images)`: the chart placed as
-    /// `placement` (`id`, then `id#2`, as `RenderedBoard.boxes` is keyed) drawn in the host's cell, as
-    /// `render_native` takes it: `width` and `height` inside the padding `inset` (left, right, top,
-    /// bottom) the slot was shrunk by, `height` `None` for the chart's own, under the cols-row
-    /// `title_shift` (`title_dy`, `body_dy`), and `images` the `data:` URI of each project
-    /// image its text writes, by that reference. A refusal raises `RenderDiagnosticError`;
-    /// no other part of the board is laid out. The GIL is released while drawing.
-    #[pyo3(signature = (placement, width, height, inset, title_shift, images))]
-    fn draw(
-        &self,
-        py: Python<'_>,
-        placement: &str,
-        width: f64,
-        height: Option<f64>,
-        inset: (f64, f64, f64, f64),
-        title_shift: (f64, f64),
-        images: bind::run::Images,
-    ) -> PyResult<RenderedCell> {
-        let book = &self.fonts.get().0;
-        let (title_dy, body_dy) = title_shift;
-        let cell = host::Cell { width, height, inset, title_shift: host::TitleShift { title_dy, body_dy } };
-        let drawn = py.detach(|| {
-            let mut board = self.board.lock().map_err(|_| "a draw of this board panicked".to_string())?;
-            board.draw(book, placement, cell, &images)
-        });
-        let drawn = drawn.map_err(PyValueError::new_err)?.map_err(|d| coded_error(py, &d))?;
-        let diagnostics = drawn
-            .diagnostics
-            .iter()
-            .map(|d| wire_render::wire_diagnostic(d, d.params.get("chart_id").and_then(Value::as_str).map(str::to_string)))
-            .collect();
-        Ok(RenderedCell { svg: drawn.svg, height: drawn.height, diagnostics: Value::Array(diagnostics) })
-    }
-}
-
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RenderedBoard>()?;
     m.add_class::<Datasets>()?;
@@ -555,8 +461,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RunFacts>()?;
     m.add_class::<Chrome>()?;
     m.add_class::<BoardRequest>()?;
-    m.add_class::<RenderedCell>()?;
-    m.add_class::<PreparedBoard>()?;
     m.add_class::<ShapedFonts>()?;
     m.add_function(wrap_pyfunction!(load_shaped_fonts, m)?)?;
     m.add_function(wrap_pyfunction!(render_board, m)?)?;

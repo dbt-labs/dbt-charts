@@ -115,7 +115,7 @@ fn weight_css(weight: &FontWeightValue) -> String {
 /// `text`'s advance in `face`, at the weight it paints at.
 fn width(book: &FontBook, face: &Face, text: &str) -> Result<f64, Diagnostic> {
     let weight = measure::fonts::css_weight_axis(&weight_css(&face.weight)).map_err(diag::err_internal)?;
-    book.painted_advance(text, measure::stand_in_family(&face.family), face.size, weight, &face.features).map_err(diag::err_internal)
+    book.run(text, &measure::shaped::Font { family: &face.family, size: face.size, weight, italic: false, features: &face.features }).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 fn text_node(book: &FontBook, role: Role, at: (f64, f64), anchor: &str, face: &Face, body: &str) -> Result<Node, Diagnostic> {
@@ -185,7 +185,7 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         }
     }
     let title_caps = match y.title {
-        Some((face, _)) if key.is_some() => book.cap_height_em(measure::stand_in_family(&face.family)).map_err(diag::err_internal)? * face.size,
+        Some((face, _)) if key.is_some() => book.cap_height_em(&face.family).map_err(diag::err_internal)? * face.size,
         _ => 0.0,
     };
     let key_base_over_tick = if y.title.is_some() { TITLE_OVER_FRAME + title_caps + KEY_OVER_TITLE_CAPS } else { TITLE_OVER_FRAME };

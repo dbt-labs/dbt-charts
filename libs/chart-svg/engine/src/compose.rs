@@ -253,8 +253,7 @@ pub(crate) struct CardBox {
 
 /// A KPI card drawn in `cell`, the cell inside `pad` (left, right, top, bottom), the padding the host shrank
 /// it by. Its `<svg>` extent, its content with the card's background reaching back out over the padding, and the
-/// warnings it raises, in their order. The board's slot and a host's cell both draw a KPI through
-/// this.
+/// warnings it raises, in their order. The board's slot draws a KPI through this.
 pub(crate) fn kpi_card(
     placed: &Style,
     kpi: &bind::bound::Kpi,
@@ -317,7 +316,7 @@ fn marks_root(nodes: Vec<Node>) -> Vec<Node> {
 
 /// A callout card drawn at (width, height), or at its content's height with none, with the project
 /// `images` its host read: its `<svg>` extent, its content and the warnings it raises. The board's
-/// slot and a host's cell both draw a callout through this.
+/// slot draws a callout through this.
 pub(crate) fn callout_card(
     placed: &Style,
     body: &BoardBody,

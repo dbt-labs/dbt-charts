@@ -1,0 +1,5 @@
+kind: Features
+body: 'Style values and the board''s `theme:` take a Jinja expression over variables and query results, such as `theme: "{{ ''neon'' if dark else ''paper'' }}"` or a column''s `visible: "{{ show_cost }}"`.'
+time: 2026-12-10T14:17:41.747154-08:00
+custom:
+    Feature: style_expressions

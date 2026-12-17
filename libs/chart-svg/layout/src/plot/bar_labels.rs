@@ -583,7 +583,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
         let label = site.label;
         // `LabelLayer::new` measures on the authored family, as `FontBook::measure` resolves it.
         let width = match &label.text {
-            Some(text) => book.raw_advance(text, &shaped::Font { family: &layer.family, size: layer.size, weight: None, italic: false, features: &layer.features }).map_err(diag::err_internal)?,
+            Some(text) => book.run(text, &shaped::Font { family: &layer.family, size: layer.size, weight: None, italic: false, features: &layer.features }).map(|run| run.advance).map_err(diag::err_internal)?,
             None => 0.0,
         };
         let need = label_need(horizontal, width, layer.size);
@@ -891,7 +891,13 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
                 blank = true;
             } else {
                 let own_mark = own_bar.map(|bar| Own::Bar { bar, horizontal });
-                let mut seated = seats.clear(&home, anchor, own_mark.as_ref()).then_some((spot, home, over_bar, side));
+                // At its authored position a value names the spot that position sits at (a `bottom` value its bar's base, a
+                // `middle` one the middle); a value moved to another seat names its bar's end.
+                let home_anchor = match swap {
+                    None if matches!(position, "bottom" | "middle") && !labels.stacked && labels.kind != LabelKind::Total => if horizontal { (extent, site.center) } else { (site.center, extent) },
+                    _ => anchor,
+                };
+                let mut seated = seats.clear(&home, home_anchor, own_mark.as_ref()).then_some((spot, home, over_bar, side));
                 if let (None, Some(ends), Some(own_bar)) = (&seated, movable, own_bar) {
                     // A slide never steps past another label to reach its seat.
                     let swept = |b: &Ink| Ink::new(b.x1.min(home.x1), b.y1.min(home.y1), b.x2.max(home.x2), b.y2.max(home.y2));

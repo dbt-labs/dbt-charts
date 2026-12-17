@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.core.fonts import (
+    FONT_REGISTRY,
     SOURCE_CODE_PRO_FONT_FAMILY,
 )
 from dbt_charts.core.project import Project
@@ -98,7 +99,12 @@ class TestLiveHostKeepsUrls:
 
     def test_declared_once_now_that_page_css_dropped_its_copy(self, executor) -> None:
         html = _render(executor, format="html")
-        assert html.count("InterVariable.woff2") == 1
+        blocks = sum(
+            1 + len(face.aliases)
+            for face in FONT_REGISTRY
+            if face.web_file == "InterVariable.woff2"
+        )
+        assert html.count("InterVariable.woff2") == blocks
 
 
 class TestSvgFollowsTheFlag:

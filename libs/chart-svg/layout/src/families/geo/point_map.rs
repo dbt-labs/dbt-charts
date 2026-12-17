@@ -64,8 +64,8 @@ struct Legends {
 impl Legends {
     fn of(context: &Context, card: &PointMapCard, book: &FontBook, card_width: f64, plot: Size) -> Result<Self, Diagnostic> {
         let gradient_id = format!("geo_grad-{}", placed_scope(card.chart_id, card.placement));
-        let color = card.map.color_key.as_ref().map(|key: &MapKey| legend_of(context, key, &gradient_id, book, card_width, plot)).transpose()?;
-        let size = card.map.size_key.as_ref().filter(|_| card.map.baseline_key.is_none()).map(|key| SizeLegend::keyed(key, card.map.opacity, book)).transpose()?;
+        let color = card.map.color_key.as_ref().filter(|_| card.map.key_visible).map(|key: &MapKey| legend_of(context, key, &gradient_id, book, card_width, plot)).transpose()?;
+        let size = card.map.size_key.as_ref().filter(|_| card.map.key_visible && card.map.baseline_key.is_none()).map(|key| SizeLegend::keyed(key, card.map.opacity, book)).transpose()?;
         Ok(Self { color, size })
     }
 
@@ -142,7 +142,7 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
     let fitter = Fitter::new(&name, params.as_ref(), layers);
     let stroke_reach = if map.basemap.as_ref().is_some_and(|basemap| basemap.stroke.is_some()) { 1.0 } else { 0.0 };
     let baseline = match (&map.baseline_key, &map.size_key) {
-        (Some(ink), Some(sizes)) => Some((BaselineKey::new(sizes, book)?.fits(w - pad.0 - pad.1)?, ink)),
+        (Some(ink), Some(sizes)) if map.key_visible => Some((BaselineKey::new(sizes, book)?.fits(w - pad.0 - pad.1)?, ink)),
         _ => None,
     };
     let key_h = baseline.as_ref().map_or(0.0, |(key, _)| key.height);

@@ -614,21 +614,28 @@ def bulk_schema_for_config(source_config: ResolvedSourceConfig) -> SchemaTree:
 def bulk_tables_for_config(
     source_config: SourceConfig, schemas: Collection[str]
 ) -> dict[str, list[str]]:
-    """Return source_config's table names by schema from a single warehouse query.
+    """Return source_config's table names by schema.
 
     The tables-only sibling of :func:`bulk_schema_for_config`: it reads the
     ``TABLES`` metadata view instead of ``COLUMNS``, so a warehouse with
-    millions of columns still lists within the row ceiling. Only
+    millions of columns still lists within the row ceiling. BigQuery instead
+    lists each requested dataset through the API, which needs only dataset-level
+    access, and skips one absent from ``list_datasets``: without project-level
+    access BigQuery answers a missing dataset with 403, not 404. Only
     ``schemas`` are listed (compared case-insensitively on a dialect that folds
     identifier case); an empty collection lists nothing and runs no query. Same
-    scope rules and failure contract (``NotImplementedError`` for a dialect without a bulk form,
+    failure contract (``NotImplementedError`` for a dialect without a bulk form,
     ``RuntimeError`` for a driver error or a truncated result).
     """
     from dbt_charts.core.inspect.bulk_schema import parse_bulk_table_rows
+    from dbt_charts.core.sources.models import BigQuerySourceConfig
 
     if not schemas:
         return {}
     names = sorted(schemas)
+
+    if isinstance(source_config, BigQuerySourceConfig):
+        return _bigquery_tables(source_config, names)
 
     def build_sql(dialect: SQLDialect, scope: str) -> str:
         return dialect.bulk_tables_sql(scope, names)
@@ -637,6 +644,26 @@ def bulk_tables_for_config(
         source_config, build_sql, label="bulk_tables_for_config", unit="table"
     )
     return parse_bulk_table_rows(rows)
+
+
+def _bigquery_tables(
+    source_config: BigQuerySourceConfig, datasets: list[str]
+) -> dict[str, list[str]]:
+    tables: dict[str, list[str]] = {}
+    try:
+        client = _client_for(source_config)
+        existing = {ds.dataset_id for ds in client.list_datasets()}
+        for dataset in datasets:
+            if dataset not in existing:
+                continue
+            names = sorted(t.table_id for t in client.list_tables(dataset))
+            if names:
+                tables[dataset] = names
+    except ImportError:
+        raise
+    except Exception as e:  # noqa: BLE001 — normalize SDK errors to RuntimeError
+        raise RuntimeError(f"bulk_tables_for_config query failed: {e}") from e
+    return tables
 
 
 def _bulk_rows_for_config(

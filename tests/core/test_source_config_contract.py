@@ -91,7 +91,7 @@ class TestDatabaseSourceConfigContracts:
             impersonate_service_account="reader@example.iam.gserviceaccount.com",
             job_retry_deadline_seconds=30,
             job_retries=3,
-            job_creation_timeout_seconds=5,
+            job_creation_timeout_seconds=60,
             job_execution_timeout_seconds=60,
             token="token",
             refresh_token="refresh-token",
@@ -438,9 +438,9 @@ class TestConnectBudgetDefaults:
         config = RedshiftSourceConfig(type="redshift", host="h", dbname="d")
         assert config.connect_timeout is None
 
-    def test_bigquery_job_creation_timeout_is_five(self) -> None:
+    def test_bigquery_job_creation_timeout_is_sixty(self) -> None:
         config = BigQuerySourceConfig(type="bigquery", project="p", dataset="d")
-        assert config.job_creation_timeout_seconds == 5
+        assert config.job_creation_timeout_seconds == 60
 
     def test_databricks_connect_timeout_is_fifteen(self) -> None:
         config = DatabricksSourceConfig(

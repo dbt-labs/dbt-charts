@@ -246,7 +246,10 @@ pub fn lint(
         .keys()
         .map(String::as_str)
         .filter(|name| {
-            !name.starts_with('_') && !name.starts_with('@') && !referenced.contains(*name)
+            !name.starts_with('_')
+                && !name.starts_with('@')
+                && !referenced.contains(*name)
+                && !facts.expression_queries.contains(*name)
         })
         .collect();
     unread.sort_unstable();

@@ -1493,6 +1493,19 @@
     A daily series with no weekend rows does not count Saturdays and Sundays as missing.
   summary: Fired when a temporal line or area joins across periods that have no row.
   docs_topic: charts
+- code: WARN-LINE-SPARSE-DAILY
+  level: warning
+  title: Line over daily dates that are mostly missing
+  template: 'Chart {chart_id!r}: only {present} of the {span} days from {first} to {last}
+    have a row, so the line joins event days as if it were a daily series.'
+  fix: 'Roll the query up to weeks or months, with a 0 for each empty one, or use `type: bar`.
+    If the line is deliberate, add WARN-LINE-SPARSE-DAILY to the chart''s warnings_ignore.'
+  doc: Fires on a line chart with a temporal x of daily dates when a series has rows for fewer
+    than half the days between its first and last date, over two weeks or more, and those dates
+    keep no regular step. A regular step is a cadence, which WARN-LINE-JOINS-MISSING-PERIODS
+    reads. The chart draws as authored.
+  summary: Fired when a line's daily dates are mostly missing.
+  docs_topic: charts
 - code: WARN-TEMPORAL-SINGLE-POINT
   level: warning
   title: Temporal line or area chart has only one data point

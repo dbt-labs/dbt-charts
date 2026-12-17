@@ -1,0 +1,5 @@
+kind: Features
+body: Boards can name `Inter` in a font stack, and a `family:` that starts with a font dbt Charts does not ship now warns with WARN-FONT-NOT-SHIPPED, listing the shipped fonts
+time: 2026-12-09T13:24:59.745379-08:00
+custom:
+    Feature: none

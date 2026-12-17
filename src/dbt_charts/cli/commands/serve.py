@@ -97,12 +97,12 @@ def serve_command(
     """Start unified dbt charts server.
 
     This command starts a FastAPI server that serves:
-    - Any board file at /{path}/?var=value (path.yml → /path/)
+    - Any board file at /charts/{path}/?var=value (path.yml → /charts/path/)
     - Health check at /health
 
     Example URLs:
-        http://localhost:9876/
-        http://localhost:9876/sales/?region=West
+        http://localhost:9876/charts/
+        http://localhost:9876/charts/sales/?region=West
 
     Args:
         port: Port number to serve on (auto-resolved if not specified)

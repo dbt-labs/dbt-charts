@@ -29,6 +29,8 @@ pub struct Merged {
     pub lint: MetaLint,
     /// The layout and heading-margin warnings of the fold, in Python's order.
     pub warnings: Vec<MergeWarning>,
+    /// What the metas' and fragments' style expressions read.
+    pub expressions: crate::expressions::ExpressionDeps,
     own_cascaded: Patch,
     own_extends: Vec<String>,
     meta_themes: usize,
@@ -117,9 +119,10 @@ pub fn merged_patch(
     boards_root: &str,
     files: &dyn ProjectFiles,
     today: Date,
+    values: Option<&crate::expressions::ExpressionValues>,
 ) -> Result<Merged, FoldError> {
     let root = if boards_root == "." { "" } else { boards_root };
-    let mut cx = Cx::new(files, root, today);
+    let mut cx = Cx::new(files, root, today, values);
     let mut base = Patch::default();
     for (meta, text) in find_meta_files(parent(board_path), root, files)? {
         let (own, entries) = cx.parse(&meta, &text, true)?;
@@ -143,6 +146,7 @@ pub fn merged_patch(
         notices: out.notices,
         lint: out.lint,
         warnings,
+        expressions: out.expressions,
         own_cascaded,
         own_extends: entries,
         meta_themes,

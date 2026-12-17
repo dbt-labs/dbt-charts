@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,16 @@ from dbt_charts.core.render.render_result import RenderResult
 
 from ..._run import Run
 from .._svg_render import render_board_svg_result
+
+_CITIES = """
+  q:
+    type: values
+    rows:
+      - {lat: 34.05, lng: -118.25, profit: 100}
+      - {lat: 40.71, lng: -74.01, profit: 0}
+      - {lat: 47.61, lng: -122.33, profit: -25}
+      - {lat: 9.0, lng: 168.0, profit: 50}
+"""
 
 _POPULATION = """
   q:
@@ -124,3 +135,141 @@ def test_a_point_map_beside_a_chart_in_a_cols_row_paints_in_the_png(
     pixels = list(map_half.getdata())
     inked = sum(pixel != (255, 255, 255) for pixel in pixels)
     assert inked > min_inked_share * len(pixels)
+
+
+_RING_STYLE = (
+    "\n    style:\n      marks:\n        point:\n          filled: false\n"
+    "          stroke_width: 6\n          color: '#ff0000'\n"
+)
+
+
+def _circles(svg: str) -> list[str]:
+    return re.findall(r'<path [^>]*aria-roledescription="circle"[^>]*>', svg)
+
+
+@pytest.mark.parametrize("chart_type", ["point_map", "bubble_map"])
+def test_an_unfilled_map_point_is_a_ring_of_the_authored_width(
+    chart_type: str,
+) -> None:
+    size = "    size: profit\n" if chart_type == "bubble_map" else ""
+    result = _render(
+        _CITIES,
+        f"type: {chart_type}\n    latitude: lat\n    longitude: lng\n{size}"
+        f"    projection: mercator{_RING_STYLE}",
+    )
+
+    assert not result.chart_errors
+    circles = _circles(result.output)
+    assert circles
+    for circle in circles:
+        assert 'stroke="#ff0000"' in circle
+        assert 'stroke-width="6"' in circle
+        assert 'fill="#ffffff"' in circle.lower()
+    if chart_type == "bubble_map":
+        key = [
+            path
+            for path in re.findall(r"<path [^>]*>", result.output)
+            if "aria-roledescription" not in path and 'stroke="#ff0000"' in path
+        ]
+        assert key
+        assert all('fill="#ffffff"' in path.lower() for path in key)
+
+
+def test_a_map_color_gradient_palette_paints_the_color_channel() -> None:
+    result = _render(
+        _CITIES,
+        "type: bubble_map\n    latitude: lat\n    longitude: lng\n"
+        "    size: profit\n    color: profit\n    projection: mercator\n"
+        "    style:\n      color:\n        gradient:\n          palette:\n"
+        "            - '#ff0000'\n            - '#00ff00'\n",
+    )
+
+    assert not result.chart_errors
+    fills = set(re.findall(r'fill="([^"]+)"', "".join(_circles(result.output))))
+    assert {"rgb(255, 0, 0)", "rgb(0, 255, 0)"} <= fills
+
+
+def test_a_map_gradient_palette_the_engine_discourages_warns_like_any_chart() -> None:
+    result = _render(
+        _CITIES,
+        "type: bubble_map\n    latitude: lat\n    longitude: lng\n"
+        "    size: profit\n    color: profit\n    projection: mercator\n"
+        "    style:\n      color:\n        gradient:\n          palette: RdYlGn\n",
+    )
+
+    assert not result.chart_errors
+    codes = {w.code for w in result.warnings}
+    assert {"WARN-PALETTE-UNSUPPORTED", "WARN-GRADIENT-HINGE-MISMATCH"} <= codes
+
+
+def test_a_map_gradient_over_a_text_color_column_is_refused_like_scatter() -> None:
+    result = _render(
+        """
+  q:
+    type: values
+    rows:
+      - {lat: 34.05, lng: -118.25, region: west}
+      - {lat: 40.71, lng: -74.01, region: east}
+""",
+        "type: point_map\n    latitude: lat\n    longitude: lng\n"
+        "    color: region\n    projection: mercator\n"
+        "    style:\n      color:\n        gradient:\n          palette: blues\n",
+    )
+
+    assert result.board_error is not None
+    assert result.board_error.code == "ERR-CHART-MEASURE-IS-TEXT"
+
+
+def test_an_unfilled_map_size_legend_beside_a_color_channel_is_black_rings() -> None:
+    result = _render(
+        _CITIES,
+        "type: bubble_map\n    latitude: lat\n    longitude: lng\n"
+        "    size: profit\n    color: profit\n    projection: mercator\n"
+        "    style:\n      marks:\n        point:\n          filled: false\n",
+    )
+
+    assert not result.chart_errors
+    key = [
+        path
+        for path in re.findall(r"<path [^>]*>", result.output)
+        if "aria-roledescription" not in path and 'stroke="black"' in path
+    ]
+    assert key
+    assert all('fill="#ffffff"' in path.lower() for path in key)
+
+
+def test_a_map_draws_a_geo_source_the_project_registers(tmp_path: Path) -> None:
+    from dbt_charts.core.board import render_dashboard
+
+    (tmp_path / "dbt_charts.yml").write_text(
+        "geo_sources:\n"
+        "  my-states:\n"
+        "    url: bundled:us-10m.json\n"
+        "    format: topojson\n"
+        "    feature: states\n"
+        "    projection: albersUsa\n"
+        "    key: id\n"
+        "    key_format: numeric\n"
+        "    key_examples:\n"
+        '      - "6"\n'
+    )
+    (tmp_path / "charts").mkdir()
+    (tmp_path / "charts" / "registry.yml").write_text(
+        _board(
+            _POPULATION,
+            "type: map\n    geo_source: my-states\n    lookup: state_code\n"
+            "    value: pop",
+        )
+    )
+    project = FilesystemProject(tmp_path)
+    result = render_dashboard(
+        board=project.path("charts/registry.yml").read_board(),
+        project=project,
+        env=build_exec_env(project, read_only=False),
+        result_cache=None,
+        format="svg",
+    )
+
+    assert not result.chart_errors, result.chart_errors
+    assert result.status == "ok", result.board_error
+    assert 'class="mark-shape role-mark' in str(result.data)

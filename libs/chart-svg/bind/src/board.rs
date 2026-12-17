@@ -3,8 +3,7 @@
 //! `bind(&Board, &ChartStyles, &RunResult)` is the spine entry. `bind_chart` binds one chart
 //! at one placement: its error card, else its family's bind under `families/`, in the total
 //! style of the body that places it. `placement` builds the `Placed` the family's `bind`
-//! derives from, after its own refusals. `placed_as` finds one chart's placement by the key a
-//! host's layout walk gives it, reading only the items that place a chart bearing that public id.
+//! derives from, after its own refusals.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -1757,80 +1756,6 @@ pub(crate) fn probe_drawn(probe: &SingleRowBoolProbe, surface: &str, styles: &Ch
             "ValueError: Cannot coerce {other} to bool; expected true/false/1/0/yes/no"
         ))),
     }
-}
-
-/// The chart placed as `key`, where it sits and which of its own drawn placements it is (0 for the
-/// first): by public id, `id` for the first drawn placement of any chart bearing it and `id#2` for the
-/// second, as a host's layout walk keys the charts it draws. Two inline charts in sibling boards can
-/// share a public id, so `id#2` may be another chart's first placement. Only the items that place a
-/// chart bearing that id are read for whether they draw, so a `visible:`, tab or details state
-/// elsewhere on the board does not reach it.
-pub fn placed_as(board: &Board, styles: &ChartStyles, run: &RunResult, key: &str) -> Result<(ItemId, ChartId, usize), Diagnostic> {
-    let (public, nth) = match key.rsplit_once('#') {
-        Some((public, n)) => (public, n.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(|| diag::err_internal(format!("the placement key {key} has no count")))?),
-        None => (key, 1),
-    };
-    // Two inline charts in sibling boards can share a public id, so the nth placement is counted across every chart that bears it.
-    let named: BTreeSet<&ChartId> = styles.public_ids.iter().filter(|(_, id)| id.as_str() == public).map(|(chart, _)| chart).collect();
-    if named.is_empty() {
-        return Err(diag::err_internal(format!("the board has no chart {public}")));
-    }
-    let unplaced = || diag::err_internal(format!("the board draws no chart placed as {key}"));
-    let mut seen = Placements::default();
-    let (at, chart) = nth_drawn(&board.body, &ItemId::root(), styles, run, &named, nth, &mut seen)?.ok_or_else(unplaced)?;
-    let ordinal = seen.of[&chart] - 1;
-    Ok((at, chart, ordinal))
-}
-
-/// Whether `body` or a board nested in it places any of `charts`, in any tab.
-fn places(body: &BoardBody, at: &ItemId, charts: &BTreeSet<&ChartId>) -> bool {
-    items(body, at).any(|placement| match placement.item {
-        LayoutItem::Chart { id, .. } => charts.contains(id),
-        LayoutItem::Board(nested) => places(&nested.body, &placement.id, charts),
-    })
-}
-
-/// The drawn placements `nth_drawn` has passed: all of them, and each chart's own.
-#[derive(Default)]
-struct Placements {
-    all: usize,
-    of: BTreeMap<ChartId, usize>,
-}
-
-/// The `nth` drawn placement of any of `charts` under `body`, counting on from `seen`, and the chart
-/// placed there: `hide`'s reading of details, tabs and `visible:`, made only where one is placed.
-fn nth_drawn(body: &BoardBody, at: &ItemId, styles: &ChartStyles, run: &RunResult, charts: &BTreeSet<&ChartId>, nth: usize, seen: &mut Placements) -> Result<Option<(ItemId, ChartId)>, Diagnostic> {
-    if !places(body, at, charts) {
-        return Ok(None);
-    }
-    if body.details.is_some() && !details_open(fact(&styles.details, at, "details")?, run) {
-        return Ok(None);
-    }
-    let (mut open, mut sections) = (BTreeMap::new(), BTreeMap::new());
-    record_open_tabs(&body.layout, &body.id, at, styles, run, (&mut open, &mut sections), None)?;
-    for placement in items(body, at) {
-        if !bound::in_open_tab(&open, &body.id, &placement.pane) || in_collapsed_pane(&body.layout, &placement.pane, &sections) {
-            continue;
-        }
-        match placement.item {
-            LayoutItem::Chart { id, visible } if charts.contains(id) && drawn(visible.as_ref(), styles, run)? => {
-                seen.all += 1;
-                *seen.of.entry(id.clone()).or_default() += 1;
-                if seen.all == nth {
-                    return Ok(Some((placement.id, id.clone())));
-                }
-            }
-            LayoutItem::Chart { .. } => {}
-            LayoutItem::Board(nested) => {
-                if places(&nested.body, &placement.id, charts) && drawn(nested.visible.as_ref(), styles, run)? {
-                    if let Some(found) = nth_drawn(&nested.body, &placement.id, styles, run, charts, nth, seen)? {
-                        return Ok(Some(found));
-                    }
-                }
-            }
-        }
-    }
-    Ok(None)
 }
 
 /// Every item under `body` whose `visible:` is false, the open tab of each tabs layout and the state

@@ -181,6 +181,7 @@ def _sidebar(
 def render_nav_html(
     nav_dir: ProjectDirectory,
     url_mount_dir: str,
+    url_root: str,
     current_label: str,
     board_theme: str | None,
     content_left: str,
@@ -200,6 +201,9 @@ def render_nav_html(
         nav_dir: Directory whose contents populate the file-menu dropdown — the
             served board's parent for board URLs; the directory itself for listings.
         url_mount_dir: forwarded to ``lazy_dir_context``.
+        url_root: the URL prefix the host serves boards under (``/charts`` for
+            ``dct serve``, empty for a host that serves them at ``/``), put in
+            front of every board and folder link.
         current_label: trigger label; also the value matched in the file menu
             for highlighting and for deriving the trigger href (the URL of the
             matching peer board, or empty for a directory listing where no peer
@@ -262,6 +266,7 @@ def render_nav_html(
             "nav/nav-fragment.html",
             **ctx,
             sidebar=sidebar,
+            url_root=url_root,
             content_left=content_left,
             show_download=show_download,
             show_actions=show_actions,

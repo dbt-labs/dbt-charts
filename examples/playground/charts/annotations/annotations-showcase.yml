@@ -124,7 +124,7 @@ charts:
             text:
               font:
                 style: italic
-                family: "Georgia, serif"
+                family: "'Source Serif 4', Georgia, serif"
                 color: category[3]
               dx: 4
       - type: note

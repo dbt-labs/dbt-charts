@@ -32,7 +32,7 @@ use crate::conditional::matching;
 use crate::legend_position::Placement;
 use crate::bound::{Basemap, CategoryExcess, Empty, EmptyCard, Failure, Family, GradientKey, Href, KeyRun, Look, MapKey, Point, PointMap, SizeFootnote, SizeKey, SizePaint, SizeScale, SymbolKey};
 use crate::category_colors::{scale_for, series_colors, CategoryColorScale};
-use crate::color_scale::ContinuousColor;
+use crate::color_scale::{ContinuousColor, ScaleTarget};
 use crate::derived::Placed;
 use crate::formats::{column_format, AuthoredFormat, Formats, Kind, Tiers};
 use crate::geo_join::{description, js_cell_string, js_number, normalized};
@@ -79,10 +79,10 @@ fn check_conditional(id: &ChartId, chart: &PointMapChart, run: &RunResult, condi
 }
 
 /// The paint, area and look of the circle drawn for `row`: what the rules it matches set over the circle's own `ink`,
-/// `area` and `opacity`. A rule that unfills a circle moves its ink to the ring and fills the interior.
-fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, row: &Map<String, Value>, ink: Option<String>, area: f64, opacity: f64) -> Result<(Option<String>, f64, Look), Diagnostic> {
-    let mut look = Look::plain(opacity);
-    let (mut color, mut interior, mut filled, mut size) = (None, None, None, None);
+/// `area` and the point `mark`. An unfilled circle moves its ink to the ring and fills the interior.
+fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, row: &Map<String, Value>, ink: Option<String>, area: f64, mark: &Mark) -> Result<(Option<String>, f64, Look), Diagnostic> {
+    let mut look = Look::plain(mark.opacity);
+    let (mut color, mut interior, mut filled, mut size, mut width) = (None, None, None, None, None);
     for (column, rules) in conditional {
         for rule in matching(rules, |rule| &rule.predicate, column, row.get(column), "point_map")? {
             let Some(point) = rule.marks.point.as_ref().map(|ringed| &ringed.point) else { continue };
@@ -94,16 +94,20 @@ fn restyle(conditional: &IndexMap<String, Vec<PointMapChartStyleConditional>>, r
                 look.shape = VegaSymbol::from_name(shape.as_str()).ok_or_else(|| diag::err_internal(format!("the point shape {:?} is no Vega symbol", shape.as_str())))?;
             }
             look.opacity = point.opacity.unwrap_or(look.opacity);
-            look.stroke_width = point.stroke_width.unwrap_or(look.stroke_width);
+            width = point.stroke_width.or(width);
         }
     }
     let ink = color.or(ink);
-    let paint = if filled == Some(false) {
-        let Some(interior) = interior else { return Err(diag::err_geo_option_conflict("point_map: a conditional rule that sets `filled: false` needs a `fill` for the point's interior")) };
+    let filled = filled.unwrap_or(mark.filled);
+    if let Some(width) = width.or((!filled).then_some(mark.stroke_width)) {
+        look.stroke_width = width;
+    }
+    let paint = if filled {
+        ink
+    } else {
+        let Some(interior) = interior.or_else(|| (!mark.filled).then(|| mark.interior.clone())) else { return Err(diag::err_geo_option_conflict("point_map: a conditional rule that sets `filled: false` needs a `fill` for the point's interior")) };
         look.stroke = ink;
         Some(interior)
-    } else {
-        ink
     };
     Ok((paint, size.unwrap_or(area), look))
 }
@@ -167,6 +171,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     };
     let (halo, named) = (style.marks.point.halo, style.named.unwrap_or(0) as usize);
     let baseline_key = style.size_key.is_some().then(|| single_series_fill(placed)).transpose()?;
+    let key_visible = placed.key_visible()?;
     // `no_results::nothing_to_plot`: a query with no row draws the card's "No results" in place of the map.
     if raw.is_empty() {
         let empty = EmptyCard { empty: Empty { filters: run.empty_filters_line(placed.public_id) }, headline: placed.style.charts.key.legend.base.label.element.font.clone() };
@@ -184,6 +189,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
             color_key: None,
             size_key: None,
             baseline_key,
+            key_visible,
             halo,
             named,
             named_asked: placed.asks_labels,
@@ -278,8 +284,10 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         (1.., Some(size)) => Some(crate::geoshape::datum_label_format(board, Some(query), placed, size, raw)?),
         _ => None,
     };
-    let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field: geo.color.as_ref().map(|c| c.as_str()).filter(|f| !f.is_empty()), albers: projection_type == "albersUsa", named: (named, named_format), link, raw };
-    let Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories, legend_warning } = marks.bind(context, &all_rows)?;
+    let color_field = geo.color.as_ref().map(|c| c.as_str()).filter(|f| !f.is_empty());
+    let magnitude_colored = crate::channels::magnitude_colored(placed.chart, placed.own, dataset, color_field)?;
+    let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field, albers: projection_type == "albersUsa", named: (named, named_format), link, raw };
+    let Drawn { points, fit_points, color_key, size_key, excess_categories, legend_warning } = marks.bind(context, &all_rows)?;
     diagnostics.extend(legend_warning);
     // `named` names points by their `size:`, and a map with none has nothing to rank; a `size_key` keys that field's scale.
     if named > 0 && points.iter().all(|point| point.name.is_none()) {
@@ -302,11 +310,12 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
         basemap,
         fit_points,
         points,
-        opacity: point_style(placed)?.1,
+        opacity: point_style(placed)?.opacity,
         link_open,
         color_key,
         size_key,
         baseline_key,
+        key_visible,
         halo,
         named,
         named_asked: placed.asks_labels,
@@ -359,12 +368,28 @@ fn sort_domain(domain: &mut [Value]) -> Result<(), Diagnostic> {
     crate::v8_sort::sort(domain, &mut ascending)
 }
 
-/// The point mark's area and opacity: the engine draws a circle of the mark's `size` where no
-/// `size:` channel scales it. An `auto` size is the theme leaving the point mark unsized.
-fn point_style(placed: &Placed) -> Result<(f64, f64), Diagnostic> {
+/// The point mark: the area of a circle where no `size:` channel scales it, and the look every circle draws with before a
+/// rule restyles it. An unfilled circle is a ring of `stroke_width` over `interior`; an `auto` width draws no ring, as
+/// scatter's does.
+struct Mark {
+    area: f64,
+    opacity: f64,
+    stroke_width: f64,
+    filled: bool,
+    interior: String,
+}
+
+/// The point mark. An `auto` size is the theme leaving the point mark unsized.
+fn point_style(placed: &Placed) -> Result<Mark, Diagnostic> {
     let point = &placed.style.charts.point_map.marks.point.point;
     match point.size {
-        Engine::Value(size) => Ok((size, point.opacity)),
+        Engine::Value(area) => Ok(Mark {
+            area,
+            opacity: point.opacity,
+            stroke_width: crate::families::cartesian::ring_width(&point.stroke_width),
+            filled: point.filled,
+            interior: point.fill.as_str().to_string(),
+        }),
         Engine::Rule(_) => Err(diag::err_geo_option_conflict("point_map: the point mark's `size` is `auto` and the map has no `size:` channel to scale it, so set a number under `style.charts.point_map.marks.point.size` or add `size:`")),
     }
 }
@@ -551,7 +576,6 @@ enum Coloring {
 
 struct Drawn {
     excess_categories: Option<CategoryExcess>,
-    magnitude_colored: bool,
     points: Vec<Point>,
     fit_points: Vec<(f64, f64)>,
     color_key: Option<MapKey>,
@@ -590,20 +614,20 @@ impl Marks<'_> {
         let labels = self.labels;
         let channel_title = |field: &str| field_display_text(field, labels, case);
         let palette = crate::geoshape::palette(placed.style)?;
+        // An authored gradient paints the channel as a continuous scale whatever its type; a text column is refused, as scatter's is.
+        let authored_gradient = crate::channels::style_gradient(placed.chart, placed.own).is_some();
         let color_type = color_field
             .map(|field| {
-                if scale_for(self.scales, field, &palette).is_some() {
+                if authored_gradient {
+                    crate::column_kind::field_channel(self.schema, all_rows, field, crate::column_kind::Role::Measure)?;
+                    Ok(VegaType::Quantitative)
+                } else if scale_for(self.scales, field, &palette).is_some() {
                     Ok(VegaType::Nominal)
                 } else {
                     infer_vega_type(self.schema, all_rows, field).map_err(diag::err_internal)
                 }
             })
             .transpose()?;
-        // The column's type decides, whatever the board's plan makes of its values.
-        let magnitude_colored = match color_field {
-            Some(field) => infer_vega_type(self.schema, self.raw, field).map_err(diag::err_internal)? == VegaType::Quantitative,
-            None => false,
-        };
         // Vega-Lite filters a row whose size, or continuous color, is not a finite number before it draws or scales anything.
         let rows: Vec<&Map<String, Value>> = all_rows
             .iter()
@@ -665,11 +689,16 @@ impl Marks<'_> {
         };
         let size_scale = SizeScale { title, domain, style: size_style.clone(), by_row: Default::default(), footnote: SizeFootnote::of(size_style.r#type, self.placed.style)? };
         let single_fill = single_series_fill(placed)?;
+        let mark = point_style(placed)?;
         let size_key = if size_field.is_some() || self.collapse {
             // No drawn row leaves the scale's domain empty: the legend keeps its title alone.
             let (values, labels) = if size_values.is_empty() { (Vec::new(), Vec::new()) } else { size_ladder(context, &size_scale, self.collapse)? };
             let areas = values.iter().map(|&v| size_scale.area(v)).collect();
-            let paint = if color_field.is_some() { SizePaint::Black } else { SizePaint::Fill(single_fill.clone()) };
+            let paint = match (mark.filled, color_field.is_some()) {
+                (true, true) => SizePaint::Black,
+                (true, false) => SizePaint::Fill(single_fill.clone()),
+                (false, colored) => SizePaint::Ring { interior: mark.interior.clone(), stroke: if colored { "black".to_string() } else { single_fill.clone() } },
+            };
             Some(SizeKey { title: size_scale.title.clone(), labels, areas, base: vega_faces(placed, SYMBOL_LABEL_OFFSET)?, paint, footnote: size_scale.footnote.clone() })
         } else {
             None
@@ -732,7 +761,6 @@ impl Marks<'_> {
             let raw = crate::links::row_link(template, &fields, row.unwrap_or(&Map::new()))?;
             crate::links::resolve(&raw, self.run).map(Some)
         };
-        let (default_area, opacity) = point_style(placed)?;
         // A named circle prints its size in the value-label format, not the tooltip's.
         let name_of = |value: Option<f64>| -> Result<Option<String>, Diagnostic> {
             let (1.., Some(value)) = (self.named.0, value) else { return Ok(None) };
@@ -760,10 +788,11 @@ impl Marks<'_> {
                 }
                 described.push((COUNT_TITLE.to_string(), n));
                 let value = Some(*count as f64);
-                points.push(Point { at: *at, area: size_scale.area(*count as f64), fill: Some(single_fill.clone()), label: describe(described), href: href_of(None)?, look: Look::plain(opacity), value, name: name_of(value)? });
+                let (fill, area, look) = restyle(&IndexMap::new(), &Map::new(), Some(single_fill.clone()), size_scale.area(*count as f64), &mark)?;
+                points.push(Point { at: *at, area, fill, label: describe(described), href: href_of(None)?, look, value, name: name_of(value)? });
             }
             let fit_points = groups.iter().filter(|g| g.in_fit).filter_map(|g| g.at).collect();
-            return Ok(Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories: None, legend_warning });
+            return Ok(Drawn { points, fit_points, color_key, size_key, excess_categories: None, legend_warning });
         }
 
         // Columns that join the tooltip after the described channels: the first row's keys until the list holds `MAX_TOOLTIP_FIELDS`.
@@ -835,8 +864,8 @@ impl Marks<'_> {
                     described.push((field_title(field)?, other_text(row, field, *kind)?));
                 }
                 let label = described.into_iter().map(|(title, value)| format!("{title}: {value}")).collect::<Vec<_>>().join("; ");
-                let channel_area = if size_field.is_some() { size_scale.area(size_values[i]) } else { default_area };
-                let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, opacity)?;
+                let channel_area = if size_field.is_some() { size_scale.area(size_values[i]) } else { mark.area };
+                let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, &mark)?;
                 let value = size_field.map(|_| size_values[i]);
                 points.push(Point { at, area, fill, label, href: href_of(Some(row))?, look, value, name: name_of(value)? });
                 continue;
@@ -865,8 +894,8 @@ impl Marks<'_> {
             for (field, kind) in others.iter().zip(&other_types) {
                 described.push((field_title(field)?, other_text(row, field, *kind)?));
             }
-            let channel_area = if size_field.is_some() { size_scale.area(size_values[i]) } else { default_area };
-            let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, opacity)?;
+            let channel_area = if size_field.is_some() { size_scale.area(size_values[i]) } else { mark.area };
+            let (fill, area, look) = restyle(self.conditional, row, self.fill(&coloring, i, &single_fill, row)?, channel_area, &mark)?;
             let value = size_field.map(|_| size_values[i]);
             points.push(Point { at, area, fill, label: describe(described), href: href_of(Some(row))?, look, value, name: name_of(value)? });
         }
@@ -889,7 +918,7 @@ impl Marks<'_> {
             }
             _ => None,
         };
-        Ok(Drawn { points, fit_points, color_key, size_key, magnitude_colored, excess_categories, legend_warning })
+        Ok(Drawn { points, fit_points, color_key, size_key, excess_categories, legend_warning })
     }
 
     /// The fill of row `i`: its color scale's, none where the scale gives the cell none, else the single-series ink.
@@ -913,7 +942,10 @@ impl Marks<'_> {
                 // With no drawn value Vega's domain is empty and its ends are `NaN`.
                 let lo = values.iter().copied().reduce(f64::min).unwrap_or(f64::NAN);
                 let hi = values.iter().copied().reduce(f64::max).unwrap_or(f64::NAN);
-                let scale = ContinuousColor::sequence(placed.style, lo, hi)?;
+                let scale = match crate::channels::style_gradient(placed.chart, placed.own) {
+                    Some(gradient) => ContinuousColor::gradient(&ScaleTarget::of(gradient), (lo.is_finite() && hi.is_finite()).then_some((lo, hi)), (lo, hi), placed.key_visible()?).map_err(Diagnostic::refused)?,
+                    None => ContinuousColor::sequence(placed.style, lo, hi)?,
+                };
                 let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format: None });
                 Ok((Coloring::Gradient { scale }, key, None))
             }

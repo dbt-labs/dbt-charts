@@ -474,7 +474,7 @@ mod tests {
             panel: None,
             plot: PlotRect { x: 30.0, y: 20.0, w: 200.0, h: 100.0 },
             reach: Reach::default(),
-            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, 200.0), grain: None, held: [None; 2] },
+            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, 200.0), grain: None },
             y: AxisMap::Linear { domain: (0.0, 40_000_000.0), range: (100.0, 0.0) },
             layer_y: vec![AxisMap::Linear { domain: (0.0, 20.0), range: (100.0, 0.0) }],
             orientation: Orientation::Vertical,

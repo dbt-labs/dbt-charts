@@ -16,7 +16,7 @@ use crate::wide::WIDE_LABEL_FIELD;
 /// chart's `style:` alone as a board-style layer; the scale is the chart's total one, which
 /// folds the authored gradient over the theme's. The theme's family-level gradient alone is not
 /// the chart's: a heatmap that authors none binds its `color:` as a series, as Python does. A
-/// geo family's gradient paints its `value:`, not a `color:` channel, and a family with no
+/// region map's gradient paints its `value:`, not a `color:` channel, and a family with no
 /// `color:` channel has no color style.
 pub fn style_gradient<'a>(chart: &'a Chart, own: &Patch<Style>) -> Option<&'a ScaleTargetConfig> {
     let charts = &own.charts;
@@ -27,7 +27,8 @@ pub fn style_gradient<'a>(chart: &'a Chart, own: &Patch<Style>) -> Option<&'a Sc
         Chart::Scatter(c) => (&charts.scatter.cartesian.painted.color.base.gradient, &c.style.cartesian.painted.color.base.gradient),
         Chart::Heatmap(c) => (&charts.heatmap.cartesian.painted.color.base.gradient, &c.style.cartesian.painted.color.base.gradient),
         Chart::Pie(c) | Chart::Donut(c) => (&charts.pie.color.base.gradient, &c.style.color.base.gradient),
-        Chart::Geoshape(_) | Chart::Map(_) | Chart::PointMap(_) | Chart::BubbleMap(_) | Chart::Kpi(_) | Chart::SparkBar(_) | Chart::Table(_) | Chart::Callout(_) | Chart::Custom(_) => return None,
+        Chart::PointMap(c) | Chart::BubbleMap(c) => (&charts.point_map.geo.color.gradient, &c.style.geo.color.gradient),
+        Chart::Geoshape(_) | Chart::Map(_) | Chart::Kpi(_) | Chart::SparkBar(_) | Chart::Table(_) | Chart::Callout(_) | Chart::Custom(_) => return None,
     };
     set(authored).and(total.as_ref())
 }

@@ -137,10 +137,10 @@ pub struct IntervalFunction {
 fn call_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     #[allow(clippy::expect_used)]
-    RE.get_or_init(|| Regex::new(r"^\s*([A-Za-z_]+)\s*\((.*)\)\s*$").expect("a valid pattern"))
+    RE.get_or_init(|| Regex::new(r"^\s*([A-Za-z_]+)\((.*)\)\s*$").expect("a valid pattern"))
 }
 
-/// `name(arg)` as `(name, arg)`.
+/// `name(arg)` as `(name, arg)`; a space before the paren is text, no call.
 pub(crate) fn call(text: &str) -> Option<(&str, &str)> {
     let c = call_re().captures(text)?;
     Some((c.get(1)?.as_str(), c.get(2)?.as_str().trim()))

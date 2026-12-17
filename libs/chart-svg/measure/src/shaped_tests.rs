@@ -196,10 +196,11 @@ fn the_served_faces_are_the_font_face_rules() {
                     .find_map(|l| l.trim().strip_prefix(key))
                     .map(|v| v.trim_end_matches(';').trim().to_string())
             };
-            let family = value("font-family:")
-                .expect("family")
-                .trim_matches('\'')
-                .to_string();
+            // An alias rule serves its family's file.
+            let family = crate::weighted::aliased(
+                value("font-family:").expect("family").trim_matches('\''),
+            )
+            .to_string();
             let italic = value("font-style:").as_deref() == Some("italic");
             let src = value("src:").expect("src");
             let file = src
@@ -220,65 +221,50 @@ fn the_served_faces_are_the_font_face_rules() {
         })
         .collect();
     rules.sort();
+    rules.dedup();
     table.sort();
     assert_eq!(table, rules);
 }
 
 #[test]
-fn a_verdict_resolves_the_face_as_the_python_measurer_sums_in() {
+fn a_stack_file_is_the_face_the_python_measurer_resolves() {
     // `FontBook::face_for` (`lib.rs`) reads only the stack's first entry and matches it against
     // the shipped stems (exact, then a prefix with "regular" or "variable", then any prefix, then
     // containment), else the body face: an unserved first entry measures in Inter whatever
     // follows it, and a stem prefix reaches the served family.
     let book = book();
-    let advance = |family: &str| {
-        book.raw_advance("Wednesday 18", &font(family, 10.0, 400.0))
-            .unwrap()
-    };
-    let inter = advance("Inter Variable");
-    let serif = advance("Source Serif 4");
+    let file = |family: &str| book.stack_file(family).name.clone();
+    let inter = file("Inter Variable");
+    let serif = file("Source Serif 4");
     assert_ne!(inter, serif);
-    assert_eq!(advance("Georgia, 'Source Serif 4'"), inter);
-    assert_eq!(advance("sans-serif, 'Source Serif 4'"), inter);
-    assert_eq!(advance("Inter"), inter);
-    assert_eq!(advance("'Source Serif 4', Georgia, serif"), serif);
-    assert_eq!(advance("Source Serif"), serif);
+    assert_eq!(file("Georgia, 'Source Serif 4'"), inter);
+    assert_eq!(file("sans-serif, 'Source Serif 4'"), inter);
+    assert_eq!(file("Inter"), inter);
+    assert_eq!(file("'Source Serif 4', Georgia, serif"), serif);
+    assert_eq!(file("Source Serif"), serif);
     // The ranks: a stem prefix followed by "regular" or "variable" beats any other prefix, and a
     // generic keyword is no family while a fragment of a stem is (containment).
-    assert_eq!(
-        advance("INTER VARIABLE"),
-        advance("InterVariable")
-    );
-    assert_eq!(advance("Source Serif 4"), advance("SourceSerif4Variable"));
-    assert_eq!(advance("serif4"), advance("SourceSerif4-Italic"));
-    assert_eq!(advance("serif"), inter);
-    assert_eq!(advance("system-ui"), inter);
+    assert_eq!(file("INTER VARIABLE"), file("InterVariable"));
+    assert_eq!(file("Source Serif 4"), file("SourceSerif4Variable"));
+    assert_eq!(file("serif4"), file("SourceSerif4-Italic"));
+    assert_eq!(file("serif"), inter);
+    assert_eq!(file("system-ui"), inter);
 }
 
 #[test]
-fn a_weighted_verdict_on_a_face_without_a_weight_axis_fails_as_python_does() {
-    // A static face (Source Code Pro) has no `fvar`; the unweighted sum the parity pass takes reads it as is.
+fn a_face_with_no_weight_axis_paints_every_weight_with_its_one_instance() {
     let book = book();
-    let medium = font("'Source Code Pro'", 10.0, 400.0);
-    assert_eq!(
-        book.weighted_advance("Wednesday 18", &medium),
-        Err("text: \"'Source Code Pro'\" has no wght axis to instance at 400".to_string())
-    );
-    assert!(book.raw_advance("Wednesday 18", &medium).unwrap() > 0.0);
-    let inter = font("Inter", 10.0, 600.0);
-    assert!(book.weighted_advance("Wednesday 18", &inter).is_ok());
+    let width = |weight| book.run("Wednesday 18", &font("'Source Code Pro'", 10.0, weight)).unwrap().advance;
+    assert!(width(400.0) > 0.0);
+    assert_eq!(width(400.0), width(700.0));
 }
 
 #[test]
-fn a_weight_naming_no_axis_value_measures_at_the_default_instance_as_python_does() {
+fn a_weight_naming_no_axis_value_measures_at_the_default_instance() {
     let book = book();
-    let inter = font("Inter", 14.0, 600.0);
-    let default = book.weighted_advance("Wednesday 18", &font("Inter", 14.0, 400.0)).unwrap();
-    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, None, &[]), Ok(default));
-    assert_eq!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0), &[]), book.weighted_advance("Wednesday 18", &inter));
-    assert_ne!(book.painted_advance("Wednesday 18", "Inter", 14.0, Some(600.0), &[]), Ok(default));
-    let medium = font("'Source Code Pro'", 10.0, 400.0);
-    assert!(book.painted_advance("Wednesday 18", medium.family, 10.0, None, &[]).unwrap() > 0.0);
+    let at = |weight: Option<f32>| book.run("Wednesday 18", &Font { weight, ..font(INTER, 14.0, 400.0) }).unwrap().advance;
+    assert_eq!(at(None), at(Some(400.0)));
+    assert_ne!(at(Some(600.0)), at(None));
 }
 
 #[test]
@@ -335,22 +321,6 @@ fn a_book_with_a_painted_face_that_does_not_parse_is_an_error() {
 }
 
 #[test]
-fn a_face_named_by_the_weighted_law_is_served_by_one_file() {
-    use crate::weighted::font_file;
-    for (family, italic, file) in [
-        ("Inter Variable", false, "InterVariable.ttf"),
-        ("Inter Variable", true, "InterVariable-Italic.ttf"),
-        ("Inter, sans-serif", true, "InterVariable.ttf"),
-        ("Source Serif 4", false, "SourceSerif4Variable.ttf"),
-        ("Source Serif 4", true, "SourceSerif4-Italic.ttf"),
-        ("Georgia", false, "InterVariable.ttf"),
-    ] {
-        assert_eq!(painted_file(font_file(family, italic)).unwrap(), file, "{family} {italic}");
-    }
-    assert!(painted_file("Comic Sans").is_err());
-}
-
-#[test]
 fn a_face_is_instanced_once_per_weight_not_once_per_run() {
     let book = book();
     for _ in 0..3 {
@@ -359,18 +329,6 @@ fn a_face_is_instanced_once_per_weight_not_once_per_run() {
     assert_eq!(book.instances.lock().unwrap().len(), 1);
     book.run("Revenue", &font(INTER, 12.0, 700.0)).unwrap();
     assert_eq!(book.instances.lock().unwrap().len(), 2);
-}
-
-#[test]
-fn a_measured_face_is_parsed_once_per_weight_not_once_per_sum() {
-    let book = book();
-    let first = book.weighted_advance("Jan 2024", &font(INTER, 12.0, 700.0)).unwrap();
-    for _ in 0..3 {
-        assert_eq!(book.weighted_advance("Jan 2024", &font(INTER, 12.0, 700.0)).unwrap(), first);
-    }
-    assert_eq!(book.sum_faces.lock().unwrap().len(), 1);
-    book.weighted_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
-    assert_eq!(book.sum_faces.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -427,37 +385,12 @@ fn shape_plans_are_keyed_by_the_features_the_face_has_not_the_authored_list() {
 }
 
 #[test]
-fn a_sum_is_memoized_once_per_input_and_bounded() {
+fn inter_and_an_unserved_head_before_the_emoji_face_measure_text_in_inter() {
     let book = book();
-    for _ in 0..3 {
-        book.raw_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
-    }
-    assert_eq!(book.sums.lock().unwrap().len(), 1);
-    book.weighted_advance("Jan 2024", &font(INTER, 12.0, 400.0)).unwrap();
-    book.raw_advance("Jan 2024", &font(INTER, 13.0, 400.0)).unwrap();
-    assert_eq!(book.sums.lock().unwrap().len(), 3);
-    for n in 0..=RUN_MEMO_CAP {
-        book.raw_advance(&n.to_string(), &font(INTER, 12.0, 400.0)).unwrap();
-    }
-    assert!(book.sums.lock().unwrap().len() <= RUN_MEMO_CAP);
-}
-
-#[test]
-fn a_memoized_sum_equals_summing_it_afresh_for_every_input() {
-    let book = book();
-    for family in [INTER, "'Source Serif 4', serif", "no such family"] {
-        for size in [0.0, -0.0, 11.5, 12.0] {
-            for weight in [None, Some(300.0), Some(400.0), Some(700.0)] {
-                for instanced in [false, true] {
-                    for text in ["", "Jan 2024", "fi office", "日本語 αβγ", "😀 e\u{301}"] {
-                        let bits = |sum: Result<f64, String>| sum.map(f64::to_bits);
-                        let fresh = bits(book.sum_afresh(text, family, size, instanced, weight, &[]));
-                        let at = format!("{family} {size} {weight:?} {instanced} {text:?}");
-                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight, &[])), fresh, "{at}");
-                        assert_eq!(bits(book.raw_sum(text, family, size, instanced, weight, &[])), fresh, "{at} (hit)");
-                    }
-                }
-            }
-        }
-    }
+    let inter = font("'Inter Variable', 'Noto Emoji', system-ui", 14.0, 400.0);
+    let width = |family: &str| book.ink_width('\u{2022}', &font(family, 14.0, 400.0));
+    assert_eq!(width("Inter, 'Noto Emoji', system-ui"), book.ink_width('\u{2022}', &inter));
+    assert_eq!(width("'Space Grotesk', 'Noto Emoji', Inter"), book.ink_width('\u{2022}', &inter));
+    let italic = |family: &str| book.run("Wednesday", &Font { italic: true, ..font(family, 14.0, 400.0) }).unwrap().advance;
+    assert_eq!(italic("Inter, system-ui"), italic("'Inter Variable'"));
 }

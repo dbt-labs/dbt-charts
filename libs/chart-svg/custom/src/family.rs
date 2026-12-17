@@ -188,7 +188,7 @@ impl CustomCard<'_> {
 impl Family for CustomCard<'_> {
     type Decisions = ();
 
-    /// The Vega title wraps in the pre-pass's raw advances and clips in Vega's shaped ones; the
+    /// The Vega title wraps, reserves and clips in shaped advances at its painted face; the
     /// template's `text_width()` sums raw advances, a width its own output bakes in.
     fn layout(&self, constraints: &Constraints<()>, fonts: &FontBook) -> Result<Layout<()>, Diagnostic> {
         self.draw(constraints, fonts).map_err(|error| error.diagnostic)

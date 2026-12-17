@@ -123,18 +123,9 @@ impl PieFace {
         }
     }
 
-    /// `plan_attachment`'s `measurer.measure`: the sum of the face's glyph advances at its weight, with no kerning, which
-    /// is how the attached table's columns are sized.
-    fn column_advance(&self, book: &FontBook, text: &str) -> Result<f64, Diagnostic> {
-        let axis = measure::fonts::css_weight_axis(&self.weight.attr()).map_err(diag::err_internal)?;
-        book.painted_advance(text, &self.family, self.size, axis, &self.features).map_err(diag::err_internal)
-    }
-
-    /// The width of `text` at this face's painted weight, as the weighted measurer reads it
-    /// (`measure_at_css_weight`): a width baked into the pie's own layout, never Vega's shaped one.
     fn width(&self, book: &FontBook, text: &str) -> Result<f64, Diagnostic> {
         let axis = measure::fonts::css_weight_axis(&self.weight.attr()).map_err(diag::err_internal)?;
-        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, axis, &self.features).map_err(diag::err_internal)
+        book.run(text, &measure::shaped::Font { family: &self.family, size: self.size, weight: axis, italic: self.italic, features: &self.features }).map(|run| run.advance).map_err(diag::err_internal)
     }
 
     fn attrs(&self, anchor: &str) -> Attrs {
@@ -715,7 +706,7 @@ fn framed(card: &PieCard, book: &FontBook, tier: f64, width: f64, pad: (f64, f64
 fn column_width<'t>(face: &PieFace, book: &FontBook, texts: impl IntoIterator<Item = std::borrow::Cow<'t, str>>, floor: f64, pad: f64) -> Result<f64, Diagnostic> {
     let mut widest = 0.0_f64;
     for text in texts {
-        widest = widest.max(face.column_advance(book, &text)?);
+        widest = widest.max(face.width(book, &text)?);
     }
     Ok(floor.max((widest + pad * 2.0 + 3.0).ceil()))
 }
@@ -757,7 +748,8 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
         }
     }
     share.width = Some(ColumnWidth::Pixels(column_width(&face, book, cell_texts(share), SHARE_COLUMN_FLOOR, pad)?));
-    name.width = Some(ColumnWidth::Pixels(column_width(&face, book, cell_texts(name), NAME_COLUMN_FLOOR, pad)?));
+    let name_natural = column_width(&face, book, cell_texts(name), NAME_COLUMN_FLOOR, pad)?;
+    name.width = Some(ColumnWidth::Pixels(name_natural));
     value.width = Some(ColumnWidth::Pixels(column_width(&face, book, listed.value_widths.iter().map(|text| text.as_str().into()), VALUE_COLUMN_FLOOR, pad)?));
     let natural: f64 = table.columns.iter().filter_map(|column| match column.width {
         Some(ColumnWidth::Pixels(pixels)) => Some(pixels),
@@ -778,13 +770,17 @@ fn attach(card: &PieCard, book: &FontBook, listed: &PieTable, width: f64, card_p
         (Some(LegendEdge::Right), true) => Placement::Right,
         (Some(LegendEdge::Left | LegendEdge::Right), false) => Placement::Bottom,
     };
+    let (pad_l, pad_r, pad_t, _) = card_pad;
     let (wheel_width, table_width) = match placement {
         Placement::Left | Placement::Right => (region.min(BESIDE_MAX_WHEEL_PX), natural),
-        Placement::Top | Placement::Bottom => (width, natural.min(width)),
+        Placement::Top | Placement::Bottom => (width, natural.min(width - pad_l)),
     };
+    // Under or over the wheel the table starts at the left padding, so what the card leaves from there is the ceiling: the name column takes what the other three leave and wraps.
+    if natural > table_width {
+        table.columns[2].width = Some(ColumnWidth::Pixels((table_width - (natural - name_natural)).max(2.0 * pad)));
+    }
     // `decide_table_align`: authored, else the center.
     let align = authored.align.unwrap_or(LegendAlign::Center);
-    let (pad_l, pad_r, pad_t, _) = card_pad;
     // The synthetic table is a chart cell of its own, `<id>__attached_table`, which names its scroll panes and clip.
     let attached_id = format!("{}__attached_table", card.chart_id);
     let laid = TableCard { context: card.context, table: &table, style: &style, faces: &faces, cell: Some(Cell { id: &attached_id, placement: card.placement, padding: (0.0, 0.0, 0.0, 0.0) }) }.layout(&Constraints::natural(table_width), book).map_err(rekeyed)?;

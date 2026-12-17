@@ -55,7 +55,7 @@ class LinkContext:
 
     Attributes:
         root: URL prefix for this host's dashboard/view root, e.g.
-            ``/boards`` for dct serve (default storage prefix),
+            ``/charts`` for dct serve,
             ``/{org}/{project}/d`` for Cloud. Links are built as
             ``{origin}{root}/{slug}``. Empty string means serve-at-root:
             links are ``/{slug}``. The ``/d`` segment is the host's

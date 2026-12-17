@@ -64,6 +64,12 @@ def _definition(schema: dict[str, Any], name: str) -> dict[str, Any]:
     return schema["$defs"][name]
 
 
+def _literal(slot: dict[str, Any]) -> dict[str, Any]:
+    """The slot without its Jinja expression arm."""
+    (arm,) = [a for a in slot["anyOf"] if a != {"$ref": "#/$defs/Expression"}]
+    return arm
+
+
 def test_shipped_schema_font_slot_accepts_a_name() -> None:
     schema = _shipped_schema()
     arms = _definition(schema, "ChartTitleStyle")["properties"]["font"]["anyOf"]
@@ -73,7 +79,7 @@ def test_shipped_schema_font_slot_accepts_a_name() -> None:
 def test_shipped_schema_registry_entries_take_extends_and_a_name() -> None:
     schema = _shipped_schema()
     assert "extends" in _definition(schema, "NamedFont")["properties"]
-    registry = _definition(schema, "Style")["properties"]["fonts"]
+    registry = _literal(_definition(schema, "Style")["properties"]["fonts"])
     assert {"type": "string"} in registry["additionalProperties"]["anyOf"]
 
 
@@ -94,8 +100,9 @@ def test_schema_rejects_auto_outside_a_chart_title_font() -> None:
     defs = _shipped_schema()["$defs"]
     lookahead = "^(?!auto$)"
     for name in ("FontStyle", "NamedFont"):
-        assert defs[name]["properties"]["weight"]["pattern"] == lookahead, name
-        assert defs[name]["properties"]["family"]["pattern"].startswith(lookahead), name
+        props = defs[name]["properties"]
+        assert _literal(props["weight"])["pattern"] == lookahead, name
+        assert _literal(props["family"])["pattern"].startswith(lookahead), name
     title_font = defs["ChartTitleFontStyle"]["properties"]
     assert "pattern" not in title_font["weight"]
-    assert not title_font["family"]["pattern"].startswith(lookahead)
+    assert not _literal(title_font["family"])["pattern"].startswith(lookahead)

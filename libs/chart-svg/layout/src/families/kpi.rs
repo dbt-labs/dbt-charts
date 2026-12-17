@@ -23,10 +23,8 @@ use board_model::style::kpi::{KpiAlign, KpiChartStyle, KpiSupportFontStyle, KpiV
 use crate::family::{Constraints, Family, Layout};
 use crate::geom::Insets;
 use diagnostic::{diag, Diagnostic};
-use std::sync::Arc;
-use measure::fonts::{css_weight_axis, FontMeasurer};
-use measure::shaped::{painted_file, FontBook};
-use measure::weighted::font_file;
+use measure::fonts::css_weight_axis;
+use measure::shaped::{Font, FontBook};
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run, Shape};
 
 use super::failed::Face;
@@ -230,9 +228,8 @@ pub fn plan(card: &KpiCard, book: &FontBook, width: f64) -> Result<Plan, Diagnos
     let stacked = variant == KpiVariant::Stacked;
     let (mut label_lines, mut label_truncated) = (Vec::new(), false);
     if let (Some(text), true) = (&card.kpi.label, limit > 0) {
-        // `wrap_label` measures at the label's weight in the upright face, whether or not it paints italic.
-        let measurer = face_measurer(book, label, false)?;
-        let fitted = measure::fit::fit_with(text, limit as f64, label.size, &measurer, style.label.max_lines.max_lines());
+        // The label is measured at its weight in the upright face, whether or not it paints italic.
+        let fitted = measure::fit::fit_lines(text, limit as f64, &|piece| measure_run(book, label, false, piece), style.label.max_lines.max_lines())?;
         label_lines = fitted.lines;
         label_truncated = fitted.cut;
     }
@@ -344,16 +341,14 @@ fn fitted_support_runs<'a>(faces: &'a KpiFaces, support: &'a KpiSupport, cut: &O
     runs
 }
 
-/// The measurer of `face` at its painted weight, in the file `weighted::font_file` names for it
-/// (`italic` the cut it paints in).
-fn face_measurer(book: &FontBook, face: &Face, italic: bool) -> Result<Arc<FontMeasurer>, Diagnostic> {
-    let file = painted_file(font_file(&face.family, italic)).map_err(diag::err_internal)?;
-    Ok(book.file(file).map_err(diag::err_internal)?.measurer(0, css_weight_axis(&slot_weight(face))?))
+/// kpi.rs:`SlotFont::measure`: `text` shaped in `face` at its painted weight, `italic` the cut it paints in.
+fn measure_run(book: &FontBook, face: &Face, italic: bool, text: &str) -> Result<f64, Diagnostic> {
+    let weight = css_weight_axis(&slot_weight(face))?;
+    book.run(text, &Font { family: &face.family, size: face.size, weight, italic, features: &face.features }).map(|run| run.advance).map_err(diag::err_internal)
 }
 
-/// kpi.rs:`SlotFont::measure`: `text` in `face` at its painted weight.
 fn measure_text(book: &FontBook, face: &Face, text: &str) -> Result<f64, Diagnostic> {
-    face_measurer(book, face, face.italic)?.measure_featured(text, face.size, &face.features).map_err(diag::err_internal)
+    measure_run(book, face, face.italic, text)
 }
 
 fn runs_width(book: &FontBook, runs: &[(&Face, &str, String)]) -> Result<f64, Diagnostic> {

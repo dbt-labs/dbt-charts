@@ -368,7 +368,7 @@ def _board_urls(project: FilesystemProject, base_url: str) -> list[str]:
         relpath.removeprefix(f"{CHARTS_SUBDIR}/").removesuffix(".yml")
         for relpath in relpaths
     ]
-    return [f"{base_url}/{stem}/" for stem in stems]
+    return [f"{base_url}/{CHARTS_SUBDIR}/{stem}/" for stem in stems]
 
 
 def start_detached(

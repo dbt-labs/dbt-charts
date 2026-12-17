@@ -191,7 +191,7 @@ pub fn block_of(context: &Context,
         .clone()
         .ok_or("support_table: label.font.color absent (theme required)")?;
     let (label_face, label_size) = label_font_resolved(style);
-    let header_measure = Typeface { family: measure::stand_in_family(label_face.family), features: label_face.features };
+    let header_measure = Typeface { family: label_face.family, features: label_face.features };
     let pad = 2.0 * style.row.padding.horizontal;
 
     let mut columns: Vec<Column> = Vec::new();

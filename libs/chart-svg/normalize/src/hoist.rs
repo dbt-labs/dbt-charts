@@ -407,7 +407,7 @@ pub fn hoist_charts(
     let mut elsewhere = resolve_names(
         patch,
         file,
-        &External { files, today },
+        &External { files, today, values: None },
         imports,
         &found.scopes,
     )?;

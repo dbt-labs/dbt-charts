@@ -117,6 +117,10 @@ def to_html(
             )
         metadata[name] = html_module.unescape(match.group(1))
 
+    # Absent from renders stored before the engine stamped the board's language.
+    lang_attr = re.search(r'\bdata-dbt-lang="([^"]*)"', opening_tag.group(1))
+    lang = html_module.unescape(lang_attr.group(1)) if lang_attr else ""
+
     # Worded by the engine in the board's language, only when a limit cut a chart's data.
     notice = re.search(r'\bdata-dbt-truncated-notice="([^"]*)"', opening_tag.group(1))
     truncated_notice = html_module.unescape(notice.group(1)) if notice else ""
@@ -136,6 +140,7 @@ def to_html(
     return render_template(
         "page.html",
         title=escaped_title,
+        lang=lang,
         font_family=font_family,
         bg_style=bg_style,
         svg=svg_content,

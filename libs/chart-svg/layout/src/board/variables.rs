@@ -7,9 +7,8 @@
 //! The strip is a grid of equal columns (`lay_out`) with each label above its field, or in a column
 //! beside them under `style.variables.label_placement: beside`.
 //!
-//! A strip text is measured against Inter Variable whatever the board's font (`text_width` reads
-//! `get_font_measurer()` with no family), while a baseline centers on the font it is painted in
-//! (`centered_baseline_offset`).
+//! A strip text is measured shaped, in the slot's painted family and weight, and a baseline centers
+//! on the font it is painted in (`centered_baseline_offset`).
 //!
 //! [`standalone`] is the band's width and packing edge; [`band`] places the controls in the grid and
 //! draws them as `render_variables_strip_svg` does; [`inline`] is the band beside the title under
@@ -21,13 +20,14 @@
 
 use bind::variables::{Bounds, Control, Controls, Ornament, Sizing, Widget};
 use board_model::facet::FontWeightValue;
+use board_model::style::font::FontStyle;
 use board_model::style::style::Style;
 use board_model::style::variables::{ButtonsOverflow, LabelPlacement, VariablesPosition, VariablesStyle};
 use d3rs::py_float::format_g;
 use pyrepr::float_repr;
 use diagnostic::{diag, Diagnostic};
 use display_text::language::tr;
-use measure::shaped::{Font, FontBook};
+use measure::shaped::FontBook;
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Shape};
 
 /// The weight a set control's value is drawn at in the folded bar's menu and readout.
@@ -265,22 +265,23 @@ struct Layout {
     fits: bool,
 }
 
-fn text_width(book: &FontBook, text: &str, size: f64) -> Result<f64, Diagnostic> {
-    weighted_width(book, text, size, 400.0)
+/// `text` in `slot`'s painted family and weight at `size`.
+fn text_width(book: &FontBook, text: &str, size: f64, slot: &FontStyle) -> Result<f64, Diagnostic> {
+    face_width(book, text, size, slot, &slot.weight)
 }
 
-fn weighted_width(book: &FontBook, text: &str, size: f64, weight: f32) -> Result<f64, Diagnostic> {
+/// `text` in `slot`'s family at `weight`, for a text its control paints at another weight than the slot's.
+fn weighted_width(book: &FontBook, text: &str, size: f64, slot: &FontStyle, weight: f64) -> Result<f64, Diagnostic> {
+    face_width(book, text, size, slot, &FontWeightValue::Number(weight))
+}
+
+fn face_width(book: &FontBook, text: &str, size: f64, slot: &FontStyle, weight: &FontWeightValue) -> Result<f64, Diagnostic> {
     if text.is_empty() {
         return Ok(0.0);
     }
-    let font = Font {
-        family: "Inter Variable",
-        size,
-        weight: Some(weight),
-        italic: false,
-        features: &[],
-    };
-    book.raw_advance(text, &font).map_err(diag::err_internal)
+    let features: Vec<String> = slot.features.iter().map(|tag| tag.as_ref().to_string()).collect();
+    let font = crate::title::painted_font(slot.family.as_str(), &features, size, weight, false)?;
+    book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 fn ornament_width(widget: Widget, font_size: f64) -> f64 {
@@ -310,7 +311,7 @@ fn input_width(
     let input = &style.variables.input;
     let (widths, padding) = (&input.widths, &input.padding);
     let sizing = control.widget.sizing();
-    let value = text_width(book, &control.value, font_size)?;
+    let value = text_width(book, &control.value, font_size, &style.variables.value.font)?;
     if sizing == Sizing::Checkbox {
         return Ok(widths.checkbox.max(value));
     }
@@ -365,7 +366,7 @@ fn lay_out(
     let (mut labels, mut fields, mut values, mut segments) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for control in controls {
         let text = label_text(&control.label)?;
-        labels.push(text_width(book, &text, size)?);
+        labels.push(text_width(book, &text, size, &style.variables.label.font)?);
         texts.push(text);
         fields.push(
             input_width(control, style, size, book)?
@@ -373,12 +374,12 @@ fn lay_out(
                 + ornament_width(control.widget, size)
                 + cross_room(control),
         );
-        values.push(text_width(book, &control.value, size)?.max(size) + padding);
+        values.push(text_width(book, &control.value, size, &style.variables.value.font)?.max(size) + padding);
         segments.push(
             control
                 .segments
                 .iter()
-                .map(|segment| Ok(text_width(book, &segment.label, size)? + padding))
+                .map(|segment| Ok(text_width(book, &segment.label, size, &style.variables.value.font)? + padding))
                 .collect::<Result<Vec<f64>, Diagnostic>>()?,
         );
     }
@@ -577,7 +578,7 @@ impl Ink<'_> {
         }
         let input = &self.vars().input;
         let slot = input.widths.text - input.padding.left - input.padding.right;
-        measure::fit::truncate(&control.value, slot, |text| text_width(self.book, text, self.font_size))
+        measure::fit::truncate(&control.value, slot, |text| text_width(self.book, text, self.font_size, &self.vars().value.font))
     }
 
     /// `centered_baseline_offset` of a font stack, the stack as the cascade holds it.
@@ -602,7 +603,7 @@ fn reset_all(controls: &Controls, style: &Style, book: &FontBook) -> Result<Opti
     }
     let vars = &style.variables;
     let words = word("controls.reset_all")?;
-    let room = text_width(book, &words, vars.font.size)? + vars.gap;
+    let room = text_width(book, &words, vars.font.size, &vars.label.font)? + vars.gap;
     Ok(Some((words, room)))
 }
 
@@ -991,7 +992,7 @@ fn draw_buttons(
     let selected_weight = weight_css(&input.selected_weight);
     let resting_weight = weight_css(&vars.value.font.weight);
     let label_end = x - vars.control_gap;
-    let run_on = if align == Align::End || !placed.labeled || placed.band > 0.0 { None } else { Some(label_end + text_width(ink.book, " ", ink.font_size)?) };
+    let run_on = if align == Align::End || !placed.labeled || placed.band > 0.0 { None } else { Some(label_end + text_width(ink.book, " ", ink.font_size, &ink.vars().label.font)?) };
     let rest_x = if align == Align::End { x + width - placed.value_width } else { x };
     let at_rest = draw_text_field(ink, control, (rest_x, y, placed.value_width, field_height), false, run_on, false)?;
     let baseline_offset = ink.centered(vars.value.font.family.as_str())?;

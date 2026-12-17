@@ -189,6 +189,7 @@ def engine_compile(
     anchor: str | None = None,
     markdown_metadata_table: bool = False,
     focus: _engine.Focus | None = None,
+    expression_values: str | None = None,
 ) -> _engine.CompiledBoard:
     """*path*'s board compiled in Rust, against the project's declared sources and cache layers.
 
@@ -216,6 +217,9 @@ def engine_compile(
     *sources* is the registry to compile against when the caller connects to warehouses and holds
     one with its values rendered (an exec env's); `None` compiles against the project's declared
     sources, which hold no rendered value.
+
+    *expression_values* is the JSON of a run's variable values and query rows its style
+    expressions read; `None` compiles with each expression dropped.
 
     Raises `_engine.CompileError`, its `.diagnostics` the coded findings.
     """
@@ -283,6 +287,7 @@ def engine_compile(
         **args,
         sql=_Analyzer(dict(registry)),
         focus=focus,
+        expression_values=expression_values,
     )
 
 
@@ -428,6 +433,7 @@ def engine_compile_board(
     sources: ProjectSourcesConfig | None = None,
     markdown_metadata_table: bool = False,
     focus: _engine.Focus | None = None,
+    expression_values: str | None = None,
 ) -> _engine.CompiledBoard:
     """The engine's compile of *board*, the one every plan and board document is read from.
 
@@ -444,6 +450,7 @@ def engine_compile_board(
         anchor=CHARTS_SUBDIR,
         markdown_metadata_table=markdown_metadata_table,
         focus=focus,
+        expression_values=expression_values,
     )
 
 

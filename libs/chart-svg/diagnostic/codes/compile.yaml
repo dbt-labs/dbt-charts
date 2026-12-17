@@ -1675,6 +1675,20 @@
     never intended. Emitted by `normalize/src/format_checks.rs`.'
   summary: Fired when a `%`, `f` or `e` number format has no precision.
   docs_topic: charts
+- code: WARN-FONT-NOT-SHIPPED
+  level: warning
+  title: Font stack starts with a font dbt Charts does not ship
+  template: '`{path}: {value}` starts with {family}, which dbt Charts does not ship. Text is
+    laid out with Inter''s widths but painted in whatever font the reader has, so it can overflow
+    or overlap. Shipped fonts: {shipped}.'
+  fix: Start the stack with a shipped font, such as `Inter` or `'Source Serif 4', serif`.
+  doc: 'Fires when an authored `family:` starts with a font the engine does not serve, a generic
+    keyword such as `system-ui` or `sans-serif` included. The engine measures text with the fonts
+    it ships, so line breaks, column widths and inline code boxes are placed for Inter while the
+    browser paints the named font if the reader has it, else its own fallback. Emitted by
+    `normalize/src/font_checks.rs`.'
+  summary: Fired when a `family:` starts with a font dbt Charts does not ship.
+  docs_topic: styling
 - code: WARN-FLAT-COLS-UNSIZED-OVERFLOW
   level: warning
   title: 'Flat cols: row has too many unsized non-KPI cells'

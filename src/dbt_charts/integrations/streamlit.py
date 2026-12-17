@@ -287,6 +287,7 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
                 chrome=render_nav_html(
                     page.parent,
                     url_mount_dir,
+                    "",
                     page.stem,
                     None if document is None else document["theme"],
                     nav_content_left(document),
@@ -308,6 +309,7 @@ def st_project(project_dir: str | Path, session: SnowparkSession | None = None) 
                 chrome=render_nav_html(
                     page[0],
                     _mount_dir(project, page[0].relpath),
+                    "",
                     page[0].name or "/",
                     None,
                     nav_content_left(engine_document(listing_board, project)),

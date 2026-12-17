@@ -164,6 +164,7 @@ impl CompileContext {
                 Focus::Chart { name } => normalize::Focus::Chart(name),
                 Focus::Item { index } => normalize::Focus::Item(*index),
             }),
+            expression_values: None,
         };
         Ok(normalize::compile_or_refuse(files, path, &host))
     }

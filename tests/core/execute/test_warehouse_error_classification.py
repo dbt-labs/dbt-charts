@@ -33,6 +33,7 @@ from dbt_charts.core.diagnostics.codes import (
     ERR_UNPARSEABLE_SQL,
     ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
     ERR_WAREHOUSE_CONNECTION,
+    ERR_WAREHOUSE_JOB_API_DEADLINE,
     ERR_WAREHOUSE_RUNTIME,
 )
 from dbt_charts.core.diagnostics.execution import MutatingSqlError, UnparseableSqlError
@@ -338,6 +339,36 @@ class TestClassifyWarehouseErrorBigQueryBytesCap:
         assert "LIMIT" in text
 
     def test_the_cap_message_is_only_matched_under_bigquery(self) -> None:
+        result = classify_warehouse_error(
+            "dbt SQL execution", Exception(self._MESSAGE), "snowflake", source="wh"
+        )
+        assert result.error is not None
+        assert result.error.code is ERR_WAREHOUSE_RUNTIME
+
+
+class TestClassifyWarehouseErrorBigQueryJobApiDeadline:
+    """google-api-core's exhausted-retry text carries its own 600 s budget, not
+    the source's ``job_creation_timeout_seconds``. The message must name the
+    setting to raise without presenting 600 s as a configured value."""
+
+    _MESSAGE = "Timeout of 600.0s exceeded"
+
+    def test_deadline_names_the_setting_and_attributes_the_seconds_to_the_client(
+        self,
+    ) -> None:
+        result = classify_warehouse_error(
+            "dbt SQL execution", Exception(self._MESSAGE), "bigquery", source="wh"
+        )
+        assert result.error is not None
+        assert result.error.code is ERR_WAREHOUSE_JOB_API_DEADLINE
+        assert result.error.detail == self._MESSAGE
+        text = str(result.error)
+        assert "job_creation_timeout_seconds" in text
+        assert "600.0s" in text
+        assert "retry deadline" in text
+        assert "job_creation_timeout_seconds=" not in text
+
+    def test_the_deadline_message_is_only_matched_under_bigquery(self) -> None:
         result = classify_warehouse_error(
             "dbt SQL execution", Exception(self._MESSAGE), "snowflake", source="wh"
         )

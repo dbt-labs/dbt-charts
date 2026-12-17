@@ -41,6 +41,8 @@ pub struct Folded {
     pub notices: Vec<Notice>,
     /// The `lint:` directives of the `meta.yml` chain met.
     pub lint: MetaLint,
+    /// What the fragments' style expressions read.
+    pub expressions: crate::expressions::ExpressionDeps,
 }
 
 /// The lint suppressions of a `meta.yml` chain: the union of every meta's
@@ -112,6 +114,7 @@ pub(crate) struct Cx<'a> {
     /// Where a plain board name is looked up (`""` is the project root).
     boards_root: &'a str,
     today: Date,
+    values: Option<&'a crate::expressions::ExpressionValues>,
     pub(crate) out: Folded,
 }
 
@@ -123,23 +126,30 @@ pub fn fold_extends(
     files: &dyn ProjectFiles,
     today: Date,
 ) -> Result<Folded, FoldError> {
-    let mut cx = Cx::new(files, boards_root, today);
+    let mut cx = Cx::new(files, boards_root, today, None);
     cx.out.patch = cx.entries(entries, board, parent(board), &mut Vec::new())?;
     Ok(cx.out)
 }
 
 impl<'a> Cx<'a> {
-    pub(crate) fn new(files: &'a dyn ProjectFiles, boards_root: &'a str, today: Date) -> Self {
+    pub(crate) fn new(
+        files: &'a dyn ProjectFiles,
+        boards_root: &'a str,
+        today: Date,
+        values: Option<&'a crate::expressions::ExpressionValues>,
+    ) -> Self {
         Self {
             files,
             boards_root,
             today,
+            values,
             out: Folded {
                 patch: Patch::default(),
                 themes: Vec::new(),
                 layers: Vec::new(),
                 notices: Vec::new(),
                 lint: MetaLint::default(),
+                expressions: Default::default(),
             },
         }
     }
@@ -375,6 +385,8 @@ impl<'a> Cx<'a> {
         anchor_images(&mut node, parent(path)).map_err(FoldError::Diagnostic)?;
         crate::shape::refuse(&node).map_err(|d| invalid(vec![d]))?;
         crate::names::refuse(&node, true).map_err(|d| invalid(vec![d]))?;
+        let deps = crate::expressions::apply(&mut node, self.values).map_err(&invalid)?;
+        self.out.expressions.extend(deps);
         let parsed = parse::<Board>(&node, None);
         if !parsed.errors.is_empty() {
             let templates = crate::custom::available(self.files)?;
@@ -406,7 +418,7 @@ pub fn fragment_wire(
     today: Date,
     default_theme: &str,
 ) -> Vec<serde_json::Value> {
-    let mut cx = Cx::new(files, boards_root, today);
+    let mut cx = Cx::new(files, boards_root, today, None);
     let mut errors = Vec::new();
     match cx.parse(path, text, meta) {
         Err(e) => errors.extend(e.diagnostics()),

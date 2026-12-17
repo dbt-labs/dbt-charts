@@ -243,7 +243,7 @@ fn strip_key(heat: &Heatmap, plan: &PatternPlan, title: Option<&str>, width: f64
     let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
     let features: Vec<String> = font.features.iter().map(|feature| feature.as_str().to_string()).collect();
     let face = StripFace { family: font.family.as_ref(), size: font.size, weight: &weight, color: font.color.as_ref(), features: &features };
-    let advance = |text: &str| book.painted_advance(text, measure::stand_in_family(face.family), face.size, axis, face.features);
+    let advance = |text: &str| book.run(text, &measure::shaped::Font { family: face.family, size: face.size, weight: axis, italic: false, features: face.features }).map(|run| run.advance);
     let strip = StripKey::new(&fills, ends.clone(), title.unwrap_or(""), &face, &advance).map_err(diag::err_internal)?;
     Ok(Some(strip.fits(width).map_err(Diagnostic::refused)?))
 }

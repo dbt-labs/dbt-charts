@@ -29,5 +29,7 @@ def test_the_engine_names_the_font_files_a_host_serves(tmp_path: Path) -> None:
     svg = render(run.ctx, run.ledger, format="svg").output
     assert isinstance(svg, str)
     assert "/static/fonts/" in svg
-    assert svg.count("InterVariable.woff2") == 1
+    assert svg.count("InterVariable.woff2") == 2, (
+        "'Inter Variable' and its alias 'Inter'"
+    )
     assert "font-variant-emoji: text" in svg

@@ -88,7 +88,189 @@ impl std::error::Error for GrammarError {}
 pub fn board_json_schema() -> Result<Value, GrammarError> {
     let mut schema = Schema::of::<Board>()?.json_schema_document();
     with_authored_sugar(&mut schema);
+    with_expressions(&mut schema);
     Ok(schema)
+}
+
+/// The `$defs` entry of a whole `{{ … }}` expression.
+const EXPRESSION: &str = "Expression";
+
+/// The suffix of a definition's copy under `style:`, for one the board also reaches outside it.
+const IN_STYLE: &str = "InStyle";
+
+/// Every value under a `style:` key, and the board's own `theme:`, also takes an expression
+/// (`crate::expressions`). A definition reached both under `style:` and outside it gets a copy
+/// for the style side, so the rest of the grammar stays as strict as the model.
+fn with_expressions(schema: &mut Value) {
+    let Some(Value::Object(mut defs)) = schema.as_object_mut().and_then(|s| s.remove("$defs"))
+    else {
+        return;
+    };
+    let mut outside = BTreeSet::new();
+    let mut pending: Vec<String> = Vec::new();
+    refs_outside_style(schema, &mut pending);
+    while let Some(name) = pending.pop() {
+        if outside.insert(name.clone()) {
+            if let Some(def) = defs.get(&name) {
+                refs_outside_style(def, &mut pending);
+            }
+        }
+    }
+    let mut cx = InStyle { outside, reached: BTreeSet::new(), pending: Vec::new() };
+    if let Some(theme) = schema.pointer_mut("/properties/theme") {
+        expressive(theme, &mut cx);
+    }
+    style_slots(schema, &mut cx);
+    for name in cx.outside.clone() {
+        if let Some(def) = defs.get_mut(&name) {
+            style_slots(def, &mut cx);
+        }
+    }
+    while let Some(name) = cx.pending.pop() {
+        let (source, target) = match name.strip_suffix(IN_STYLE) {
+            Some(base) => (base.to_string(), name.clone()),
+            None => (name.clone(), name.clone()),
+        };
+        let Some(mut def) = defs.get(&source).cloned() else {
+            continue;
+        };
+        body(&mut def, &mut cx);
+        defs.insert(target, def);
+    }
+    defs.insert(
+        EXPRESSION.to_string(),
+        json!({
+            "type": "string",
+            "pattern": template::expression::PATTERN,
+            "description": "A Jinja expression over the board's variables and single-row query results, evaluated before the board compiles.",
+        }),
+    );
+    if let Some(s) = schema.as_object_mut() {
+        s.insert("$defs".to_string(), Value::Object(defs));
+    }
+}
+
+struct InStyle {
+    /// Definitions the board reaches outside any `style:`.
+    outside: BTreeSet<String>,
+    /// Definitions (or their style copies) already queued.
+    reached: BTreeSet<String>,
+    pending: Vec<String>,
+}
+
+fn def_name(reference: &str) -> Option<&str> {
+    reference.strip_prefix("#/$defs/")
+}
+
+/// Each `$ref` of `node` outside the `style:` properties it holds.
+fn refs_outside_style(node: &Value, out: &mut Vec<String>) {
+    match node {
+        Value::Object(map) => {
+            for (key, value) in map {
+                match (key.as_str(), value) {
+                    ("$ref", Value::String(r)) => out.extend(def_name(r).map(str::to_string)),
+                    ("properties", Value::Object(props)) => props
+                        .iter()
+                        .filter(|(k, _)| *k != "style")
+                        .for_each(|(_, v)| refs_outside_style(v, out)),
+                    _ => refs_outside_style(value, out),
+                }
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|v| refs_outside_style(v, out)),
+        _ => {}
+    }
+}
+
+/// Makes each `style:` property of `node` (outside any style subtree) expressive.
+fn style_slots(node: &mut Value, cx: &mut InStyle) {
+    match node {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                match (key.as_str(), value) {
+                    ("properties", Value::Object(props)) => {
+                        for (k, v) in props.iter_mut() {
+                            match k.as_str() {
+                                "style" => expressive(v, cx),
+                                _ => style_slots(v, cx),
+                            }
+                        }
+                    }
+                    (_, value) => style_slots(value, cx),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| style_slots(v, cx)),
+        _ => {}
+    }
+}
+
+/// `slot` and every value inside it also take an expression.
+fn expressive(slot: &mut Value, cx: &mut InStyle) {
+    body(slot, cx);
+    let Value::Object(mut map) = std::mem::take(slot) else {
+        return;
+    };
+    let plain_string = map.get("type").and_then(Value::as_str) == Some("string")
+        && ["enum", "const", "pattern", "format"].iter().all(|k| !map.contains_key(*k));
+    if plain_string {
+        *slot = Value::Object(map);
+        return;
+    }
+    let mut outer = serde_json::Map::new();
+    for key in ["title", "description", "default", "examples", "deprecated"] {
+        if let Some(v) = map.remove(key) {
+            outer.insert(key.to_string(), v);
+        }
+    }
+    let expression = json!({"$ref": format!("#/$defs/{EXPRESSION}")});
+    let arms = match (map.len(), map.remove("anyOf")) {
+        (1, Some(Value::Array(mut arms))) => {
+            arms.push(expression);
+            arms
+        }
+        (_, any_of) => {
+            if let Some(any_of) = any_of {
+                map.insert("anyOf".to_string(), any_of);
+            }
+            vec![Value::Object(map), expression]
+        }
+    };
+    outer.insert("anyOf".to_string(), Value::Array(arms));
+    *slot = Value::Object(outer);
+}
+
+/// The values inside `node` take expressions; each definition it names is queued for its style form.
+fn body(node: &mut Value, cx: &mut InStyle) {
+    let Value::Object(map) = node else {
+        return;
+    };
+    if let Some(Value::String(reference)) = map.get_mut("$ref") {
+        if let Some(name) = def_name(reference).map(str::to_string) {
+            let target = match cx.outside.contains(&name) {
+                true => format!("{name}{IN_STYLE}"),
+                false => name,
+            };
+            *reference = format!("#/$defs/{target}");
+            if cx.reached.insert(target.clone()) {
+                cx.pending.push(target);
+            }
+        }
+    }
+    for (key, value) in map.iter_mut() {
+        match (key.as_str(), value) {
+            ("properties" | "patternProperties", Value::Object(props)) => {
+                props.values_mut().for_each(|v| expressive(v, cx))
+            }
+            ("additionalProperties" | "items", v @ Value::Object(_)) => expressive(v, cx),
+            ("prefixItems", Value::Array(items)) => items.iter_mut().for_each(|v| expressive(v, cx)),
+            ("anyOf" | "oneOf" | "allOf", Value::Array(arms)) => {
+                arms.iter_mut().for_each(|v| body(v, cx))
+            }
+            ("then" | "else", v) => body(v, cx),
+            _ => {}
+        }
+    }
 }
 
 /// The arms of the sugar the refs pass resolves before the model is built, which the model's

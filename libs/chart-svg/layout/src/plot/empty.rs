@@ -8,7 +8,7 @@ use bind::bound::{self, Family};
 use board_model::style::font::FontStyle;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
-use measure::{baseline_shift, stand_in_family};
+use measure::baseline_shift;
 use scene::{Attrs, Extent, Node, Role, Shape};
 
 use crate::board::band::TitleShift;
@@ -31,8 +31,8 @@ pub fn body(text_face: &FontStyle, filters: Option<(&FontStyle, &str)>, area: Re
     let mut nodes = vec![line(&headline, center, text.as_str(), "no_results")?];
     if let Some((face, filters)) = filters {
         let ink = ink(face)?;
-        let measured = Font { family: stand_in_family(face.family.as_ref()), size: face.size, weight: Some(400.0), italic: false, features: &[] };
-        let fitted = measure::fit::truncate(filters, area.width, |text| book.raw_advance(text, &measured).map_err(diag::err_internal))?;
+        let measured = Font { family: face.family.as_ref(), size: face.size, weight: Some(400.0), italic: false, features: &[] };
+        let fitted = measure::fit::truncate(filters, area.width, |text| book.run(text, &measured).map(|run| run.advance).map_err(diag::err_internal))?;
         let at = (center.0, center.1 + headline.size / 2.0 + LINE_GAP + ink.size / 2.0);
         let full = (fitted != filters).then_some(filters);
         let attrs = ink.attrs(Some("middle")).set("data-authored-kind", "no_results_filters");

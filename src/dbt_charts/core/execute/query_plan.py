@@ -117,6 +117,11 @@ class VariableQueries(TypedDict):
     text_options: list[str] | None
 
 
+class PlanExpressions(TypedDict):
+    #: The keys of `QueryPlan.queries` whose rows the board's style expressions read.
+    queries: list[str]
+
+
 class QueryPlan(TypedDict):
     version: int
     board_id: str
@@ -145,6 +150,9 @@ class QueryPlan(TypedDict):
     queries: dict[str, PlannedQuery]
     variables: PlanVariables
     sources: PlanSources
+    #: What the board's style expressions read; `None` when it holds none. The board is
+    #: compiled again with those values before it draws.
+    expressions: PlanExpressions | None
 
 
 def parse_query_plan(text: str) -> QueryPlan:

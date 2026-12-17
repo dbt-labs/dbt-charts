@@ -8,21 +8,21 @@ from collections.abc import Collection, Mapping
 from pydantic import JsonValue
 
 from dbt_charts import _engine
-from dbt_charts.core.config import get_config
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes import ERR_GEO_SOURCE_UNAVAILABLE
+from dbt_charts.core.models.config import ConfigNode
 from dbt_charts.core.render.geo.loader import load_geometry_text
 
 
 def geo_wire(
-    sources: Mapping[str, str], failed: Collection[str]
+    sources: Mapping[str, str], failed: Collection[str], registry: ConfigNode
 ) -> tuple[str, dict[str, ChartDataError]]:
     """The geo sources the charts of `sources` (chart id to the source it names) draw, as
     `_engine.RunFacts`' `geo` text: each one's descriptor and document under the name the
-    chart writes. A chart in `failed` already has its error and loads nothing. A source that
+    chart writes, looked up in `registry`. A chart in `failed` already has its error and loads nothing. A source that
     cannot be loaded is left out and fails each chart that names it with
     ERR-GEO-SOURCE-UNAVAILABLE."""
-    registry = json.dumps(get_config().geo_sources.to_plain_dict())
+    registry_json = json.dumps(registry.to_plain_dict())
     loaded: dict[str, JsonValue] = {}
     unavailable: dict[str, ChartDataError] = {}
     failures: dict[str, ChartDataError] = {}
@@ -32,7 +32,7 @@ def geo_wire(
         if source not in loaded and source not in unavailable:
             try:
                 descriptor: dict[str, JsonValue] = json.loads(
-                    _engine.resolve_geo_source(registry, source)
+                    _engine.resolve_geo_source(registry_json, source)
                 )
             except ValueError as reason:
                 unavailable[source] = ChartDataError.from_code(

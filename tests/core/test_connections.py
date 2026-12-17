@@ -1651,44 +1651,85 @@ def test_bulk_tables_for_config_raises_on_max_rows_truncation(
         )
 
 
-def test_bulk_tables_for_config_reads_tables_not_columns_for_bigquery(
+class _TablesClient:
+    """Stands in for a Client whose credential is scoped to datasets.
+
+    A dataset missing from ``tables`` does not exist, and listing its tables
+    raises 403, as BigQuery does for a caller without project-level access.
+    """
+
+    def __init__(self, tables: dict[str, list[str] | Exception]) -> None:
+        self._tables = tables
+        self.listed: list[str] = []
+
+    def list_datasets(self) -> list[SimpleNamespace]:
+        return [SimpleNamespace(dataset_id=name) for name in self._tables]
+
+    def list_tables(self, dataset: str) -> list[SimpleNamespace]:
+        from google.api_core.exceptions import Forbidden
+
+        self.listed.append(dataset)
+        result = self._tables.get(
+            dataset, Forbidden("Access Denied (or it may not exist)")
+        )
+        if isinstance(result, Exception):
+            raise result
+        return [SimpleNamespace(table_id=name) for name in result]
+
+
+def _patch_tables_client(
+    monkeypatch: pytest.MonkeyPatch, client: _TablesClient
+) -> None:
+    monkeypatch.setattr(
+        "dbt_charts.core.connections.build_bigquery_client", lambda *a, **k: client
+    )
+
+
+def test_bulk_tables_for_config_lists_each_bigquery_dataset_through_the_api(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from types import SimpleNamespace
+    client = _TablesClient({"raw": ["b", "a"], "analytics": ["t"]})
+    _patch_tables_client(monkeypatch, client)
 
-    from dbt_charts.core.sources.models import BigQuerySourceConfig
+    tables = bulk_tables_for_config(_bq_config("raw"), ["raw", "analytics"])
 
-    captured: dict[str, str] = {}
+    assert tables == {"raw": ["a", "b"], "analytics": ["t"]}
 
-    class _CapturingAdapter:
-        connections = SimpleNamespace(
-            get_thread_connection=lambda: SimpleNamespace(handle=object())
-        )
 
-        def connection_named(self, name: str):
-            from contextlib import nullcontext
+def test_bulk_tables_for_config_lists_only_bigquery_datasets_that_exist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _TablesClient({"raw": ["t"], "unrequested": ["u"]})
+    _patch_tables_client(monkeypatch, client)
 
-            return nullcontext()
+    tables = bulk_tables_for_config(_bq_config("raw"), ["raw", "ghost"])
 
-        def execute(self, sql: str, **kwargs: object):
-            captured["sql"] = sql
-            table = SimpleNamespace(
-                column_names=["table_schema", "table_name"],
-                rows=[("d", "t")],
-            )
-            return None, table
+    assert tables == {"raw": ["t"]}
+    assert client.listed == ["raw"]
 
-    monkeypatch.setattr(
-        "dbt_charts.core.execute.backends.dbt_adapter_factory.build_adapter",
-        lambda creds, **kwargs: _CapturingAdapter(),
-    )
-    tables = bulk_tables_for_config(
-        BigQuerySourceConfig(type="bigquery", project="p", dataset="d", location="US"),
-        ["d"],
-    )
 
-    assert tables == {"d": ["t"]}
-    assert "`region-us`.INFORMATION_SCHEMA.TABLES" in captured["sql"]
+def test_bulk_tables_for_config_raises_when_bigquery_dataset_is_forbidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from google.api_core.exceptions import Forbidden
+
+    client = _TablesClient({"raw": Forbidden("Access Denied")})
+    _patch_tables_client(monkeypatch, client)
+
+    with pytest.raises(RuntimeError, match="bulk_tables_for_config query failed"):
+        bulk_tables_for_config(_bq_config("raw"), ["raw"])
+
+
+def test_bulk_tables_for_config_raises_when_the_bigquery_client_cannot_be_built(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _bad_key(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("Unable to load PEM file")
+
+    monkeypatch.setattr("dbt_charts.core.connections.build_bigquery_client", _bad_key)
+
+    with pytest.raises(RuntimeError, match="bulk_tables_for_config query failed"):
+        bulk_tables_for_config(_bq_config("raw"), ["raw"])
 
 
 def test_bulk_tables_for_config_lists_only_the_requested_schemas(

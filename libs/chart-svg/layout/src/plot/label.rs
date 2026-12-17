@@ -95,9 +95,9 @@ pub(crate) fn vega_turn(b: Bounds, degrees: f64, (x, y): (f64, f64)) -> Bounds {
         .expect("four corners")
 }
 
-/// The width Vega's parity pass judges a label's text by on the axes that measure it raw (a band
-/// axis, a continuous x, a y axis): it sums the raw advances of the face's upright default
-/// instance in the family as authored (`FontBook::measure`), whatever the painted weight and style.
+/// The width Vega's parity pass judges a label's text by on the axes that do not shape it (a band
+/// axis, a continuous x, a y axis): the shaped advance of the face's upright weight-400 instance in
+/// the family as authored, whatever the painted weight and style.
 /// A horizontal bar's value axis judges by shaped advances instead (`ValueAxis::shaped_parity`).
 pub(crate) fn parity_advance(book: &FontBook, text: &str, font: &Font) -> Result<f64, Diagnostic> {
     let upright = Font {
@@ -105,7 +105,7 @@ pub(crate) fn parity_advance(book: &FontBook, text: &str, font: &Font) -> Result
         italic: false,
         ..*font
     };
-    book.raw_advance(text, &upright).map_err(diag::err_internal)
+    book.run(text, &upright).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 /// Vega's `labelOverlap: parity` over label boxes in axis order: while three or more labels remain

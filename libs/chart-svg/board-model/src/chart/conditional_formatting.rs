@@ -106,6 +106,13 @@ impl ReadScalar for Operand {
         let Kind::Scalar(Value::Str(text)) = &node.kind else {
             return Some(Self::Value(node.to_json()));
         };
+        // `Open (new)` is a label, not a call, and so is an argument to a name no aggregate has.
+        // `sum()` and `min(x)` still fail.
+        if call(text)
+            .is_some_and(|(name, arg)| !arg.is_empty() && !AggregateFn::VALUES.contains(&name))
+        {
+            return Some(Self::Value(node.to_json()));
+        }
         match aggregate_call(node, text, cx) {
             Ok(None) => Some(Self::Value(node.to_json())),
             Ok(Some(a)) if matches!(a.r#fn, Some(AggregateFn::Min | AggregateFn::Max)) => {

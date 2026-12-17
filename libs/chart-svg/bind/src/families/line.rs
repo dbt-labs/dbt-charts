@@ -1142,11 +1142,10 @@ pub(crate) fn plotted(
     // An authored `type: temporal` reads a text x as dates, and raises on a value that is none (`ERR-X-VALUE-NOT-A-DATE`).
     let forced = x_type == ChannelType::Nominal && forced_temporal(fields, board, wide.as_ref().map(|wide| wide.measures), placed)?;
     let x_type = if forced { ChannelType::Temporal } else { x_type };
-    let mut p = match &wide {
+    let p = match &wide {
         Some(wide) => Prelude::wide(fields, board, x_type, ChannelType::Quantitative, wide.measures, placed)?,
         None => Prelude::of(fields, board, x_type, ChannelType::Quantitative, placed)?,
     };
-    p.render_x_domain(id, run)?;
     if forced {
         let dataset = cartesian::dataset(id, fields, run)?;
         if let Err(error) = time::require_dates(context, placed.public_id, dataset, p.x_field, "line", &p.x_ladder) {
@@ -2743,7 +2742,9 @@ pub(crate) fn plotted(
             let multiples = fields.multiples.as_ref().into_iter().flat_map(|multiples| [&multiples.rows, &multiples.columns]).flatten().map(String::as_str);
             let groups: Vec<&str> = multiples.chain(color_field).collect();
             let rows = if fold.is_some() { &source.rows } else { &dataset.rows };
-            crate::plot::missing_periods::detect(context, placed.public_id, kind.name(), rows, &crate::plot::missing_periods::Series { x: x_field, groups: &groups, y_fields: &y_names, wide: fold.is_some() }, joined == Some(true))
+            let series = crate::plot::missing_periods::Series { x: x_field, groups: &groups, y_fields: &y_names, wide: fold.is_some() };
+            crate::plot::missing_periods::detect(context, placed.public_id, kind.name(), rows, &series, joined == Some(true))
+                .or_else(|| kind.is_line().then(|| crate::plot::missing_periods::detect_sparse(context, placed.public_id, rows, &series)).flatten())
         })
         .flatten();
     let overlap = (!kind.is_line() && pile.is_none() && layers.is_empty()).then(|| overlap_warning(placed.public_id, (&dataset.rows, &partition), (x_field, y_field, series_field), color_field, &y_axis)).flatten();

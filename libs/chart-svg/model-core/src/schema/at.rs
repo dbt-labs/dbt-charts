@@ -97,6 +97,56 @@ impl Schema {
         }
     }
 
+    /// [`Schema::at`] read along `root`: at a tagged enum the document's own tag picks the variant,
+    /// so a key resolves in the model the document is, not the first variant that has it.
+    pub fn at_node<'a>(&'a self, root: &yaml::Node, path: &[&str]) -> Result<At<'a>, AtError> {
+        self.at_node_from(&[], root, path)
+    }
+
+    /// [`Self::at_node`] from the type at `from`, with `root` the document at that place.
+    pub fn at_node_from<'a>(&'a self, from: &[&str], root: &yaml::Node, path: &[&str]) -> Result<At<'a>, AtError> {
+        let mut cur: &'a Ty = self.at(from)?.ty;
+        let mut node = Some(root);
+        for (at, seg) in path.iter().enumerate() {
+            if let Some(variant) = node.and_then(|n| self.variant_of(cur, n)) {
+                cur = variant;
+            }
+            cur = match self.step(cur, seg) {
+                Step::Found(t) => t,
+                Step::Unknown(valid) => {
+                    return Err(AtError::UnknownKey { at, key: (*seg).to_string(), valid })
+                }
+                Step::Leaf => return Err(AtError::NotAContainer { at, key: (*seg).to_string() }),
+            };
+            node = node.and_then(|n| match &n.kind {
+                yaml::Kind::Map(map) => map.get(*seg).map(|e| &e.value),
+                yaml::Kind::Seq(items) => seg.parse::<usize>().ok().and_then(|i| items.get(i)),
+                yaml::Kind::Scalar(_) => None,
+            });
+        }
+        Ok(At { ty: cur, keys: self.keys_of(cur) })
+    }
+
+    /// The variant of the tagged enum `ty` names that `node`'s tag value selects.
+    fn variant_of<'a>(&'a self, ty: &'a Ty, node: &yaml::Node) -> Option<&'a Ty> {
+        match ty {
+            Ty::Option(i, _) | Ty::Patch(i) => self.variant_of(i, node),
+            Ty::Ref(name) => {
+                let Body::Tagged { tag, variants, .. } = &self.model(name)?.body else {
+                    return None;
+                };
+                let yaml::Kind::Map(map) = &node.kind else {
+                    return None;
+                };
+                let yaml::Kind::Scalar(yaml::Value::Str(value)) = &map.get(*tag)?.value.kind else {
+                    return None;
+                };
+                variants.iter().find(|(t, _)| t == value).map(|(_, v)| v)
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn step<'a>(&'a self, ty: &'a Ty, seg: &str) -> Step<'a> {
         match ty {
             Ty::Option(i, _) | Ty::Patch(i) => self.step(i, seg),
@@ -107,7 +157,16 @@ impl Schema {
             },
             Ty::Map(i) => Step::Found(i),
             Ty::List(i) if seg.parse::<usize>().is_ok() => Step::Found(i),
-            Ty::Ref(_) => {
+            Ty::Tuple(items) => match seg.parse::<usize>().ok().and_then(|i| items.get(i)) {
+                Some(t) => Step::Found(t),
+                None => Step::Leaf,
+            },
+            Ty::Ref(name) => {
+                if let Some(Body::Struct { shorthand_items: Some(items), .. }) = self.models.get(name).map(|m| &m.body) {
+                    if seg.parse::<usize>().is_ok() {
+                        return self.step(items, seg);
+                    }
+                }
                 let keys = self.keys_of(ty);
                 match keys.iter().find(|p| p.key == seg) {
                     Some(p) => Step::Found(p.ty),

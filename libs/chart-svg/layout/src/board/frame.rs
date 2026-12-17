@@ -17,6 +17,7 @@ pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_a
         .set("style", "display: block;")
         .set("data-rendered-at", rendered_at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
         .set("data-dbt-page-title", page_title)
+        .set("data-dbt-lang", display_text::language::active_language())
         .set("data-dbt-font-family", family)
         .set("data-dbt-tooltip-style", tooltip_json(style)?)
         .set("data-dbt-hover-emphasis", hover_json(style)?)

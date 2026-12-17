@@ -97,6 +97,23 @@
   summary: Fired when a file's decimal column is declared wider than the 38-digit maximum
     the query engine supports.
   docs_topic: queries
+- code: ERR-CACHED-DECIMAL-TOO-WIDE
+  level: error
+  title: Cached query decimal column exceeds precision 38
+  template: 'Cached rows of query {query!r}: column {column!r} holds a decimal that needs
+    precision {precision}, wider than the 38 significant digits the query engine''s DECIMAL
+    can hold. Narrow the column in {query!r} or its upstream model: ROUND it to fewer decimal
+    places, or CAST it to a DECIMAL of precision 38 or less (BigQuery: CAST(col AS NUMERIC)
+    instead of BIGNUMERIC).'
+  doc: Fired when a query that reads another query's cached rows (`{{ queries.X.cache }}`)
+    finds a decimal column in those rows that needs more than 38 significant digits, even
+    after trailing zeros are dropped. The query engine's DECIMAL holds at most 38, and the
+    rows are refused rather than rounded. BigQuery BIGNUMERIC, unbounded NUMERIC, and wide
+    divisions or sums produce such values. Round or cast the column in the upstream query
+    or its model so every value fits in 38 digits.
+  summary: Fired when a cached upstream query's decimal column needs more than the 38 digits
+    the query engine supports.
+  docs_topic: queries
 - code: ERR-FILE-SOURCE-UNSUPPORTED-TYPE
   level: error
   title: File source column type is not supported by the query engine
@@ -405,6 +422,19 @@
     `maximum_bytes_billed`. Nothing was billed. The cap is the source's own setting; the fix
     is a narrower query (partition or date filter, fewer columns, aggregation), since `LIMIT`
     bounds rows returned, not bytes scanned.
+  docs_topic: queries
+- code: ERR-WAREHOUSE-JOB-API-DEADLINE
+  level: error
+  title: BigQuery client gave up waiting on a job API call
+  template: 'The BigQuery client exhausted its {seconds}s retry deadline waiting on a job API
+    call. If the query was slow to submit, raise job_creation_timeout_seconds on this source
+    (queries over many tables, views, or external tables take longer to accept). Editing the
+    SQL does not help unless the query reads fewer tables.'
+  doc: Fired when BigQuery reports `Timeout of Ns exceeded`, google-api-core's exhausted-retry
+    message. `N` is the client's own retry deadline, not the source's
+    `job_creation_timeout_seconds`. The message is raised by both the job submission and the
+    result polling retries, so it does not say whether the job ran. When submission is the slow
+    part, raise `job_creation_timeout_seconds` on the source.
   docs_topic: queries
 - code: ERR-WAREHOUSE-AUTH
   level: error

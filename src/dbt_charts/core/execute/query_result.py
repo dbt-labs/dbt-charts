@@ -36,6 +36,7 @@ from dbt_charts.core.diagnostics.codes import (
     ERR_WAREHOUSE_AUTH,
     ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
     ERR_WAREHOUSE_CONNECTION,
+    ERR_WAREHOUSE_JOB_API_DEADLINE,
     ERR_WAREHOUSE_PERMISSION,
     ERR_WAREHOUSE_RUNTIME,
 )
@@ -430,6 +431,10 @@ BIGQUERY_BYTES_CAP_MESSAGE = re.compile(
     r"Query exceeded limit for bytes billed: (\d+)\. (\d+) or higher required"
 )
 
+# google-api-core's exhausted-retry text. The seconds are the client's own retry
+# deadline, not the source's job_creation_timeout_seconds.
+BIGQUERY_JOB_API_DEADLINE_MESSAGE = re.compile(r"Timeout of (\d+(?:\.\d+)?)s exceeded")
+
 
 def _format_gigabytes(byte_count: str) -> str:
     """Decimal GB (1 GB = 1,000,000,000 bytes), the unit the cap is set in."""
@@ -527,6 +532,17 @@ def classify_warehouse_error(
             required=_format_gigabytes(cap[2]),
         )
         return QueryResult(data=[], error=rejected)
+    elif dialect == "bigquery" and (
+        deadline := BIGQUERY_JOB_API_DEADLINE_MESSAGE.search(str(error))
+    ):
+        return QueryResult(
+            data=[],
+            error=QueryError.from_code(
+                ERR_WAREHOUSE_JOB_API_DEADLINE,
+                detail=str(error),
+                seconds=deadline[1],
+            ),
+        )
     elif dialect in _AUTH_MESSAGES and _AUTH_MESSAGES[dialect].search(str(error)):
         code = ERR_WAREHOUSE_AUTH
     elif dialect in _PERMISSION_MESSAGES and _PERMISSION_MESSAGES[dialect].search(

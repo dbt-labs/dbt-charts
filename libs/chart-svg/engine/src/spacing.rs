@@ -59,7 +59,7 @@ pub(crate) fn draw(boxes: &[SpaceBox], (width, height): (f64, f64), family: &str
         children.push(Child::Element(element("rect", rect, vec![Child::Element(title)])));
         let (cx, cy) = (x + w / 2.0, y + h / 2.0);
         let fits = |text: &str| -> Result<(bool, bool, f64), Diagnostic> {
-            let advance = book.raw_advance(text, &font).map_err(diag::err_internal)?;
+            let advance = book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal)?;
             let across = *w >= advance + LABEL_SLACK && *h >= LABEL_HEIGHT;
             Ok((across, !across && *h >= advance + LABEL_SLACK && *w >= LABEL_HEIGHT, advance))
         };
@@ -74,7 +74,7 @@ pub(crate) fn draw(boxes: &[SpaceBox], (width, height): (f64, f64), family: &str
             // A box narrower than its name pills its pixels alone, so the pill stays near the box's size.
             let advance = if *w < advance {
                 text = short;
-                book.raw_advance(&text, &font).map_err(diag::err_internal)?
+                book.run(&text, &font).map(|run| run.advance).map_err(diag::err_internal)?
             } else {
                 advance
             };

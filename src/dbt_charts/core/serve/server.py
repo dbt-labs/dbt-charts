@@ -6,7 +6,11 @@ Purpose: Single HTTP server for all dbt charts rendering.
 Routes:
 - /health - Health check
 - /templates - List available inspect templates
-- /{path}/?var=value - Any board file (path.yml → /path/)
+- /charts/{path}/?var=value - Any board file (charts/path.yml → /charts/path/)
+- /inspect/{template}/?model=X - Inspect templates
+- /data/, /inspector/ - Built-in schema browser
+
+A root URL that names a board redirects to its /charts/ URL.
 
 For /inspect/* paths, the server checks charts/inspect/{template}.yml first,
 then falls back to built-in templates with Jinja2 pre-processing.
@@ -15,7 +19,7 @@ Example URLs:
 - /health
 - /inspect/model/?model=fct_orders
 - /inspect/numeric_column/?model=fct_orders&column=revenue
-- /sales/?region=West  (renders charts/sales.yml)
+- /charts/sales/?region=West  (renders charts/sales.yml)
 """
 
 from __future__ import annotations
@@ -34,7 +38,7 @@ from importlib.metadata import metadata
 from importlib.resources import files
 from pathlib import Path, PurePosixPath  # noqa: TID251 — local dev server file serving
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from dbt_charts.core.execute.plan_sources import resolve_source_config
 
@@ -102,7 +106,6 @@ from dbt_charts.core.project import (
     board_root_for_relpath,
     board_roots,
     board_slug,
-    reserves_charts_url,
     resolve_directory_url,
 )
 from dbt_charts.core.template.variables import variables_from_query_pairs
@@ -110,6 +113,7 @@ from dbt_charts.core.utils import normalize_data_for_json
 
 if TYPE_CHECKING:
     from dbt_charts.cli.filesystem_project import FilesystemProject
+    from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.registered_views.loader import load_builtin_registry
 from dbt_charts.core.registered_views.router import RouteRouter
 from dbt_charts.core.render.controls import livereload_source
@@ -133,6 +137,11 @@ _BUILTIN_ROUTER: RouteRouter = RouteRouter(load_builtin_registry())
 # These are checked before the canonical-form redirect so .yaml isn't swallowed
 # by it (BOARD_CANDIDATE_SUFFIXES contains .yaml).
 _URL_FORMAT_SUFFIXES: dict[str, str] = {".svg": "svg", ".png": "png", ".pdf": "pdf"}
+
+# Boards are served where they are stored, under ``charts/``; the server's own
+# routes and the built-in data views keep the root, so no board name can collide
+# with them.
+_BOARD_ROOT = f"/{CHARTS_SUBDIR}"
 
 # Paths that skip the per-request change check (env / alias-index rebuild) —
 # they serve static data and never need a live project state.
@@ -258,15 +267,8 @@ def _config_mtime(root: Path) -> float:
     return candidate.stat().st_mtime if candidate.exists() else 0.0
 
 
-def _build_link_context(
-    board: ProjectPath,
-    serve_storage_prefix: str | None = None,
-) -> Any:
+def _build_link_context(board: ProjectPath) -> LinkContext:
     """Build board-link rewrite context for a served board."""
-    from dbt_charts.core.render.board_links import LinkContext
-
-    prefix = serve_storage_prefix.strip("/") if serve_storage_prefix is not None else ""
-    root = f"/{prefix}" if prefix else ""
     try:
         slug = board_slug(board.relpath)
     except ValueError:
@@ -274,7 +276,48 @@ def _build_link_context(
         # has no root-relative slug — fall back to its own stem-path so
         # link rewriting still has a stable, if non-canonical, identity.
         slug = str(PurePosixPath(board.relpath).with_suffix(""))
-    return LinkContext(root=root, current_board_slug=slug)
+    return _link_context(slug)
+
+
+def _link_context(slug: str) -> LinkContext:
+    from dbt_charts.core.render.board_links import LinkContext
+
+    return LinkContext(root=_BOARD_ROOT, current_board_slug=slug)
+
+
+def _with_query(url: str, query: str) -> str:
+    return f"{url}?{query}" if query else url
+
+
+def _root_destination(path: str, alias_index: AliasIndex) -> str | None:
+    """Where the built-in view or alias named *path* lives, or ``None`` when *path*
+    is neither."""
+    url = f"/{path}/" if path else "/"
+    canonical = alias_index.lookup(url)
+    if canonical is not None:
+        return _BOARD_ROOT + canonical
+    if _BUILTIN_ROUTER.match(url) is not None or path.startswith("inspect/"):
+        return url
+    return None
+
+
+def _names_a_board(project: Project, clean_path: str) -> bool:
+    """True iff the root URL *clean_path* names a board or folder, with or without
+    a render-format or board-file suffix."""
+    base = next(
+        (
+            clean_path.removesuffix(suffix)
+            for suffix in (*_URL_FORMAT_SUFFIXES, *BOARD_CANDIDATE_SUFFIXES)
+            if clean_path.endswith(suffix)
+        ),
+        clean_path,
+    )
+    resolved = resolve_directory_url(project, base)
+    return (
+        isinstance(resolved, ProjectPath)
+        or bool(resolved)
+        or _resolve_board_file_path(project, base).exists()
+    )
 
 
 def _resolve_board_file_path(project: Project, clean_path: str) -> ProjectPath:
@@ -467,6 +510,7 @@ def _error_nav(
     return render_nav_html(
         nav_dir=nav_dir,
         url_mount_dir=url_mount_dir,
+        url_root=_BOARD_ROOT,
         current_label=current_label,
         board_theme=board_theme,
         content_left="",
@@ -585,7 +629,6 @@ def _render_board_file(
     project: FilesystemProject,
     env: ExecEnv,
     clock: Callable[[], datetime],
-    serve_storage_prefix: str | None = None,
     max_workers: int | None = None,
     result_cache: QueryResultCache | None = None,
     download_format: str | None = None,
@@ -619,10 +662,7 @@ def _render_board_file(
             clock=clock,
         )
 
-    link_context = _build_link_context(
-        file_path,
-        serve_storage_prefix=serve_storage_prefix,
-    )
+    link_context = _build_link_context(file_path)
 
     board_name = PurePosixPath(file_path.relpath)
     url_mount_dir = _url_mount_dir(file_path.relpath, project)
@@ -634,6 +674,7 @@ def _render_board_file(
         render_nav_html(
             nav_dir=file_path.parent,
             url_mount_dir=url_mount_dir,
+            url_root=_BOARD_ROOT,
             current_label=board_name.stem,
             board_theme=board_theme,
             content_left="0",
@@ -996,6 +1037,7 @@ def _render_directory_listing(
             render_nav_html(
                 nav_dir=dir_handle,
                 url_mount_dir=url_mount_dir,
+                url_root=_BOARD_ROOT,
                 current_label=nav_label,
                 board_theme=None,
                 content_left="0",
@@ -1016,6 +1058,7 @@ def _render_directory_listing(
             result_cache=result_cache,
             chrome=nav_fragment,
             controls=True,
+            link_context=_link_context(""),
             builtin_variables=listing_variables,
             clock=clock,
         )
@@ -1119,7 +1162,6 @@ def create_server(
     project: FilesystemProject,
     dialect: str = "duckdb",
     target: str | None = None,
-    serve_storage_prefix: str | None = None,
     read_only: bool = True,
     allow_external_access_in_readonly: bool = False,
     duckdb_config: dict[str, Any] | None = None,
@@ -1135,7 +1177,6 @@ def create_server(
         dialect: SQL dialect for board rendering (duckdb, postgres, etc.).
             The /inspect/* HTML path is always DuckDB — dialect is not forwarded there.
         target: dbt target name override for the env's dbt project
-        serve_storage_prefix: Override for rendered board-link URLs in serve mode
         read_only: DuckDB read-only driver flag for board rendering (default True).
         allow_external_access_in_readonly: Allow author SQL to reach the filesystem
             or network through DuckDB (read_csv/read_json_auto, httpfs, ATTACH).
@@ -1229,7 +1270,6 @@ def create_server(
 
     app.state.project = core_project
     app.state.max_workers = max_workers
-    app.state.serve_storage_prefix = serve_storage_prefix
     app.state.read_only = read_only
     app.state.server_nav = server_config.nav
     app.state.allow_external_access_in_readonly = allow_external_access_in_readonly
@@ -1468,42 +1508,16 @@ def create_server(
             status_code=404, detail=f"Table '{model}' not found in warehouse"
         )
 
-    @app.get("/{path:path}", response_class=HTMLResponse)
-    def get_board(path: str, request: Request) -> Response:
-        """Serve any board file with query params as variables.
-
-        URL path maps to file path:
-            /sales/ → charts/sales.yml
-            /reports/q1/ → charts/reports/q1.yml
-
-        /charts/* always returns 404 — charts/ is served at /.
-
-        Directories show a listing of renderable files and subdirectories.
-
-        Special case - /inspect/* paths:
-            1. Check charts/inspect/{template}.yml for custom templates
-            2. Fall back to built-in templates with Jinja2 pre-processing
-
-        Query params become variables:
-            /sales/?region=West → variables["region"] = "West"
-        """
-        clean_path = path.strip("/")
-
-        if reserves_charts_url(app.state.project, clean_path) or (
-            clean_path == CHARTS_SUBDIR
-            and app.state.project.boards_dir == CHARTS_SUBDIR
-        ):
-            raise HTTPException(status_code=404, detail="Not found")
-        if ".." in clean_path.split("/"):
-            raise HTTPException(
-                status_code=403, detail="Path outside project directory"
-            )
+    def _board_response(board_path: str, request: Request) -> Response:
+        """Serve the board, folder or download at ``/charts/<board_path>``."""
+        project: FilesystemProject = app.state.project
+        alias_index: AliasIndex = app.state.alias_index
 
         # /foo.svg, /foo.png, /foo.pdf — render and serve in that format.
         for url_suffix, fmt in _URL_FORMAT_SUFFIXES.items():
-            if clean_path.endswith(url_suffix):
-                base = clean_path[: -len(url_suffix)]
-                resolved = resolve_directory_url(app.state.project, base)
+            if board_path.endswith(url_suffix):
+                base = board_path[: -len(url_suffix)]
+                resolved = resolve_directory_url(project, base)
                 if isinstance(resolved, list) and resolved:
                     raise HTTPException(
                         status_code=404,
@@ -1512,7 +1526,7 @@ def create_server(
                 file_path = (
                     resolved
                     if isinstance(resolved, ProjectPath)
-                    else _resolve_board_file_path(app.state.project, base)
+                    else _resolve_board_file_path(project, base)
                 )
                 raw_variables = variables_from_query_pairs(
                     request.query_params.multi_items()
@@ -1520,9 +1534,8 @@ def create_server(
                 return _render_board_file(
                     file_path,
                     raw_variables,
-                    app.state.project,
+                    project,
                     env=request.state.env,
-                    serve_storage_prefix=app.state.serve_storage_prefix,
                     max_workers=app.state.max_workers,
                     clock=clock,
                     result_cache=app.state.result_cache,
@@ -1533,9 +1546,9 @@ def create_server(
         # /foo.yaml — serve raw YAML source as plain text.
         # Must come before the canonical-form redirect (BOARD_CANDIDATE_SUFFIXES
         # contains .yaml) so it isn't redirected to the HTML render.
-        if clean_path.endswith(".yaml"):
-            base = clean_path[: -len(".yaml")]
-            raw_file = _resolve_board_file_path(app.state.project, base)
+        if board_path.endswith(".yaml"):
+            base = board_path[: -len(".yaml")]
+            raw_file = _resolve_board_file_path(project, base)
             if not raw_file.exists():
                 raise HTTPException(
                     status_code=404, detail=f"Board file not found: {raw_file.relpath}"
@@ -1549,11 +1562,10 @@ def create_server(
         # client-side, so /a.md#section redirects to /a and the browser re-applies
         # #section against it — fixing anchored markdown links for free.
         for suffix in BOARD_CANDIDATE_SUFFIXES:
-            if clean_path.endswith(suffix):
-                target = "/" + clean_path[: -len(suffix)]
-                qs = request.url.query
+            if board_path.endswith(suffix):
+                target = f"{_BOARD_ROOT}/{board_path[: -len(suffix)]}"
                 return RedirectResponse(
-                    url=f"{target}?{qs}" if qs else target, status_code=301
+                    url=_with_query(target, request.url.query), status_code=301
                 )
 
         raw_params = variables_from_query_pairs(request.query_params.multi_items())
@@ -1564,28 +1576,7 @@ def create_server(
         # A top-level page load; a frame, fetch, or script sends another value.
         navigation = request.headers.get("sec-fetch-dest") == "document"
 
-        # Alias resolution: before any board lookup, check whether this URL is an
-        # alias that should redirect to a board's canonical file-path URL.
-        # Runs after the /charts/ prefix guard above (infra routes like /health and
-        # /static are matched by their dedicated routes before this catch-all fires).
-        alias_index: AliasIndex = app.state.alias_index
-        request_url = "/" + clean_path + ("/" if clean_path else "")
-        canonical_url = alias_index.lookup(request_url)
-        if canonical_url is not None:
-            # Preserve the query string (without the internal `format` pop — restore it)
-            qs = request.url.query
-            redirect_url = canonical_url
-            if qs:
-                redirect_url = canonical_url + "?" + qs
-            # 302 (temporary) is the correct v1 default — browsers don't cache it,
-            # so renaming a board later is safe.  Per-alias `redirect: 301` for
-            # permanent SEO-safe moves is a documented follow-up; it requires a
-            # richer alias shape (object with `url` + `redirect` keys) rather than
-            # the current plain list[str].
-            return RedirectResponse(url=redirect_url, status_code=302)
-
-        project: FilesystemProject = app.state.project
-        resolved = resolve_directory_url(project, clean_path)
+        resolved = resolve_directory_url(project, board_path)
 
         def serve_board(file_path: ProjectPath) -> Response:
             alias_errors = alias_index.errors.get(file_path.relpath)
@@ -1617,7 +1608,6 @@ def create_server(
                 variables,
                 project,
                 env=request.state.env,
-                serve_storage_prefix=app.state.serve_storage_prefix,
                 max_workers=app.state.max_workers,
                 clock=clock,
                 result_cache=app.state.result_cache,
@@ -1631,28 +1621,49 @@ def create_server(
         if resolved:
             return _render_directory_listing(
                 resolved,
-                clean_path,
+                board_path,
                 project=project,
                 url_mount_dir=_url_mount_dir(resolved[0].relpath, project),
                 clock=clock,
                 result_cache=app.state.result_cache,
                 include_nav=app.state.server_nav,
             )
+        file_path = _resolve_board_file_path(project, board_path)
+        if not file_path.exists():
+            # Board links are written against the board root, so a link to a
+            # built-in view or an alias arrives here under /charts/.
+            moved = _root_destination(board_path, alias_index)
+            if moved is not None:
+                return RedirectResponse(
+                    url=_with_query(moved, request.url.query), status_code=302
+                )
+        return serve_board(file_path)
 
-        # Try the built-in registered-view router (data/inspector routes).
-        # charts/ is always mounted at /; strip any serve_storage_prefix override
-        # before matching the router so /data/... routes resolve correctly.
-        _prefix = (
-            app.state.serve_storage_prefix.strip("/")
-            if app.state.serve_storage_prefix is not None
-            else ""
-        )
-        _route_path = clean_path.removeprefix(f"{_prefix}/") if _prefix else clean_path
-        request_abs_path = f"/{_route_path}/" if _route_path else "/"
-        if _BUILTIN_ROUTER.match(request_abs_path) is not None:
+    def _root_response(clean_path: str, request: Request) -> Response:
+        """Serve a URL outside ``/charts/``: an alias, a built-in view, or a
+        board's name at the root, which redirects to its ``/charts/`` URL."""
+        project: FilesystemProject = app.state.project
+        alias_index: AliasIndex = app.state.alias_index
+        query = request.url.query
+        request_url = "/" + clean_path + ("/" if clean_path else "")
+
+        # An alias is checked before any board lookup, so a redirect also wins
+        # over a built-in view. 302 (temporary) is the v1 default: browsers
+        # don't cache it, so renaming a board later is safe. Per-alias
+        # `redirect: 301` for permanent SEO-safe moves is a documented
+        # follow-up; it requires a richer alias shape (object with `url` +
+        # `redirect` keys) rather than the current plain list[str].
+        canonical_url = alias_index.lookup(request_url)
+        if canonical_url is not None:
+            return RedirectResponse(
+                url=_with_query(_BOARD_ROOT + canonical_url, query), status_code=302
+            )
+
+        # Built-in registered views (data/inspector routes).
+        if _BUILTIN_ROUTER.match(request_url) is not None:
             registered_response = _render_registered_view_response(
-                request_path=request_abs_path,
-                project=app.state.project,
+                request_path=request_url,
+                project=project,
                 env=request.state.env,
                 result_cache=app.state.result_cache,
                 max_workers=app.state.max_workers,
@@ -1663,35 +1674,68 @@ def create_server(
             if registered_response is not None:
                 return registered_response
 
-        # Special case: /inspect/* paths use built-in template fallback (DuckDB-only).
-        if _route_path.startswith("inspect/"):
-            template_name = _route_path.removeprefix("inspect/")
+        # /inspect/* paths use built-in template fallback (DuckDB-only).
+        if clean_path.startswith("inspect/"):
+            variables = variables_from_query_pairs(request.query_params.multi_items())
+            variables.pop("format", None)
+            variables.pop("_embed", None)
             return _handle_inspect_route(
-                template_name,
-                variables,
-                app.state.project,
+                clean_path.removeprefix("inspect/"), variables, project
             )
 
-        file_path = _resolve_board_file_path(app.state.project, clean_path)
+        if _names_a_board(project, clean_path):
+            return RedirectResponse(
+                url=_with_query(quote(_BOARD_ROOT + request.url.path, safe="/"), query),
+                status_code=301,
+            )
 
-        # Parameterized alias fallback: only when no real board file resolves, so
-        # real files / dirs / system views always win. A pattern like
-        # /milestones/<name> redirects to the board's canonical URL with the
-        # captured segment as a query param (?name=...), which the board reads as
-        # its variable.
-        if not file_path.exists():
-            for canonical, captured in alias_index.match_patterns(request_url):
-                # The capture wins over a colliding query param, as it always has:
-                # the alias names the board's variable, and a stray `?name=` in the
-                # link must not ride along beside it as a second value.
-                merged = [
-                    (key, value)
-                    for key, value in request.query_params.multi_items()
-                    if key not in captured
-                ] + list(captured.items())
-                redirect_url = canonical + ("?" + urlencode(merged) if merged else "")
-                return RedirectResponse(url=redirect_url, status_code=302)
+        # Parameterized alias: only when nothing real is at the URL. A pattern
+        # like /milestones/<name> redirects to the board's canonical URL with
+        # the captured segment as a query param (?name=...), which the board
+        # reads as its variable.
+        for canonical, captured in alias_index.match_patterns(request_url):
+            # The capture wins over a colliding query param, as it always has:
+            # the alias names the board's variable, and a stray `?name=` in the
+            # link must not ride along beside it as a second value.
+            merged = [
+                (key, value)
+                for key, value in request.query_params.multi_items()
+                if key not in captured
+            ] + list(captured.items())
+            return RedirectResponse(
+                url=_BOARD_ROOT
+                + canonical
+                + ("?" + urlencode(merged) if merged else ""),
+                status_code=302,
+            )
+        raise HTTPException(status_code=404, detail="Not found")
 
-        return serve_board(file_path)
+    @app.get("/{path:path}", response_class=HTMLResponse)
+    def get_board(path: str, request: Request) -> Response:
+        """Serve boards under ``/charts/``, with query params as variables.
+
+        URL path maps to file path:
+            /charts/sales/ → charts/sales.yml
+            /charts/reports/q1/ → charts/reports/q1.yml
+
+        Directories show a listing of renderable files and subdirectories.
+
+        Any other path is an alias, a built-in view (``/data/``,
+        ``/inspector/``, ``/inspect/<template>/``), or a board's name at the
+        root, which redirects to its ``/charts/`` URL.
+
+        Query params become variables:
+            /charts/sales/?region=West → variables["region"] = "West"
+        """
+        clean_path = path.strip("/")
+        if ".." in clean_path.split("/"):
+            raise HTTPException(
+                status_code=403, detail="Path outside project directory"
+            )
+        if clean_path == CHARTS_SUBDIR or clean_path.startswith(f"{CHARTS_SUBDIR}/"):
+            return _board_response(
+                clean_path.removeprefix(CHARTS_SUBDIR).strip("/"), request
+            )
+        return _root_response(clean_path, request)
 
     return app

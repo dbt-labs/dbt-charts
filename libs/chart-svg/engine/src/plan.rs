@@ -15,7 +15,7 @@
 //! (0 = Sunday) and `fiscal_year_start_month`.
 //!
 //! A query is planned if a placed chart or layer, a variable (`query`, `options.query`, `enabled`
-//! probe), a `visible` probe or a `{{ queries.X }}` in board, tab or chart display text reads it
+//! probe), a `visible` probe, a style expression or a `{{ queries.X }}` in board, tab or chart display text reads it
 //! (text that does not parse reads none). `all_queries` also plans every unplaced SQL query, which
 //! a warehouse check runs. `active_tab_only` plans only what the tabs layouts show, as the tabs
 //! layouts draw: each tabs layout shows the tab its variable names in `given`, else its
@@ -126,6 +126,13 @@ fn nullable_texts(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
     schemars::json_schema!({"type": ["array", "null"], "items": {"type": "string"}})
 }
 
+/// `Plan.expressions`: always on the wire, null when the board holds no expression.
+#[cfg(feature = "schema")]
+fn nullable_expressions(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let inner = generator.subschema_for::<PlanExpressions>();
+    schemars::json_schema!({"anyOf": [inner, {"type": "null"}]})
+}
+
 /// The query keys a placed chart reads.
 #[derive(Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -186,6 +193,18 @@ pub struct Plan<'a> {
     pub queries: IndexMap<String, PlannedQuery<'a>>,
     pub variables: PlanVariables,
     pub sources: PlanSources<'a>,
+    /// What the board's style expressions read; absent when it holds none. The host compiles the
+    /// board again with these values before it draws.
+    #[cfg_attr(feature = "schema", schemars(required, schema_with = "nullable_expressions"))]
+    pub expressions: Option<PlanExpressions>,
+}
+
+/// `QueryPlan.expressions`.
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct PlanExpressions {
+    /// The keys of `queries` whose rows they read.
+    pub queries: Vec<String>,
 }
 
 /// `QueryPlan.variables`: the values by variable name, as `VariableValue::to_json` spells them.
@@ -353,6 +372,10 @@ pub fn plan_on(
     let linked_legends = walk.linked_legends;
     let scoped = active_tab_only && only_charts.is_none();
     let mut names = if scoped { open_names } else { all.clone() };
+    // A style expression reads its queries' rows before the board draws: they run like any read.
+    names.extend(
+        compiled.structure.expressions.queries.iter().filter(|name| board.body.queries.contains_key(name.as_str())).cloned(),
+    );
     if all_queries {
         let sql = board
             .body
@@ -364,6 +387,10 @@ pub fn plan_on(
     }
     let reads: Vec<String> = names.iter().cloned().collect();
     let queries = queries(compiled, board, names)?;
+    let read_by_style = &compiled.structure.expressions;
+    let expressions = (!read_by_style.is_empty()).then(|| PlanExpressions {
+        queries: read_by_style.queries.iter().filter(|name| queries.contains_key(name.as_str())).cloned().collect(),
+    });
     let prefetch = if scoped {
         hidden_prefetch(compiled, board, all, &queries)?
     } else {
@@ -444,6 +471,7 @@ pub fn plan_on(
             project: &compiled.structure.project_sources,
             inline: &compiled.structure.inline_sources,
         },
+        expressions,
     };
     serde_json::to_string(&plan).map_err(|e| diag::err_internal(e.to_string()))
 }

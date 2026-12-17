@@ -551,6 +551,7 @@ class TestRenderNavHtml:
         html = render_nav_html(
             project.directory("charts/sales"),
             "charts",
+            "",
             "trend",
             None,
             "",
@@ -577,6 +578,7 @@ class TestRenderNavHtml:
         html = render_nav_html(
             project.directory("charts/sales"),
             "charts",
+            "",
             "trend",
             None,
             "",
@@ -629,6 +631,7 @@ class TestSidebar:
         return render_nav_html(
             project.directory(nav_dir),
             "charts",
+            "",
             current,
             None,
             "",
@@ -725,6 +728,7 @@ class TestSidebar:
         html = render_nav_html(
             project.directory("charts/pkg_a"),
             "charts",
+            "",
             "local",
             None,
             "",

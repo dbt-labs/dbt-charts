@@ -3680,13 +3680,18 @@ fn measured(renderer: &SVGRenderer, bold: bool, italic: bool, mono: bool, weight
     renderer.measure_text("AVAVAV", 14.0, bold, italic, mono, weight, heading).unwrap()
 }
 
+/// The word's letters measured one at a time: what it would measure unkerned.
+fn unkerned_sum(word: &str) -> f64 {
+    let font = Font { family: "Inter Variable", size: 14.0, weight: None, italic: false, features: &[] };
+    word.chars().map(|c| book().run(&c.to_string(), &font).unwrap().advance).sum()
+}
+
 #[test]
 fn a_word_measures_by_its_kerned_advance() {
     let renderer = SVGRenderer::new(Style::default(), book()).unwrap();
     let kerned = painted("Inter Variable", 14.0, None, false);
     assert_eq!(measured(&renderer, false, false, false, None, false), kerned);
-    let font = Font { family: "Inter Variable", size: 14.0, weight: None, italic: false, features: &[] };
-    assert!(book().raw_advance("AVAVAV", &font).unwrap() - kerned > 1.0, "AV kerns in Inter");
+    assert!(unkerned_sum("AVAVAV") - kerned > 1.0, "AV kerns in Inter");
 }
 
 #[test]
@@ -3698,7 +3703,7 @@ fn a_line_breaks_where_the_kerned_words_stop_fitting() {
     let runs = [TextRun::plain("AVAVAV AVAVAV")];
     let fits = renderer.wrap_runs(&runs, 2.0 * kerned + space + 0.01, 14.0, None, false).unwrap();
     assert_eq!(fits.len(), 1, "kerned, both words fit");
-    let raw = book().raw_advance("AVAVAV", &font).unwrap();
+    let raw = unkerned_sum("AVAVAV");
     assert!(2.0 * raw + space > 2.0 * kerned + space + 0.01, "unkerned, they would not");
 }
 

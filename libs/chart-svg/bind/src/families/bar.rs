@@ -1755,13 +1755,9 @@ pub fn bars(
     let source = cartesian::dataset(id, &chart.cartesian, run)?;
     // The x axis's cascade is keyed by the channel the engine classifies the column to.
     let x_type = field_channel(&source.schema, &source.rows, x_name, Role::Dimension)?;
-    let prelude = |x_type| {
-        let mut p = match &wide {
-            Some(wide) => Prelude::wide(&chart.cartesian, board, x_type, ChannelType::Quantitative, wide.measures, placed),
-            None => Prelude::of(&chart.cartesian, board, x_type, ChannelType::Quantitative, placed),
-        }?;
-        p.render_x_domain(id, run)?;
-        Ok::<_, Diagnostic>(p)
+    let prelude = |x_type| match &wide {
+        Some(wide) => Prelude::wide(&chart.cartesian, board, x_type, ChannelType::Quantitative, wide.measures, placed),
+        None => Prelude::of(&chart.cartesian, board, x_type, ChannelType::Quantitative, placed),
     };
     let mut p = prelude(x_type)?;
     // An authored `type: nominal` keys a date-like text x's cascade as the plain categories it then is.
@@ -2057,8 +2053,8 @@ pub fn bars(
                 _ => None,
             };
             match range_pin {
-                Some((low, high)) => domain.pin(Some((Some(low), Some(high))), [false; 2]),
-                None => domain.pin(authored, p.x_ladder.variable_ends()),
+                Some((low, high)) => domain.pin(Some((Some(low), Some(high)))),
+                None => domain.pin(authored),
             }
         }
         Some(placed_x)

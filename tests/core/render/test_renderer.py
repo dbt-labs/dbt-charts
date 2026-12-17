@@ -21,16 +21,19 @@ import pytest
 import yaml
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.core.board import render_dashboard
 from dbt_charts.core.diagnostics.codes import ERR_QUERY_FORMAT_COLUMN_MISSING
 from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import make_context, utc_now
+from dbt_charts.core.project import InMemoryBoard
 from dbt_charts.core.render import render
 from dbt_charts.core.template.daterange import BoardClock, parse_daterange_preset
 
 from ..._run import Run, plan_of
 from ..._scripted_env import ScriptedBackend, rows_by_sql, scripted_env
+from .._svg_render import render_board_to_svg
 
 
 def _daily_rows(n: int) -> list[dict[str, object]]:
@@ -892,3 +895,92 @@ def test_render_runs_an_embedded_upstream_only_inside_its_reader() -> None:
     executed = [call.args[1].sql for call in backend.execute.call_args_list]
     assert len(executed) == 1, executed
     assert "GROUP BY" in executed[0]
+
+
+_EXPRESSION_BOARD = """
+theme: {theme}
+queries:
+  bounds:
+    type: values
+    rows:
+      - {{lo: 0, hi: 90000}}
+  sales:
+    type: values
+    rows:
+      - {{month: Jan, revenue: 5000, cost: 3}}
+      - {{month: Feb, revenue: 7000, cost: 4}}
+charts:
+  trend:
+    type: bar
+    query: sales
+    x: month
+    y: revenue
+    style:
+      axis_y:
+        scale:
+          continuous:
+            domain: {domain}
+  detail:
+    type: table
+    query: sales
+    style:
+      columns:
+        cost:
+          visible: {visible}
+variables:
+  dark:
+    input: checkbox
+    default: false
+  show_cost:
+    input: checkbox
+    default: true
+rows:
+  - trend
+  - detail
+"""
+
+
+@pytest.mark.parametrize(("dark", "show_cost"), [(True, False), (False, True)])
+def test_style_expressions_draw_as_the_values_they_read(
+    dark: bool, show_cost: bool
+) -> None:
+    """A board whose theme, domain and column visibility are expressions draws as the same board
+    with the values its variables and query hold written in."""
+    variables = {"dark": dark, "show_cost": show_cost}
+    expressed = render_board_to_svg(
+        _EXPRESSION_BOARD.format(
+            theme="\"{{ 'neon' if dark else 'paper' }}\"",
+            domain='["{{ queries.bounds.lo }}", "{{ queries.bounds.hi }}"]',
+            visible='"{{ show_cost }}"',
+        ),
+        variables=variables,
+    )
+    written = render_board_to_svg(
+        _EXPRESSION_BOARD.format(
+            theme="neon" if dark else "paper",
+            domain="[0, 90000]",
+            visible=str(show_cost).lower(),
+        ),
+        variables=variables,
+    )
+    assert expressed == written
+    assert (">Cost<" in expressed) is show_cost
+
+
+def test_an_expression_over_many_rows_fails_the_render_at_its_path(
+    tmp_path: Path,
+) -> None:
+    project = FilesystemProject(tmp_path)
+    board = _EXPRESSION_BOARD.format(
+        theme="paper", domain="[0, 90000]", visible='"{{ queries.sales.cost }}"'
+    )
+    result = render_dashboard(
+        board=InMemoryBoard(board, path=project.path("charts/_t.yml")),
+        project=project,
+        env=build_exec_env(project, read_only=False),
+        result_cache=None,
+        format="svg",
+    )
+    assert result.status == "failed"
+    paths = [d.path for d in result.validation_errors]
+    assert "charts.detail.style.columns.cost.visible" in paths, paths

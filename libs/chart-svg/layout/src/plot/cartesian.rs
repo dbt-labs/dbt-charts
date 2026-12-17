@@ -64,7 +64,7 @@ use crate::plot::value_axis::{direction, AxisTitle, GutterRule, LabelExpr, Mirro
 use crate::board::band::TitleShift;
 use crate::spacing::{self, Space, SpaceBox};
 use crate::board::cut_marker::CutMarker;
-use crate::title::{chart_title, strip_title, ChartTitle, TitleMetrics};
+use crate::title::{chart_title, ChartTitle, TitleMetrics};
 
 /// How tall a capital stands, in em: a wrapped name centers its ink on its band by it (`horizontal.rs`).
 pub(crate) const CAP_HEIGHT_EM: f64 = 0.73;
@@ -860,7 +860,7 @@ fn wrap_title(parts: &mut Parts, authored_field: &str, across: bool, (extent, pa
         return Ok(None);
     }
     let font = ink.font();
-    let (lines, cut) = crate::chrome::wrap::wrap_axis_title(text, extent, panels, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    let (lines, cut) = crate::chrome::wrap::wrap_axis_title(text, extent, panels, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
     let warning = cut.then(|| diag::warn_axis_title_truncated(env.chart_id, authored_field, text.as_str()));
     parts.title_cut = cut.then(|| text.clone());
     parts.title_text = Some(lines.join("\n"));
@@ -878,7 +878,7 @@ pub(crate) fn axis_title_warning(style: &AxisStyle, title: Option<&str>, authore
     };
     let ink = Ink::of(&face.face)?;
     let font = ink.font();
-    let (_, cut) = crate::chrome::wrap::wrap_axis_title(text, extent.0, extent.1, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    let (_, cut) = crate::chrome::wrap::wrap_axis_title(text, extent.0, extent.1, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
     Ok(cut.then(|| diag::warn_axis_title_truncated(env.chart_id, authored_field, text)))
 }
 
@@ -887,7 +887,7 @@ pub(crate) fn hidden_title_warning(style: &AxisStyle, authored_field: &str, (ext
     let (Some(title), Some(text)) = (&style.hidden_title, &style.hidden_title_text) else { return Ok(None) };
     let ink = Ink::of(&title.face)?;
     let font = ink.font();
-    let (_, cut) = crate::chrome::wrap::wrap_axis_title(text, extent, panels, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    let (_, cut) = crate::chrome::wrap::wrap_axis_title(text, extent, panels, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
     Ok(cut.then(|| diag::warn_axis_title_truncated(env.chart_id, authored_field, text.as_str())))
 }
 
@@ -929,11 +929,11 @@ impl Parts {
         Ok(self.widest_label(texts, book)?.min(self.limit) + BREATHING_ROOM)
     }
 
-    /// The widest of `texts` in the raw advances a gutter is measured by
+    /// The widest of `texts`, shaped in the painted face, which a gutter is measured by
     /// (`horizontal.rs::cat_gutters`).
     pub(crate) fn widest_label(&self, texts: &[String], book: &FontBook) -> Result<f64, Diagnostic> {
         let font = self.labels.font();
-        let widths = texts.iter().map(|text| book.raw_advance(text, &font)).collect::<Result<Vec<_>, _>>().map_err(diag::err_internal)?;
+        let widths = texts.iter().map(|text| book.run(text, &font).map(|run| run.advance)).collect::<Result<Vec<_>, _>>().map_err(diag::err_internal)?;
         Ok(widths.into_iter().fold(0.0, f64::max))
     }
 
@@ -1173,7 +1173,7 @@ fn date_labels(context: &bind::context::Context, domain: &[String], (grain, auth
     let font = parts.labels.font();
     let expr = parts.expr("x")?;
     let case = parts.case;
-    let mut measure = |text: &str| book.raw_advance(&crate::plot::time_cadence::cased(case, text).map_err(|e| e.to_string())?, &font);
+    let mut measure = |text: &str| book.run(&crate::plot::time_cadence::cased(case, text).map_err(|e| e.to_string())?, &font).map(|run| run.advance);
     let unit = LabelUnit::resolve(grain, crowding.label_unit.as_deref()).map_err(diag::err_internal)?;
     let dates = Dates::read(context, domain);
     let ladder = ordinal_date_labels(context,
@@ -1403,8 +1403,8 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
             Wrap::No => unreachable!("an unwrapped axis takes no wrap"),
         };
         let font = parts.labels.font();
-        let fits = |name: &str| Ok(env.book.raw_advance(name, &font)? <= limit);
-        let cut = |name: &str| measure::fit::truncate(name, limit, |t| env.book.advance(t, &font));
+        let fits = |name: &str| Ok(env.book.run(name, &font).map(|run| run.advance)? <= limit);
+        let cut = |name: &str| measure::fit::truncate(name, limit, |t| env.book.run(t, &font).map(|run| run.advance));
         for name in &mut spoken {
             let rows = crate::plot::rail::lined_label(name, &fits, &cut, true, lines).map_err(diag::err_internal)?;
             *name = rows.expect("a name that may be cut always has a layout").join(&LINE_SEP.to_string());
@@ -1711,15 +1711,14 @@ fn y_clearance(plot: &bound::Plane, y: &YAxis, inks: &[(Option<usize>, scene::Bo
         return Err(diag::err_internal("a horizontal bar's categories are not a band"));
     };
     inks.iter().filter(|(_, ink)| ink.x1 < 0.0).try_fold(0.0_f64, |clear, (slot, ink)| {
-        // A category row is measured with the font's raw advances (`fonts.measure`, `cat_ws`), as
-        // the
-        // flipped gutter's widest label is measured (`band_axis`).
+        // A category row is measured shaped in the painted face, as the flipped gutter's widest label is
+        // measured (`band_axis`).
         let row = if band.flip || band.centered.is_some() {
             let slot = slot.ok_or_else(|| diag::err_internal("a horizontal bar's value label stands on no band"))?;
             let text = domain.text().get(slot).ok_or_else(|| diag::err_internal("a value label on a band the axis does not label"))?;
             // The full name's width is cleared, capped at the label limit, whether it wraps or is
             // cut; half of it where the labels center.
-            let width = band.book.raw_advance(text, &band.font).map_err(diag::err_internal)?.min(band.limit);
+            let width = band.book.run(text, &band.font).map(|run| run.advance).map_err(diag::err_internal)?.min(band.limit);
             if band.centered.is_some() { width / 2.0 } else { width }
         } else {
             0.0
@@ -2217,7 +2216,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             let wide = if y_parts.labels_hidden { false } else {
                 let mut wide = false;
                 for text in y_parts.band_texts(context, "y", domain.text())? {
-                    wide |= env.book.raw_advance(&text, &font).map_err(diag::err_internal)? > y_parts.limit;
+                    wide |= env.book.run(&text, &font).map(|run| run.advance).map_err(diag::err_internal)? > y_parts.limit;
                 }
                 wide
             };
@@ -2368,7 +2367,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     };
     let padded = match (&strip, pinned) {
         // The padded plot is drawn again at its corrected width, and the title wraps there.
-        (Some(strip), None) => Some(pad_strip(context, strip, cell, padding, held_width, |view| strip_heading_title(strip.hidden(), (chart.title.as_deref(), chart.subtitle.as_deref()), heading, view - padding.left - padding.right, env.book), env.chart_id, env.book, |view| {
+        (Some(strip), None) => Some(pad_strip(context, strip, cell, padding, held_width, |view| heading_title((chart.title.as_deref(), chart.subtitle.as_deref()), heading, view - padding.left - padding.right, env.book), env.chart_id, env.book, |view| {
             let x = x_at(view.width)?;
             let (label_block, (left, right), (columns, keep)) = match &x {
                 // A band axis group's crisp half-pixel translate reaches its labels' ink; a point-scale axis group (a line's text x) carries none.
@@ -2672,7 +2671,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     if let (YAxis::Band(_), ScaleKind::Band(domain)) = (&y_axis, &y_scale.kind) {
         if plot.mark_style().bars.as_ref().is_some_and(|bars| bars.names_above) {
             let font = y_parts.labels.font();
-            let (names, advance, cut) = (y_parts.band_texts(context, "y", domain.text())?, |text: &str| env.book.raw_advance(text, &font).map_err(diag::err_internal), |text: &str, width: f64| measure::fit::truncate(text, width, |t| env.book.advance(t, &font)).map_err(diag::err_internal));
+            let (names, advance, cut) = (y_parts.band_texts(context, "y", domain.text())?, |text: &str| env.book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal), |text: &str, width: f64| measure::fit::truncate(text, width, |t| env.book.run(t, &font).map(|run| run.advance)).map_err(diag::err_internal));
             let (rungs, fulls) = bars::name_rungs(plot, at, &names, font.size, (&advance, &cut))?;
             y.placement.rungs = rungs;
             y.names = Some(fulls);
@@ -2881,24 +2880,12 @@ pub(crate) fn heading_block((title, subtitle): (Option<&str>, Option<&str>), hea
 }
 
 /// The chart's title block in the tier of the heading's `tier` width, wrapped at `avail_w`.
-pub(crate) fn heading_title(texts: (Option<&str>, Option<&str>), heading: Option<&Heading>, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
-    heading_title_by(chart_title, texts, heading, avail_w, book)
-}
-
-/// [`heading_title`] over a support strip, whose composed arm wraps the title in plain Inter and draws it unclipped.
-/// A hidden strip leaves the chart as authored, so its title is any chart's.
-pub(crate) fn strip_heading_title(hidden: bool, texts: (Option<&str>, Option<&str>), heading: Option<&Heading>, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
-    heading_title_by(if hidden { chart_title } else { strip_title }, texts, heading, avail_w, book)
-}
-
-type TitleFn = fn(&str, &str, Option<&str>, Option<&CutMarker>, &Style, &ChartTitleStyle, f64, f64, &FontBook) -> Result<Option<ChartTitle>, Diagnostic>;
-
-fn heading_title_by(titled: TitleFn, (title, subtitle): (Option<&str>, Option<&str>), heading: Option<&Heading>, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
+pub(crate) fn heading_title((title, subtitle): (Option<&str>, Option<&str>), heading: Option<&Heading>, avail_w: f64, book: &FontBook) -> Result<Option<ChartTitle>, Diagnostic> {
     if (title.is_some() || subtitle.is_some() || heading.is_some_and(|h| h.cut.is_some())) != heading.is_some() {
         return Err(diag::err_internal("a chart's heading is resolved exactly when the chart has a title, a subtitle or a cut marker"));
     }
     let Some(h) = heading else { return Ok(None) };
-    titled(h.chart_id, title.unwrap_or_default(), subtitle, h.cut, h.style, h.title, h.tier, avail_w, book)
+    chart_title(h.chart_id, title.unwrap_or_default(), subtitle, h.cut, h.style, h.title, h.tier, avail_w, book)
 }
 
 fn anchor(align: Align) -> &'static str {
@@ -3370,7 +3357,7 @@ pub(crate) fn plot_body(
         marks.insert(nested.at, hidden_mark_group("rule", &format!("layer_{}_marks", nested.layer), vec![Node::line(Role::Rule, (span.0, nested.y), (span.1, nested.y), attrs)]));
     }
     rules = rules.with_nested(nested_rules.iter().map(|nested| (nested.y, color.clone(), width)));
-    let drawn = rules.nodes(at, floor)?;
+    let drawn = rules.nodes(at, floor);
     let mut rules_spliced = (usize::MAX, 0);
     if rules.under() {
         rules_spliced = (rules_at, drawn.len());
@@ -3501,10 +3488,11 @@ pub(crate) fn plot_body(
     inner.extend(marks);
     inner.extend(foreground);
     // A panel's body is the plot group itself: the databox leads it (a lone plot draws it beside the group, in `draw`).
-    let (inner, y_at) = match (&plan.databox, plan.faceted) {
+    let (mut inner, y_at) = match (&plan.databox, plan.faceted) {
         (Some(fill), true) => ([vec![databox_rect(fill, at.width, at.height)], inner].concat(), y_at + 1),
         _ => (inner, y_at),
     };
+    crate::plot::grid_meet::finish(&mut inner, &plan.canvas)?;
     Ok((inner, y_at, defs, unnamed, line_slots, rail_group))
 }
 

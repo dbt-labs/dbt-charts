@@ -124,8 +124,8 @@ def board_file_candidates(
     never drift apart.
 
     Scans every board root (host ``charts/`` plus every installed package's
-    ``charts/``, see ``board_roots``); a plain ``/charts/*`` URL always 404s
-    (that prefix is reserved).
+    ``charts/``, see ``board_roots``); a slug that starts with ``charts/`` is
+    reserved in a default project (``reserves_charts_url``).
 
     Args:
         project: the dbt charts project.

@@ -138,6 +138,7 @@ impl CompiledBoard {
         Ok(serde_json::to_string(&facts).expect("chart facts are plain data"))
     }
 
+
     /// The board document as versioned JSON text: what `describe`, `get_board` and the
     /// playground's compile read (see `normalize::document`).
     fn document_json(&self, py: Python<'_>) -> PyResult<String> {
@@ -290,7 +291,7 @@ impl PyFocus {
 /// `today` is `YYYY-MM-DD`. `sql` is the host's analyzer (`analyze_all(requests) -> outcomes`);
 /// without one a SQL query is refused. The GIL is released while compiling.
 #[pyfunction]
-#[pyo3(signature = (files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql=None, named=false, markdown_metadata_table=false, focus=None, text=None, anchor=None))]
+#[pyo3(signature = (files, path, *, boards_root, today, default_theme, html_policy_ceiling, sources, implicit_source, cache_root, source_caches, zones, sql=None, named=false, markdown_metadata_table=false, focus=None, text=None, anchor=None, expression_values=None))]
 #[allow(clippy::too_many_arguments)]
 fn compile(
     py: Python<'_>,
@@ -311,7 +312,9 @@ fn compile(
     focus: Option<PyFocus>,
     text: Option<&str>,
     anchor: Option<&str>,
+    expression_values: Option<&str>,
 ) -> PyResult<CompiledBoard> {
+    let expression_values = expression_values.map(expression_values_of).transpose()?;
     let board = match (path, text) {
         (Some(_), Some(_)) => {
             return Err(PyValueError::new_err("text is the board of a compile with no path; the board at a path is read from files"))
@@ -364,6 +367,7 @@ fn compile(
             named,
             markdown_metadata_table,
             focus: focus.as_ref().map(PyFocus::as_focus),
+            expression_values: expression_values.as_ref(),
         };
         match &board {
             Board::At(path) => normalize::compile_or_refuse(&files, path, &host),
@@ -429,6 +433,7 @@ fn index(
             named: false,
             markdown_metadata_table: false,
             focus: None,
+            expression_values: None,
         };
         normalize::compile_index(&files, &path, &host)
     });
@@ -483,4 +488,27 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_fragment, m)?)?;
     m.add("CompileError", m.py().get_type::<CompileError>())?;
     Ok(())
+}
+
+/// `expression_values` JSON (`{"variables": {name: value}, "queries": {name: dataset}}`, each dataset as `load_rows` reads it) as the compile reads it.
+fn expression_values_of(text: &str) -> PyResult<normalize::expressions::ExpressionValues> {
+    use serde_json::Value;
+    let bad = |what: &str| PyValueError::new_err(format!("expression_values: {what}"));
+    let Value::Object(mut wire) = serde_json::from_str(text).map_err(|e| bad(&e.to_string()))? else {
+        return Err(bad("not an object"));
+    };
+    let Some(Value::Object(variables)) = wire.remove("variables") else {
+        return Err(bad("variables is not an object"));
+    };
+    let Some(Value::Object(queries)) = wire.remove("queries") else {
+        return Err(bad("queries is not an object"));
+    };
+    let queries = queries
+        .into_iter()
+        .map(|(name, wire)| {
+            let dataset = serde_json::from_value(wire).map_err(|e| e.to_string()).and_then(bind::run::decoded_dataset);
+            dataset.map(|d| (name.clone(), d.rows.to_vec())).map_err(|e| bad(&format!("{name}: {e}")))
+        })
+        .collect::<PyResult<_>>()?;
+    Ok(normalize::expressions::ExpressionValues { variables, queries })
 }

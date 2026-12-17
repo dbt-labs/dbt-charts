@@ -139,9 +139,8 @@ pub struct RunResult {
     /// The geo sources the host resolved, by the source a chart names: its descriptor and document
     /// text. Empty for a board that draws no map.
     pub geo: IndexMap<String, crate::geo_source::GeoInput>,
-    /// The project images the board's own text writes, by reference. A chart's text (a callout's) is
-    /// drawn with the images its draw is handed (`engine::host::render_chart_in_cell`); a board draws its
-    /// callouts from these. Empty for a board that writes none.
+    /// The project images the board's own text writes, by reference. A board draws its
+    /// callouts' images from these. Empty for a board that writes none.
     pub images: Images,
     /// Why the host could not read each project image the board's own text writes that is not in [`images`](Self::images), by
     /// reference (`ERR-IMAGE-REF-UNRESOLVED`'s `reason`): the engine draws such an image as an error marker where it stood and

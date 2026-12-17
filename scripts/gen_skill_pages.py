@@ -76,9 +76,28 @@ class _Model(NamedTuple):
     fields: list[_Field]
 
 
+def _without_expressions(node: Any) -> Any:
+    """*node* without the expression a style value may hold instead: no model, documented once
+    in prose. A model's copy under `style:` reads as the model."""
+    if isinstance(node, list):
+        return [_without_expressions(v) for v in node]
+    if not isinstance(node, dict):
+        return node
+    out = {k: _without_expressions(v) for k, v in node.items()}
+    if "$ref" in out:
+        out["$ref"] = out["$ref"].removesuffix("InStyle")
+    arms = [a for a in out.get("anyOf", []) if a != {"$ref": "#/$defs/Expression"}]
+    if "anyOf" in out and len(arms) == 1:
+        del out["anyOf"]
+        out = {**arms[0], **out}
+    elif "anyOf" in out:
+        out["anyOf"] = arms
+    return out
+
+
 @functools.cache
 def _defs() -> dict[str, Any]:
-    schema = board_json_schema()
+    schema = _without_expressions(board_json_schema())
     defs = schema["$defs"]
     assert isinstance(defs, dict)
     return {"Board": schema, **defs}

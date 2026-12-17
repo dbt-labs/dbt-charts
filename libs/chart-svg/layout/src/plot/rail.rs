@@ -13,12 +13,11 @@ use std::collections::HashMap;
 
 
 /// The two measurements the rail's laws take of a name: what is baked at the painted weight, and
-/// the raw
-/// advance sum its truncation reads.
+/// the advance at the face's default instance its truncation reads.
 pub trait RailFonts {
     /// `text` at the painted CSS weight (`get_weighted_font_measurer`).
     fn painted(&self, text: &str, family: &str, size: f64, css_weight: &str) -> Result<f64, String>;
-    /// `text`'s raw advance sum, at the face's default instance.
+    /// `text`'s advance at the face's default instance.
     fn raw(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
 }
 
@@ -34,11 +33,11 @@ impl RailFonts for measure::FontBook {
 
 impl RailFonts for measure::shaped::FontBook {
     fn painted(&self, text: &str, family: &str, size: f64, css_weight: &str) -> Result<f64, String> {
-        self.painted_advance(text, measure::stand_in_family(family), size, measure::fonts::css_weight_axis(css_weight)?, &[])
+        self.run(text, &measure::shaped::Font { family, size, weight: measure::fonts::css_weight_axis(css_weight)?, italic: false, features: &[] }).map(|run| run.advance)
     }
 
     fn raw(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        self.raw_advance(text, &measure::shaped::Font { family: measure::stand_in_family(family), size, weight: None, italic: false, features: &[] })
+        self.run(text, &measure::shaped::Font { family, size, weight: None, italic: false, features: &[] }).map(|run| run.advance)
     }
 }
 

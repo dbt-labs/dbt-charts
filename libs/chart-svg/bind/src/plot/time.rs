@@ -496,7 +496,7 @@ pub fn x_domain(context: &Context, chart_id: &str, family: &str, (law, rewritten
     let input = TimeInput { chart_id, family, x_field, time_unit, grain_drop, fill_gaps: false, fiscal_start: x_ladder.fiscal_start(context), rewritten: rewritten.clone() };
     let mut domain = time_domain(context, &distinct, &input)?.ok_or_else(|| diag::err_internal(format!("a {family} with rows has an x to span")))?;
     // An authored `scale.continuous.domain` pins the extent the scale spans (`authored_day_domain`).
-    domain.pin(x_ladder.day_domain(family)?, x_ladder.variable_ends());
+    domain.pin(x_ladder.day_domain(family)?);
     // A bar's tooltip detects its own grain over the rows' dates, which an authored `time_unit` does not change.
     // A time part's tooltip names the grain it detects over the rows' dates (`header_tu`, `line/layout.rs`).
     if matches!(law.grain, XGrain::Part(_)) || family == "bar" && x_ladder.time_unit().is_some_and(|unit| unit != "none") {
@@ -539,7 +539,7 @@ pub fn authored_time_format(context: &Context, family: &str, spec: &str) -> Resu
 }
 
 const DAY_MS: i64 = 86_400_000;
-/// A header names the time of day alone while the rows lie within two days (`TOOLTIP_SPAN_MS`).
+/// A header drops the time of day past two days of rows, unless the date alone would head two of them alike.
 const HEADER_SPAN_MS: i64 = 2 * DAY_MS;
 
 /// The first and last instant of a domain with a time of day, in whole milliseconds.
@@ -551,14 +551,13 @@ pub struct ClockExtent {
 }
 
 impl TimeDomain {
-    /// Pins the axis to an authored `domain` (`day_domain`), an unset end following the data's own; `variable` tells which ends a run
-    /// variable set.
-    pub fn pin(&mut self, authored: Option<crate::style::axis::DayEnds>, variable: [bool; 2]) {
+    /// Pins the axis to an authored `domain` (`day_domain`), an unset end following the data's own.
+    pub fn pin(&mut self, authored: Option<crate::style::axis::DayEnds>) {
         let days = || self.buckets.iter().filter(|b| !b.nan).map(|b| b.pos);
         let (first, last) = (days().fold(f64::INFINITY, f64::min), days().fold(f64::NEG_INFINITY, f64::max));
         self.pinned = authored.map(|(low, high)| (low.unwrap_or(first), high.unwrap_or(last)));
         self.ends = match authored {
-            Some((low, high)) => crate::bound::PinEnds { open: [low.is_none(), high.is_none()], variable },
+            Some((low, high)) => crate::bound::PinEnds { open: [low.is_none(), high.is_none()] },
             None => crate::bound::PinEnds::default(),
         };
     }
@@ -621,6 +620,12 @@ impl TimeDomain {
     /// none), `None` without a time of day among them, with a mix of absolute and naive clocks, or with fewer
     /// than two instants.
     pub fn clock_extent(&self) -> Option<ClockExtent> {
+        let instants = self.clock_instants()?;
+        Some(ClockExtent { first: instants[0], last: instants[instants.len() - 1], absolute: self.buckets.iter().any(|b| b.iso.len() >= 10 && b.absolute) })
+    }
+
+    /// The distinct instants (ms since the epoch, ascending) [`Self::clock_extent`] spans.
+    fn clock_instants(&self) -> Option<Vec<i64>> {
         let read: Vec<_> = self.buckets.iter().filter(|b| b.iso.len() >= 10).collect();
         if !read.iter().any(|b| b.timed) {
             return None;
@@ -632,7 +637,7 @@ impl TimeDomain {
         if (absolute && read.iter().any(|b| !b.absolute)) || instants.len() < 2 {
             return None;
         }
-        Some(ClockExtent { first: instants[0], last: instants[instants.len() - 1], absolute })
+        Some(instants)
     }
 
     /// [`Self::clock_extent`] as the axis ladders it: an authored domain's span stands for the data's (`SubdaySource::extent` reads
@@ -646,18 +651,18 @@ impl TimeDomain {
     }
 
     /// The tooltip header of a grainless axis over timed rows (`ClockHeader::of`): `None` for a grained axis, rows
-    /// with no time of day and rows spanning more than two days, which read the date alone.
+    /// with no time of day and rows past two days that the date alone names apart, which read the date alone.
     pub fn clock_header(&self, context: &Context, hours24: bool) -> Result<Option<ClockHeader>, Diagnostic> {
-        let Some(extent) = self.clock_extent().filter(|_| self.header_grain().is_none()) else {
+        let Some(instants) = self.clock_instants().filter(|_| self.header_grain().is_none()) else {
             return Ok(None);
         };
-        let seconds = self.buckets.iter().filter(|b| b.iso.len() >= 10).any(|b| ((b.at * MS_PER_DAY).round() as i64).rem_euclid(60_000) / 1000 != 0);
-        ClockHeader::of(context, extent.first, extent.last, seconds, self.aware(), hours24).map_err(diag::err_internal)
+        let seconds = instants.iter().any(|ms| ms.rem_euclid(60_000) / 1000 != 0);
+        ClockHeader::of(context, &instants, seconds, self.aware(), hours24).map_err(diag::err_internal)
     }
 }
 
-/// How a tooltip names the time of timed rows lying within two days (`subday_header_for`): the time of day, with the
-/// date where the rows cross a midnight of the clock they print on.
+/// How a tooltip names the time of timed rows lying within two days (`subday_header_for`), or of any span where a day
+/// holds two of them: the time of day, with the date where the rows cross a midnight of the clock they print on.
 #[derive(Clone, Copy, Debug)]
 pub struct ClockHeader {
     hours24: bool,
@@ -667,14 +672,22 @@ pub struct ClockHeader {
 }
 
 impl ClockHeader {
-    /// The header over rows from instant `first` to `last` (ms since the epoch); `None` past two days, which read
-    /// the date alone. `seconds`: some row has a second; `aware`: the clock prints in the board zone.
-    pub fn of(context: &Context, first: i64, last: i64, seconds: bool, aware: bool, hours24: bool) -> Result<Option<Self>, String> {
-        if last - first > HEADER_SPAN_MS {
+    /// The header over the distinct `instants` (ms since the epoch, ascending, at least one); `None` past two days
+    /// when no day holds two of them, which then read the date alone. `seconds`: some row has a second; `aware`: the
+    /// clock prints in the board zone.
+    pub fn of(context: &Context, instants: &[i64], seconds: bool, aware: bool, hours24: bool) -> Result<Option<Self>, String> {
+        let days = instants
+            .iter()
+            .map(|&ms| Ok(if aware { crate::time_zone::wall_ms(&context.zone, ms)? } else { ms }.div_euclid(DAY_MS)))
+            .collect::<Result<Vec<i64>, String>>()?;
+        let (first, last) = (instants[0], instants[instants.len() - 1]);
+        let mut distinct = days.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        if last - first > HEADER_SPAN_MS && distinct.len() == days.len() {
             return Ok(None);
         }
-        let day = |ms: i64| Ok::<_, String>(if aware { crate::time_zone::wall_ms(&context.zone, ms)? } else { ms }.div_euclid(DAY_MS));
-        Ok(Some(Self { hours24, seconds, aware, dated: day(first)? != day(last)? }))
+        Ok(Some(Self { hours24, seconds, aware, dated: days[0] != days[days.len() - 1] }))
     }
 
     /// The header of the row at the instant `at` (days): its wall clock, in the board zone when the column is aware.
@@ -735,23 +748,37 @@ mod tests {
     #[test]
     fn the_tooltip_header_names_the_time_within_two_days_and_the_date_across_midnight() {
         let context = &Context::default();
-        let header = |first: &str, last: &str, hours24| ClockHeader::of(context, ms(first), ms(last), false, false, hours24).unwrap();
+        let header = |first: &str, last: &str, hours24| ClockHeader::of(context, &[ms(first), ms(last)], false, false, hours24).unwrap();
         let within = header("2024-03-05T09:00:00", "2024-03-05T17:30:00", false).unwrap();
         assert_eq!(within.text(context, ms("2024-03-05T17:30:00") as f64 / MS_PER_DAY).unwrap(), "5:30pm");
-        let across = ClockHeader::of(context, ms("2024-03-05T23:00:00"), ms("2024-03-06T01:15:30"), true, false, true).unwrap().unwrap();
+        let across = ClockHeader::of(context, &[ms("2024-03-05T23:00:00"), ms("2024-03-06T01:15:30")], true, false, true).unwrap().unwrap();
         assert_eq!(across.text(context, ms("2024-03-06T01:15:30") as f64 / MS_PER_DAY).unwrap(), "6 Mar 2024, 01:15:30");
         assert!(header("2024-03-05T09:00:00", "2024-03-09T09:00:00", false).is_none(), "more than 48 hours reads the date alone");
+    }
+
+    #[test]
+    fn past_two_days_the_header_keeps_the_time_while_a_day_holds_two_rows() {
+        let context = &Context::default();
+        let header = |rows: &[String]| {
+            let dates: Vec<&str> = rows.iter().map(String::as_str).collect();
+            let domain = domain(context, &dates, &input(false)).unwrap();
+            domain.clock_header(context, false).unwrap().map(|clock| clock.text(context, ms(dates[1]) as f64 / MS_PER_DAY).unwrap())
+        };
+        let half_hourly: Vec<String> = (0..336).map(|i| format!("2026-12-{:02}T{:02}:{:02}:00", 1 + (i + 1) / 48, (i + 1) % 48 / 2, (i + 1) % 2 * 30)).collect();
+        assert_eq!(header(&half_hourly).as_deref(), Some("1 Dec 2026, 1:00am"));
+        let daily: Vec<String> = (1..=7).map(|d| format!("2026-12-{d:02}T09:00:00")).collect();
+        assert_eq!(header(&daily), None, "one row a day over a week reads the date alone");
     }
 
     #[test]
     fn an_aware_header_reads_the_board_zone_across_a_dst_change() {
         let context = &Context::in_zone("America/New_York");
         let at = |iso: &str| ms(iso) as f64 / MS_PER_DAY;
-        let header = ClockHeader::of(context, ms("2024-03-10T05:00:00Z"), ms("2024-03-10T09:00:00Z"), false, true, true).unwrap().unwrap();
+        let header = ClockHeader::of(context, &[ms("2024-03-10T05:00:00Z"), ms("2024-03-10T09:00:00Z")], false, true, true).unwrap().unwrap();
         let texts: Vec<String> = (5..10).map(|h| header.text(context, at(&format!("2024-03-10T{h:02}:00:00Z"))).unwrap()).collect();
         assert_eq!(texts, ["00:00", "01:00", "03:00", "04:00", "05:00"]);
         // 03:00Z to 05:00Z crosses New York's midnight: the header names the date.
-        let crossing = ClockHeader::of(context, ms("2024-03-10T03:00:00Z"), ms("2024-03-10T05:00:00Z"), false, true, true).unwrap().unwrap();
+        let crossing = ClockHeader::of(context, &[ms("2024-03-10T03:00:00Z"), ms("2024-03-10T05:00:00Z")], false, true, true).unwrap().unwrap();
         assert_eq!(crossing.text(context, at("2024-03-10T03:00:00Z")).unwrap(), "9 Mar 2024, 22:00");
     }
 

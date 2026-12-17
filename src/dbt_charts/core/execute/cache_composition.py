@@ -17,7 +17,10 @@ from typing import TYPE_CHECKING, Any
 import nanoarrow as na
 
 from dbt_charts.core.column_types import ColumnType
+from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.codes import ERR_CACHED_DECIMAL_TOO_WIDE
 from dbt_charts.core.execute.arrow_ingest import (
+    DecimalTooWideError,
     arrow_type,
     decimal_precision_scale,
     encode,
@@ -137,9 +140,14 @@ def _register(
     declaration; list and struct columns as one bound list parameter each (a
     row-wise executemany is ~150x slower). A JSON cell is loaded as its text."""
     values = [[row[c] for row in rows] for c in schema]
-    ddl = [
-        _ddl_type(t, column) for t, column in zip(schema.values(), values, strict=True)
-    ]
+    ddl: list[str] = []
+    for c, t, column in zip(schema, schema.values(), values, strict=True):
+        try:
+            ddl.append(_ddl_type(t, column))
+        except DecimalTooWideError as e:
+            raise DbtChartsError.from_code(
+                ERR_CACHED_DECIMAL_TOO_WIDE, query=name, column=c, precision=e.precision
+            ) from e
     columns = ", ".join(
         f"{quote_identifier(c)} {d}" for c, d in zip(schema, ddl, strict=True)
     )
@@ -228,6 +236,8 @@ def compose_over_named_rows(
             _register(conn, name, rows, schemas[name])
         result = conn.execute(sql, params)
         return rows_from_result(result, limit=limit), duckdb_schema(result.description)
+    except DbtChartsError:
+        raise
     except Exception as e:  # noqa: BLE001 — duckdb raises various exception types at the composition boundary
         raise CompositionError(f"Isolated-engine query failed: {e}\nSQL:\n{sql}") from e
     finally:

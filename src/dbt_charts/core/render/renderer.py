@@ -33,6 +33,7 @@ from typing import Any
 
 from dbt_charts import _engine
 from dbt_charts.core.config import (
+    get_geo_sources,
     get_rendering_config,
     resolve_max_workers,
 )
@@ -48,8 +49,9 @@ from dbt_charts.core.execute.plan_reader import (
     board_clock as plan_clock,
     plan_variables,
 )
-from dbt_charts.core.execute.query_results import collect
+from dbt_charts.core.execute.query_results import QueryResults, collect
 from dbt_charts.core.execute.result_refs import result_refs
+from dbt_charts.core.execute.rows_wire import JsonDict, dataset_wire, json_default
 from dbt_charts.core.execute.run import Failed, run_misses
 from dbt_charts.core.render.board_facts import BoardFacts
 from dbt_charts.core.render.board_variables import (
@@ -416,7 +418,7 @@ def _render(
 
     render_sinks = contextlib.ExitStack()
     engine = EngineBoard(
-        ctx.compiled,
+        _expression_compile(ctx, merged_variables, results),
         ctx.plan,
         results.results,
         results.errors,
@@ -429,6 +431,7 @@ def _render(
         ),
         ctx.rendered_at,
         options.get("link_context"),
+        get_geo_sources(ctx.env.project),
         only_charts=ctx.only_charts,
         item_focus=ctx.item_focus,
         routing_key=ctx.routing_key,
@@ -776,3 +779,29 @@ def _render(
 __all__ = [
     "render",
 ]
+
+
+def _expression_compile(
+    ctx: ExecContext, variables: VariableValues, results: QueryResults
+) -> _engine.CompiledBoard:
+    """The board's compile with its style expressions read over this run's variable values and
+    query rows; a board with none draws from the compile its plan came from."""
+    expressions = ctx.plan["expressions"]
+    if expressions is None:
+        return ctx.compiled
+    if ctx.recompile is None:
+        raise RenderError.from_code(
+            ERR_INTERNAL,
+            message="the board's style expressions need a compile this host cannot make",
+        )
+    queries: JsonDict = {}
+    for name in expressions["queries"]:
+        result = results.execute_query_result(name, variables)
+        queries[name] = dataset_wire(result.rows, result.schema)
+    return ctx.recompile(
+        json.dumps(
+            {"variables": dict(variables), "queries": queries},
+            default=json_default,
+            allow_nan=False,
+        )
+    )

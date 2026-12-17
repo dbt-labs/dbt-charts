@@ -170,6 +170,8 @@ class ExecContext:
     # The charts the plan is restricted to; None is the whole board.
     only_charts: list[str] | None = None
     item_focus: int | None = None
+    # `Planned.recompile`.
+    recompile: Callable[[str], _engine.CompiledBoard] | None = None
 
     @property
     def variables(self) -> VariableValues:
@@ -239,6 +241,7 @@ def make_context(
         row_limit=row_limit,
         only_charts=planned.only_charts,
         item_focus=planned.item_focus,
+        recompile=planned.recompile,
     )
 
 

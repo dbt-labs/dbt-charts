@@ -24,30 +24,6 @@ impl ShapedWidth for measure::shaped::FontBook {
     }
 }
 
-/// The raw width of a line of text: the face its first family entry names, the sum of the
-/// glyphs' advances at the default instance, no kerning (`FontBook::measure`). A width baked
-/// into the spec (a title's overflow wrap, its reserved ink) is this one.
-pub trait RawWidth {
-    fn raw_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String>;
-}
-
-impl RawWidth for FontBook {
-    fn raw_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        self.measure(text, family, size)
-    }
-}
-
-impl RawWidth for measure::shaped::FontBook {
-    fn raw_width(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.raw_advance(line, &measure::shaped::Font { family, size, weight: None, italic: false, features: &[] })?)))
-    }
-}
-
-/// Both widths a chart's Vega title takes: the pre-pass's raw wrap and Vega's own shaped clip.
-pub trait TitleWidths: RawWidth + ShapedWidth {}
-
-impl<T: RawWidth + ShapedWidth> TitleWidths for T {}
-
 #[derive(Deserialize, Clone, Default)]
 pub struct Font {
     pub family: Option<String>,

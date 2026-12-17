@@ -108,7 +108,6 @@ def _timed(stage: str, fn: Callable[..., Any]) -> Callable[..., Any]:
 def install_timers() -> None:
     for name in ("compile", "plan", "render_board"):
         setattr(_engine, name, _timed(f"engine.{name}", getattr(_engine, name)))
-    _engine.PreparedBoard = _timed("engine.prepare_board", _engine.PreparedBoard)
     for name in ("lookup_names", "run_misses", "collect"):
         setattr(renderer, name, _timed(f"execute.{name}", getattr(renderer, name)))
     planned.plan_board_text = _timed(

@@ -163,7 +163,7 @@ impl<'a> Prelude<'a> {
     }
 
     /// Raised after the family's scale-type errors: a null domain end follows the data beside a number on the measure y of a
-    /// line, area, bar or scatter, and beside a date or template on a time x of those families; any other open end refuses.
+    /// line, area, bar or scatter, and beside a date on a time x of those families; any other open end refuses.
     pub fn reject_unfitted_open_domain(&self) -> Result<(), Diagnostic> {
         let chart_type = chart_type(self.placed.chart)?;
         let y_unfitted = matches!(chart_type, "heatmap" | "histogram");
@@ -180,13 +180,6 @@ impl<'a> Prelude<'a> {
             }
         }
         Ok(())
-    }
-
-    /// Renders the x axis's templated `scale.continuous.domain` ends from the run's variables (`AxisLadder::render_domain`), through the
-    /// one renderer a chart's titles read.
-    pub fn render_x_domain(&mut self, id: &board_model::ids::ChartId, run: &RunResult) -> Result<(), Diagnostic> {
-        let (context, styles, aliases) = (self.placed.context, self.placed.styles, &self.aliases);
-        self.x_ladder.render_domain(|template| Ok(crate::display_text::filled_chart_text(context, id, Some(template), styles, run, aliases)?.unwrap_or_default()))
     }
 
     /// A number the continuous arm leaves on a band: its x axis crowds its labels as a band's does and takes a quantitative axis's face.
@@ -1464,6 +1457,14 @@ pub fn gradient_key(drawn: bool, top_strip: bool, scale: ContinuousColor, derive
     let base = if forced_top { LegendStyleBase { direction: Engine::Rule(Auto::Auto), ..legend.base.clone() } } else { legend.base.clone() };
     let title = (!hides_title(&base, placement.edge, runs_vertical(&base, placement.edge)) && !title.is_empty()).then_some(title);
     Ok(Some(GradientKey { scale, ends: authored_ends(&base), title, base, plain: false, placement, format }))
+}
+
+/// A hollow point's ring width: an `auto` width draws no outline.
+pub(crate) fn ring_width(width: &Engine<f64, Auto>) -> f64 {
+    match width {
+        Engine::Value(width) => *width,
+        Engine::Rule(_) => 0.0,
+    }
 }
 
 /// A hollow point's interior: the fill verbatim, which normalize settled into a color

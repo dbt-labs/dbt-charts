@@ -1,0 +1,5 @@
+kind: Fixes
+body: 'A `point_map` or `bubble_map` with `style.key.visible: false` no longer draws its color and size legends.'
+time: 2026-12-08T19:49:49.070914422Z
+custom:
+    DbtChartsIssue: "191"

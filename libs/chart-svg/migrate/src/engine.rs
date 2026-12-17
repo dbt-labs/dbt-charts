@@ -226,26 +226,17 @@ fn apply_live_moves(
     Ok(())
 }
 
-/// A top-level `theme:` string that is not a current built-in name.
+/// A top-level `theme:` string the current grammar rejects (a retired theme name).
 fn theme_needs_recheck(doc: &Node) -> bool {
-    let Some(Kind::Scalar(Value::Str(theme))) = crate::doc::child(doc, "theme").map(|n| &n.kind)
-    else {
+    let Some(theme) = crate::doc::child(doc, "theme") else {
         return false;
     };
-    let names: Vec<String> = current_grammar()
-        .and_then(|g| {
-            let theme = g.root().get("properties")?.get("theme")?;
-            Some(
-                g.branches(theme)
-                    .iter()
-                    .filter_map(|b| b.get("enum")?.as_array())
-                    .flatten()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect(),
-            )
-        })
-        .unwrap_or_default();
-    !names.iter().any(|n| n == theme)
+    if !matches!(theme.kind, Kind::Scalar(Value::Str(_))) {
+        return false;
+    }
+    current_grammar()
+        .and_then(|g| Some(!g.valid(g.root().get("properties")?.get("theme")?, theme)))
+        .unwrap_or(true)
 }
 
 /// Whether the document carries a retired token spelling or a retired

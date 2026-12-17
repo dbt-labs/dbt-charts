@@ -76,6 +76,9 @@ class Planned:
     only_charts: list[str] | None = None
     # The top-level layout item the compile was narrowed to (a markdown fence): it keeps the position it was authored at.
     item_focus: int | None = None
+    # The same compile given a run's expression values (JSON): what a board whose style expressions
+    # read variables or query rows draws from. None where the caller cannot compile it again.
+    recompile: Callable[[str], _engine.CompiledBoard] | None = None
 
 
 def _sql_entry(plan: QueryPlan, name: str) -> PlannedSqlQuery | QueryResult:

@@ -15,6 +15,7 @@ from dbt_charts.core.diagnostics.codes import (
     ERR_WAREHOUSE_AUTH,
     ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
     ERR_WAREHOUSE_CONNECTION,
+    ERR_WAREHOUSE_JOB_API_DEADLINE,
     ERR_WAREHOUSE_PERMISSION,
     ERR_WAREHOUSE_RUNTIME,
 )
@@ -100,6 +101,10 @@ _OK = QueryResult(data=[{"v": 1}], schema=literal_schema([{"v": 1}]))
                 origin="bigquery",
             ),
             ERR_WAREHOUSE_CONNECTION,
+        ),
+        (
+            _failure("Timeout of 600.0s exceeded", "bigquery"),
+            ERR_WAREHOUSE_JOB_API_DEADLINE,
         ),
         (
             _failure("permission denied for table orders", "postgres"),

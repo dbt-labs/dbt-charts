@@ -393,6 +393,8 @@ pub struct Facts<'a> {
     pub own_format_names: BTreeSet<String>,
     /// The queries an imported chart's display text reads ([`crate::index::BoardIndex::text_queries`]).
     pub text_queries: &'a BTreeMap<String, BTreeMap<String, board_model::ids::QueryId>>,
+    /// The queries the board's style expressions read.
+    pub expression_queries: &'a BTreeSet<String>,
 }
 
 /// The names the board file's own patch defines under `style.formats`.

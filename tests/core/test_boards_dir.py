@@ -502,8 +502,8 @@ class TestABoardsFolderThatHoldsACharts:
         with TestClient(
             create_server(FilesystemProject(tmp_path)), raise_server_exceptions=False
         ) as client:
-            assert "Stray" in client.get("/charts/x").text
-            assert "Top" in client.get("/x").text
+            assert "Stray" in client.get("/charts/charts/x").text
+            assert "Top" in client.get("/charts/x").text
             listing = client.get("/charts/")
             assert listing.status_code == 200
             assert "x.md" in listing.text
@@ -517,8 +517,8 @@ class TestABoardsFolderThatHoldsACharts:
         with TestClient(
             create_server(project), raise_server_exceptions=False
         ) as client:
-            assert client.get("/charts/x").status_code == 404
-            assert "Top" in client.get("/x").text
+            assert client.get("/charts/charts/x").status_code == 404
+            assert "Top" in client.get("/charts/x").text
 
 
 class TestDefaultStaysIdentical:

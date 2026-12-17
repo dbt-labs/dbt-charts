@@ -56,7 +56,7 @@ impl TimeAxis<'_> {
         for label in placement.labels.iter().filter(|label| label.visible) {
             let mut widest = 0.0_f64;
             for row in label.text.split('\n') {
-                widest = widest.max(self.book.raw_advance(row, &self.labels.font).map_err(diag::err_internal)?);
+                widest = widest.max(self.book.run(row, &self.labels.font).map(|run| run.advance).map_err(diag::err_internal)?);
             }
             let w = widest.min(self.labels.limit);
             let x1 = match label.align {

@@ -6,6 +6,7 @@
 mod deps;
 pub use deps::{AttrSite, OperatorSite, SeqSite};
 pub mod environment;
+pub mod expression;
 pub mod mask;
 
 use std::collections::{BTreeMap, BTreeSet};

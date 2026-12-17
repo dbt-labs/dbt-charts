@@ -1,5 +1,6 @@
 //! `WARN-LINE-JOINS-MISSING-PERIODS`: a line or area over a time scale
 //! whose neighbors sit more than one calendar period apart joins straight across the periods between them.
+//! `WARN-LINE-SPARSE-DAILY`: a line over daily dates that keep no regular step and hold rows for under half the days.
 
 use crate::context::Context;
 use std::collections::BTreeMap;
@@ -15,6 +16,9 @@ use crate::x_type::parse_date;
 
 /// Series printed in the warning's detail before the rest are counted.
 const MAX_LISTED: usize = 3;
+
+/// The shortest stretch of days a daily series is called sparse over: two weeks.
+const SPARSE_MIN_DAYS: i64 = 14;
 
 /// Position of the bucket holding `date` on its grain's ladder (`bucket_position`): consecutive buckets differ by
 /// exactly 1. A week's ladder is a fixed 7-day step from the epoch's own Thursday, as the engine's is.
@@ -94,6 +98,12 @@ fn engine_breaks(context: &Context, positions: &[i64], by_position: &BTreeMap<i6
         .collect()
 }
 
+/// The grain's step the positions keep: the smallest step, when it is also most of the steps and divides them all.
+fn regular_step(steps: &[i64]) -> Option<i64> {
+    let step = *steps.iter().min()?;
+    (steps.iter().filter(|s| **s == step).count() * 2 > steps.len() && steps.iter().all(|s| s % step == 0)).then_some(step)
+}
+
 /// The periods a series' line joins across, or `None` when it joins none or its x values keep no regular grain.
 fn series_skips(context: &Context, label: Option<String>, y_field: &str, points: &[(Option<&Value>, Option<&Value>)], extent: Option<f64>) -> Option<Skips> {
     let texts: Vec<String> = points.iter().map(|(x, _)| cell_text(*x)).collect();
@@ -110,10 +120,7 @@ fn series_skips(context: &Context, label: Option<String>, y_field: &str, points:
     }
     let positions: Vec<i64> = by_position.keys().copied().collect();
     let steps: Vec<i64> = positions.windows(2).map(|w| w[1] - w[0]).collect();
-    let step = *steps.iter().min()?;
-    if steps.iter().filter(|s| **s == step).count() * 2 <= steps.len() || steps.iter().any(|s| s % step != 0) {
-        return None;
-    }
+    let step = regular_step(&steps)?;
     // A business-day series skips weekends by nature; they are not missing.
     let skip_weekends = unit == TimeUnit::YearMonthDate && positions.iter().all(|p| weekday(*p) < SATURDAY);
     let broken = extent.map_or_else(Vec::new, |extent| engine_breaks(context, &positions, &by_position, extent));
@@ -150,12 +157,9 @@ pub struct Series<'a> {
 /// A series' grouping key and its rows.
 type Group<'a> = (Vec<Option<&'a Value>>, Vec<&'a Map<String, Value>>);
 
-/// The warning for a line or area chart `chart_id` of `chart_type` over `rows` on a time scale, or `None` where no series
-/// joins a missing period. `joins_all`: the chart sets `connect: true`, so the engine breaks no gap.
-pub fn detect(context: &Context, chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], series: &Series<'_>, joins_all: bool) -> Option<Diagnostic> {
-    let days: Vec<f64> = rows.iter().filter_map(|row| parse_date(context, &cell_text(row.get(series.x))).map(|(d, _)| days_from_civil(d.0, d.1, d.2) as f64)).collect();
-    let extent = if joins_all || days.is_empty() { None } else { Some(days.iter().copied().fold(f64::NEG_INFINITY, f64::max) - days.iter().copied().fold(f64::INFINITY, f64::min)) };
-    let mut groups: Vec<Group<'_>> = Vec::new();
+/// The rows of each series, in the order the data first shows them.
+fn grouped<'a>(rows: &'a [Map<String, Value>], series: &Series<'_>) -> Vec<Group<'a>> {
+    let mut groups: Vec<Group<'a>> = Vec::new();
     for row in rows {
         let key: Vec<Option<&Value>> = series.groups.iter().map(|field| row.get(*field)).collect();
         match groups.iter_mut().find(|(seen, _)| *seen == key) {
@@ -163,6 +167,44 @@ pub fn detect(context: &Context, chart_id: &str, chart_type: &str, rows: &[Map<S
             None => groups.push((key, vec![row])),
         }
     }
+    groups
+}
+
+/// `WARN-LINE-SPARSE-DAILY` for the first series of a line chart whose daily dates are mostly missing and keep no
+/// regular step (a regular one is a cadence, which [`detect`] reads).
+pub fn detect_sparse(context: &Context, chart_id: &str, rows: &[Map<String, Value>], series: &Series<'_>) -> Option<Diagnostic> {
+    grouped(rows, series).iter().find_map(|(_, group)| {
+        let texts: Vec<String> = group.iter().map(|row| cell_text(row.get(series.x))).collect();
+        let axis = TimeAxis::over(context.clone(), texts.iter());
+        if detect_time_unit(&axis.dates(&texts))? != TimeUnit::YearMonthDate {
+            return None;
+        }
+        let days: BTreeMap<i64, &str> = texts.iter().filter_map(|text| parse_date(context, text).map(|(date, _)| (ordinal(date), text.as_str()))).collect();
+        let positions: Vec<i64> = days.keys().copied().collect();
+        let (first, last) = (days.first_key_value()?, days.last_key_value()?);
+        let span = last.0 - first.0 + 1;
+        let present = i64::try_from(positions.len()).expect("a row count");
+        let steps: Vec<i64> = positions.windows(2).map(|w| w[1] - w[0]).collect();
+        if span < SPARSE_MIN_DAYS || present * 2 >= span || regular_step(&steps).is_some() {
+            return None;
+        }
+        let day = |text: &str| text.chars().take(10).collect::<String>();
+        Some(
+            diag::warn_line_sparse_daily(chart_id, present, span, day(first.1), day(last.1))
+                .at_path(ModelPath(vec!["charts".into(), chart_id.into(), "query".into()]))
+                .with_field(series.x)
+                .with_sink_param("path", format!("charts.{chart_id}.query").into())
+                .with_sink_param("field", series.x.into()),
+        )
+    })
+}
+
+/// The warning for a line or area chart `chart_id` of `chart_type` over `rows` on a time scale, or `None` where no series
+/// joins a missing period. `joins_all`: the chart sets `connect: true`, so the engine breaks no gap.
+pub fn detect(context: &Context, chart_id: &str, chart_type: &str, rows: &[Map<String, Value>], series: &Series<'_>, joins_all: bool) -> Option<Diagnostic> {
+    let days: Vec<f64> = rows.iter().filter_map(|row| parse_date(context, &cell_text(row.get(series.x))).map(|(d, _)| days_from_civil(d.0, d.1, d.2) as f64)).collect();
+    let extent = if joins_all || days.is_empty() { None } else { Some(days.iter().copied().fold(f64::NEG_INFINITY, f64::max) - days.iter().copied().fold(f64::INFINITY, f64::min)) };
+    let groups = grouped(rows, series);
     let mut skips = Vec::new();
     for (key, group) in &groups {
         for y_field in series.y_fields {

@@ -75,8 +75,7 @@ fn row_width(context: &Context, style: &Style, book: &FontBook) -> Result<f64, D
 
 fn advance(book: &FontBook, text: &str, family: &str, size: f64, weight: f64, features: &[String]) -> Result<f64, Diagnostic> {
     let font = Font { family, size, weight: Some(weight as f32), italic: false, features };
-    let measured = if weight == 400.0 { book.raw_advance(text, &font) } else { book.weighted_advance(text, &font) };
-    measured.map_err(diag::err_internal)
+    book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 /// A slot's features as `measure` takes them: the run is measured with what it is painted with.

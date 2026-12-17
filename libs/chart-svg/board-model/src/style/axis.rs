@@ -360,7 +360,7 @@ pub struct AxisDomain {
 }
 
 /// `[min, max]` widened as [`crate::primitives::domain_list`] widens it, and a bound beside an
-/// open end refused unless it is a number, an ISO date or a template (which may render empty).
+/// open end refused unless it is a number or an ISO date.
 fn axis_domain(node: &Node, cx: &mut Cx) -> model_core::Shorthand {
     use model_core::{Kind, Shorthand};
     let widened = crate::primitives::domain_list(node, cx);
@@ -380,8 +380,7 @@ fn axis_domain(node: &Node, cx: &mut Cx) -> model_core::Shorthand {
             (false, true) => text("max"),
             _ => None,
         };
-        let dated = |t: &str| t.contains("{{") || ISO_DATE_RE.is_match(t);
-        if let Some(t) = lone.filter(|t| !dated(t)) {
+        if let Some(t) = lone.filter(|t| !ISO_DATE_RE.is_match(t)) {
             cx.invalid(
                 node.span,
                 format!("Value error, scale.domain with an open end pins a number or a date, got '{t}'. Use a numeric or ISO date bound, or pin both ends."),
@@ -747,9 +746,9 @@ pub struct ScaleSymlogStyle {
 #[model(
     constraint(items_match(
         domain,
-        pattern = r"^([0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?|.*\{\{.*)$",
+        pattern = r"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])([T ]([01][0-9]|2[0-3]):[0-5][0-9](:[0-5][0-9](\.[0-9]+)?)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])?)?$",
         when(is_in(type, "temporal")),
-        message = "scale.domain bound {item!r} is not an ISO-8601 date/datetime string, but scale.type: temporal requires domain bounds to be dates (e.g. '1955-01-01') or templates rendering one."
+        message = "scale.domain bound {item!r} is not an ISO-8601 date/datetime string, but scale.type: temporal requires domain bounds to be dates (e.g. '1955-01-01')."
     )),
     constraint(forbids(
         "log.base",

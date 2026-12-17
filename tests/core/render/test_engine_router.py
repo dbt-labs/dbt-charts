@@ -399,7 +399,6 @@ def draw(
     outcome: Exception | None,
     diagnostics: list[dict[str, Any]] | None = None,
     yaml: str = _YAML,
-    boxes: dict[str, dict[str, float]] | None = None,
 ) -> tuple[Any, list[object]]:
     """Render the board with the engine stubbed to return its svg, or raise `outcome`."""
     calls: list[object] = []
@@ -411,7 +410,6 @@ def draw(
         return SimpleNamespace(
             svg=ENGINE_SVG,
             diagnostics=diagnostics or [],
-            boxes=boxes or {"revenue": {"width": 300.0}},
             charts={},
             horizontal={},
             text_lines={},
@@ -513,7 +511,6 @@ def test_a_dominant_pie_warning_from_the_engine_keeps_the_board_on_the_engine(
         None,
         diagnostics=[warning],
         yaml=_DOMINANT_PIE,
-        boxes={"split": {"width": 300.0}},
     )
     assert len(calls) == 1
     assert 'data-from="engine"' in rendered.output
@@ -663,7 +660,6 @@ def test_a_chart_view_the_caller_holds_reaches_the_engine_as_a_variable(
         return SimpleNamespace(
             svg=ENGINE_SVG,
             diagnostics=[],
-            boxes={},
             charts={},
             horizontal={},
             text_lines={},
@@ -693,7 +689,6 @@ def test_a_cleared_chart_view_is_not_sent_to_the_engine(
         return SimpleNamespace(
             svg=ENGINE_SVG,
             diagnostics=[],
-            boxes={},
             charts={},
             horizontal={},
             text_lines={},
@@ -854,7 +849,6 @@ def test_a_bar_whose_query_filters_its_x_hands_the_engine_the_proven_range(
         return SimpleNamespace(
             svg=ENGINE_SVG,
             diagnostics=[],
-            boxes={"c": {"width": 300.0}},
             charts={},
             width=1,
             height=1,

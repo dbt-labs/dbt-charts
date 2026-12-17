@@ -271,9 +271,7 @@ fn rule_shape(ann: &Annotation, ctx: &AnnotationCtx, b_map: &AxisMap, site: &Sit
     let (cross_max, along_max) = if horizontal { (h, w) } else { (w, h) };
     let clipped = (0.0..=cross_max).contains(&at).then(|| clip(span.0, span.1, along_max)).flatten();
     let Some((lo, hi)) = clipped else {
-        if on_y || !ann.x.as_ref().is_some_and(|x| ctx.x.past_variable_end(x)) {
-            site.nothing_drawn("the rule falls outside the plot");
-        }
+        site.nothing_drawn("the rule falls outside the plot");
         return Ok(None);
     };
     Ok(Some(if horizontal {
@@ -293,9 +291,7 @@ fn band_shape(context: &Context, ann: &Annotation, ctx: &AnnotationCtx, b_map: &
     let (x0, y0) = screen(ctx.orientation, sa.0, sb.0);
     let (x1, y1) = screen(ctx.orientation, sa.1, sb.1);
     let (Some((x0, x1)), Some((y0, y1))) = (clip(x0, x1, ctx.plot.w), clip(y0, y1, ctx.plot.h)) else {
-        if !ann.x.as_ref().is_some_and(|x| ctx.x.past_variable_end(x)) {
-            site.nothing_drawn("the band falls outside the plot");
-        }
+        site.nothing_drawn("the band falls outside the plot");
         return Ok(None);
     };
     Ok(Some((
@@ -989,7 +985,7 @@ mod tests {
                 Orientation::Horizontal => PlotRect { x: 0.0, y: 0.0, w: 200.0, h: 100.0 },
             },
             reach: Reach::default(),
-            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, along), grain: None, held: [None; 2] },
+            x: AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, along), grain: None },
             y: AxisMap::Linear { domain: (0.0, 40_000_000.0), range: y_range },
             layer_y: vec![AxisMap::Linear { domain: (0.0, 20.0), range: y_range }],
             orientation,
@@ -1736,7 +1732,7 @@ mod tests {
         c.plot = PlotRect { x: 0.0, y: 0.0, w: 543.0, h: 339.0 };
         let per_day = (520.0 - 364.6) / (day("2026-10-20") - day("2025-12-01"));
         let start = day("2025-12-01") - 364.6 / per_day;
-        c.x = AxisMap::Time { extent: (start, start + 543.0 / per_day), range: (0.0, 543.0), grain: None, held: [None; 2] };
+        c.x = AxisMap::Time { extent: (start, start + 543.0 / per_day), range: (0.0, 543.0), grain: None };
         c.y = AxisMap::Linear { domain: (0.0, 31.0), range: (339.0, 0.0) };
         c.reach = Reach { left: 0.0, top: 0.0, right: 40.0, bottom: 30.0 };
         let c: &'static AnnotationCtx = Box::leak(Box::new(c));
@@ -2151,7 +2147,7 @@ mod tests {
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, Orientation::Vertical);
         c.plot.w = w;
-        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None, held: [None; 2] };
+        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None };
         c.occupied = occupied;
         let c: &'static AnnotationCtx = Box::leak(Box::new(c));
         super::super::resolve(context, c).unwrap()
@@ -2339,7 +2335,7 @@ mod tests {
         let fonts: &'static FontBook = Box::leak(Box::new(fonts()));
         let mut c = ctx(anns, fonts, Orientation::Vertical);
         c.plot.w = w;
-        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None, held: [None; 2] };
+        c.x = AxisMap::Time { extent: (day("2024-01-01"), day("2024-12-31")), range: (0.0, w), grain: None };
         c.occupied = occupied;
         Box::leak(Box::new(c))
     }

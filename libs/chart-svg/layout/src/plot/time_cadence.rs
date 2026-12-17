@@ -39,18 +39,10 @@ pub(crate) const SPARSE_CEILING_PX: f64 = 90.0;
 /// The spaces a day number needs beside its neighbor.
 pub(crate) const LABEL_GAP_SPACES_NUMERIC: f64 = 2.0;
 
-/// The width the cadence and tilt verdicts read for `text`: raw
-/// advances at the painted weight, unkerned, in the family the painted one maps to
-/// (`stand_in_family`: Inter for every sans face). Drawn ink, gutters and positions are shaped in
-/// the painted face ([`FontBook::run`]) and never read this; only a verdict taken on
-/// these sums may. A stand-in face with no `wght` axis fails.
+/// The width the cadence and tilt verdicts read for `text`: the shaped advance in the painted
+/// face ([`FontBook::run`]), the same measure the drawn ink, gutters and positions use.
 pub fn decision_width(book: &FontBook, text: &str, font: &Font) -> Result<f64, Diagnostic> {
-    let stand_in = Font {
-        family: measure::stand_in_family(font.family),
-        ..*font
-    };
-    book.weighted_advance(text, &stand_in)
-        .map_err(diag::err_internal)
+    book.run(text, font).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 pub(crate) type Date = (i32, u8, u8);

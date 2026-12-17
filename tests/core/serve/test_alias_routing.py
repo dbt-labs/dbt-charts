@@ -627,11 +627,11 @@ rows:
             follow_redirects=False,
         ) as client:
             response = client.get("/items/special/")
-        assert response.status_code == 200, (
+        assert response.status_code == 301, (
             f"A real board must take precedence over a pattern alias, "
             f"got {response.status_code}"
         )
-        assert "Other Dashboard" in response.text
+        assert response.headers["location"] == "/charts/items/special/"
 
     def test_ambiguous_patterns_fail_both_boards(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
@@ -669,9 +669,9 @@ class TestServerAliasErrors:
             raise_server_exceptions=True,
             follow_redirects=False,
         ) as client:
-            other = client.get("/other/")
-            a = client.get("/a/")
-            b = client.get("/b/")
+            other = client.get("/charts/other/")
+            a = client.get("/charts/a/")
+            b = client.get("/charts/b/")
             shared = client.get("/shared-alias/")
 
         assert other.status_code == 200
@@ -689,8 +689,8 @@ class TestServerAliasErrors:
             raise_server_exceptions=True,
             follow_redirects=False,
         ) as client:
-            other = client.get("/other/")
-            sales = client.get("/sales/")
+            other = client.get("/charts/other/")
+            sales = client.get("/charts/sales/")
 
         assert other.status_code == 200
         assert sales.status_code == 422

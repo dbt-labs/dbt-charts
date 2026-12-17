@@ -24,6 +24,7 @@ from dbt_charts.core.fonts import (
     VendoredFace,
     get_face,
     get_fonts_dir,
+    registry_family,
     render_embedded_font_face_css,
     render_font_face_css,
 )
@@ -220,6 +221,19 @@ def test_generated_unicode_range_is_derived_from_the_pinned_set() -> None:
     assert covered == set(EMOJI_CODEPOINTS)
 
 
+def test_inter_paints_the_vendored_inter_file() -> None:
+    """`family: Inter` paints the file the engine measures, not the reader's system font."""
+    css = render_font_face_css(FONT_REGISTRY)
+    for face in (get_face("Inter"), get_face("Inter", "italic")):
+        assert face.family == INTER_VARIABLE_FONT_FAMILY
+        assert (
+            f"font-family: 'Inter';\n  src: url('/static/fonts/{face.web_file}')" in css
+        )
+    assert registry_family("Inter, system-ui, sans-serif") == INTER_VARIABLE_FONT_FAMILY
+    assert get_face("inter").family == INTER_VARIABLE_FONT_FAMILY
+    assert registry_family("inter, sans-serif") == INTER_VARIABLE_FONT_FAMILY
+
+
 def test_no_family_declares_two_faces_for_one_style() -> None:
     """One (family, style) resolves to exactly one file.
 
@@ -295,5 +309,5 @@ class TestEmbeddedFontFaceCss:
     def test_url_mode_names_files_rather_than_carrying_them(self) -> None:
         """The mode a host serves: URLs, no payload."""
         css = render_font_face_css(FONT_REGISTRY)
-        assert css.count("@font-face") == len(FONT_REGISTRY)
+        assert css.count("@font-face") == sum(1 + len(f.aliases) for f in FONT_REGISTRY)
         assert "base64" not in css

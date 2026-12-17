@@ -75,9 +75,36 @@ class TestHtmlPageTemplateStructure:
         assert background is not None
         assert f"background-color: {background.group(1)};" in html
 
+    @pytest.mark.parametrize(("language", "lang"), [("fr", "fr"), (None, "en")])
+    def test_html_root_declares_the_board_language(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., Project],
+        language: str | None,
+        lang: str,
+    ) -> None:
+        regional = f"regional:\n  language: {language}\n" if language else ""
+        executor = Run(
+            regional + _BOARD_YAML, env=build_exec_env(local_project(tmp_path))
+        )
+
+        html = render(executor.ctx, executor.ledger, format="html").output
+
+        assert isinstance(html, str)
+        assert f'<html lang="{lang}">' in html
+
+    def test_html_root_has_no_lang_for_a_render_stored_before_the_attribute(
+        self,
+    ) -> None:
+        svg = (
+            '<svg data-dbt-page-title="T" data-dbt-font-family="Inter" '
+            'data-dbt-page-background="#fff"></svg>'
+        )
+        assert "<html>" in to_html(svg)
+
     def test_html_wrapper_emits_font_family_declaration(self) -> None:
         svg = (
-            '<svg data-dbt-page-title="T" '
+            '<svg data-dbt-page-title="T" data-dbt-lang="en" '
             "data-dbt-font-family=\"'Inter', sans-serif\" "
             'data-dbt-page-background="#fff"></svg>'
         )
@@ -85,7 +112,7 @@ class TestHtmlPageTemplateStructure:
 
     def test_html_wrapper_does_not_parse_the_svg_body_as_xml(self) -> None:
         svg = (
-            '<svg data-dbt-page-title="Errors &amp; warnings" '
+            '<svg data-dbt-page-title="Errors &amp; warnings" data-dbt-lang="en" '
             'data-dbt-font-family="Inter" data-dbt-page-background="#fff">'
             "<script>if (error && warning) { show(); }</script>"
             "</svg>"
@@ -325,7 +352,7 @@ class TestTruncatedNotice:
     the page shows it above the board."""
 
     _ROOT = (
-        '<svg data-dbt-page-title="T" data-dbt-font-family="Inter" '
+        '<svg data-dbt-page-title="T" data-dbt-lang="en" data-dbt-font-family="Inter" '
         'data-dbt-page-background="#fff"'
     )
 

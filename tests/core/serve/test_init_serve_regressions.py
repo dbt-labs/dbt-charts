@@ -203,7 +203,6 @@ class TestEmptyProjectServe:
         ) as client:
             root = client.get("/")
             assert root.status_code == 200
-            sales = client.get("/sales/")
+            sales = client.get("/charts/sales/")
             assert sales.status_code == 404
-            boards = client.get("/charts/")
-            assert boards.status_code == 404
+            assert client.get("/sales/").status_code == 404

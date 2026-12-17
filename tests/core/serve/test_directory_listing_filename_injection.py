@@ -56,7 +56,7 @@ def test_poisoned_filename_renders_literally_in_directory_listing(
     # The listing body must still be link markup, not just literal text
     # dumped anywhere on the page (e.g. the nav sidebar renders filenames
     # literally through a separate, unaffected code path).
-    assert f'<a href="/{_PAYLOAD_STEM}">' in response.text, (
+    assert f'<a href="/charts/{_PAYLOAD_STEM}">' in response.text, (
         f"literal filename found, but not as link markup in the listing body. {preview}"
     )
 

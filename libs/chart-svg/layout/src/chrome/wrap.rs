@@ -3,7 +3,7 @@
 use crate::plot::bars::CHROME_PX;
 
 /// An axis title wraps to at most two lines inside its budget, `extent`
-/// less the chrome its `panels` share. `measure` is the width at the weight the title paints, raw advances. A word wider
+/// less the chrome its `panels` share. `measure` is the shaped width at the weight the title paints. A word wider
 /// than the budget is ellipsized first: a split word is wrong output in a title. Returns the lines and whether authored
 /// text was cut (such a word, or a third line).
 pub fn wrap_axis_title(text: &str, extent: f64, panels: f64, measure: &dyn Fn(&str) -> Result<f64, String>) -> Result<(Vec<String>, bool), String> {

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 
 import pytest
 
@@ -12,25 +11,29 @@ from dbt_charts.core.config import get_config
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
 from dbt_charts.core.diagnostics.codes import ERR_GEO_SOURCE_UNAVAILABLE
 from dbt_charts.core.models.config import ConfigNode
-from dbt_charts.core.render.geo import sources
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
 from dbt_charts.core.render.geo.sources import geo_wire
 
+REGISTRY = get_config().geo_sources
 
-def geo_descriptor(source: str) -> dict[str, object]:
-    registry = json.dumps(get_config().geo_sources.to_plain_dict())
-    return json.loads(_engine.resolve_geo_source(registry, source))
+
+def geo_descriptor(source: str, registry: ConfigNode = REGISTRY) -> dict[str, object]:
+    return json.loads(
+        _engine.resolve_geo_source(json.dumps(registry.to_plain_dict()), source)
+    )
 
 
 def test_a_board_without_maps_sends_no_geo() -> None:
-    assert geo_wire({}, set()) == ("{}", {})
+    assert geo_wire({}, set(), REGISTRY) == ("{}", {})
 
 
 def test_the_wire_keys_a_source_by_the_name_a_chart_authors_and_carries_its_document() -> (
     None
 ):
     text, failures = geo_wire(
-        {"a": "us-states", "b": "us-states", "c": "bundled:world-110m.json"}, set()
+        {"a": "us-states", "b": "us-states", "c": "bundled:world-110m.json"},
+        set(),
+        REGISTRY,
     )
     wire = json.loads(text)
     assert failures == {}
@@ -50,7 +53,7 @@ def test_an_unloadable_source_is_left_out_and_fails_each_chart_naming_it() -> No
         "c": "https://example.test/ok.json",
     }
     with geometry_fetcher_scope(fetch):
-        text, failures = geo_wire(sources, set())
+        text, failures = geo_wire(sources, set(), REGISTRY)
     assert list(json.loads(text)) == ["https://example.test/ok.json"]
     assert set(failures) == {"a", "b"}
     for error in failures.values():
@@ -63,28 +66,23 @@ def test_a_chart_that_already_failed_loads_nothing() -> None:
         raise AssertionError("fetched")
 
     with geometry_fetcher_scope(fetch):
-        text, failures = geo_wire({"a": "https://example.test/x.json"}, {"a"})
+        text, failures = geo_wire({"a": "https://example.test/x.json"}, {"a"}, REGISTRY)
     assert (text, failures) == ("{}", {})
 
 
-def test_a_registry_entry_the_engine_cannot_read_fails_each_chart_naming_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_registry_entry_the_engine_cannot_read_fails_each_chart_naming_it() -> None:
     registry = ConfigNode.model_validate(
         {"mine": {"url": "bundled:us-10m.json", "format": "shp"}}
     )
-    monkeypatch.setattr(
-        sources, "get_config", lambda: SimpleNamespace(geo_sources=registry)
-    )
     with pytest.raises(ValueError, match="mine"):
-        geo_descriptor("mine")
-    text, failures = geo_wire({"a": "mine"}, set())
+        geo_descriptor("mine", registry)
+    text, failures = geo_wire({"a": "mine"}, set(), registry)
     assert text == "{}"
     assert failures["a"].code == ERR_GEO_SOURCE_UNAVAILABLE
 
 
 def test_an_unregistered_name_that_is_no_url_fails_the_chart_naming_it() -> None:
-    text, failures = geo_wire({"a": "nowhere"}, set())
+    text, failures = geo_wire({"a": "nowhere"}, set(), REGISTRY)
     assert text == "{}"
     assert failures["a"].code == ERR_GEO_SOURCE_UNAVAILABLE
 

@@ -101,8 +101,7 @@ pub fn ghost_layer(rules: Vec<Node>) -> Result<Node, String> {
     mark_group("rule", "ghost_marks", rules)
 }
 
-/// The area of the point Vega-Lite gives a rule layer under a shape channel: a baseline rule's, and each
-/// ghost rule's datum.
+/// The area of the point Vega-Lite gives a mirror's ghost rule under a shape channel, at each datum.
 pub const RULE_POINT_AREA: f64 = 30.0;
 
 /// The point a mirror's rule layer draws at a datum under a shape channel: the datum's `glyph` at

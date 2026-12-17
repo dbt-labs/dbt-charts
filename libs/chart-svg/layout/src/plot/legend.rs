@@ -1245,8 +1245,8 @@ pub fn tiny_top(placement: Placement, card_width: f64) -> Placement {
 /// `text`'s advance at the weight `font` paints it at (`Font::measure_weighted`).
 fn painted_width(text: &str, font: &FontStyle, ink: &Ink, book: &FontBook) -> Result<f64, Diagnostic> {
     let axis = measure::fonts::css_weight_axis(&crate::families::failed::Weight::of(&font.weight).attr()).map_err(diag::err_internal)?;
-    let family = measure::stand_in_family(font.family.as_ref());
-    book.painted_advance(text, family, ink.size, axis, ink.features()).map_err(diag::err_internal)
+    let family = font.family.as_ref();
+    book.run(text, &measure::shaped::Font { family, size: ink.size, weight: axis, italic: false, features: ink.features() }).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 /// The box a one-row legend of `labels` takes (`legend_from_widths` over default discs, `box_w`): what a key holding only the series a
@@ -1664,7 +1664,7 @@ impl SideLegend {
                 Cut::LabelsAndTitle => crate::chrome::axis_labels::limit_text(text, limit, |candidate| width(candidate).map_err(|error| error.to_string())).map_err(diag::err_internal),
                 Cut::Labels => {
                     // The cut is found on the raw measure while the entry is as wide as the shaped text (`limited_labels`).
-                    let drawn = measure::fit::truncate(text, limit, |candidate| book.raw_advance(candidate, &measure::shaped::Font { weight: None, ..ink.font() })).map_err(diag::err_internal)?;
+                    let drawn = measure::fit::truncate(text, limit, |candidate| book.run(candidate, &measure::shaped::Font { weight: None, ..ink.font() }).map(|run| run.advance)).map_err(diag::err_internal)?;
                     let drawn_width = width(&drawn)?;
                     Ok((drawn, drawn_width))
                 }
@@ -1879,8 +1879,8 @@ impl SideLegend {
         let weight = self.labels.written.as_str();
         let font = (self.labels.family(), self.labels.size, weight, self.labels.slant());
         let axis = measure::fonts::css_weight_axis(weight).map_err(diag::err_internal)?;
-        let family = measure::stand_in_family(self.labels.family());
-        legend_clear(view, &boxed, &self.labels.color, font, origin, inset, |text, size| fonts.painted_advance(text, family, size, axis, self.labels.features())).map_err(diag::err_internal)
+        let family = self.labels.family();
+        legend_clear(view, &boxed, &self.labels.color, font, origin, inset, |text, size| fonts.run(text, &measure::shaped::Font { family, size, weight: axis, italic: false, features: self.labels.features() }).map(|run| run.advance)).map_err(diag::err_internal)
     }
 
     /// This legend with each entry a button that sets the variable `presses` name, receded as `recedes` say.
@@ -2197,8 +2197,6 @@ pub struct ShapeLegend {
     /// The space between the entries and the box's edge, and the box behind them.
     pad: f64,
     backdrop: Backdrop,
-    /// A rule layer carries the shape, which registers ahead of the other legends: on a right strip it stands above them.
-    leads: bool,
 }
 
 /// Whether the plot's points are painted by a color channel rather than one mark color: it has a legend of series, and
@@ -2237,18 +2235,8 @@ impl ShapeLegend {
         if scale.on_color {
             return Ok(None);
         }
-        // A rule layer's point gives the legend the rules' ink: the first fired rule's, the y rules painting before the x rules.
-        let rule_ink = || {
-            let (styles, fired) = (plot.axis_styles(), plot.baselines());
-            let threshold = if fired.zero || fired.unity { &styles.y[0].threshold } else { &styles.x.threshold };
-            let Some(line) = threshold else {
-                return Err(diag::err_internal("a shape legend on a rule layer has no threshold style"));
-            };
-            Ok::<_, Diagnostic>(line.color.clone())
-        };
         let fill = match (&style.unfilled, colored) {
             (Some(Unfilled { interior, stroke }), _) => ShapeFill::Ring { interior: interior.clone(), stroke: stroke.clone() },
-            (None, _) if !scale.rule_hovers.is_empty() => ShapeFill::Mark(rule_ink()?),
             (None, true) => ShapeFill::Black,
             (None, false) => {
                 let fill = mark_series(plot)?.paint.rgba();
@@ -2269,7 +2257,7 @@ impl ShapeLegend {
         let floats = decided(authored, false).overlay;
         let pad = inset(&authored.style.base, floats);
         let backdrop = Backdrop::of(&authored.style.base, floats);
-        Ok(Some(Self { title: (title_ink, scale.title.clone()), title_width, labels: labels_ink, entries, label_widths: rows.iter().map(|(width, _)| *width).collect(), fill, opacity: style.opacity, size, grid, width: width + 2.0 * pad, height: height + 2.0 * pad, band, pad, backdrop, leads: !scale.rule_hovers.is_empty() }))
+        Ok(Some(Self { title: (title_ink, scale.title.clone()), title_width, labels: labels_ink, entries, label_widths: rows.iter().map(|(width, _)| *width).collect(), fill, opacity: style.opacity, size, grid, width: width + 2.0 * pad, height: height + 2.0 * pad, band, pad, backdrop }))
     }
 
     /// The legend at `at`, as bare marks: Vega-Lite draws no legend group for it.
@@ -2529,6 +2517,7 @@ impl SizeLegend {
         let paint = match &key.paint {
             bind::bound::SizePaint::Fill(fill) => SizePaint::Static(fill.clone()),
             bind::bound::SizePaint::Black => SizePaint::FieldAtOpacity,
+            bind::bound::SizePaint::Ring { interior, stroke } => SizePaint::Ring { interior: interior.clone(), stroke: Some(stroke.clone()) },
         };
         let entries = key.labels.iter().cloned().zip(key.areas.iter().copied()).collect();
         let input = SizeInput { title, labels, entries, symbol: VegaSymbol::Circle, paint, opacity, footnote: key.footnote.as_ref(), label_offset: key.base.label.element.padding, row: false, base: &key.base, floats: false };
@@ -2628,11 +2617,6 @@ impl LegendPart<'_> {
     /// Whether this is the shape legend, which stands on the right whatever edge the others name.
     pub fn is_shape(&self) -> bool {
         matches!(self.drawn, Drawn::Shape(_))
-    }
-
-    /// Whether this is the shape legend of a rule layer, which registers ahead of the others (`ShapeScale::rule_hovers`).
-    pub fn leads(&self) -> bool {
-        matches!(self.drawn, Drawn::Shape(shape) if shape.leads)
     }
 
     /// The legend with its box's top-left at `at`, a floating one's labels outlined in `canvas`; a line palette's entries draw the
@@ -3146,24 +3130,11 @@ impl Legends {
     /// The legends' nodes at `at` over a plot on `canvas`; a color bar draws only once laid out beside the fitted plot
     /// ([`Self::at_plot`]).
     pub fn nodes(&self, at: (f64, f64), canvas: &str) -> Vec<Node> {
-        // A rule layer's shape legend stands above the others on a right strip: they stack under it.
-        let leads = self.shape.as_ref().is_some_and(|shape| shape.leads) && self.shape_float.is_none() && !matches!(self.edge, Some(LegendEdge::Left | LegendEdge::Top | LegendEdge::Bottom));
-        let (offsets, lead) = match (&self.shape, leads) {
-            (Some(shape), true) => {
-                let blocks: Vec<(f64, f64)> = std::iter::once((shape.width, shape.height)).chain(self.stacked_blocks()).collect();
-                let mut offsets = stack_legends(&blocks, false).0;
-                let lead = offsets.remove(0);
-                (offsets, Some(lead))
-            }
-            _ => (stack_legends(&self.stacked_blocks(), self.along_x()).0, None),
-        };
+        let offsets = stack_legends(&self.stacked_blocks(), self.along_x()).0;
         let along = offsets.get(usize::from(self.side.is_some() || self.gradient.is_some())).copied().unwrap_or(0.0);
-        let side_at = if lead.is_some() { (at.0, at.1 + offsets.first().copied().unwrap_or(0.0)) } else { at };
         let size_at = if self.along_x() { (at.0 + along, at.1) } else { (at.0, at.1 + along) };
-        let shape_at = if let Some(lead) = lead {
-            Some((at.0, at.1 + lead))
-        } else if let Some((dx, dy)) = self.shape_float {
-            Some((side_at.0 + dx, side_at.1 + dy))
+        let shape_at = if let Some((dx, dy)) = self.shape_float {
+            Some((at.0 + dx, at.1 + dy))
         } else if let Some((dx, dy)) = self.shape_at {
             Some((at.0 + dx, at.1 + dy))
         } else {
@@ -3172,13 +3143,13 @@ impl Legends {
         };
         let shape = self.shape.iter().zip(shape_at).flat_map(|(shape, at)| shape.nodes(at, canvas));
         let sized = self.size.iter().flat_map(|size| size.nodes(size_at, canvas));
-        let bar = self.gradient.iter().filter_map(|gradient| gradient.laid.as_ref()).flat_map(|laid| laid.nodes(side_at, canvas));
+        let bar = self.gradient.iter().filter_map(|gradient| gradient.laid.as_ref()).flat_map(|laid| laid.nodes(at, canvas));
         let first_layer = self.own_blocks().len();
         let circles = self.layers.iter().enumerate().flat_map(|(index, circles)| {
             let along = offsets[first_layer + index];
             circles.paint(if self.along_x() { (at.0 + along, at.1) } else { (at.0, at.1 + along) }, canvas)
         });
-        bar.chain(self.side.iter().flat_map(|side| side.paint(side_at, canvas))).chain(shape).chain(sized).chain(circles).collect()
+        bar.chain(self.side.iter().flat_map(|side| side.paint(at, canvas))).chain(shape).chain(sized).chain(circles).collect()
     }
 }
 

@@ -123,6 +123,20 @@ class TestExtension:
         assert html.count("<style>\n@font-face") == 1
         assert "/static/fonts/" not in html
 
+    def test_an_alias_font_is_embedded_once_per_page(self, tmp_path):
+        board = (
+            "```charts\nstyle:\n  font:\n    family: Inter, system-ui\n"
+            "queries:\n  q_{name}:\n    columns: [month, revenue]\n    values:\n"
+            "      - [Jan, 100]\ncharts:\n  {name}:\n    type: bar\n"
+            "    query: q_{name}\n    x: month\n    y: revenue\nrows: [{name}]\n```\n"
+        )
+        page = "\n".join(board.format(name=name) for name in ("one", "two"))
+        html = _md(page, tmp_path)
+        payloads = re.findall(r"data:font/woff2;base64,([A-Za-z0-9+/]{64})", html)
+
+        assert html.count("font-family: 'Inter';") == 1
+        assert len(payloads) == html.count("@font-face")
+
     def test_the_hover_runtime_ships_once_per_page(self, tmp_path):
         page = _BAR.format(title="One") + "\n" + _BAR.format(title="Two")
         html = _md(page, tmp_path)

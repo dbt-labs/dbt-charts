@@ -1,5 +1,5 @@
 <div class="dbt-nav-strip">
-  <a class="dbt-nav-home" href="/" aria-label="Project home" title="Project home">
+  <a class="dbt-nav-home" href="{{ url_root }}/" aria-label="Project home" title="Project home">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.35 7.15 8 2.25l5.65 4.9v1.45l-1.15-1V14H9.35v-3.7h-2.7V14H3.5V7.6l-1.15 1z"/></svg>
   </a>
   <span class="dbt-nav-separator" aria-hidden="true">/</span>
@@ -12,25 +12,25 @@
       {%- if crumb is none -%}
         <span class="dbt-nav-ellipsis" aria-hidden="true">...</span>
       {%- else -%}
-        <a class="dbt-nav-crumb" href="{{ crumb.url }}">{{ crumb.label }}</a>
+        <a class="dbt-nav-crumb" href="{{ url_root }}{{ crumb.url }}">{{ crumb.label }}</a>
       {%- endif -%}
     {%- endfor -%}
     {%- if not ns.first %}{{ sep }}{% endif -%}
     {%- if files and not sidebar -%}
       <span class="dbt-nav-file">
-        <a class="dbt-nav-file-trigger" href="{{ current_file_url }}" role="button" aria-haspopup="listbox" aria-expanded="false" data-dbt-nav-menu-id="dbt-nav-file-menu">
+        <a class="dbt-nav-file-trigger" href="{{ url_root }}{{ current_file_url }}" role="button" aria-haspopup="listbox" aria-expanded="false" data-dbt-nav-menu-id="dbt-nav-file-menu">
           <span class="dbt-nav-file-label">{{ current_label }}</span>
           <svg class="dbt-nav-file-caret" viewBox="0 0 10 8" aria-hidden="true"><path d="M1 2l4 4 4-4z"/></svg>
         </a>
         <span class="dbt-nav-file-menu" id="dbt-nav-file-menu" role="listbox">
           {%- if parent %}
-          <a class="dbt-nav-menu-option dbt-nav-menu-parent" href="{{ parent.url }}" role="option" aria-selected="false" aria-label="Up one level" data-dbt-nav-menu-option>
+          <a class="dbt-nav-menu-option dbt-nav-menu-parent" href="{{ url_root }}{{ parent.url }}" role="option" aria-selected="false" aria-label="Up one level" data-dbt-nav-menu-option>
             <svg class="dbt-nav-menu-up" viewBox="0 0 16 16" aria-hidden="true"><path d="M4.4 7.6 8 4l3.6 3.6-1 1L8.7 6.7V12H7.3V6.7L5.4 8.6z"/></svg>
             <span>{{ parent.label }}</span>
           </a>
           {%- endif %}
           {%- for f in files %}
-          <a class="dbt-nav-menu-option" href="{{ f.url }}" role="option" aria-selected="{{ 'true' if f.label == current_label else 'false' }}" data-dbt-nav-menu-option>
+          <a class="dbt-nav-menu-option" href="{{ url_root }}{{ f.url }}" role="option" aria-selected="{{ 'true' if f.label == current_label else 'false' }}" data-dbt-nav-menu-option>
             <svg class="dbt-nav-menu-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M6.3 11.2 2.9 7.8l1.1-1.1 2.3 2.3 5.7-5.7 1.1 1.1z"/></svg>
             <span>{{ f.label }}</span>
           </a>

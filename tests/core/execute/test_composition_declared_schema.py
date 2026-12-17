@@ -1,7 +1,10 @@
 from datetime import UTC, datetime
 from decimal import Decimal
 
+import pytest
+
 from dbt_charts.core.column_types import ColumnType
+from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute.cache_composition import compose_over_named_rows
 
 _FLOAT = ColumnType(kind="float")
@@ -131,3 +134,21 @@ def test_scalar_and_nested_columns_stay_aligned_in_schema_order() -> None:
     )
 
     assert rows == up
+
+
+def test_decimal_wider_than_38_digits_names_query_and_column() -> None:
+    wide = Decimal("1234567890123456789012345.123456789012345678901")
+    with pytest.raises(DbtChartsError) as excinfo:
+        compose_over_named_rows(
+            "SELECT nrr FROM subscription_nrr",
+            {"subscription_nrr": [{"nrr": wide}]},
+            [],
+            schemas={"subscription_nrr": {"nrr": ColumnType(kind="decimal")}},
+            time_zone="UTC",
+        )
+
+    assert excinfo.value.code.code == "ERR-CACHED-DECIMAL-TOO-WIDE"
+    message = str(excinfo.value)
+    assert "'subscription_nrr'" in message
+    assert "'nrr'" in message
+    assert "precision 46" in message

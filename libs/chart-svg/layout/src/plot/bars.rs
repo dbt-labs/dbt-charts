@@ -848,7 +848,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
                 let Some(face) = &texts.face else { return Ok(()) };
                 let (Some(from_row), Some(to_row)) = (from.row, to.row) else { return Err("a ribbon joins bars with no row".to_string()) };
                 let text = texts.text(from_row, to_row).ok_or_else(|| format!("no label text for the ribbon from row {from_row} to row {to_row}"))?;
-                let width = book.raw_advance(text, &measure::shaped::Font { family: &face.family, size: face.size, weight: None, italic: false, features: &[] }).map_err(|error| format!("{error:?}"))?;
+                let width = book.run(text, &measure::shaped::Font { family: &face.family, size: face.size, weight: None, italic: false, features: &[] }).map(|run| run.advance).map_err(|error| format!("{error:?}"))?;
                 let weight = weight_css(face.weight.as_ref().map(weight_value).transpose()?.as_ref());
                 let face = LabelFace { family: &face.family, size: face.size, weight: &weight, color: face.color.as_deref(), neutral: &face.neutral, board_ink: face.board_ink.as_deref() };
                 labels.push(label_node(&face, text, width, (from, to), flow, fill, canvas)?);
@@ -900,7 +900,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         law.set_labeled(labeled);
         let text = |value: f64| torn_text(torn_style, value);
         let weight = weight_css(torn_style.weight.as_ref().map(weight_value).transpose()?.as_ref());
-        let width = |text: &str| book.raw_advance(text, &torn_font(torn_style)).map_err(|error| format!("{error:?}"));
+        let width = |text: &str| book.run(text, &torn_font(torn_style)).map(|run| run.advance).map_err(|error| format!("{error:?}"));
         let cap_labels = CapLabels { family: &torn_style.family, size: torn_style.size, weight: &weight, color: torn_style.color.as_deref(), ink: &torn_style.ink, canvas, text: &text, width: &width };
         // The caps' own refusal (`torn_outlier::caps`) is a cap band too short for them; any other error is internal.
         nodes.extend(law.caps(caps, linear, &cap_labels, book, &mut seats).map_err(|message| if message.starts_with("bar: outlier caps") { diag::err_torn_outlier_unsupported(chart_id, "when its caps do not fit the cap band; raise style.outliers.cap.band or the chart height") } else { diag::err_internal(message) })?);
@@ -967,7 +967,7 @@ pub fn torn_right(plot: &Plane, cell: Size, book: &FontBook) -> Result<f64, Diag
     }
     let datums = marks.panels.first().map_or(&[][..], Vec::as_slice);
     let text = |value: f64| torn_text(torn, value);
-    let width = |text: &str| book.raw_advance(text, &torn_font(torn)).map_err(|error| format!("{error:?}"));
+    let width = |text: &str| book.run(text, &torn_font(torn)).map(|run| run.advance).map_err(|error| format!("{error:?}"));
     let room = law.label_room(datums.iter().filter(|datum| datum.defined).map(|datum| datum.y1), &text, &width).map_err(diag::err_internal)?;
     Ok(law.band_len() + room + style.outline.as_ref().map_or(0.0, |(_, width)| *width))
 }

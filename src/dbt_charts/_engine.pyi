@@ -155,6 +155,7 @@ def compile(
     focus: Focus | None = None,
     text: str | None = None,
     anchor: str | None = None,
+    expression_values: str | None = None,
 ) -> CompiledBoard: ...
 def check_fragment(
     files: ProjectFiles,
@@ -206,7 +207,6 @@ class RenderedBoard:
     svg: str
     charts: dict[str, str]
     diagnostics: list[FinishedDiagnostic]
-    boxes: dict[str, dict[str, float]]
     # Whether each cartesian chart the engine bound and drew is horizontal, by public chart id.
     horizontal: dict[str, bool]
     # Finished lines the plain-text rendering adds under a chart, by public chart id; placed verbatim.
@@ -228,11 +228,6 @@ class FinishedDiagnostic(CellDiagnostic):
 
     message: str | None
     fix: str | None
-
-class RenderedCell:
-    svg: str
-    height: float
-    diagnostics: list[CellDiagnostic]
 
 class ShapedFonts: ...
 
@@ -371,8 +366,7 @@ class RunFacts:
     `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
     `query_errors` `{plan key: execute error}`, which a variable's options query and a text that reads the query read; `listings` `{board id: TextListings}` what each board's `glob_boards` / `glob_folders` calls return, resolved against the directory its text was written in; `builtins` the host's directory variables; `derived_formats` `{plan key: {column: format}}`;
     `geo` the geo sources the board's maps draw,
-    `{source a chart names: GeoInput}` as JSON text; `focused_item` the top-level layout item the board was narrowed to (a markdown fence). A `PreparedBoard` draws each
-    chart over it."""
+    `{source a chart names: GeoInput}` as JSON text; `focused_item` the top-level layout item the board was narrowed to (a markdown fence)."""
 
     variables: RunVariables
 
@@ -438,33 +432,6 @@ class BoardRequest:
 def board_stylesheet(emoji_mode: str) -> str: ...
 def render_board(request: BoardRequest, fonts: ShapedFonts) -> RenderedBoard: ...
 def render_documents(board: CompiledBoard, run: RunFacts, format: Format) -> str: ...
-
-class PreparedBoard:
-    """One render's board and run, prepared once for every chart the host draws in a cell.
-    `run` is the whole-board render's `RunFacts`."""
-
-    def __init__(
-        self, board: CompiledBoard, run: RunFacts, fonts: ShapedFonts
-    ) -> None: ...
-    def draw(
-        self,
-        placement: str,
-        width: float,
-        height: float | None,
-        inset: tuple[float, float, float, float],
-        title_shift: tuple[float, float],
-        images: dict[str, str],
-    ) -> RenderedCell:
-        """The chart placed as `placement` (`RenderedBoard.boxes`' keys) drawn in the host's
-        cell: `width` and `height` (`None`: the chart's own) inside the padding `inset`
-        (left, right, top, bottom) the slot was shrunk by, under the cols-row
-        `title_shift` (`title_dy`, `body_dy`), `images` holds the `data:` URI of each
-        project image the chart's text writes, by that reference: the engine reads no
-        files. The chart draws at the larger of the cell's height and its natural one, and
-        `RenderedCell.height` is that height.
-        No other part of the board is laid out."""
-        ...
-
 def load_rows(rows_json: str) -> Rows: ...
 def svg_to_png(svg: str, scale: float, fonts_dir: Path) -> bytes: ...
 def svg_to_pdf(svg: str, fonts_dir: Path) -> bytes: ...
@@ -475,9 +442,6 @@ def board_json_schema() -> str: ...
 def board_design_schema() -> str: ...
 def board_grammar() -> str: ...
 def board_reference() -> str: ...
-def fit_dash(dashes: list[float], length: float, closed: bool) -> list[float]: ...
-def fit_dash_pattern(pattern: str, length: float, closed: bool) -> str: ...
-def rect_perimeter(w: float, h: float, rx: float) -> float: ...
 def languages() -> list[str]: ...
 def language_for_time_locale(name: str | None) -> str: ...
 def number_locales() -> list[str]: ...

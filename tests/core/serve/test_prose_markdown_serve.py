@@ -262,29 +262,29 @@ class TestCanonicalSuffixRedirect:
 
     def test_md_suffix_redirects_to_clean_url(self, tmp_path: Path) -> None:
         with self._client(tmp_path) as c:
-            r = c.get("/report.md", follow_redirects=False)
+            r = c.get("/charts/report.md", follow_redirects=False)
         assert r.status_code == 301
-        assert r.headers["location"] == "/report"
+        assert r.headers["location"] == "/charts/report"
 
     def test_markdown_suffix_redirects_and_renders(self, tmp_path: Path) -> None:
         with self._client(tmp_path) as c:
-            r = c.get("/longform.markdown", follow_redirects=False)
+            r = c.get("/charts/longform.markdown", follow_redirects=False)
             assert r.status_code == 301
-            assert r.headers["location"] == "/longform"
+            assert r.headers["location"] == "/charts/longform"
             # .markdown is a first-class markdown board and renders at the clean URL.
-            assert c.get("/longform/").status_code == 200
+            assert c.get("/charts/longform/").status_code == 200
 
     def test_yml_suffix_redirects(self, tmp_path: Path) -> None:
         with self._client(tmp_path) as c:
-            r = c.get("/dash.yml", follow_redirects=False)
+            r = c.get("/charts/dash.yml", follow_redirects=False)
         assert r.status_code == 301
-        assert r.headers["location"] == "/dash"
+        assert r.headers["location"] == "/charts/dash"
 
     def test_suffix_redirect_preserves_query(self, tmp_path: Path) -> None:
         with self._client(tmp_path) as c:
-            r = c.get("/report.md?x=1", follow_redirects=False)
+            r = c.get("/charts/report.md?x=1", follow_redirects=False)
         assert r.status_code == 301
-        assert r.headers["location"] == "/report?x=1"
+        assert r.headers["location"] == "/charts/report?x=1"
 
 
 class TestMarkdownExtensionInListing:

@@ -28,6 +28,8 @@ type QuerySlot = <Query as Leaf>::Patch;
 pub(crate) struct External<'a> {
     pub(crate) files: &'a dyn ProjectFiles,
     pub(crate) today: Date,
+    /// The run's values for the style expressions of a placed board file.
+    pub(crate) values: Option<&'a crate::expressions::ExpressionValues>,
 }
 
 /// What a cross-file ref points at.
@@ -459,7 +461,7 @@ impl External<'_> {
     /// The `source:` the `meta.yml` chain above `path` sets: the fold the compiling board takes,
     /// so a deeper meta's invalid or null `source:` is judged as it is there.
     fn meta_source(&self, path: &ProjectPath) -> Result<Option<String>, HoistError> {
-        let merged = merged_patch(Default::default(), path, ".", self.files, self.today)
+        let merged = merged_patch(Default::default(), path, ".", self.files, self.today, None)
             .map_err(|e| HoistError::Meta(Box::new(e)))?;
         check_layers(&merged.layers)?;
         Ok(match merged.patch.body.source {
@@ -702,6 +704,8 @@ pub struct Imports {
     pub boards: BTreeSet<board_model::ids::ItemId>,
     /// The directory of the file each placed board file was read from, by the position it is placed at.
     pub board_dirs: BTreeMap<board_model::ids::ItemId, String>,
+    /// What the style expressions of placed board files read.
+    pub expressions: crate::expressions::ExpressionDeps,
     /// The file each placed board was read from, by the position it is placed at.
     pub board_files: BTreeMap<board_model::ids::ItemId, ProjectPath>,
     /// The `variables:` entries a ref stands in for; a variable name is unique to its board tree.

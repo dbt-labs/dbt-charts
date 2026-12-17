@@ -227,11 +227,11 @@ impl BandAxis {
         let widest = |text: &str| -> Result<f64, String> {
             text.split(LINE_SEP).try_fold(0.0_f64, |widest, row| Ok(widest.max(book.run(row, &labels.font)?.advance)))
         };
-        // The tilt is picked from each label and one word space in the stand-in face at the painted weight (`category_label_widths`),
+        // The tilt is picked from each label and one word space shaped in the painted face (`category_label_widths`),
         // which a strip clears the labels' block by as well.
-        let stand_in = Font { family: measure::stand_in_family(labels.font.family), ..labels.font };
-        let space = book.weighted_advance(" ", &stand_in)?;
-        let widths = padded_widths(measured, space, |text| book.weighted_advance(text, &stand_in))?;
+        let painted = Font { family: labels.font.family, ..labels.font };
+        let space = book.run(" ", &painted).map(|run| run.advance)?;
+        let widths = padded_widths(measured, space, |text| book.run(text, &painted).map(|run| run.advance))?;
         let band = labels.tilt_width / measured.len().max(1) as f64;
         let tilt = tilt(&widths, band, &labels.overlap, labels.font.size);
         let mut drawn = Vec::with_capacity(labels.text.len());

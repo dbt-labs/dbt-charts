@@ -5,6 +5,8 @@ use crate::font_faces::SERVED;
 
 pub struct Face {
     pub family: &'static str,
+    /// Further `@font-face` names for the same file (`fonts.py::VendoredFace.aliases`).
+    pub aliases: &'static [&'static str],
     pub italic: bool,
     pub web_file: &'static str,
     pub weight: Option<(u32, u32)>,
@@ -14,10 +16,10 @@ pub struct Face {
 const EMOJI_FAMILY: &str = "Noto Emoji";
 const FONTS_URL: &str = "/static/fonts";
 
-/// One face's `@font-face` block, its `src` the url of the file a host serves or the bytes inline (`face_css`).
-pub(crate) fn face_css(face: &Face, src: &str) -> String {
+/// One face's `@font-face` block under `family`, its `src` the url of the file a host serves or the bytes inline.
+pub(crate) fn face_css(face: &Face, family: &str, src: &str) -> String {
     let format = if face.weight.is_some() { "woff2-variations" } else { "woff2" };
-    let mut css = format!("@font-face {{\n  font-family: '{}';\n  src: {src} format('{format}');\n", face.family);
+    let mut css = format!("@font-face {{\n  font-family: '{family}';\n  src: {src} format('{format}');\n");
     if let Some((low, high)) = face.weight {
         css.push_str(&format!("  font-weight: {low} {high};\n"));
     }
@@ -40,7 +42,10 @@ pub(crate) fn font_face_css(emoji_monochrome: bool) -> String {
     SERVED
         .iter()
         .filter(|face| face.family != EMOJI_FAMILY || emoji_monochrome)
-        .map(|face| face_css(face, &format!("url('{FONTS_URL}/{}')", face.web_file)))
+        .flat_map(|face| {
+            let src = format!("url('{FONTS_URL}/{}')", face.web_file);
+            std::iter::once(face.family).chain(face.aliases.iter().copied()).map(move |family| face_css(face, family, &src))
+        })
         .collect()
 }
 

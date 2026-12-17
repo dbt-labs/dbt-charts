@@ -17,6 +17,7 @@ pub mod empty;
 pub mod endpoint_rail;
 pub mod facet;
 pub mod gradient_legend;
+mod grid_meet;
 pub mod in_plot_names;
 pub mod key;
 pub mod label;

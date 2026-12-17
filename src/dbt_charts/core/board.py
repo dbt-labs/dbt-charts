@@ -379,6 +379,14 @@ def plan_for_board(
         functools.partial(_engine.routing_key, compiled, text),
         None if focus is not None else only_charts,
         None if item is None else item.index,
+        lambda values: engine_compile_board(
+            board,
+            project,
+            sources=sources,
+            markdown_metadata_table=markdown_metadata_table,
+            focus=focus,
+            expression_values=values,
+        ),
     )
 
 
@@ -708,22 +716,31 @@ def render_dashboard(
         _t_execute_start = time.perf_counter()
         dropped: list[str] = []
         while True:
-            with image_scope(project):
-                render_result = render(
-                    ctx,
-                    ledger,
-                    format=format,
-                    variables=variables
-                    or {},  # type-state: silent_fallback — no values is an empty mapping, not masked bad input
-                    ignore_codes=ignore_codes,
-                    builtin_variables=_builtin_variables,
-                    max_workers=max_workers,
-                    warnings_ignore=_warnings_ignore,
-                    max_rows_per_query=max_rows_per_query,
-                    strict_variables=strict_variables,
-                    default_view_ctx=default_view_ctx,
-                    dropped=frozenset(dropped),
-                    **render_options,
+            # The style's expressions compile again with the run's values, which can refuse.
+            try:
+                with image_scope(project):
+                    render_result = render(
+                        ctx,
+                        ledger,
+                        format=format,
+                        variables=variables
+                        or {},  # type-state: silent_fallback — no values is an empty mapping, not masked bad input
+                        ignore_codes=ignore_codes,
+                        builtin_variables=_builtin_variables,
+                        max_workers=max_workers,
+                        warnings_ignore=_warnings_ignore,
+                        max_rows_per_query=max_rows_per_query,
+                        strict_variables=strict_variables,
+                        default_view_ctx=default_view_ctx,
+                        dropped=frozenset(dropped),
+                        **render_options,
+                    )
+            except _engine.CompileError as refusal:
+                return _refused(
+                    refusal,
+                    None if file_path is None else file_path.relpath,
+                    ignore_codes,
+                    _warnings_ignore,
                 )
             stale = render_result.stale_variable
             if stale is None:

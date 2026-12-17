@@ -397,12 +397,12 @@ def test_nested_directory_listing_includes_breadcrumb(tmp_path: Path) -> None:
         create_server(FilesystemProject(tmp_path)),
         raise_server_exceptions=False,
     ) as client:
-        response = client.get("/reports/")
+        response = client.get("/charts/reports/")
     assert response.status_code == 200
     assert 'class="dbt-nav"' in response.text
     strip, sidebar = response.text.split('class="dbt-sidebar"')
     assert strip.count(">reports<") == 1
-    assert 'href="/reports/" aria-current="page"' in sidebar
+    assert 'href="/charts/reports/" aria-current="page"' in sidebar
 
 
 def test_directory_listing_excludes_non_board_files(tmp_path: Path) -> None:
@@ -427,7 +427,7 @@ def test_directory_listing_excludes_non_board_files(tmp_path: Path) -> None:
         create_server(FilesystemProject(tmp_path)),
         raise_server_exceptions=False,
     ) as client:
-        response = client.get("/data/")
+        response = client.get("/charts/data/")
 
     assert response.status_code == 200
     # Board files and subdirectory appear in the listing.
@@ -522,10 +522,10 @@ def test_error_page_includes_nav(tmp_path: Path) -> None:
         create_server(FilesystemProject(project)),
         raise_server_exceptions=False,
     ) as client:
-        response = client.get("/broken")
+        response = client.get("/charts/broken")
     assert response.status_code == 422
     assert 'class="dbt-nav"' in response.text
-    assert 'href="/overview"' in response.text
+    assert 'href="/charts/overview"' in response.text
 
 
 def test_error_page_omits_nav_when_server_nav_false(tmp_path: Path) -> None:
@@ -537,7 +537,7 @@ def test_error_page_omits_nav_when_server_nav_false(tmp_path: Path) -> None:
         create_server(FilesystemProject(project)),
         raise_server_exceptions=False,
     ) as client:
-        response = client.get("/broken")
+        response = client.get("/charts/broken")
     assert response.status_code == 422
     assert 'class="dbt-nav"' not in response.text
 
@@ -554,10 +554,10 @@ def test_download_error_page_includes_nav(tmp_path: Path) -> None:
         create_server(FilesystemProject(project)),
         raise_server_exceptions=False,
     ) as client:
-        response = client.get("/broken.svg")
+        response = client.get("/charts/broken.svg")
     assert response.status_code == 422
     assert 'class="dbt-nav"' in response.text
-    assert 'href="/overview"' in response.text
+    assert 'href="/charts/overview"' in response.text
 
 
 def test_download_error_page_omits_nav_when_server_nav_false(tmp_path: Path) -> None:
@@ -573,7 +573,7 @@ def test_download_error_page_omits_nav_when_server_nav_false(tmp_path: Path) -> 
         create_server(FilesystemProject(project)),
         raise_server_exceptions=False,
     ) as client:
-        response = client.get("/broken.svg")
+        response = client.get("/charts/broken.svg")
     assert response.status_code == 422
     assert 'class="dbt-nav"' not in response.text
 
@@ -613,9 +613,9 @@ def _get(project: Path, url: str) -> str:
 def test_sidebar_links_carry_no_query(tmp_path: Path) -> None:
     """A sibling board may not declare this board's variables, so its link is
     the plain board URL."""
-    html = _get(_two_board_project(tmp_path), "/a/?year=2024&_foo=1")
+    html = _get(_two_board_project(tmp_path), "/charts/a/?year=2024&_foo=1")
     sidebar = html.split('class="dbt-sidebar"')[1].split("</nav>")[0]
-    assert 'href="/b"' in sidebar
+    assert 'href="/charts/b"' in sidebar
     assert "?" not in sidebar
 
 
@@ -627,9 +627,9 @@ def test_embed_has_no_sidebar(tmp_path: Path) -> None:
 def test_folder_listing_shows_the_parent_with_the_folder_current(
     tmp_path: Path,
 ) -> None:
-    html = _get(_two_board_project(tmp_path), "/regions/?year=2024")
-    assert 'href="/a"' in html
-    assert 'href="/regions/" aria-current="page"' in html
+    html = _get(_two_board_project(tmp_path), "/charts/regions/?year=2024")
+    assert 'href="/charts/a"' in html
+    assert 'href="/charts/regions/" aria-current="page"' in html
 
 
 def test_parent_row_goes_back_one_level(tmp_path: Path) -> None:
@@ -637,18 +637,18 @@ def test_parent_row_goes_back_one_level(tmp_path: Path) -> None:
     project = _two_board_project(tmp_path)
     (project / "charts" / "regions" / "west").mkdir()
     (project / "charts" / "regions" / "west" / "w.yml").write_text(_BOARD)
-    board = _get(project, "/regions/x?year=2024")
+    board = _get(project, "/charts/regions/x?year=2024")
     sidebar = board.split('class="dbt-sidebar"')[1].split("</nav>")[0]
-    assert 'href="/regions/"' in sidebar
-    folder = _get(project, "/regions/west/")
+    assert 'href="/charts/regions/"' in sidebar
+    folder = _get(project, "/charts/regions/west/")
     sidebar = folder.split('class="dbt-sidebar"')[1].split("</nav>")[0]
-    assert 'href="/regions/"' in sidebar
-    assert 'href="/regions/west/" aria-current="page"' in sidebar
+    assert 'href="/charts/regions/"' in sidebar
+    assert 'href="/charts/regions/west/" aria-current="page"' in sidebar
 
 
 def test_root_listing_shows_the_sidebar(tmp_path: Path) -> None:
-    html = _get(_two_board_project(tmp_path), "/")
-    assert 'href="/a"' in html.split('class="dbt-sidebar"')[1]
+    html = _get(_two_board_project(tmp_path), "/charts/")
+    assert 'href="/charts/a"' in html.split('class="dbt-sidebar"')[1]
     assert "data-dbt-board" in html
 
 

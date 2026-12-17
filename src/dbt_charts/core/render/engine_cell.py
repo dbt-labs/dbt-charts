@@ -1,13 +1,10 @@
-"""A chart the engine draws in the cell the host sized (`_engine.PreparedBoard.draw`).
+"""A chart the engine draws.
 
 The entry binds only the placed chart, but it finds that placement by the layout's own
 rules (a `visible:` probe reads its query's result) and fills the card's text from the
 board's variables, so a draw needs the render's engine compile and its run as wire texts:
 every query result, the error of each chart whose query failed, the variable values and
-the clock. `engine_board` holds them for one render, which the engine prepares once, on
-its first cell (`EngineBoard.prepared`). `placements`
-numbers each drawn chart's placements (`id`, `id#2`, as the engine keys them) in the order
-the layout walk reaches them, which is the engine's own document order of drawn charts.
+the clock. `engine_board` holds them for one render.
 """
 
 from __future__ import annotations
@@ -33,6 +30,7 @@ from dbt_charts.core.execute.rows_wire import JsonDict
 from dbt_charts.core.file_refs import is_local_image
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.image_assets import image_anchor, resolve_image_ref
+from dbt_charts.core.models.config import ConfigNode
 from dbt_charts.core.render.board_links import LinkContext
 from dbt_charts.core.render.board_variables import current_dropped_variables
 from dbt_charts.core.render.controls import ships_page_runtime
@@ -166,7 +164,7 @@ def shaped_fonts() -> _engine.ShapedFonts:
 
 @dataclass
 class EngineBoard:
-    """One render's engine compile and run, and the placements its walk has reached."""
+    """One render's engine compile and run."""
 
     compiled: _engine.CompiledBoard
     plan: QueryPlan
@@ -178,6 +176,8 @@ class EngineBoard:
     builtins: Mapping[str, object]  # type-state: object_annotation — host values
     rendered_at: datetime
     link_context: LinkContext | None
+    # The geo sources a chart may name: the built-ins and the project's own.
+    geo_sources: ConfigNode
     only_charts: list[str] | None
     item_focus: int | None = None
     # `Planned.routing_key`.
@@ -283,13 +283,6 @@ class EngineBoard:
             },
         )
 
-    @cached_property
-    def prepared(self) -> _engine.PreparedBoard:
-        """The engine's board and run, prepared on the first cell the render draws and
-        shared by every later one. A board the engine refuses raises
-        `RenderDiagnosticError`, and is tried again on the next cell."""
-        return _engine.PreparedBoard(self.compiled, self.run_facts(), shaped_fonts())
-
     def document(self, format: _engine.Format) -> str:
         """This render's board as the document `format` names, written by the engine: by the draw
         when it was asked for it, else without one."""
@@ -333,11 +326,6 @@ def note_derived_formats(by_key: Mapping[str, dict[str, str]]) -> None:
     engine = _current.get()
     if engine is None:
         return
-    if "prepared" in engine.__dict__:
-        raise RenderError.from_code(
-            ERR_INTERNAL,
-            message="a cell was drawn before the render's derived formats were set",
-        )
     engine.derived_formats.update(by_key)
 
 

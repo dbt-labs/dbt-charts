@@ -6,10 +6,11 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.board import prefetch_dashboard
+from dbt_charts.core.board import prefetch_dashboard, render_dashboard
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.execute import run as run_stage
 from dbt_charts.core.execute.env import build_exec_env
@@ -511,3 +512,65 @@ def test_a_probe_on_a_tab_inside_a_closed_pane_is_not_read(
 
     assert rendered.board_error is None
     assert seen == []
+
+
+_LATER_TAB_VARIABLE_BOARD = """
+title: Tab var
+queries:
+  totals:
+    source: db
+    sql: SELECT 100 AS revenue
+  region_rows:
+    source: db
+    sql: SELECT '{{ region }}' AS region, 12 AS orders
+  region_options:
+    columns: [region]
+    values:
+      - [East]
+      - [West]
+charts:
+  revenue:
+    type: kpi
+    query: totals
+    value: revenue
+  orders:
+    type: table
+    query: region_rows
+tabs:
+  Overview:
+    rows: [revenue]
+  Detail:
+    rows:
+      - title: Section
+        variables:
+          region:
+            input: select
+            options:
+              query: region_options
+            default: East
+        rows: [orders]
+"""
+
+
+@pytest.mark.parametrize("fmt", ["svg", "html", "text"])
+def test_a_value_for_a_variable_under_a_later_tab_renders_the_first_tab(
+    tmp_path: Path, local_project: LocalProject, fmt: str
+) -> None:
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  db:\n    type: duckdb\n    path: local.duckdb\n"
+    )
+    duckdb.connect(str(tmp_path / "local.duckdb")).close()
+    project = local_project(tmp_path)
+
+    result = render_dashboard(
+        board=InMemoryBoard(
+            _LATER_TAB_VARIABLE_BOARD, path=project.path("charts/tab_var.yml")
+        ),
+        project=project,
+        env=build_exec_env(project),
+        result_cache=None,
+        variables={"region": "West"},
+        format=fmt,
+    )
+
+    assert result.status == "ok", (result.board_error, result.chart_errors)

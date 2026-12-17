@@ -369,9 +369,9 @@ def canonical_listing(
 
 
 def reserves_charts_url(project: Project, clean_path: str) -> bool:
-    """True iff a board URL under ``charts/`` is refused: it would spell the
-    canonical path, which a default project serves at ``/``. A project whose
-    boards live elsewhere has no such alias, so ``/charts/x`` is the board
+    """True iff a board slug under ``charts/`` is refused: in a default project it
+    would spell the canonical path, not a board. A project whose boards live
+    elsewhere has no such alias, so the slug ``charts/x`` is the board
     ``charts/x`` (a note filed in a folder named ``charts``)."""
     return project.boards_dir == CHARTS_SUBDIR and clean_path.startswith(
         f"{CHARTS_SUBDIR}/"

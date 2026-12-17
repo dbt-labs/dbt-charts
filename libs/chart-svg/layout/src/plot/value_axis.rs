@@ -367,7 +367,7 @@ pub struct ValueAxis<'a> {
     /// included (`line/layout.rs`: `y_mask_at`).
     parity_reads_rise: bool,
     /// Whether a bottom axis judges the parity rule by the labels' shaped advances, as a horizontal bar's does
-    /// (`horizontal.rs`: `measure_shaped`); every other axis judges by raw advances ([`parity_advance`]).
+    /// (`horizontal.rs`: `measure_shaped`); every other axis judges by the upright default weight ([`parity_advance`]).
     shaped_parity: bool,
     /// The pixels a horizontal axis's range keeps off each plot edge: a line's continuous x seats its
     /// ends there rather than padding its domain, as a scatter's does.
@@ -709,10 +709,10 @@ impl<'a> ValueAxis<'a> {
         let mut widest = 0.0_f64;
         for value in candidates {
             let text = self.paint(value)?;
-            // The cover estimate is measured in the stand-in face (`estimated_tick_label_gutter`).
+            // The cover estimate is measured at the default instance of the painted face (`estimated_tick_label_gutter`).
             let font = self.labels.font;
-            let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false, features: &[] };
-            let advance = self.book.raw_advance(&text, &stand_in).map_err(diag::err_internal)?;
+            let painted = Font { family: font.family, size: font.size, weight: None, italic: false, features: &[] };
+            let advance = self.book.run(&text, &painted).map(|run| run.advance).map_err(diag::err_internal)?;
             widest = widest.max(advance);
         }
         Ok(widest.min(self.labels.limit) + RIGHT_GUTTER_PAD)
@@ -867,9 +867,9 @@ impl<'a> ValueAxis<'a> {
             measured.push(self.book.run(text, &font).map_err(diag::err_internal)?.advance);
         }
         // A right axis's labels end at the gutter baked as their `labelPadding`: the drawn
-        // ladder's widest label in the raw advances of the Inter stand-in (`measured_off`,
+        // ladder's widest label shaped at the default instance of the painted face (`measured_off`,
         // `scatter/layout.rs`; `gutter_of`, `bar/vertical.rs` and `line/layout.rs`).
-        let stand_in = Font { family: measure::stand_in_family(font.family), size: font.size, weight: None, italic: false, features: &[] };
+        let painted = Font { family: font.family, size: font.size, weight: None, italic: false, features: &[] };
         // A layer's re-nice comes after that measure: a domain that states its gutter bounds sizes it over those rungs.
         let gutter_rungs = if self.hidden { None } else { self.gutter_rungs(context)? };
         let sized: Vec<&str> = match &gutter_rungs {
@@ -880,7 +880,7 @@ impl<'a> ValueAxis<'a> {
             .into_iter()
             .filter(|_| !hidden)
             .chain(beyond.iter().map(|(_, text)| text.as_str()).filter(|_| !hidden))
-            .map(|text| self.book.raw_advance(text, &stand_in).map_err(diag::err_internal))
+            .map(|text| self.book.run(text, &painted).map(|run| run.advance).map_err(diag::err_internal))
             .try_fold(0.0_f64, |widest, width| Ok::<_, Diagnostic>(widest.max(width?)))?
             .min(limit);
         let by_size = matches!(self.domain.ladder, Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counted(_)) || self.labels.estimate.is_some_and(|estimate| estimate.unbaked || estimate.log_base.is_some());

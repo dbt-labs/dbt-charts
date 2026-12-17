@@ -1,7 +1,7 @@
 //! A standalone render's fonts: the board's served `@font-face` block swapped for one carrying the bytes of the
 //! faces the board paints (`font_selection.py::board_font_face_css(embed=True)`). A face joins when its family is
-//! named in the painted markup (the board less the served block) and an italic row also needs its family to have
-//! gone italic: declared beside the family (`italic_families_in`) or painted by mdsvg's emphasis
+//! named in the painted markup (the board less the served block), its alias when a painted stack leads with it, and
+//! an italic row also needs its family to have gone italic: declared beside the family (`italic_families_in`) or painted by mdsvg's emphasis
 //! (`painted_italic_families_in`). The bytes are the host's: the engine reads no files.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -10,7 +10,7 @@ use std::sync::LazyLock;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use diagnostic::{diag, Diagnostic};
-use measure::italic::{declared_family, declares_italic, italic_families_in};
+use measure::italic::{declared_family, declares_italic, italic_families_in, leading_families};
 use regex::Regex;
 
 use crate::font_faces::SERVED;
@@ -63,10 +63,17 @@ pub fn embed_fonts(svg: &str, emoji_monochrome: bool, files: &BTreeMap<String, V
     let painted = svg.replace(&served, "");
     let mut italic = painted_italic_families_in(svg)?;
     italic.extend(italic_families_in(&painted));
+    let leading = leading_families(&painted);
     let mut embedded = String::new();
-    for face in SERVED.iter().filter(|face| painted.contains(face.family) && (!face.italic || italic.contains(face.family))) {
-        let bytes = files.get(face.web_file).ok_or_else(|| diag::err_internal(format!("no font bytes for {}", face.web_file)))?;
-        embedded.push_str(&face_css(face, &format!("url('data:font/woff2;base64,{}')", BASE64.encode(bytes))));
+    for face in SERVED.iter().filter(|face| !face.italic || italic.contains(face.family)) {
+        // An alias paints only where a stack leads with it: `Inter` after `'Inter Variable'` is never reached.
+        let names = std::iter::once(face.family)
+            .filter(|family| painted.contains(family))
+            .chain(face.aliases.iter().copied().filter(|alias| leading.iter().any(|name| name.eq_ignore_ascii_case(alias))));
+        for family in names {
+            let bytes = files.get(face.web_file).ok_or_else(|| diag::err_internal(format!("no font bytes for {}", face.web_file)))?;
+            embedded.push_str(&face_css(face, family, &format!("url('data:font/woff2;base64,{}')", BASE64.encode(bytes))));
+        }
     }
     Ok(svg.replace(&served, &embedded))
 }

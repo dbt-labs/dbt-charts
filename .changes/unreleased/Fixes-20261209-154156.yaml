@@ -1,0 +1,3 @@
+kind: Fixes
+body: Line and area charts draw cleaner gridline crossings and end edges, and a line over mostly missing daily dates now warns (`WARN-LINE-SPARSE-DAILY`).
+time: 2026-12-09T15:41:56.371523-08:00

@@ -10,8 +10,8 @@
 //! `plan` is the columns' widths at a width (p95 demand and word
 //! floor per column, compact columns at their natural width, text columns sharing the rest,
 //! cluster-equalized and floored), the one-step fit cascade (padding to half, at least 6), every row's
-//! place and the table's height; the widths are the raw advances of
-//! `measure::shaped::FontBook::raw_advance`. `draw` is the header, its divider, the stripes and the
+//! place and the table's height; the widths are the shaped advances of
+//! `measure::shaped::FontBook::run`. `draw` is the header, its divider, the stripes and the
 //! cells with the table's root `<svg>`. Under `column_layout.overflow: scroll` (the default) a table whose columns
 //! pass its slot allocates them the width they need (`scroll_plan`) and `draw` places its header and rows in clipped
 //! scroll panes under a scrollbar (`scroll_panes`), with the runtime `table_scroll.js` embedded; `column_layout.freeze` pins its leading columns in panes of their own. Under `pagination.mode: scroll` (the default) a table with more rows than a page (`visible_rows`) draws
@@ -48,7 +48,6 @@ use crate::contract;
 use crate::pattern::library;
 use bind::tooltip::escape_semicolons;
 use crate::family::{Constraints, Family, Height, Layout};
-use crate::chrome::font::RawWidth;
 use crate::title::{chart_title_spec, TitleMetrics, TITLE_ASCENT_RATIO};
 use board_model::primitives::LineLimit;
 use bind::bound::{
@@ -552,7 +551,7 @@ fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_c
         TableCell::Number(number) => number.suffix.as_ref().map(|_| number.magnitude_suffix),
         _ => None,
     });
-    let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.raw_advance(" ", &Font { family: &measure.numeral, size: font_size, weight: Some(400.0), italic: false, features: &measure.numeral_features }).map_err(diag::err_internal)? } else { 0.0 };
+    let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.run(" ", &Font { family: &measure.numeral, size: font_size, weight: Some(400.0), italic: false, features: &measure.numeral_features }).map(|run| run.advance).map_err(diag::err_internal)? } else { 0.0 };
     Ok(LaneWidths { digits, prefix, glyph, suffix, gap, magnitude: magnitude.unwrap_or(false), runs })
 }
 
@@ -723,7 +722,7 @@ fn paint_family(family: &str) -> String {
 
 struct Measurer<'a> {
     book: &'a FontBook,
-    /// The family a face is measured in (`measure::stand_in_family`).
+    /// The family stack each face paints in.
     body: String,
     header: String,
     /// The body and header slots' features, which their text measures with as it paints.
@@ -748,16 +747,21 @@ impl<'a> Measurer<'a> {
         } else {
             None
         };
-        Ok(Self { book, body: measure::stand_in_family(&paint_family(&faces.body.family)).to_string(), header: measure::stand_in_family(&paint_family(&faces.header.family)).to_string(), body_features: faces.body.features.clone(), header_features: faces.header.features.clone(), numeral: faces.numeral.family.clone(), numeral_features: faces.numeral.features.clone(), pad_units })
+        Ok(Self { book, body: paint_family(&faces.body.family).to_string(), header: paint_family(&faces.header.family).to_string(), body_features: faces.body.features.clone(), header_features: faces.header.features.clone(), numeral: faces.numeral.family.clone(), numeral_features: faces.numeral.features.clone(), pad_units })
     }
 }
 
 impl Measurer<'_> {
-    /// `FontBook.measure`: the raw advance at the face's default weight.
+    /// `text` shaped in the body or header face at weight 400.
     fn advance(&self, text: &str, header: bool, size: f64) -> Result<f64, String> {
         let (family, features) = if header { (&self.header, &self.header_features) } else { (&self.body, &self.body_features) };
         // A list cell's values are lines joined by `LINE_SEP`: the cell is as wide as its widest.
-        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.book.raw_advance(line, &Font { family, size, weight: Some(400.0), italic: false, features })?)))
+        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.book.run(line, &Font { family, size, weight: Some(400.0), italic: false, features }).map(|run| run.advance)?)))
+    }
+
+    /// `text` wrapped to `width` in the body or header face, held to `max_lines`.
+    fn fit(&self, text: &str, width: f64, header: bool, size: f64, max_lines: Option<usize>) -> Result<measure::fit::FittedText, Diagnostic> {
+        measure::fit::fit_lines(text, width, &|piece| self.advance(piece, header, size), max_lines).map_err(diag::err_internal)
     }
 
     fn width(&self, text: &str, header: bool, size: f64) -> Result<f64, Diagnostic> {
@@ -783,7 +787,7 @@ impl Measurer<'_> {
     /// the body face.
     fn cell_advance(&self, column: &TableColumn, cell: &TableCell, text: &str, size: f64) -> Result<f64, String> {
         if column.is_number_lane() || matches!(cell, TableCell::Date(_) | TableCell::Tabular(_) | TableCell::TabularNull) {
-            return self.book.raw_advance(text, &Font { family: &self.numeral, size, weight: Some(400.0), italic: false, features: &self.numeral_features });
+            return self.book.run(text, &Font { family: &self.numeral, size, weight: Some(400.0), italic: false, features: &self.numeral_features }).map(|run| run.advance);
         }
         self.advance(text, false, size)
     }
@@ -801,13 +805,13 @@ pub fn count_cut(truncations: &std::cell::RefCell<Vec<(String, usize)>>, name: &
 
 /// layout.rs:`cut_cell`: `text` cut with an ellipsis to `content` (the column's content area less the glyph run), whitespace normalization
 /// alone counting as a cut (`display_value != pre_trunc`); a cut counts against `counted`'s column, when there is one.
-pub fn cut_cell(text: &str, content: f64, font_size: f64, measurer: &measure::fonts::FontMeasurer, counted: Option<(&std::cell::RefCell<Vec<(String, usize)>>, &str)>) -> String {
+fn cut_cell(text: &str, content: f64, font_size: f64, measure: &Measurer, counted: Option<(&std::cell::RefCell<Vec<(String, usize)>>, &str)>) -> Result<String, Diagnostic> {
     let normalized = d3rs::py_str::normalize_whitespace(text.trim_matches(d3rs::py_str::is_py_space));
-    let cut = measure::fit::truncate(&normalized, content, |t| Ok::<_, std::convert::Infallible>(measure::fonts::measure_text_precise(t, font_size, measurer))).unwrap_or_else(|never| match never {});
+    let cut = measure::fit::truncate(&normalized, content, |piece| measure.width(piece, false, font_size))?;
     if let (true, Some((truncations, name))) = (cut != text, counted) {
         count_cut(truncations, name);
     }
-    cut
+    Ok(cut)
 }
 
 /// layout.rs:`lay_out`'s WARN-TABLE-TEXT-TRUNCATED: one warning naming every column cut, in first-cut order, with the cuts' total.
@@ -985,7 +989,7 @@ pub fn intrinsic(card: &TableCard, book: &FontBook) -> Result<IntrinsicWidth, Di
         Some(page_rows) if n_rows > page_rows + PAGINATION_GROW_CAP => {
             let family = measure.body.as_str();
             let size = pager::font_size(&style.paginator)? as f64;
-            let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false, features: &[] });
+            let advance = |text: &str| book.run(text, &Font { family, size, weight: Some(400.0), italic: false, features: &[] }).map(|run| run.advance);
             Some(paginator_band_width(advance, style.paginator.item_width, n_rows, page_rows, style.outer_padding).map_err(diag::err_internal)?)
         }
         _ => None,
@@ -1004,7 +1008,7 @@ fn row_number_width(card: &TableCard, measure: &Measurer, font: f64) -> Result<f
     if !numbers.visible {
         return Ok(gutter);
     }
-    let advance = |text: &str, face: measure::Typeface, size: f64| measure.book.raw_advance(text, &Font { family: face.family, size, weight: Some(400.0), italic: false, features: face.features });
+    let advance = |text: &str, face: measure::Typeface, size: f64| measure.book.run(text, &Font { family: face.family, size, weight: Some(400.0), italic: false, features: face.features }).map(|run| run.advance);
     let numeral = measure::Typeface { family: &measure.numeral, features: &measure.numeral_features };
     let header = measure::Typeface { family: &measure.header, features: &measure.header_features };
     Ok(gutter + measure::row_number_column_by(advance, &numbers.header, card.table.rows(), (numeral, header), font, card.style.column_layout.cell_padding).map_err(diag::err_internal)?)
@@ -1385,20 +1389,20 @@ fn band_of(faces: &TableFaces, style: &TableChartStyle, book: &FontBook, width: 
     if faces.title.is_none() && faces.subtitle.is_none() {
         return Ok(TitleBand { baseline: 0.0, subtitle_baseline: 0.0, height: 0.0, title: Lines::default(), subtitle: Lines::default() });
     }
-    // layout.rs:`wrap_title`: the lines drawn: the text cut in raw advances, the shaped ones Vega
-    // measures with being a different width, and the title at its whole-pixel size; falling back to the text when it has no words
+    // layout.rs:`wrap_title`: the lines drawn: the text cut in shaped advances at the title's whole-pixel size; falling back to the text when it has no words
     // (`splitlines() or [text]`).
     let limit = (width - 2.0 * style.outer_padding.trunc()).trunc();
-    let wrap = |text: &str, face: &Face, size: f64, max_lines: LineLimit| -> Result<Lines, Diagnostic> {
+    let wrap = |text: &str, face: &Face, (size, slant): (f64, &str), max_lines: LineLimit| -> Result<Lines, Diagnostic> {
         if limit <= 0.0 || text.is_empty() {
             return Ok(Lines { lines: vec![text.to_string()], cut: false });
         }
-        let family = measure::stand_in_family(&paint_family(&face.family)).to_string();
-        let fitted = measure::fit::fit_lines(text, limit, &|piece| book.raw_width(piece, &family, size), max_lines.max_lines()).map_err(diag::err_internal)?;
+        let family = paint_family(&face.family);
+        let font = face.font_in(&family, size, slant == "italic")?;
+        let fitted = measure::fit::fit_lines(text, limit, &|piece| book.run(piece, &font).map(|run| run.advance), max_lines.max_lines()).map_err(diag::err_internal)?;
         Ok(Lines { lines: if fitted.lines.is_empty() { vec![text.to_string()] } else { fitted.lines }, cut: fitted.cut })
     };
-    let title = faces.title.as_ref().map(|title| wrap(&title.text, &title.face, title.face.size.trunc(), title.max_lines)).transpose()?;
-    let subtitle = faces.subtitle.as_ref().map(|subtitle| wrap(&subtitle.text, &subtitle.face, subtitle.face.size, subtitle.max_lines)).transpose()?;
+    let title = faces.title.as_ref().map(|title| wrap(&title.text, &title.face, (title.face.size.trunc(), &title.slant), title.max_lines)).transpose()?;
+    let subtitle = faces.subtitle.as_ref().map(|subtitle| wrap(&subtitle.text, &subtitle.face, (subtitle.face.size, &subtitle.slant), subtitle.max_lines)).transpose()?;
     let geometry = band_geometry(
         faces.title.as_ref().map_or(0.0, |title| title.face.size),
         title.as_ref().map(|title| title.lines.len()),
@@ -1450,7 +1454,7 @@ fn cut_filters(
     outer: f64,
 ) -> Result<String, Diagnostic> {
     let faces = card.faces;
-    let family = measure::stand_in_family(&paint_family(&faces.filters.family)).to_string();
+    let family = paint_family(&faces.filters.family);
     let measured = Font {
         family: &family,
         size: faces.filters.size,
@@ -1459,7 +1463,7 @@ fn cut_filters(
         features: &[],
     };
     measure::fit::truncate(line, width - 2.0 * outer, |text| {
-        book.raw_advance(text, &measured)
+        book.run(text, &measured).map(|run| run.advance)
             .map_err(diag::err_internal)
     })
 }
@@ -1866,8 +1870,7 @@ fn fit_overflow(card: &TableCard, measure: &Measurer, (pad, size): (f64, Type), 
 }
 
 /// The table at `width`: its columns sized, its rows and header placed, and every leaf this slice
-/// does not draw refused. `book` measures in `measure::stand_in_family`, raw
-/// advances. `slot` is the height the table's cell leaves it, which sizes a table whose rows outnumber a page.
+/// does not draw refused. `book` measures shaped in each face's painted family. `slot` is the height the table's cell leaves it, which sizes a table whose rows outnumber a page.
 /// `decided` is a natural pass's decisions: the columns' widths and the page and row decisions are taken from it, never
 /// decided again over `slot`.
 fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift: TitleShift, decided: Option<&TableDecisions>) -> Result<(Plan, TableDecisions), Diagnostic> {
@@ -1969,9 +1972,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     };
     // layout.rs:`wrapped_headers` and the wrap pass: a header or cell wider than the column's content
     // area takes another line, and the row grows.
-    let header_measurer = book.stack_measurer(&measure.header);
-    let body_measurer = book.stack_measurer(&measure.body);
-    let wrap = |measurer: &measure::fonts::FontMeasurer, text: &str, width: f64, size: f64| measure::fit::fit_with(text, width, size, measurer, None).lines;
+    let wrap = |header: bool, text: &str, width: f64, size: f64| measure.fit(text, width, header, size, None).map(|fitted| fitted.lines);
     let chart_id = card.cell.map(|cell| cell.id);
     let mut header_lines: Vec<Lines> = Vec::new();
     let mut header_warnings = Vec::new();
@@ -1984,8 +1985,8 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             }
             // layout.rs:`wrapped_headers`: the lines the header needs uncapped, then the lines its overflow mode draws
             // (`prepare_title_lines`). A header past two lines raises WARN-TABLE-HEADER-EXTRA-WRAP in a chart cell.
-            let needed = wrap(&header_measurer, &column.header, content, header_size.trunc());
-            let fitted = measure::fit::fit_with(&column.header, content, header_size.trunc(), &header_measurer, header_limit(style, column).max_lines());
+            let needed = wrap(true, &column.header, content, header_size.trunc())?;
+            let fitted = measure.fit(&column.header, content, true, header_size.trunc(), header_limit(style, column).max_lines())?;
             let (lines, cut) = (fitted.lines, fitted.cut);
             if let (Some(id), true) = (chart_id, needed.len() > HEADER_LINE_LIMIT) {
                 header_warnings.push(diag::warn_table_header_extra_wrap(id, column.key.as_str(), column.header.as_str(), needed.len(), w, card.table.columns.len(), table_width));
@@ -2024,7 +2025,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             // line still overruns; a numeral-face cell is cut at paint and never wraps.
             let overruns = !text.is_empty() && measure.cell_advance(column, cell, &text, font_size).map_err(diag::err_internal)? > available;
             if style.max_lines.wraps() && overruns && content > 0.0 && !squeezed && !matches!(cell, TableCell::Tabular(_)) {
-                let lines = wrap(&body_measurer, &text, available, font_size);
+                let lines = wrap(false, &text, available, font_size)?;
                 natural[row] = lines.len();
                 if lines.len() > 1 {
                     lines_of[row] = Some(lines);
@@ -2041,7 +2042,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             let Some(lines) = lines_of[row].take() else { continue };
             let lines = match limit.filter(|&limit| lines.len() > limit) {
                 Some(limit) => {
-                    let fitted = measure::fit::fit_with(&column.cells[row].text(), available_of[row], font_size, &body_measurer, Some(limit));
+                    let fitted = measure.fit(&column.cells[row].text(), available_of[row], false, font_size, Some(limit))?;
                     cut_at_paint[row] = true;
                     if matches!(style.max_lines, TableMaxLines::Limit(LineLimit::Lines(_))) {
                         warned[row] = true;
@@ -2467,7 +2468,7 @@ fn affix_lane<'a>(by_anchor: Option<&'a [(Option<String>, Option<String>); 2]>, 
 /// layout.rs:`paint_data_rows`' lane branch: one `<text>` in the numeral face whose prefix, digits and
 /// suffix are tspans each anchored at its lane; a null is the dash centered on the digits' lane, and a date
 /// one run end-anchored at the lane's number edge.
-fn lane_cell(book: &FontBook, cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>, (y, col, font_size): (f64, usize, f64), faces: &TableFaces, (ink, weight, class): (&str, Option<&str>, Option<&str>), pooled: Option<&PoolCell>, paint: &CellPaint, cut: &dyn Fn(&str) -> String) -> Result<Node, Diagnostic> {
+fn lane_cell(book: &FontBook, cell: &TableCell, lane: &Lane, pad_units: Option<&(String, String)>, (y, col, font_size): (f64, usize, f64), faces: &TableFaces, (ink, weight, class): (&str, Option<&str>, Option<&str>), pooled: Option<&PoolCell>, paint: &CellPaint, cut: &dyn Fn(&str) -> Result<String, Diagnostic>) -> Result<Node, Diagnostic> {
     let tspan = |x: f64, anchor: &str, text: &str, gate: Option<(u8, usize)>| {
         // layout.rs:`affix_tspan`
         let attrs = Attrs::new()
@@ -2552,7 +2553,7 @@ fn lane_cell(book: &FontBook, cell: &TableCell, lane: &Lane, pad_units: Option<&
                 .quick_some("data-dbt-sort", sort)
                 .quick_some("data-dbt-day", day);
             // A date wider than its column is cut like any numeral-face text, less its glyph run.
-            let shown = cut(text);
+            let shown = cut(text)?;
             let attrs = attrs.quick_some("data-dbt-full", (shown != *text).then_some(text.as_str()));
             let runs = glyph_run(paint).into_iter().chain([Run::Chars(Chars::new(&shown, Escape::Quick))]).collect();
             return crate::text::node(book, Role::Label, (lane.number_x, y), attrs, runs).map_err(diag::err_internal);
@@ -2580,7 +2581,7 @@ fn lane_cell(book: &FontBook, cell: &TableCell, lane: &Lane, pad_units: Option<&
                 .quick("data-col", col.to_string())
                 .quick_some("data-dbt-sort", sort)
                 .quick_some("data-dbt-day", day);
-            let shown = cut(text);
+            let shown = cut(text)?;
             let attrs = attrs.quick_some("data-dbt-full", (shown != *text).then_some(text.as_str()));
             let runs = glyph_run(paint).into_iter().chain([Run::Chars(Chars::new(&shown, Escape::Quick))]).collect();
             return crate::text::node(book, Role::Label, (lane.number_x, y), attrs, runs).map_err(diag::err_internal);
@@ -2655,21 +2656,19 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
     let (body_family, header_family) = (paint_family(&faces.body.family), paint_family(&faces.header.family));
     // layout.rs:`cut_cell`: a numeral-face cell is cut to its column's content area by the body face's advance, and each cut counts
     // against its column for WARN-TABLE-TEXT-TRUNCATED, in first-cut order.
-    let cutter = book.stack_measurer(measure::stand_in_family(&body_family));
+    let cutter = Measurer::of(card, book)?;
     let cuts: std::cell::RefCell<Vec<(String, usize)>> = std::cell::RefCell::new(Vec::new());
     // `width` is the content area less the glyph run, as `cut_cell` takes it.
     let cut_to = |key: &str, width: f64, text: &str| cut_cell(text, width, plan.font_size, &cutter, Some((&cuts, key)));
     // layout.rs:`TableBody::overruns`: a list's value is cut only when it is wider than the column's content area.
-    let stand_in = measure::stand_in_family(&body_family);
-    let overruns = |text: &str, content: f64| book.raw_advance(text, &Font { family: stand_in, size: plan.font_size, weight: Some(400.0), italic: false, features: &[] }).map(|advance| advance > content).map_err(diag::err_internal);
+    let overruns = |text: &str, content: f64| book.run(text, &Font { family: &body_family, size: plan.font_size, weight: Some(400.0), italic: false, features: &[] }).map(|run| run.advance).map(|advance| advance > content).map_err(diag::err_internal);
     // layout.rs:`cut_cell`: the glyph run a cut leaves room for.
-    let glyph_width = |paint: &CellPaint| paint.glyph.as_deref().map_or(0.0, |glyph| measure::fonts::measure_text_precise(&glyph_run_text(Some(glyph)), plan.font_size, &cutter));
+    let glyph_width = |paint: &CellPaint| paint.glyph.as_deref().map_or(Ok(0.0), |glyph| cutter.width(&glyph_run_text(Some(glyph)), false, plan.font_size));
     let (body_ink, header_ink) = (faces.body.color.as_str(), faces.header.color.as_str());
     let header_weight = faces.header.weight.attr();
     let mut header = Vec::new();
     if plan.band_rows > 0 {
-        let header_measurer = book.stack_measurer(measure::stand_in_family(&header_family));
-        let label_offset = measure::centered_baseline_offset(&header_measurer, plan.header_size.trunc());
+        let label_offset = book.centered_baseline_offset(&header_family, plan.header_size.trunc()).map_err(diag::err_internal)?;
         let band_face = BandFace { fill: header_fill.as_deref(), ink: header_ink, family: &header_family, features: &faces.header.features, weight: &header_weight, size: plan.header_size };
         let levels = card.table.header_spans.iter().map(|level| level.iter().map(|span| (span.label.as_str(), span.first, span.columns)));
         header.extend(header_bands(book, &band_face, (plan.outer, plan.title_height, plan.view_width - 2.0 * plan.outer, plan.header_height), pad, label_offset, &plan.columns, levels)?);
@@ -2961,7 +2960,7 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                 let centered_date = matches!(*cell, TableCell::Date(_)) && column.align == CellAlign::Center;
                 let lane = plan.lanes[col].as_ref().filter(|_| !bare_null && !centered_date);
                 if let Some(lane) = lane {
-                    let cut = |text: &str| cut_to(&column.key, w - 2.0 * pad - glyph_width(paint), text);
+                    let cut = |text: &str| cut_to(&column.key, w - 2.0 * pad - glyph_width(paint)?, text);
                     cells.push(wrap(lane_cell(book, &cell, lane, plan.pad_units.as_ref(), (text_y, col + first_col, plan.font_size), faces, (ink, weight, class), pooled.as_ref(), paint, &cut)?));
                     continue;
                 }
@@ -2986,7 +2985,7 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                         .quick_some("font-style", paint.slant.as_deref())
                         .quick_some("text-decoration", paint.decoration.as_deref())
                         .quick("data-col", (col + first_col).to_string());
-                    let lines = items.iter().map(|item| if overruns(item, w - 2.0 * pad)? { Ok(cut_to(&column.key, w - 2.0 * pad, item)) } else { Ok(item.clone()) }).collect::<Result<Vec<String>, Diagnostic>>()?;
+                    let lines = items.iter().map(|item| if overruns(item, w - 2.0 * pad)? { cut_to(&column.key, w - 2.0 * pad, item) } else { Ok(item.clone()) }).collect::<Result<Vec<String>, Diagnostic>>()?;
                     cells.push(wrap(list::text(book, attrs, (tx, text_y), plan.line_height, &lines, plan.lists.hides(row), pooled.as_ref().and_then(|pooled| pooled.sort)).map_err(diag::err_internal)?));
                     continue;
                 }
@@ -3010,7 +3009,7 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                 let Some(lines) = &plan.cell_lines[col][row] else {
                     // layout.rs:`paint_data_rows`: a numeral-face cell is cut, less the glyph run, and the host reveals its whole text on hover.
                     let whole = cell.text();
-                    let shown = if plan.cuts[col][row] || matches!(*cell, TableCell::Tabular(_) | TableCell::Date(_)) { cut_to(&column.key, w - 2.0 * pad - glyph_width(paint) - card.indent(col, row), &whole) } else { whole.to_string() };
+                    let shown = if plan.cuts[col][row] || matches!(*cell, TableCell::Tabular(_) | TableCell::Date(_)) { cut_to(&column.key, w - 2.0 * pad - glyph_width(paint)? - card.indent(col, row), &whole)? } else { whole.to_string() };
                     let attrs = attrs.quick_some("data-dbt-full", (shown != *whole).then_some(&*whole));
                     let mut runs: Vec<Run> = glyph_run(paint).into_iter().collect();
                     runs.push(Run::Chars(Chars::new(shown.as_str(), Escape::Quick)));
@@ -3222,20 +3221,26 @@ const FILTER_NOTE_DX: f64 = 10.0;
 /// whether the note is the full form; with no such line, the baseline of the line with the most room, short.
 fn filter_note_line(card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(f64, bool), Diagnostic> {
     let faces = card.faces;
-    let measure_in = |text: &str, face: &Face, size: f64| {
-        book.raw_width(text, measure::stand_in_family(&paint_family(&face.family)), size).map_err(diag::err_internal)
+    let measure_in = |text: &str, face: &Face, (size, italic): (f64, bool)| {
+        let family = paint_family(&face.family);
+        book.run(text, &face.font_in(&family, size, italic)?).map(|run| run.advance).map_err(diag::err_internal)
+    };
+    // The note paints no `font-weight` or `font-style` (`pool_root`): it is measured upright at the default weight, not the subtitle's.
+    let note_in = |text: &str| {
+        let family = paint_family(&faces.filters.family);
+        book.run(text, &Font { family: &family, size: faces.filters.size, weight: Some(400.0), italic: false, features: &faces.filters.features }).map(|run| run.advance).map_err(diag::err_internal)
     };
     let total = plan.ranks.last().expect("a pooled table has a rank per row and one past").to_string();
     let count = display_text::language::tr("controls.rows_shown", None, &[("shown", total.as_str()), ("total", total.as_str())])?;
     let clear = display_text::language::tr("controls.clear_filters", None, &[])?;
-    let need = measure_in(&count, &faces.filters, faces.filters.size)? + measure_in(&clear, &faces.filters, faces.filters.size)? + FILTER_NOTE_DX + FILTER_NOTE_GAP;
+    let need = note_in(&count)? + note_in(&clear)? + FILTER_NOTE_DX + FILTER_NOTE_GAP;
     let limit = plan.width - 2.0 * plan.outer;
-    let title = faces.title.as_ref().map(|title| (&plan.title_lines, &title.face, title.face.size.trunc(), plan.title_baseline));
-    let subtitle = faces.subtitle.as_ref().map(|subtitle| (&plan.subtitle_lines, &subtitle.face, subtitle.face.size, plan.subtitle_baseline));
+    let title = faces.title.as_ref().map(|title| (&plan.title_lines, &title.face, (title.face.size.trunc(), title.slant == "italic"), plan.title_baseline));
+    let subtitle = faces.subtitle.as_ref().map(|subtitle| (&plan.subtitle_lines, &subtitle.face, (subtitle.face.size, subtitle.slant == "italic"), plan.subtitle_baseline));
     let mut roomiest = (f64::NEG_INFINITY, 0.0);
-    for (lines, face, size, first) in title.into_iter().chain(subtitle) {
+    for (lines, face, (size, italic), first) in title.into_iter().chain(subtitle) {
         for (i, line) in lines.lines.iter().enumerate() {
-            let (room, baseline) = (limit - measure_in(line, face, size)?, plan.outer + first + i as f64 * (size + 2.0));
+            let (room, baseline) = (limit - measure_in(line, face, (size, italic))?, plan.outer + first + i as f64 * (size + 2.0));
             if room >= need {
                 return Ok((baseline, true));
             }

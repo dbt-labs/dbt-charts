@@ -2569,8 +2569,8 @@ impl<'a> SVGRenderer<'a> {
             .collect())
     }
 
-    /// `_emit_lines`: paint `lines` downward
-    /// from the block's top at its text alignment; return the height taken.
+    /// Paint `lines` downward from the block's top at its text alignment; return
+    /// the height taken.
     fn paint_text_lines(
         &self,
         lines: &[Line],

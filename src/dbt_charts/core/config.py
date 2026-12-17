@@ -107,9 +107,10 @@ _built_in_unified_theme_dir = _defaults_dir.joinpath("themes")
 # Each file contributes one or more top-level config namespaces.
 # Add a path here when a new module ships its own defaults.
 _core_dir = files("dbt_charts.core")
+_GEO_DEFAULTS_PATH = _core_dir / "render" / "geo_defaults.yml"
 _MODULE_DEFAULT_PATHS = [
     _core_dir / "inspect" / "defaults.yml",
-    _core_dir / "render" / "geo_defaults.yml",
+    _GEO_DEFAULTS_PATH,
     _core_dir / "render" / "terminal_defaults.yml",
 ]
 
@@ -271,6 +272,19 @@ def load_config(project: Project) -> Config:
     config = Config.model_validate(data)
     _config = config
     return config
+
+
+def get_geo_sources(project: Project) -> ConfigNode:
+    """The built-in geo sources with *project*'s own ``geo_sources:`` merged over them.
+
+    Read from the project on every call, so a render never depends on which
+    project the process-wide config was last loaded for.
+    """
+    _, project_sources = _dbt_charts_yml_mapping_section(project, "geo_sources")
+    built_in = _load_yaml_data(_GEO_DEFAULTS_PATH)["geo_sources"]
+    if project_sources is None:
+        return ConfigNode.model_validate(built_in)
+    return ConfigNode.model_validate(deep_merge_dict(built_in, project_sources))
 
 
 def reset_config() -> None:

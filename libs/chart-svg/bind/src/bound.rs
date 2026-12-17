@@ -936,6 +936,8 @@ pub struct PointMap {
     /// `style.size_key: baseline`: the size key stands as open circles in this ink on one baseline above the map, in place of the
     /// size legend.
     pub baseline_key: Option<String>,
+    /// `key.visible`: false hides the color and size legends and the baseline key; `named` sizes still print.
+    pub key_visible: bool,
     /// `style.marks.point.halo`: the width of the canvas-colored ring each circle draws under itself, largest circle first.
     pub halo: Option<f64>,
     /// `style.named`: how many of the largest circles name their size beside them.
@@ -1021,6 +1023,8 @@ pub enum SizePaint {
     Fill(String),
     /// Black beside a color channel.
     Black,
+    /// An unfilled mark: the interior under a ring in `stroke`.
+    Ring { interior: String, stroke: String },
 }
 
 /// A choropleth over a base map: the regions its rows paint and the color scale that paints them.
@@ -2849,8 +2853,8 @@ pub struct ShapeScale {
     pub title: String,
     pub domain: Vec<String>,
     /// The channel is the chart's `color:` field: the engine merges its legend into the color legend, whose
-    /// entry for the `index`-th category draws [`ShapeScale::symbol`] (`index`), and draws none of its own. The engine also splits the two when a
-    /// rule layer carries the shape ([`ShapeScale::add_rule_layer`]), or a mirrored facet's ghost rule does.
+    /// entry for the `index`-th category draws [`ShapeScale::symbol`] (`index`), and draws none of its own. The engine splits the two
+    /// when a mirrored facet's ghost rule carries the shape.
     pub on_color: bool,
     /// The index in `domain` of each dataset row that draws a point, by [`RowRef`] index.
     pub by_row: BTreeMap<usize, usize>,
@@ -2858,22 +2862,9 @@ pub struct ShapeScale {
     pub font: String,
     /// The root font's OpenType features, which the shape legend paints and measures with.
     pub font_features: Vec<String>,
-    /// The description of the point mark each fired rule's layer carries, in the rules' order (y zero, y unity, x zero, x unity).
-    /// `None` is a point the engine leaves undescribed (a wide fold's).
-    /// Empty when no rule fires; otherwise `domain`'s first category is `undefined`, theirs.
-    pub rule_hovers: Vec<Option<String>>,
 }
 
 impl ShapeScale {
-    /// Puts Vega's `undefined` category ahead of the domain, which shifts every symbol one place, and splits the
-    /// scale from the color legend: the rule layer's own shape legend registers ahead of the others.
-    pub fn add_rule_layer(&mut self, hovers: Vec<Option<String>>) {
-        self.domain.insert(0, "undefined".to_string());
-        self.by_row.values_mut().for_each(|category| *category += 1);
-        self.on_color = false;
-        self.rule_hovers = hovers;
-    }
-
     /// The symbol the scale gives the `index`-th category of its domain.
     pub fn symbol(&self, index: usize) -> VegaSymbol {
         SHAPE_RANGE[index % SHAPE_RANGE.len()]
@@ -4918,11 +4909,10 @@ impl Extent {
 }
 
 /// How an authored time domain holds its ends, (low, high): `open` follows the data (the pinned day there is the data's own, which the
-/// axis widens to annotations as it does with no pin), `variable` came from a run variable.
+/// axis widens to annotations as it does with no pin).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PinEnds {
     pub open: [bool; 2],
-    pub variable: [bool; 2],
 }
 
 #[derive(Debug, Clone)]

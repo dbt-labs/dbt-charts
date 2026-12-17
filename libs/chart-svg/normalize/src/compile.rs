@@ -83,6 +83,8 @@ impl ProjectFiles for Recording<'_> {
 /// The board after the passes that need no style.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Structure {
+    /// What the board's style expressions read: a host with values for them compiles again.
+    pub expressions: crate::expressions::ExpressionDeps,
     /// The board folded over its `meta.yml` chain and `extends:`, with every pass run; read it
     /// through [`Structure::patch`].
     pub(crate) patch: Patch,
@@ -514,6 +516,8 @@ pub struct HostInputs<'a> {
     pub markdown_metadata_table: bool,
     /// What the host renders alone, if not the whole board.
     pub focus: Option<Focus<'a>>,
+    /// The run's values the board's style expressions read; `None` drops each expression.
+    pub expression_values: Option<&'a crate::expressions::ExpressionValues>,
 }
 
 /// The part of a board a host renders alone: the compile narrows to it, as the board's layout facts and
@@ -558,6 +562,7 @@ struct Folded<'a> {
     prose_imports: BTreeSet<ItemId>,
     imported_boards: BTreeSet<ItemId>,
     inline_sources: BTreeMap<String, serde_json::Value>,
+    expressions: crate::expressions::ExpressionDeps,
 }
 
 /// What search and listings read of a board: its index and the files read to get it. It stops
@@ -628,8 +633,11 @@ fn fold<'a>(
     External {
         files: &files,
         today,
+        values: host.expression_values,
     }
     .resolve_refs(&mut node, path, &mut imports, "")?;
+    let mut expressions = crate::expressions::apply(&mut node, host.expression_values)
+        .map_err(CompileError::Invalid)?;
     crate::shape::refuse(&node).map_err(|d| CompileError::Invalid(vec![d]))?;
     crate::names::refuse(&node, true).map_err(|d| CompileError::Invalid(vec![d]))?;
     let broken = crate::constraints::refuse(&node);
@@ -663,7 +671,8 @@ fn fold<'a>(
     let own_id = parsed.twin.body.id.clone();
     let own_variables = crate::restated_variables::variables(&parsed.twin, &imports.variables);
     let own_format_names = crate::board_warnings::own_format_names(&parsed.twin);
-    let merged = merged_patch(parsed.twin, path, boards_root, &files, today)?;
+    let merged = merged_patch(parsed.twin, path, boards_root, &files, today, host.expression_values)?;
+    expressions.extend(merged.expressions.clone());
     gathered.extend(
         merged
             .notices
@@ -710,6 +719,7 @@ fn fold<'a>(
         let external = External {
             files: &files,
             today,
+            values: host.expression_values,
         };
         crate::board_files::inline(
             layout,
@@ -721,6 +731,7 @@ fn fold<'a>(
             &mut imports,
         )?;
     }
+    expressions.extend(std::mem::take(&mut imports.expressions));
     let own_queries: BTreeSet<String> = patch.body.queries.keys().cloned().collect();
     let own_charts: BTreeSet<String> = patch.body.charts.keys().cloned().collect();
     let (mut index, inline_sources) =
@@ -748,6 +759,7 @@ fn fold<'a>(
         prose_imports: imports.prose,
         imported_boards: imports.boards,
         inline_sources,
+        expressions,
     })
 }
 
@@ -799,6 +811,7 @@ fn structure_found(
         prose_imports,
         imported_boards,
         inline_sources,
+        expressions,
     } = fold(files, path, host, true, gathered)?;
     let patch = fill_queries(patch)?;
     let policies = crate::cache::policies(&patch, &index, cache_root, source_caches)?;
@@ -852,6 +865,7 @@ fn structure_found(
         public_ids: &index.public_ids,
         own_format_names,
         text_queries: &index.text_queries,
+        expression_queries: &expressions.queries,
     };
     diagnostics.extend(lint(
         &patch,
@@ -984,6 +998,7 @@ fn structure_found(
         imported_variables,
         imported_charts,
         files: read,
+        expressions,
     })
 }
 
@@ -1256,6 +1271,11 @@ fn compile_found(
         &structure.source.text,
     );
     structure.diagnostics.extend(imprecise);
+    let mut unshipped = crate::font_checks::unshipped_fonts(&structure.patch, &scopes.authored, &|key| {
+        public_id(&structure.index, key)
+    })?;
+    crate::locate::stamp(&mut unshipped, &structure.source.node, &structure.source.text);
+    structure.diagnostics.extend(unshipped);
     crate::locate::canonical_order(&mut structure.diagnostics);
     let charts = chart_styles(&structure, &style, &nested, &placed, &mut chart_failures)?;
     // A layer's color token no palette resolves fails the chart as its own style's does.

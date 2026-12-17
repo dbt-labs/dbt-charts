@@ -812,7 +812,7 @@ fn category_title(plot: &bound::Plane, env: &Env, extent: (f64, f64)) -> Result<
     let axis = parts(&category, true, plot.x().title.as_deref(), AuthoredAngle::Ignored)?;
     let (Some(text), Some(face)) = (&axis.title_text, &axis.title) else { return Ok((String::new(), axis.title_style())) };
     let font = face.font();
-    let (lines, truncated) = wrap_axis_title(text, extent.0, extent.1, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    let (lines, truncated) = wrap_axis_title(text, extent.0, extent.1, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
     if truncated {
         diagnostic::warn(diag::warn_axis_title_truncated(env.chart_id, "x_label", text.as_str()));
     }
@@ -827,7 +827,7 @@ fn warn_cut_x_title(plot: &bound::Plane, env: &Env, extent: (f64, f64)) -> Resul
     let (Some(title), Some(text)) = (x.title.as_ref().or(x.hidden_title.as_ref()), x.title.as_ref().and(plot.x().title.as_ref()).or(x.hidden_title_text.as_ref())) else { return Ok(()) };
     let ink = Ink::of(&title.face)?;
     let font = ink.font();
-    let (_, cut) = wrap_axis_title(text, extent.0, extent.1, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+    let (_, cut) = wrap_axis_title(text, extent.0, extent.1, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
     if cut {
         diagnostic::warn(diag::warn_axis_title_truncated(env.chart_id, "x_label", text.as_str()));
     }
@@ -844,7 +844,7 @@ fn narrowed_axis_px<'a>(mut texts: impl Iterator<Item = &'a str>, axis: &Parts, 
         return Ok(Some(0.0));
     }
     let font = axis.labels.font();
-    let widest = texts.try_fold(0.0_f64, |widest, text| env.book.weighted_advance(text, &font).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
+    let widest = texts.try_fold(0.0_f64, |widest, text| env.book.run(text, &font).map(|run| run.advance).map(|advance| widest.max(advance))).map_err(diag::err_internal)?;
     let px = CHROME_PX + widest.min(axis.limit);
     Ok(extra_axis_is_affordable(facet_panel_width(card, grid.cols().map_or(1, <[Key]>::len), false, 0.0), px).then_some(px))
 }
@@ -1018,7 +1018,7 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
             let text = match (&left_title.title, row_left && !text.is_empty()) {
                 (Some(face), true) => {
                     let font = face.font();
-                    let (lines, truncated) = wrap_axis_title(&text, title_extent.0, title_extent.1, &|part| env.book.weighted_advance(part, &font)).map_err(diag::err_internal)?;
+                    let (lines, truncated) = wrap_axis_title(&text, title_extent.0, title_extent.1, &|part| env.book.run(part, &font).map(|run| run.advance)).map_err(diag::err_internal)?;
                     if truncated {
                         diagnostic::warn(diag::warn_axis_title_truncated(env.chart_id, "y_label", text.as_str()));
                     }
@@ -1170,24 +1170,20 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let bar = bar_at(Size { width: 0.0, height: 0.0 })?;
     let sized = |unit: Size| bar_at(unit).expect("the probe build raised every refusal").expect("the probe build drew a bar");
     let part_chrome = |part| part_legend_chrome(part, placement, &canvas, &facet.line_slots, env.book);
-    // A rule layer's shape legend registers ahead of the others where they all stand on the right strip (`render_facet`'s `shape_leads`).
-    let shape_leads = parts.iter().any(crate::plot::legend::LegendPart::leads) && parts.iter().filter(|part| !part.is_shape()).all(|part| part.side == board_model::style::legend::LegendEdge::Right) && bar.as_ref().is_none_or(|laid| facet_legend_edge(&laid.placement()) == crate::facet::chrome::LegendOrient::Right);
-    // The shape legend stacks on the right strip after the color bar (`scatter/layout.rs`: "a shape legend always stacks"), or ahead of every legend where a rule layer carries it (`shape_leads`).
+    // The shape legend stacks on the right strip after the color bar (`scatter/layout.rs`: "a shape legend always stacks").
     let chrome = FacetChrome {
         title: title_chrome(title.as_ref()),
         // The color legend registers first, then the size legend, the shape legend last (`scatter/layout.rs`'s `legend_stack`).
-        legends: parts
+        legends: bar
             .iter()
-            .filter(|part| shape_leads && part.leads())
-            .map(part_chrome)
-            .chain(bar.iter().map(|laid| LegendChrome {
+            .map(|laid| LegendChrome {
                 edge: facet_legend_edge(&laid.placement()),
                 width: Box::new(|panel_w, panel_h| sized(Size { width: panel_w, height: panel_h }).size().0),
                 height: Box::new(|panel_h| sized(Size { width: 0.0, height: panel_h }).size().1),
                 paint: Box::new(|x, y, panel_w, panel_h, _| Ok(sized(Size { width: panel_w, height: panel_h }).nodes((x, y), &canvas))),
-            }))
+            })
             .chain(parts.iter().filter(|part| !part.is_shape()).map(part_chrome))
-            .chain(parts.iter().filter(|part| part.is_shape() && !(shape_leads && part.leads())).map(part_chrome))
+            .chain(parts.iter().filter(|part| part.is_shape()).map(part_chrome))
             .collect(),
     };
     let at = FacetBox { width: cell.width, height: cell.height, padding, continuous_height: None, measuring: sizing, chart_id: env.chart_id };

@@ -1,0 +1,5 @@
+kind: Fixes
+body: Passing a value for a variable declared under a board nested in a later tab no longer fails `dct render` to svg, html, png or pdf with a self-referencing `ERR-UNKNOWN-VARIABLE`.
+time: 2026-12-12T12:00:00.000000000Z
+custom:
+    DbtChartsIssue: "201"

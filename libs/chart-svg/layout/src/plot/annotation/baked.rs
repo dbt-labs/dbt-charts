@@ -233,7 +233,7 @@ fn x_axis(maps: &Maps) -> AxisMap {
         XMap::Time { time, extent, grained } => {
             // A data value's written day: a band's `to` on the data's weekday stops before its week.
             let first_mark = time.buckets.first().map(|bucket| d3rs::calendar::days_from_civil(bucket.date.0, bucket.date.1, bucket.date.2) as f64);
-            AxisMap::Time { extent: widened(*extent), range: (0.0, w), grain: time.unit.filter(|_| *grained && time.grain_drop.is_none()).zip(first_mark), held: time.pinned.map_or([None; 2], |(low, high)| { let held = |end: usize| (time.ends.variable[end] && !time.ends.open[end]).then_some(if end == 0 { low } else { high }); [held(0), held(1)] }) }
+            AxisMap::Time { extent: widened(*extent), range: (0.0, w), grain: time.unit.filter(|_| *grained && time.grain_drop.is_none()).zip(first_mark) }
         }
         XMap::Linear { extent, scale } => match scale {
             bound::ValueScale::Linear => AxisMap::Linear { domain: widened(*extent), range: (0.0, w) },

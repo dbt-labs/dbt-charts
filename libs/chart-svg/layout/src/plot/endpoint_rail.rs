@@ -173,8 +173,8 @@ impl<'a> Measured<'a> {
         let view = self.face.rail.toggle.as_ref().map(LegendView::of_toggle);
         let font = (self.face.family.as_str(), self.face.size, self.face.weight.as_str(), "normal");
         let axis = measure::fonts::css_weight_axis(&self.face.weight).map_err(diag::err_internal)?;
-        let family = measure::stand_in_family(&self.face.family);
-        nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.painted_advance(text, family, size, axis, &[])).map_err(diag::err_internal)?);
+        let family = &self.face.family;
+        nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.run(text, &measure::shaped::Font { family, size, weight: axis, italic: false, features: &[] }).map(|run| run.advance)).map_err(diag::err_internal)?);
         Ok((Node::group(Role::Chrome, Attrs::new(), nodes), fold.is_some()))
     }
 }

@@ -60,7 +60,7 @@ impl StripFonts for FontBook {
 
 impl StripFonts for measure::shaped::FontBook {
     fn measure(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
-        self.raw_advance(text, &ShapedFont { family: face.family, size, weight: None, italic: false, features: face.features })
+        self.run(text, &ShapedFont { family: face.family, size, weight: None, italic: false, features: face.features }).map(|run| run.advance)
     }
     fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
         Ok(self.run(text, &ShapedFont { family: face.family, size, weight: None, italic: false, features: face.features })?.advance)

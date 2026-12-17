@@ -1,6 +1,6 @@
 """The vendored font registry: one home for every family we measure or paint.
 
-Text width is decided twice — once in the engine, which reads advance widths to pick
+Text width is decided twice — once in the engine, when it reads advance widths to pick
 wrap points, and once in the browser, when it paints from the ``@font-face`` files this
 module also names. Those two answers must come from the same glyph bytes. When they did
 not, wide prose wrapped against widths narrower than it was drawn at and ran past the
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import base64
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import dataclass
 from functools import cache
@@ -35,7 +35,7 @@ def get_fonts_dir() -> Path:
     backport — stdlib ``as_file`` gains directory support only in 3.12+) and
     caches the persistent real directory in a never-closed ``ExitStack``: a
     no-op on the normal unpacked install, a single extraction on a zip
-    install. Every consumer (PIL, Starlette
+    install. Every consumer (PIL, fontTools, Starlette
     ``StaticFiles``, the engine) keeps getting a real directory/path.
     """
     global _fonts_dir
@@ -58,8 +58,8 @@ class VendoredFace:
     ``measure_file`` and ``web_file`` must carry identical advance widths for every
     codepoint they share — that equality is what keeps wrap points honest, and
     ``tests/core/render/test_font_metric_parity.py`` enforces it. They are two files
-    rather than one only because browsers want woff2 compression and the engine wants
-    an uncompressed table.
+    rather than one only because browsers want woff2 compression and fontTools and
+    the engine want an uncompressed table.
     """
 
     family: str
@@ -68,10 +68,12 @@ class VendoredFace:
     web_file: str
     weight_range: tuple[int, int] | None = None
     unicode_range: tuple[str, ...] = ()
+    # Further `@font-face` names for the same file, so a stack naming one paints what we measure.
+    aliases: tuple[str, ...] = ()
 
     @property
     def measure_path(self) -> Path:
-        """Absolute path to the file the engine reads."""
+        """Absolute path to the file fontTools and the engine read."""
         return get_fonts_dir() / self.measure_file
 
 
@@ -195,6 +197,7 @@ FONT_REGISTRY: tuple[VendoredFace, ...] = (
         measure_file="InterVariable.ttf",
         web_file="InterVariable.woff2",
         weight_range=(100, 900),
+        aliases=("Inter",),
     ),
     VendoredFace(
         family=INTER_VARIABLE_FONT_FAMILY,
@@ -202,6 +205,7 @@ FONT_REGISTRY: tuple[VendoredFace, ...] = (
         measure_file="InterVariable-Italic.ttf",
         web_file="InterVariable-Italic.woff2",
         weight_range=(100, 900),
+        aliases=("Inter",),
     ),
     VendoredFace(
         family=SOURCE_SERIF_4_FONT_FAMILY,
@@ -241,7 +245,7 @@ def registry_family(font_family: str) -> str:
 
     The first entry is what matters — that is the family the browser reaches for
     first, and therefore the one whose metrics govern layout. Any ``Source Serif``
-    spelling names the single vendored cut of it.
+    spelling names the single vendored cut of it, and an alias names its face's family.
 
     Returns the primary entry as written for a family we do not vendor; callers
     decide what that means, since a stack naming Georgia is asking for the
@@ -250,6 +254,9 @@ def registry_family(font_family: str) -> str:
     primary = font_family.split(",", 1)[0].strip().strip("'\"")
     if primary.startswith("Source Serif"):
         return SOURCE_SERIF_4_FONT_FAMILY
+    for face in FONT_REGISTRY:
+        if primary.lower() in (alias.lower() for alias in face.aliases):
+            return face.family
     return primary
 
 
@@ -262,7 +269,10 @@ def get_face(font_family: str, style: str = "normal") -> VendoredFace:
     """
     primary = font_family.split(",", 1)[0].strip().strip("'\"")
     for face in FONT_REGISTRY:
-        if face.family == primary and face.style == style:
+        named = primary == face.family or primary.lower() in (
+            alias.lower() for alias in face.aliases
+        )
+        if named and face.style == style:
             return face
     raise KeyError(
         f"No vendored font registered for family {primary!r} style {style!r}. "
@@ -322,8 +332,10 @@ def render_font_face_css(faces: Iterable[VendoredFace]) -> str:
     writing the committed stylesheet — this text is also inlined into every rendered
     board's ``<style>`` block, and a provenance comment has no business shipping there.
     """
-    return _font_face_css(
-        faces, lambda face: f"url('{STATIC_FONT_URL_PREFIX}/{face.web_file}')"
+    return "".join(
+        face_block(face, family, f"url('{STATIC_FONT_URL_PREFIX}/{face.web_file}')")
+        for face in faces
+        for family in (face.family, *face.aliases)
     )
 
 
@@ -336,13 +348,15 @@ def render_embedded_font_face_css(faces: Iterable[VendoredFace]) -> str:
     fallback type — laid out for wrap points measured against a font it isn't using.
 
     Takes an explicit face set rather than iterating the registry, because here every
-    listed face is paid for in bytes whether the board paints with it or not.
+    listed face is paid for in bytes whether the board paints with it or not. Each face
+    is declared under its family alone; the engine's embed adds an alias block only for
+    a stack that leads with the alias.
     """
-    return _font_face_css(faces, _embedded_src)
+    return "".join(face_block(face, face.family, embedded_src(face)) for face in faces)
 
 
 @cache
-def _embedded_src(face: VendoredFace) -> str:
+def embedded_src(face: VendoredFace) -> str:
     """The ``src`` value for a face carried inline: a ``data:`` URI of its bytes.
 
     Container, MIME, and payload all come from one read of ``web_file``: a MIME that
@@ -361,36 +375,29 @@ def _embedded_src(face: VendoredFace) -> str:
     return f"url('data:{mime};base64,{payload}')"
 
 
-def _font_face_css(
-    faces: Iterable[VendoredFace], src: Callable[[VendoredFace], str]
-) -> str:
-    """Render ``@font-face`` declarations, ``src`` deciding how each file is named.
+def face_block(face: VendoredFace, family: str, src: str) -> str:
+    """One ``@font-face`` block declaring ``face`` under ``family``.
 
     No comment of any kind is emitted: a ``/*`` trips the ban on CSS comments in
     exported SVG, and a Jinja comment would reach the browser literally.
     """
-    blocks = []
-    for face in faces:
-        lines = [
-            "@font-face {",
-            f"  font-family: '{face.family}';",
-            f"  src: {src(face)} format('{_css_format(face)}');",
-        ]
-        if face.weight_range is not None:
-            lines.append(
-                f"  font-weight: {face.weight_range[0]} {face.weight_range[1]};"
-            )
-        if face.style != "normal":
-            lines.append(f"  font-style: {face.style};")
-        elif face.weight_range is not None:
-            lines.append("  font-style: normal;")
-        lines.append("  font-display: swap;")
-        if face.unicode_range:
-            ranges = ",\n    ".join(face.unicode_range)
-            lines.append(f"  unicode-range:\n    {ranges};")
-        lines.append("}")
-        blocks.append("\n".join(lines))
-    return "\n".join(blocks) + "\n"
+    lines = [
+        "@font-face {",
+        f"  font-family: '{family}';",
+        f"  src: {src} format('{_css_format(face)}');",
+    ]
+    if face.weight_range is not None:
+        lines.append(f"  font-weight: {face.weight_range[0]} {face.weight_range[1]};")
+    if face.style != "normal":
+        lines.append(f"  font-style: {face.style};")
+    elif face.weight_range is not None:
+        lines.append("  font-style: normal;")
+    lines.append("  font-display: swap;")
+    if face.unicode_range:
+        ranges = ",\n    ".join(face.unicode_range)
+        lines.append(f"  unicode-range:\n    {ranges};")
+    lines.append("}")
+    return "\n".join(lines) + "\n"
 
 
 def _css_format(face: VendoredFace) -> str:

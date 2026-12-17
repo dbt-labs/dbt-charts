@@ -4,7 +4,7 @@
   </button>
   <ul class="dbt-sidebar-list">
     {%- for row in sidebar %}
-    <li><a class="dbt-sidebar-link{% if row.kind == 'folder' %} dbt-sidebar-folder{% endif %}" href="{{ row.url }}"{% if row.current %} aria-current="page"{% endif %} title="{{ row.label }}">
+    <li><a class="dbt-sidebar-link{% if row.kind == 'folder' %} dbt-sidebar-folder{% endif %}" href="{{ url_root }}{{ row.url }}"{% if row.current %} aria-current="page"{% endif %} title="{{ row.label }}">
       {%- if row.kind == 'folder' -%}
       <svg class="dbt-sidebar-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 3.5A1 1 0 0 1 2.5 2.5h3.6l1.5 1.5h5.9a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1zm1.5.5v8h10V5.5H7l-1.5-1.5z"/></svg>
       {%- else -%}

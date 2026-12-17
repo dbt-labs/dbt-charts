@@ -35,22 +35,11 @@ pub fn painted_files() -> impl Iterator<Item = &'static str> {
     PAINTED_FACES.iter().map(|(_, _, file)| *file)
 }
 
-/// The served file of a face named as [`crate::weighted::font_file`] names it: an italic's name is its
-/// family's and " Italic".
-pub fn painted_file(face: &str) -> Result<&'static str, String> {
-    let (family, italic) = match face.strip_suffix(" Italic") {
-        Some(family) => (family, true),
-        None => (face, false),
-    };
-    PAINTED_FACES
-        .iter()
-        .find(|(name, painted_italic, _)| *name == family && *painted_italic == italic)
-        .map(|(_, _, file)| *file)
-        .ok_or_else(|| format!("no served face is named {face:?}"))
-}
-
-/// What a stack naming no served face measures in.
+/// What a stack naming no served text face measures in.
 const DEFAULT_SANS: &str = "Inter Variable";
+
+/// The served face that draws emoji alone.
+const EMOJI_FAMILY: &str = "Noto Emoji";
 
 fn normalize(s: &str) -> String {
     s.chars()
@@ -84,26 +73,19 @@ pub struct Run {
 }
 
 pub struct FontBook {
-    /// Every `.ttf` the host handed over, by normalized stem (sorted): the faces [`Self::raw_advance`]
-    /// and [`Self::weighted_advance`] resolve among, the Python measurer's set.
+    /// Every `.ttf` the host handed over, by normalized stem (sorted): the faces [`Self::stack_file`]
+    /// resolves among, the Python measurer's set.
     files: Vec<File>,
     /// Indexed like `PAINTED_FACES`: the index into `files` of each painted face.
     painted: Vec<usize>,
     /// Painted faces parsed and instanced once per (face, authored weight): parsing builds the
     /// GSUB lookup tables, which dominated a board's draw when every `run` redid it.
     instances: Mutex<Instances>,
-    /// Faces for the Python measurer's sums by (file, authored weight bits), parsed once with their
-    /// `HVAR` deltas: [`Self::raw_sum`] otherwise reparsed the face and rebuilt the deltas
-    /// per label.
-    sum_faces: Mutex<SumFaces>,
     /// Shaped runs by a SHA-256 of their complete input (see [`run_key`]): a board sets the same axis
     /// labels once per panel, and shaping dominated a faceted draw. The book is shared by every render
     /// of the process, so the memo keeps no caller text, only a digest and a `Run`; at [`RUN_MEMO_CAP`]
     /// entries of that fixed size it is cleared.
     runs: Mutex<HashMap<RunKey, Run>>,
-    /// [`Self::raw_sum`]'s sums by the same kind of digest: layouts measure the same labels again at each
-    /// size they try.
-    sums: Mutex<HashMap<RunKey, f64>>,
 }
 
 type RunKey = [u8; 32];
@@ -149,17 +131,6 @@ fn memoized<T: Copy>(memo: &Mutex<HashMap<RunKey, T>>, key: RunKey, compute: imp
     }
     memo.insert(key, value);
     Ok(value)
-}
-
-type SumFaces = HashMap<(usize, Option<u32>), Arc<SumFace>>;
-
-/// A face at its default instance, the `HVAR` deltas of the glyphs measured so far at the weight
-/// its cache key names, and the file whose bytes the face reads.
-struct SumFace {
-    // Declared first so it drops before `_file`.
-    face: ttf_parser::Face<'static>,
-    _file: Arc<FontFile>,
-    deltas: Mutex<HashMap<u16, f64>>,
 }
 
 /// Instanced faces by (painted face, authored weight bits).
@@ -212,7 +183,7 @@ impl FontBook {
                 Ok(at)
             })
             .collect::<Result<_, String>>()?;
-        Ok(FontBook { files, painted, instances: Mutex::default(), sum_faces: Mutex::default(), runs: Mutex::default(), sums: Mutex::default() })
+        Ok(FontBook { files, painted, instances: Mutex::default(), runs: Mutex::default() })
     }
 
     /// A book of every `.ttf` of `dir`, read now: a host convenience over [`Self::from_files`].
@@ -255,21 +226,6 @@ impl FontBook {
             .expect("the body face is a shipped file")
     }
 
-    fn sum_face(&self, family: &str, axis: Option<f32>) -> Result<Arc<SumFace>, String> {
-        let index = self.stack_index(family);
-        let key = (index, axis.map(f32::to_bits));
-        if let Some(hit) = self.sum_faces.lock().unwrap().get(&key) {
-            return Ok(hit.clone());
-        }
-        let file = self.files[index].file.clone();
-        // SAFETY: as in `instance`: `face` reads `file`'s immutable heap buffer, which the
-        // `SumFace` keeps alive and outlives `face`.
-        let bytes: &'static [u8] = unsafe { std::mem::transmute(file.bytes()) };
-        let face = ttf_parser::Face::parse(bytes, 0).map_err(|e| e.to_string())?;
-        let made = Arc::new(SumFace { face, _file: file, deltas: Mutex::default() });
-        Ok(self.sum_faces.lock().unwrap().entry(key).or_insert(made).clone())
-    }
-
     /// The mdsvg measurer of the face [`Self::stack_file`] picks for `family_list`: the one
     /// `font_measure.py`'s reservation composition measures a glyph's advance through.
     pub fn stack_measurer(&self, family_list: &str) -> Arc<crate::fonts::FontMeasurer> {
@@ -308,10 +264,10 @@ impl FontBook {
         best.map(|(_, i)| i)
     }
 
-    /// The served faces `font.family` lists, in order; an entry the book does
+    /// The served faces `font.family` lists, in order, an alias as its family; an entry the book does
     /// not serve (a system font, a generic keyword) is skipped, since its
-    /// metrics are unreadable here. A stack naming no served face measures as
-    /// Inter, as Python does.
+    /// metrics are unreadable here. A stack naming no served text face measures its text as
+    /// Inter, as Python does: the emoji face draws emoji alone.
     fn stack(&self, font: &Font) -> Result<Vec<Arc<Instance>>, String> {
         let mut faces = Vec::new();
         let served = |name: &str| {
@@ -322,12 +278,15 @@ impl FontBook {
             };
             face(font.italic).or_else(|| face(false))
         };
+        let mut text_face = false;
         for entry in font.family.split(',') {
-            if let Some(i) = served(entry.trim().trim_matches(|c| c == '\'' || c == '"')) {
+            let name = crate::weighted::aliased(entry.trim().trim_matches(|c| c == '\'' || c == '"'));
+            if let Some(i) = served(name) {
+                text_face |= PAINTED_FACES[i].0 != EMOJI_FAMILY;
                 faces.push(self.instance(i, font.weight)?);
             }
         }
-        if faces.is_empty() {
+        if !text_face {
             let inter = served(DEFAULT_SANS).expect("the default sans is a painted face");
             faces.push(self.instance(inter, font.weight)?);
         }
@@ -388,39 +347,11 @@ impl FontBook {
         Ok(run)
     }
 
-    /// The advance of `text` summed as Python's axis-label measurer sums it
-    /// (`FontBook::measure_at_weight` in this crate): each cluster's `hmtx` advance at the
-    /// face's default instance plus its `HVAR` delta at `font.weight`, no kerning, no
-    /// shaping. A face with no `wght` axis books no delta. The face is the one Python's
-    /// `face_for` resolves ([`Self::stack_file`]: the stack's first entry only, matched
-    /// fuzzily, else Inter); Python first maps the family to its stand-in
-    /// ([`crate::stand_in_family`]), which the caller applies. Only a verdict that Python
-    /// takes on these sums may read it.
-    pub fn raw_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.raw_sum(text, font.family, font.size, false, font.weight, font.features)
-    }
-
-    /// [`Self::raw_advance`] for a verdict Python takes at the painted weight
-    /// (`measure_at_weight`): a face with no `wght` axis cannot be instanced at any weight, the
-    /// regular one included, and Python fails there rather than measure the default instance.
-    /// `font.family` names the stack as Python's measurer receives it, quotes and all.
-    pub fn weighted_advance(&self, text: &str, font: &Font) -> Result<f64, String> {
-        self.raw_sum(text, font.family, font.size, true, font.weight, font.features)
-    }
-
-    /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the face
-    /// Python's `face_for` picks for `family` (default instance): `FontBook::ink_ascent`. A
-    /// character the face has no glyph for counts as a full em.
+    /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the first served
+    /// face of `family`. A character the face has no glyph for counts as a full em.
     pub fn ink_ascent(&self, text: &str, family: &str, size: f64) -> Result<f64, String> {
-        Ok(crate::ink_ascent_in(&self.sum_face(family, None)?.face, text, size))
-    }
-
-    /// [`Self::weighted_advance`] for an authored CSS weight resolved by `css_weight_axis`: `None` is a
-    /// weight that names no axis value (`"semibold"`), which Python measures at the face's default
-    /// instance (`get_weighted_font_measurer`'s unweighted fallback, `font_measure.py`), as the browser
-    /// paints it at its default weight.
-    pub fn painted_advance(&self, text: &str, family: &str, size: f64, axis: Option<f32>, features: &[String]) -> Result<f64, String> {
-        self.raw_sum(text, family, size, axis.is_some(), axis, features)
+        let font = Font { family, size, weight: None, italic: false, features: &[] };
+        Ok(crate::ink_ascent_in(&self.stack(&font)?[0].face, text, size))
     }
 
     /// The shaped advance of `text` in `font`, the width [`crate::fit::truncate`] cuts a drawn label by.
@@ -448,48 +379,6 @@ impl FontBook {
         let face = ttf_parser::Face::parse(self.painted_bytes(face), 0).map_err(|e| e.to_string())?;
         let cap = face.capital_height().expect("a served face declares its cap height");
         Ok(f64::from(cap) / f64::from(face.units_per_em()))
-    }
-
-    fn raw_sum(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>, features: &[String]) -> Result<f64, String> {
-        memoized(&self.sums, digest(text, family, size, axis, instanced, features), || self.sum_afresh(text, family, size, instanced, axis, features))
-    }
-
-    fn sum_afresh(&self, text: &str, family: &str, size: f64, instanced: bool, axis: Option<f32>, features: &[String]) -> Result<f64, String> {
-        let sum_face = self.sum_face(family, axis)?;
-        let face = &sum_face.face;
-        let wght = ttf_parser::Tag::from_bytes(b"wght");
-        let has_axis = face.variation_axes().into_iter().any(|a| a.tag == wght);
-        if let (true, Some(axis), false) = (instanced, axis, has_axis) {
-            return Err(format!(
-                "text: {:?} has no wght axis to instance at {}",
-                family, axis
-            ));
-        }
-        let substitution = crate::gsub::Substitution::of(face, features)?;
-        let glyphs: Vec<u16> = match axis {
-            Some(_) if has_axis => text.chars().filter_map(|c| face.glyph_index(c)).map(|g| substitution.apply(g).0).collect(),
-            _ => Vec::new(),
-        };
-        let mut held = sum_face.deltas.lock().unwrap();
-        if let (Some(axis), true) = (axis, has_axis) {
-            let missing: Vec<u16> = glyphs.iter().copied().filter(|g| !held.contains_key(g)).collect();
-            // Also run for no missing glyphs: a face without `HVAR` must refuse every text.
-            if !missing.is_empty() || held.is_empty() {
-                held.extend(crate::fonts::weighted_advance_deltas(face, axis, missing)?);
-            }
-        }
-        let codepoints: Vec<u32> = text.chars().map(|c| c as u32).collect();
-        let (mut units, mut at) = (0.0_f64, 0);
-        while at < codepoints.len() {
-            let (advance, glyph, len) = crate::cluster_advance(face, &substitution, &codepoints, at);
-            // Two adds, not one: Python sums them as two statements.
-            units += advance;
-            if let Some(g) = glyph.filter(|g| glyphs.contains(g)) {
-                units += held.get(&g).copied().unwrap_or(0.0);
-            }
-            at += len;
-        }
-        Ok(units / face.units_per_em() as f64 * size)
     }
 }
 

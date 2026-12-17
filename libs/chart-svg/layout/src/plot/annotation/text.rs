@@ -37,7 +37,7 @@ impl Fonts for measure::FontBook {
 
 impl Fonts for measure::shaped::FontBook {
     fn advance(&self, text: &str, family: &str, features: &[String], size: f64, weight: Option<f32>) -> Result<f64, String> {
-        self.weighted_advance(text, &measure::shaped::Font { family, size, weight, italic: false, features })
+        self.run(text, &measure::shaped::Font { family, size, weight, italic: false, features }).map(|run| run.advance)
     }
 
     fn extent_em(&self, family: &str) -> Result<(f64, f64), String> {

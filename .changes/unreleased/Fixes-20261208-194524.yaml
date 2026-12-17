@@ -1,0 +1,5 @@
+kind: Fixes
+body: The HTML page from `dct render --format html` now sets `<html lang>` from `regional.language`, so screen readers use the board's language.
+time: 2026-12-08T19:45:24.735581552Z
+custom:
+    DbtChartsIssue: "193"

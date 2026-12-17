@@ -18,6 +18,7 @@ There are two groups of visual objects, boards and charts (a table or KPI is a c
 
 For no border, omit `border`; `border: none` is rejected.
 
+Any value under `style:`, and the board's `theme:`, can be one `"{{ expr }}"` over the board's variables (by bare name) and single-row query results (`queries.<name>.<column>`): `theme: "{{ 'neon' if dark else 'paper' }}"`, `visible: "{{ show_cost }}"`, `domain: ["{{ queries.bounds.lo }}", "{{ queries.bounds.hi }}"]`. The result is read as if authored, so the key's type check applies. A text value (a label template, a title) keeps its braces for its own template.
 ## Board
 
 `style`:

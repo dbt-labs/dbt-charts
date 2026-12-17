@@ -25,8 +25,7 @@ use board_model::style::style::Style;
 use crate::family::{Constraints, Family, Layout};
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
-use measure::font_files::{font_file, MONO_FILE};
-use measure::shaped::FontBook;
+use measure::shaped::{Font, FontBook};
 use measure::wrap::wrap_plain;
 use scene::{Attrs, Chars, Escape, Extent, Node, PathData, Role, Run, Shape, Transform};
 
@@ -42,6 +41,8 @@ pub(super) const LINE_HEIGHT_RATIO: f64 = 1.35;
 /// callout.rs:48 and placard.rs:23.
 pub(super) const MAX_MESSAGE_LINES: usize = 12;
 const MAX_HINT_LINES: usize = 3;
+/// The code's face, whatever the card's body is.
+const MONO_FAMILY: &str = "Source Code Pro";
 /// placard.rs:27. The widest the text block grows, in `ch` (the advance of a "0" in the body font).
 const MAX_BLOCK_CH: f64 = 40.0;
 /// placard.rs:30. The narrowest block the panel's inset may squeeze the text to.
@@ -149,6 +150,16 @@ pub struct ErrorTile {
 }
 
 impl Face {
+    /// The shaped-measure font this face paints in: its weight on the face's axis, its features, its slant. `family` is
+    /// the stack as the caller paints it, which a table rewrites.
+    pub(crate) fn font_in<'a>(&'a self, family: &'a str, size: f64, italic: bool) -> Result<Font<'a>, Diagnostic> {
+        let weight = match &self.weight {
+            Weight::Number(n) => Some(*n as f32),
+            Weight::Css(name) => measure::fonts::css_weight_axis(name).map_err(diag::err_internal)?,
+        };
+        Ok(Font { family, size, weight, italic, features: &self.features })
+    }
+
     /// A resolved font as a face: its stack, its weight in the form it was authored in.
     pub fn of(family: &str, features: &[impl AsRef<str>], size: f64, weight: &FontWeightValue, color: &str) -> Self {
         Self {
@@ -291,22 +302,21 @@ pub struct Plan {
 
 /// placard.rs:169. The code split after its hyphens, packed greedily into `max_width`; never cut, so
 /// a segment wider than the width stands on a line of its own.
-fn wrap_code(code: &str, max_width: f64, width_of: impl Fn(&str) -> f64) -> Vec<String> {
+fn wrap_code(code: &str, max_width: f64, width_of: impl Fn(&str) -> Result<f64, String>) -> Result<Vec<String>, String> {
     let mut lines: Vec<String> = Vec::new();
     for segment in code.split_inclusive('-') {
         match lines.last_mut() {
-            Some(last) if width_of(&format!("{last}{segment}")) <= max_width => last.push_str(segment),
+            Some(last) if width_of(&format!("{last}{segment}"))? <= max_width => last.push_str(segment),
             _ => lines.push(segment.to_string()),
         }
     }
-    lines
+    Ok(lines)
 }
 
 /// The card's lines at `width` (floored at the minimum card width). `book` holds the served
-/// faces; the body face is the one `measure::font_files::font_file` picks for the message family, the
-/// code's always Source Code Pro. The widths are the faces' raw
-/// advances, not `measure::shaped`: the card's wraps are baked from raw widths, and who
-/// measures decides the measurer (the font measurement policy).
+/// faces; the body face is the message family, the code's always Source Code Pro. The widths are
+/// shaped in each face: the body and the code at weight 400 (the card paints them with no `font-weight`), the title in
+/// its own weight, slant and features.
 pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagnostic> {
     let tile = &card.tile;
     let w = width.max(MIN_WIDTH);
@@ -315,21 +325,21 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
     let icon_height = body.size * ICON_SIZE_RATIO;
     let icon_width = icon_height * ICON_W / ICON_H;
 
-    let body_measurer = book.file(font_file(&body.family)).map_err(diag::err_internal)?.measurer(0, None);
-    let mono_measurer = book.file(MONO_FILE).map_err(diag::err_internal)?.measurer(0, None);
-    let body_width = |line: &str| body_measurer.measure(line, body.size);
-    let mono_width = |line: &str| mono_measurer.measure(line, body.size);
-    let ch = body_width("0");
+    let width_in = |family: &str, line: &str, size: f64| book.run(line, &Font { family, size, weight: Some(400.0), italic: false, features: &[] }).map(|run| run.advance);
+    let body_width = |line: &str| width_in(&body.family, line, body.size);
+    let mono_width = |line: &str| width_in(MONO_FAMILY, line, body.size);
+    let title_width = |face: &Face, line: &str| -> Result<f64, String> { book.run(line, &face.font_in(&face.family, face.size, face.italic).map_err(|d| d.to_string())?).map(|run| run.advance) };
+    let ch = body_width("0").map_err(diag::err_internal)?;
     let inset_x = ((w - MIN_BLOCK_CH * ch - 2.0 * PLATE_PAD_X) / 2.0).clamp(INSET_X_MIN, INSET_X_MAX);
     let room = (w - 2.0 * (inset_x + PLATE_PAD_X)).max(40.0);
     let text_width = room.min(MAX_BLOCK_CH * ch);
 
     // The code is an identifier: it takes the room the tile has, past the prose column, and wraps
     // only when the tile itself runs out.
-    let code_lines = wrap_code(&card.text.code, room - icon_width - ICON_GAP, mono_width);
-    let (message_lines, message_cut) = wrap_plain(&body_measurer, &card.text.message, text_width, body.size, MAX_MESSAGE_LINES);
+    let code_lines = wrap_code(&card.text.code, room - icon_width - ICON_GAP, mono_width).map_err(diag::err_internal)?;
+    let (message_lines, message_cut) = wrap_plain(&body_width, &card.text.message, text_width, MAX_MESSAGE_LINES).map_err(diag::err_internal)?;
     let (hint_lines, hint_cut) = match card.text.hint.as_deref() {
-        Some(hint) => wrap_plain(&body_measurer, hint, text_width, body.size, MAX_HINT_LINES),
+        Some(hint) => wrap_plain(&body_width, hint, text_width, MAX_HINT_LINES).map_err(diag::err_internal)?,
         None => (Vec::new(), false),
     };
 
@@ -342,11 +352,12 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
         + line_height;
     let widest = code_lines
         .iter()
-        .map(|l| icon_width + ICON_GAP + mono_width(l))
+        .map(|l| mono_width(l).map(|width| icon_width + ICON_GAP + width))
         .chain(message_lines.iter().map(|l| body_width(l)))
         .chain(hint_lines.iter().map(|l| body_width(l)))
         .chain(std::iter::once(body_width(&card.text.link_text)))
-        .fold(0.0, f64::max);
+        .try_fold(0.0, |widest, width| width.map(|width| f64::max(widest, width)))
+        .map_err(diag::err_internal)?;
 
     let (title_line, tile_top, title_cut) = match &card.title {
         Some(t) => {
@@ -354,8 +365,7 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
                 return Err("callout: the chart title is empty; a title-less card passes no title".into());
             }
             // One line, ending in an ellipsis when cut.
-            let title_measurer = book.file(font_file(&t.face.family)).map_err(diag::err_internal)?.measurer(0, None);
-            let (lines, cut) = wrap_plain(&title_measurer, &t.text, w - card.content_left, t.face.size, 1);
+            let (lines, cut) = wrap_plain(&|line| title_width(&t.face, line), &t.text, w - card.content_left, 1).map_err(diag::err_internal)?;
             (lines.into_iter().next(), t.tile_top, cut)
         }
         None => (None, 0.0, false),

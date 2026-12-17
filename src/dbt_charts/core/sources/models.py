@@ -844,9 +844,13 @@ class BigQuerySourceConfig(
     job_creation_timeout_seconds: Annotated[
         int,
         Field(
-            description="Timeout in seconds while creating a BigQuery job.",
+            description=(
+                "Timeout in seconds for submitting a BigQuery job (jobs.insert). "
+                "Submission cost grows with the number of tables, views, and "
+                "external tables the query reads."
+            ),
         ),
-    ] = 5
+    ] = 60
     job_execution_timeout_seconds: Annotated[
         int | None,
         Field(

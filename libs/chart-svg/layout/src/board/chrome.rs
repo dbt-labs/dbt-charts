@@ -51,23 +51,17 @@ impl TabStrip {
 }
 
 /// `tab_label_measurer`: a label's advance at the active weight, so a tab does not resize when
-/// the selection moves. A weight that is no keyword or number is measured on the family's own instance
-/// (`font_measure.py::get_weighted_font_measurer`).
+/// the selection moves. A weight that is no keyword or number is measured on the family's own default instance.
 fn measure(book: &FontBook, style: &Style, text: &str) -> Result<f64, Diagnostic> {
     let tabs = &style.layout.tabs;
-    let Some(weight) = measure::fonts::css_weight_axis(&tabs.active_weight).map_err(diag::err_internal)? else {
-        let file = book.file(measure::font_files::font_file(tabs.font.family.as_str())).map_err(diag::err_internal)?;
-        return Ok(file.measurer(0, None).measure(text, tabs.font.size));
-    };
     let font = Font {
         family: tabs.font.family.as_str(),
         size: tabs.font.size,
-        weight: Some(weight),
+        weight: measure::fonts::css_weight_axis(&tabs.active_weight).map_err(diag::err_internal)?,
         italic: false,
         features: &[],
     };
-    book.weighted_advance(text, &font)
-        .map_err(diag::err_internal)
+    book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 /// The strip of tabs titled `titles`: `tab_labels` (the tab case applied), `tab_cell_width` (label plus

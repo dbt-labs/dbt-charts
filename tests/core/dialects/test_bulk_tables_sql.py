@@ -25,8 +25,7 @@ class _BareDialect(SQLDialect):
 
 def _sql(name: str, schemas: list[str] = SCHEMAS) -> str:
     return get_dialect(name).bulk_tables_sql(
-        "main" if name == "databricks" else "region-us" if name == "bigquery" else "",
-        schemas,
+        "main" if name == "databricks" else "", schemas
     )
 
 
@@ -46,14 +45,6 @@ def test_sqlite_reads_sqlite_master_without_columns() -> None:
     sql = _sql("sqlite").lower()
     assert "sqlite_master" in sql
     assert "pragma_table_info" not in sql
-
-
-def test_bigquery_requires_region_qualifier() -> None:
-    with pytest.raises(NotImplementedError):
-        get_dialect("bigquery").bulk_tables_sql("", SCHEMAS)
-    sql = _sql("bigquery")
-    assert "`region-us`.INFORMATION_SCHEMA.TABLES" in sql
-    assert "FROM INFORMATION_SCHEMA.TABLES" not in sql
 
 
 def test_snowflake_qualifies_the_database_and_skips_its_information_schema() -> None:
@@ -114,12 +105,6 @@ def test_exact_dialects_compare_schemas_verbatim(name: str) -> None:
     assert "LOWER(" not in sql
 
 
-def test_bigquery_filters_datasets_inside_the_region_scope() -> None:
-    sql = _sql("bigquery")
-    assert "`region-us`.INFORMATION_SCHEMA.TABLES WHERE table_schema IN" in sql
-    assert sql.index("WHERE") < sql.index("ORDER BY")
-
-
 def test_sqlite_keeps_main_only_when_listed() -> None:
     assert "AND 'main' IN ('main')" in _sql("sqlite", ["main"])
     assert "AND 'main' IN ('other')" in _sql("sqlite", ["other"])
@@ -144,7 +129,6 @@ def test_no_schemas_matches_nothing(name: str) -> None:
 @pytest.mark.parametrize(
     ("name", "escaped"),
     [
-        ("bigquery", r"'it\'s'"),
         ("databricks", r"'it\'s'"),
         ("postgres", "'it''s'"),
         ("snowflake", r"'it\'s'"),

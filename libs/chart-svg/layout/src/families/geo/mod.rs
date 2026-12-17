@@ -63,7 +63,7 @@ impl LabelFace {
     }
 
     pub(super) fn advance(&self, book: &FontBook, text: &str) -> Result<f64, String> {
-        book.painted_advance(text, measure::stand_in_family(&self.family), self.size, self.axis, &self.features)
+        book.run(text, &measure::shaped::Font { family: &self.family, size: self.size, weight: self.axis, italic: false, features: &self.features }).map(|run| run.advance)
     }
 
     pub(super) fn face(&self) -> crate::plot::strip_key::Face<'_> {

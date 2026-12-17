@@ -31,6 +31,19 @@ pub fn unescape_attr(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// The first entry of every font stack the markup declares, as written: the family a browser tries first.
+pub fn leading_families(painted: &str) -> HashSet<String> {
+    DECLARES_FAMILY
+        .captures_iter(painted)
+        .filter_map(|c| {
+            let stack = unescape_attr(c.get(1)?.as_str());
+            let stack = stack.trim().trim_matches(|q| q == '"' || q == '\'');
+            let head = stack.split(',').next()?.trim().trim_matches(|q| q == '"' || q == '\'');
+            Some(head.to_string())
+        })
+        .collect()
+}
+
 /// `_declared_family`: the registry family named in a scope already known to declare italic.
 pub fn declared_family(scope: &str) -> Option<String> {
     let family = DECLARES_FAMILY.captures(scope)?;

@@ -31,5 +31,6 @@ pub fn host_inputs() -> HostInputs<'static> {
         named: false,
         markdown_metadata_table: false,
         focus: None,
+        expression_values: None,
     }
 }

@@ -20,7 +20,7 @@
 //!   the board's `charts.min_height`/`max_height`, plus the card and family padding
 //!   (`geoshape_natural_height`), and takes spare height as a plot does. Its canvas is
 //!   `Geoshape.canvas`. In a `cols` row it takes the row's title shift as a pie does; a geoshape placed
-//!   twice, or given a title shift in a host's cell, is refused.
+//!   twice is refused.
 //!
 //! A KPI's and a callout's family style (faces, card, slot width and padding) is read from
 //! `ChartStyles` at the placement (`Slot.placed`), so a nested scope's `charts.kpi` or
@@ -188,18 +188,6 @@ pub(crate) struct Slots<'a> {
     reads_data: &'a BTreeMap<ItemId, ReadsData>,
     /// The controls of each drawn nested board with variables, by where it sits.
     pub controls: BTreeMap<ItemId, Controls>,
-}
-
-/// The board body that places the item at `target`: the root's, or the nested board's that holds it.
-pub(crate) fn body_placing<'a>(board: &'a Board, target: &ItemId) -> Result<&'a BoardBody, Diagnostic> {
-    fn find<'a>(body: &'a BoardBody, at: &ItemId, target: &ItemId) -> Option<&'a BoardBody> {
-        items(body, at).find_map(|placement| match placement.item {
-            LayoutItem::Chart { .. } if &placement.id == target => Some(body),
-            LayoutItem::Board(nested) => find(&nested.body, &placement.id, target),
-            LayoutItem::Chart { .. } => None,
-        })
-    }
-    find(&board.body, &ItemId::root(), target).ok_or_else(|| diag::err_internal(format!("no board places the chart at {target}")))
 }
 
 /// Whether a KPI the chart at `target` lines up with authors a non-empty label: the charts of its own `cols`
@@ -622,10 +610,6 @@ impl Heights {
             max: leaf(style.charts.max_height, "style.charts.max_height")?,
             default: leaf(style.charts.default_chart_height, "style.charts.default_chart_height")?,
         })
-    }
-
-    pub fn of_total(style: &Style) -> Self {
-        Heights { card_padding: style.frame.card_padding, min: style.charts.min_height, max: style.charts.max_height, default: style.charts.default_chart_height }
     }
 }
 

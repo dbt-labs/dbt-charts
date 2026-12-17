@@ -13,7 +13,8 @@ import pytest
 
 from dbt_charts import _engine
 from dbt_charts.core.models.config import ConfigNode
-from dbt_charts.core.render.geo import loader, sources
+from dbt_charts.core.render import renderer
+from dbt_charts.core.render.geo import loader
 from dbt_charts.core.render.geo.loader import geometry_fetcher_scope
 
 from .._engine_render import render_chart_result
@@ -92,7 +93,7 @@ def test_a_fetched_basemap_that_is_not_json_names_the_authored_source(
         }
     )
     registered = SimpleNamespace(geo_sources=registry)
-    monkeypatch.setattr(sources, "get_config", lambda: registered)
+    monkeypatch.setattr(renderer, "get_geo_sources", lambda project: registry)
     monkeypatch.setattr(loader, "get_config", lambda: registered)
     chart = {
         "type": "point_map",

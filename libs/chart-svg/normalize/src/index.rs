@@ -748,6 +748,9 @@ impl Walk<'_> {
         let node = read_board(node, self.today).node;
         crate::shape::refuse(&node).map_err(|d| fail(d.code.to_string()))?;
         crate::names::refuse(&node, false).map_err(|d| fail(d.code.to_string()))?;
+        let mut node = node;
+        crate::expressions::apply(&mut node, None)
+            .map_err(|d| fail(d.iter().map(|d| d.code).collect::<Vec<_>>().join(", ")))?;
         let parsed = parse::<Board>(&node, None);
         if let Some(e) = parsed.errors.first() {
             return Err(fail(format!("{} at {:?}", e.diagnostic.code, e.path())));

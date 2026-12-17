@@ -22,6 +22,7 @@ use board_model::ids::QueryId;
 use column_types::Dataset;
 use board_model::preset::{self, Kind, Preset};
 use board_model::style::variables::PresetsDisplay;
+use indexmap::IndexSet;
 use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, Variable, VariableQuery};
 use std::collections::BTreeMap;
 use board_model::variable_value::{Atom, VariableValue};
@@ -407,14 +408,12 @@ fn control(context: &Context,
         (Some(_), None) => query_option_counts(context, name, variable, run, &styles.root_queries, style)?,
         _ => Vec::new(),
     };
-    let mut option_list: Vec<String> = Vec::new();
-    if run.env.interactive_controls {
-        for option in options.clone().or_else(|| variable.static_options().map(|statics| statics.spelled())).unwrap_or_default() {
-            if !option_list.contains(&option) {
-                option_list.push(option);
-            }
-        }
-    }
+    let option_list: Vec<String> = if run.env.interactive_controls {
+        let all = options.clone().or_else(|| variable.static_options().map(|statics| statics.spelled())).unwrap_or_default();
+        all.into_iter().collect::<IndexSet<String>>().into_iter().collect()
+    } else {
+        Vec::new()
+    };
     let mut control = Control {
         name: name.to_string(),
         imported: styles.imported_variables.contains(name),
@@ -874,16 +873,13 @@ fn options_queried(variable: &Variable) -> bool {
 /// `option_value_column` of the rows, each cell as Python's `str` spells it, repeats dropped. The band never prints the
 /// options, so only what they would do to the control is kept: no options at all read as none.
 fn query_option_values(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Vec<String>, Diagnostic> {
-    let mut values: Vec<String> = Vec::new();
-    let Some((_, dataset, column)) = option_column(name, variable, run, queries)? else { return Ok(values) };
+    let Some((_, dataset, column)) = option_column(name, variable, run, queries)? else { return Ok(Vec::new()) };
+    let mut values: IndexSet<String> = IndexSet::new();
     for (at, row) in dataset.rows.iter().enumerate() {
         let Some(cell) = row.get(column).filter(|cell| !cell.is_null()) else { continue };
-        let text = option_text(cell, (dataset, at, column))?;
-        if !values.contains(&text) {
-            values.push(text);
-        }
+        values.insert(option_text(cell, (dataset, at, column))?);
     }
-    Ok(values)
+    Ok(values.into_iter().collect())
 }
 
 /// An option cell as Python's `str` spells it; a list or struct cell, which Python holds as a list or dict, as its `repr`.

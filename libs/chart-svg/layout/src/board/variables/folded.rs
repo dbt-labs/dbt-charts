@@ -200,7 +200,7 @@ pub(super) fn toggle(controls: &Controls, style: &Style, book: &FontBook) -> Res
     let set = set_controls(controls).len();
     let text = if set == 0 { filters } else { format!("{filters} \u{b7} {set}") };
     // Whole pixels, so its box ends exactly at the strip's right edge in the drawing's whole-pixel attributes.
-    let width = (BUTTON_CHROME + weighted_width(book, &text, vars.font.size, 400.0)?).ceil();
+    let width = (BUTTON_CHROME + weighted_width(book, &text, vars.font.size, &vars.label.font, 400.0)?).ceil();
     let height = label_line(style);
     // Whole pixels: an odd label line in an even row sits half a pixel high, never blurred.
     let y = ((bar_row(style) - height) / 2.0).floor();
@@ -299,8 +299,8 @@ pub fn chip(
     let set = set_controls(controls);
     let reset_all = word("controls.reset_all")?;
     let button =
-        BUTTON_CHROME + weighted_width(ink.book, &format!("{label} \u{b7} {}", set.len()), ink.font_size, 400.0)?;
-    let reset = if set.is_empty() { 0.0 } else { text_width(ink.book, &reset_all, ink.font_size)? + LANE_GAP };
+        BUTTON_CHROME + weighted_width(ink.book, &format!("{label} \u{b7} {}", set.len()), ink.font_size, &vars.label.font, 400.0)?;
+    let reset = if set.is_empty() { 0.0 } else { text_width(ink.book, &reset_all, ink.font_size, &vars.label.font)? + LANE_GAP };
     let limit = (width - reserve - button - reset - lane_gap(&ink)).max(1.0);
     let (values, _) = readout(&ink, &set, limit, width, Align::End, vars.container_height / 2.0)?;
     let height = vars.container_height;
@@ -403,8 +403,8 @@ fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: 
     let mut items = Vec::with_capacity(set.len() + 1);
     for control in set {
         let name = label_text(&control.label)?;
-        let name_width = text_width(ink.book, &name, size)? + vars.control_gap;
-        let value_width = weighted_width(ink.book, &control.readout, size, 500.0)?;
+        let name_width = text_width(ink.book, &name, size, &vars.label.font)? + vars.control_gap;
+        let value_width = weighted_width(ink.book, &control.readout, size, &vars.value.font, 500.0)?;
         items.push(Entry {
             variable: Some(control.name.clone()),
             name,
@@ -419,7 +419,7 @@ fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: 
     while kept > 0 {
         let shown: f64 = items[..kept].iter().map(|e| e.width).sum::<f64>() + item_gap * (kept - 1) as f64;
         let more = if kept < total {
-            item_gap + weighted_width(ink.book, &format!("+{}", total - kept), size, 500.0)?
+            item_gap + weighted_width(ink.book, &format!("+{}", total - kept), size, &vars.value.font, 500.0)?
         } else {
             0.0
         };
@@ -430,7 +430,7 @@ fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: 
     }
     if kept < total {
         let value = format!("+{}", total - kept);
-        let width = weighted_width(ink.book, &value, size, 500.0)?;
+        let width = weighted_width(ink.book, &value, size, &vars.value.font, 500.0)?;
         items.truncate(kept);
         items.push(Entry { variable: None, name: String::new(), value, name_width: 0.0, width });
     }

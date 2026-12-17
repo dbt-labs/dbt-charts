@@ -242,6 +242,10 @@ pub fn err_cache_sql_failed(detail: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CACHE_SQL_FAILED, [("detail", detail.into())])
 }
 
+pub fn err_cached_decimal_too_wide(query: impl Into<Value>, column: impl Into<Value>, precision: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CACHED_DECIMAL_TOO_WIDE, [("query", query.into()), ("column", column.into()), ("precision", precision.into())])
+}
+
 pub fn err_card_gap_nested() -> Diagnostic {
     Diagnostic::new(&codes::ERR_CARD_GAP_NESTED, [])
 }
@@ -1758,6 +1762,10 @@ pub fn err_warehouse_connection(source: impl Into<Value>, origin: impl Into<Valu
     Diagnostic::new(&codes::ERR_WAREHOUSE_CONNECTION, [("source", source.into()), ("origin", origin.into()), ("reason", reason.into())])
 }
 
+pub fn err_warehouse_job_api_deadline(seconds: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_WAREHOUSE_JOB_API_DEADLINE, [("seconds", seconds.into())])
+}
+
 pub fn err_warehouse_permission(source: impl Into<Value>, detail: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_WAREHOUSE_PERMISSION, [("source", source.into()), ("detail", detail.into())])
 }
@@ -1962,6 +1970,10 @@ pub fn warn_flat_cols_unsized_overflow(growable_count: impl Into<Value>, max_uns
     Diagnostic::new(&codes::WARN_FLAT_COLS_UNSIZED_OVERFLOW, [("growable_count", growable_count.into()), ("max_unsized", max_unsized.into())])
 }
 
+pub fn warn_font_not_shipped(path: impl Into<Value>, value: impl Into<Value>, family: impl Into<Value>, shipped: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_FONT_NOT_SHIPPED, [("path", path.into()), ("value", value.into()), ("family", family.into()), ("shipped", shipped.into())])
+}
+
 pub fn warn_format_no_precision(path: impl Into<Value>, spec: impl Into<Value>, example: impl Into<Value>, suggestion: impl Into<Value>, fixed: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_FORMAT_NO_PRECISION, [("path", path.into()), ("spec", spec.into()), ("example", example.into()), ("suggestion", suggestion.into()), ("fixed", fixed.into())])
 }
@@ -2056,6 +2068,10 @@ pub fn warn_legend_values_unresolved(chart_id: impl Into<Value>, values: impl In
 
 pub fn warn_line_joins_missing_periods(chart_id: impl Into<Value>, chart_type: impl Into<Value>, detail: impl Into<Value>, y_field: impl Into<Value>, grain: impl Into<Value>, first: impl Into<Value>, last: impl Into<Value>, by_series: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_LINE_JOINS_MISSING_PERIODS, [("chart_id", chart_id.into()), ("chart_type", chart_type.into()), ("detail", detail.into()), ("y_field", y_field.into()), ("grain", grain.into()), ("first", first.into()), ("last", last.into()), ("by_series", by_series.into())])
+}
+
+pub fn warn_line_sparse_daily(chart_id: impl Into<Value>, present: impl Into<Value>, span: impl Into<Value>, first: impl Into<Value>, last: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_LINE_SPARSE_DAILY, [("chart_id", chart_id.into()), ("present", present.into()), ("span", span.into()), ("first", first.into()), ("last", last.into())])
 }
 
 pub fn warn_link_filters_own_query(chart_id: impl Into<Value>, variable: impl Into<Value>) -> Diagnostic {

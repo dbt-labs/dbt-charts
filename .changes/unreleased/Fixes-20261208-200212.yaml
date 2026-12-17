@@ -1,0 +1,5 @@
+kind: Fixes
+body: A `scatter` chart with a `shape:` channel no longer draws a phantom mark at the zero rule or an `undefined` legend entry.
+time: 2026-12-08T20:02:12.588193854Z
+custom:
+    DbtChartsIssue: "187"

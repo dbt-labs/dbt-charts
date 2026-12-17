@@ -732,6 +732,7 @@ def host_facts(
                 if chart_id in drawn
             },
             chart_errors,
+            engine.geo_sources,
         )
     )
     chart_errors = {

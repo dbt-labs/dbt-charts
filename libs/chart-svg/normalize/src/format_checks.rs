@@ -632,10 +632,35 @@ fn visit(path: &str, value: &Value, out: &mut Vec<Found>) {
     }
 }
 
-/// Every format slot among the set leaves of `patch`, in field order, each once.
-fn slots_of(patch: &impl LeafValues) -> Vec<Found> {
+/// The set leaves of `patch` as `(path, value)`, in field order; a value may be a whole subtree.
+pub(crate) fn leaves_of(patch: &impl LeafValues) -> Vec<(String, Value)> {
     let mut leaves: Vec<(String, Value)> = Vec::new();
     patch.leaf_values("", &mut |p, v| leaves.push((p.to_string(), v.spell())));
+    leaves
+}
+
+/// A chart's set leaves. A custom chart's style is its template's business.
+pub(crate) fn chart_leaves(chart: &ChartPatch) -> Vec<(String, Value)> {
+    use ChartPatch as C;
+    match chart {
+        C::Scatter(c) => leaves_of(c),
+        C::Bar(c) | C::Histogram(c) | C::Funnel(c) => leaves_of(c),
+        C::Line(c) => leaves_of(c),
+        C::Area(c) => leaves_of(c),
+        C::Callout(c) => leaves_of(c),
+        C::Heatmap(c) => leaves_of(c),
+        C::Kpi(c) => leaves_of(c),
+        C::Pie(c) | C::Donut(c) => leaves_of(c),
+        C::SparkBar(c) => leaves_of(c),
+        C::Table(c) => leaves_of(c),
+        C::Geoshape(c) | C::Map(c) => leaves_of(c),
+        C::PointMap(c) | C::BubbleMap(c) => leaves_of(c),
+        C::Custom(_) => Vec::new(),
+    }
+}
+
+/// Every format slot among `leaves`, in field order, each once.
+fn slots_in(leaves: &[(String, Value)]) -> Vec<Found> {
     let mut out = Vec::new();
     for (path, value) in leaves
         .iter()
@@ -648,28 +673,12 @@ fn slots_of(patch: &impl LeafValues) -> Vec<Found> {
     out
 }
 
+fn slots_of(patch: &impl LeafValues) -> Vec<Found> {
+    slots_in(&leaves_of(patch))
+}
+
 fn chart_slots(chart: &ChartPatch) -> Vec<Found> {
-    use ChartPatch as C;
-    macro_rules! walk {
-        ($c:expr) => {
-            slots_of($c)
-        };
-    }
-    match chart {
-        C::Scatter(c) => walk!(c),
-        C::Bar(c) | C::Histogram(c) | C::Funnel(c) => walk!(c),
-        C::Line(c) => walk!(c),
-        C::Area(c) => walk!(c),
-        C::Callout(c) => walk!(c),
-        C::Heatmap(c) => walk!(c),
-        C::Kpi(c) => walk!(c),
-        C::Pie(c) | C::Donut(c) => walk!(c),
-        C::SparkBar(c) => walk!(c),
-        C::Table(c) => walk!(c),
-        C::Geoshape(c) | C::Map(c) => walk!(c),
-        C::PointMap(c) | C::BubbleMap(c) => walk!(c),
-        C::Custom(_) => Vec::new(),
-    }
+    slots_in(&chart_leaves(chart))
 }
 
 /// Every format name a board resolves (`known_format_names`): the engine's names but the grain ones,

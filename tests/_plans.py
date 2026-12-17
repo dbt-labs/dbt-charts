@@ -60,4 +60,5 @@ def plan_of(
         "queries": queries,
         "variables": {"query": variables or {}, "render": {}, "presets": {}},
         "sources": {"project": project or {}, "inline": inline or {}},
+        "expressions": None,
     }

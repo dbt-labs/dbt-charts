@@ -54,8 +54,7 @@ fn tabular() -> [String; 1] {
 /// The widths of a pager sequence's slots (measure/pager.rs:`page_slot`): `item_width` holds a two-digit label and each further
 /// digit widens the slot; a chevron or an ellipsis takes the aux slot.
 fn slot_widths(theme: &PaginatorStyle, family: &str, size: f64, book: &FontBook, roles: &[(&str, &str)]) -> Result<Vec<f64>, Diagnostic> {
-    let family = measure::stand_in_family(family);
-    let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map_err(diag::err_internal);
+    let advance = |text: &str| book.run(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map(|run| run.advance).map_err(diag::err_internal);
     let aux_slot = theme.item_width * PAGINATOR_AUX_SLOT_RATIO;
     roles
         .iter()
@@ -89,7 +88,7 @@ pub(super) fn cut_of(truncation: Option<Truncation>, theme: &PaginatorStyle, bod
     let first = ((total_pages - 1) * page_rows + 1).min(total_rows).to_string();
     let widest = PagerCut { reason, note_fits: true };
     let text = range_text(&first, &total_rows.to_string(), &total_rows.to_string(), Some(widest), true)?;
-    let width = book.raw_advance(&text, &Font { family: measure::stand_in_family(body_family), size, weight: Some(400.0), italic: false, features: &tabular() }).map_err(diag::err_internal)?;
+    let width = book.run(&text, &Font { family: body_family, size, weight: Some(400.0), italic: false, features: &tabular() }).map(|run| run.advance).map_err(diag::err_internal)?;
     Ok(Some(PagerCut { reason, note_fits: padding + width <= table_width - widest_sequence }))
 }
 
@@ -231,8 +230,8 @@ pub(super) fn controls(theme: &PaginatorStyle, body_family: &str, book: &FontBoo
     let text_y = y + 18.0;
     // The hit rect hugs the glyph tightly so the cursor matches the visible character: adjacent rects never touch.
     let (rect_w, rect_h, rect_y) = (size + 6.0, (size * 1.8).max(18.0), y + 4.0);
-    let family = measure::stand_in_family(body_family);
-    let advance = |text: &str| book.raw_advance(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map_err(diag::err_internal);
+    let family = body_family;
+    let advance = |text: &str| book.run(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map(|run| run.advance).map_err(diag::err_internal);
     let roles: Vec<(&str, &str)> = sequence.iter().map(|item| (item.role, item.glyph.as_str())).collect();
     let slot_widths = slot_widths(theme, body_family, size, book, &roles)?;
     let sequence_left = width - slot_widths.iter().sum::<f64>();

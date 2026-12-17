@@ -62,23 +62,10 @@ pub enum AxisMap {
     /// `grain` is the bucket a bucketed x sits on and the written day of one of
     /// its data values: a band then covers whole buckets, each centered on its
     /// mark ([`Self::band_span`]).
-    /// `held` is the day of each (low, high) end a run variable set, if any ([`Self::past_variable_end`]).
-    Time { extent: (f64, f64), range: (f64, f64), grain: Option<(TimeUnit, f64)>, held: [Option<f64>; 2] },
+    Time { extent: (f64, f64), range: (f64, f64), grain: Option<(TimeUnit, f64)> },
 }
 
 impl AxisMap {
-    /// Whether anchor `a` lies wholly past an end of the axis a run variable set: a range the picker moved on from, which is no
-    /// finding to warn of.
-    pub fn past_variable_end(&self, a: &Anchor) -> bool {
-        let AxisMap::Time { held, .. } = self else { return false };
-        let (lo, hi) = match a {
-            Anchor::Value { value } => (value.days(), value.days()),
-            Anchor::Range { from, to } => (from.as_ref().and_then(Scalar::days), to.as_ref().and_then(Scalar::days)),
-            Anchor::Category { .. } => return false,
-        };
-        held[0].zip(hi).is_some_and(|(low, hi)| hi < low) || held[1].zip(lo).is_some_and(|(high, lo)| lo > high)
-    }
-
     fn range(&self) -> (f64, f64) {
         match self {
             AxisMap::Linear { range, .. }
@@ -458,7 +445,7 @@ mod tests {
         AxisMap::Linear { domain: (0.0, 100.0), range: (200.0, 0.0) }
     }
     fn time() -> AxisMap {
-        AxisMap::Time { extent: (day("2024-01-01"), day("2024-01-11")), range: (10.0, 110.0), grain: None, held: [None; 2] }
+        AxisMap::Time { extent: (day("2024-01-01"), day("2024-01-11")), range: (10.0, 110.0), grain: None }
     }
     /// Three slots over 0..300 with no padding: [0,100) [100,200) [200,300).
     fn band(days: Option<Vec<f64>>) -> AxisMap {
@@ -606,7 +593,7 @@ mod tests {
 
     #[test]
     fn a_zero_width_time_extent_or_mismatched_vectors_are_refused() {
-        let flat = AxisMap::Time { extent: (day("2024-01-01"), day("2024-01-01")), range: (0.0, 100.0), grain: None, held: [None; 2] };
+        let flat = AxisMap::Time { extent: (day("2024-01-01"), day("2024-01-01")), range: (0.0, 100.0), grain: None };
         assert_eq!(flat.position(&date("2024-01-01"), &SITE).unwrap_err().code, "ERR-ENGINE-REFUSED");
         let ragged = AxisMap::Point { domain: vec!["a".into(), "b".into()], positions: vec![1.0], days: None, range: (0.0, 1.0) };
         assert_eq!(ragged.span(&cat("a"), &SITE).unwrap_err().code, "ERR-ENGINE-REFUSED");
@@ -639,7 +626,7 @@ mod tests {
     #[test]
     fn a_range_on_a_monthly_time_axis_runs_from_mid_bucket_to_mid_bucket() {
     let context = &Context::default();
-        let monthly = AxisMap::Time { extent: (day("2024-01-01"), day("2024-08-01")), range: (0.0, 212.0), grain: Some((TimeUnit::YearMonth, day("2024-01-01"))), held: [None; 2] };
+        let monthly = AxisMap::Time { extent: (day("2024-01-01"), day("2024-08-01")), range: (0.0, 212.0), grain: Some((TimeUnit::YearMonth, day("2024-01-01"))) };
         let px = |iso: &str| monthly.position(&date(iso), &SITE).unwrap().unwrap();
         let june = range(Some(date("2024-06-01")), Some(date("2024-07-01")));
         assert_eq!(monthly.span(&june, &SITE).unwrap().unwrap(), (px("2024-06-01"), px("2024-07-01")), "only a band shifts");
@@ -657,7 +644,7 @@ mod tests {
     fn a_band_bound_inside_a_bucket_snaps_to_that_bucket() {
     let context = &Context::default();
         // Weekly marks on Sundays 2025-12-28 and 2026-01-04.
-        let weekly = AxisMap::Time { extent: (day("2025-12-24"), day("2026-01-08")), range: (0.0, 150.0), grain: Some((TimeUnit::YearWeek, day("2025-12-28"))), held: [None; 2] };
+        let weekly = AxisMap::Time { extent: (day("2025-12-24"), day("2026-01-08")), range: (0.0, 150.0), grain: Some((TimeUnit::YearWeek, day("2025-12-28"))) };
         let px = |iso: &str| weekly.position(&date(iso), &SITE).unwrap().unwrap();
         let half = (px("2026-01-04") - px("2025-12-28")) / 2.0;
         let span = |from: Option<&str>, to: Option<&str>| weekly.band_span(context, &range(from.map(date), to.map(date)), &SITE).unwrap().unwrap();
@@ -674,7 +661,7 @@ mod tests {
     fn a_to_on_the_weekly_data_weekday_stops_before_its_week() {
     let context = &Context::default();
         // Monday rows Dec 8, 15 and 22 2025, marked on their weeks' Sundays.
-        let weekly = AxisMap::Time { extent: (day("2025-12-04"), day("2025-12-26")), range: (0.0, 220.0), grain: Some((TimeUnit::YearWeek, day("2025-12-08"))), held: [None; 2] };
+        let weekly = AxisMap::Time { extent: (day("2025-12-04"), day("2025-12-26")), range: (0.0, 220.0), grain: Some((TimeUnit::YearWeek, day("2025-12-08"))) };
         let px = |iso: &str| weekly.position(&date(iso), &SITE).unwrap().unwrap();
         let half = (px("2025-12-21") - px("2025-12-14")) / 2.0;
         let span = |from: &str, to: &str| weekly.band_span(context, &range(Some(date(from)), Some(date(to))), &SITE).unwrap().unwrap();
@@ -688,7 +675,7 @@ mod tests {
     #[test]
     fn a_range_on_a_daily_time_axis_runs_from_mid_day_to_mid_day() {
     let context = &Context::default();
-        let daily = AxisMap::Time { extent: (day("2024-06-01"), day("2024-06-10")), range: (0.0, 90.0), grain: Some((TimeUnit::YearMonthDate, day("2024-06-01"))), held: [None; 2] };
+        let daily = AxisMap::Time { extent: (day("2024-06-01"), day("2024-06-10")), range: (0.0, 90.0), grain: Some((TimeUnit::YearMonthDate, day("2024-06-01"))) };
         let (lo, hi) = daily.band_span(context, &range(Some(date("2024-06-10")), Some(date("2024-06-11"))), &SITE).unwrap().unwrap();
         assert!((lo - 85.0).abs() < 1e-6 && (hi - 95.0).abs() < 1e-6, "{lo}..{hi}");
     }

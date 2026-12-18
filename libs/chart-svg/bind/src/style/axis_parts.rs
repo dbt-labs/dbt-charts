@@ -377,7 +377,7 @@ fn line(color: &impl AsRef<str>, width: f64) -> Line {
     Line { color: color.as_ref().to_string(), width, opacity: 1.0, dash: None }
 }
 
-fn face(font: &board_model::style::font::FontStyle) -> Face {
+pub(crate) fn face(font: &board_model::style::font::FontStyle) -> Face {
     Face {
         italic: font.style == FontSlant::Italic,
         family: font.family.as_ref().to_string(),

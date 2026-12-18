@@ -109,8 +109,11 @@ pub struct AnnotationCtx<'a> {
     /// `format!("{}-ann{}", contract::scoped_id(chart_id), panel_ordinal)`.
     pub clip_id: String,
     /// The chart's own ink inside and around the plot, plot-relative: what
-    /// text moves off. Set at paint before the `Foreground` call; empty in the fit.
+    /// text moves off. Set at paint; empty in the fit.
     pub occupied: Vec<DataMark>,
+    /// The chart's ink with its outlines, plot-relative: what a halftone keeps its dots clear of. Set at
+    /// paint before the `Background` call; empty elsewhere.
+    pub inked: Vec<DataMark>,
     /// The tear of a vertical chart's value axis; `None` when it draws none.
     pub tear: Option<Tear>,
 }
@@ -136,6 +139,16 @@ impl DataMark {
     /// group's frame, every layer's: a bar, a point or a rounded bar is a box, a stroked layer
     /// path is its segments, a filled layer path (an area) its outline polygons.
     pub fn plot_marks(plot: &[scene::Node]) -> Vec<Self> {
+        Self::read(plot, false)
+    }
+
+    /// The chart's marks among `plot` as [`plot_marks`](Self::plot_marks) reads them, each box grown by half its outline: the ink
+    /// a halftone keeps clear of.
+    pub fn outlined(plot: &[scene::Node]) -> Vec<Self> {
+        Self::read(plot, true)
+    }
+
+    fn read(plot: &[scene::Node], outlined: bool) -> Vec<Self> {
         let mut out = Vec::new();
         for mark in scene::marks(plot) {
             // A receded bar stamps the paint it had; rule contrast reads that, not the mixed one.
@@ -153,7 +166,12 @@ impl DataMark {
                 }
                 continue;
             }
-            let b = DataMark::Box(mark.bounds.into());
+            let half = match mark.paint("stroke") {
+                Some(stroke) if outlined && stroke != "none" => mark.paint_num("stroke-width").unwrap_or(1.0) / 2.0,
+                _ => 0.0,
+            };
+            let b: Bounds = mark.bounds.into();
+            let b = DataMark::Box(Bounds::new(b.x1 - half, b.y1 - half, b.x2 + half, b.y2 + half));
             out.push(DataMark::Tinted(Box::new(b), fill.to_string(), opacity));
         }
         out
@@ -482,6 +500,7 @@ mod tests {
             canvas: "#fafafa",
             clip_id: "rev-ann0".into(),
             occupied: Vec::new(),
+            inked: Vec::new(),
             tear: None,
         }
     }

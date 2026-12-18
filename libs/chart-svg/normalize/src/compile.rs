@@ -849,6 +849,10 @@ fn structure_found(
     if !text_errors.is_empty() {
         return Err(CompileError::Invalid(text_errors));
     }
+    let undrawn = crate::authoring_warnings::undrawn_pattern_pins(&as_written, &patch);
+    if !undrawn.is_empty() {
+        return Err(CompileError::Invalid(undrawn));
+    }
     // A board that authors `chart_focus:` is compiled narrowed, with no text of its own to read; a
     // host's focus narrows after the warnings, which judge the whole board.
     let authored_focus = matches!(patch.chart_focus, Tri::Value(_));

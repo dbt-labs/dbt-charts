@@ -1547,6 +1547,26 @@
   summary: Fires when a color scale's hinge is missing on a diverging palette, auto on data
     that does not cross zero, or set on a sequential palette.
   docs_topic: charts
+- code: WARN-PALETTE-FOLLOWS-INK
+  level: warning
+  title: A named palette gives way to the theme's ink
+  template: 'Chart {chart_id!r}: the theme draws in one ink, so {problem}.'
+  fix: Leave the palette to the theme, or author a color list to keep exact colors.
+  doc: Fires when a table column scale names a palette under a theme that sets `charts.table.scale_palettes_follow_ink`.
+    The column shades in tints of the theme's ink instead; a diverging palette is textured by distance from its hinge,
+    hatch below it and dots above, with plain canvas at the hinge. A color list always draws as written.
+  summary: Fires when a theme that draws in one ink shades a table column scale's named palette in tints of its ink.
+  docs_topic: charts
+- code: WARN-PATTERN-OVERRIDDEN-BY-DIVERGING-TEXTURE
+  level: warning
+  title: A heatmap's pattern gives way to the diverging texture
+  template: 'Chart {chart_id!r}: the theme draws a diverging color scale in six steps of hatch and dots, so {problem}.'
+  fix: Drop `style.pattern.palette` and `style.pattern.steps` from the chart, or color it with a sequential palette.
+  doc: Fires when a heatmap under a theme that sets `tints` colors by a diverging palette and also authors `style.pattern.palette`
+    or `style.pattern.steps`. The heatmap draws three hatch steps below the hinge and three dot steps above it, and the authored
+    values do not apply.
+  summary: Fires when a heatmap's authored pattern palette or step count is replaced by the diverging texture.
+  docs_topic: charts
 - code: WARN-PALETTE-UNSUPPORTED
   level: warning
   title: Palette name is a known anti-pattern
@@ -2831,6 +2851,15 @@
     the tint of its `style.pattern` ramp step, so without a ramp there is nothing to take.
   summary: Fired when a heatmap sets tints with no style.pattern ramp active.
   docs_topic: charts
+- code: ERR-CATEGORY-COLORS-INDISTINCT
+  level: error
+  title: category color palette cannot tell the categories apart
+  template: 'Chart {chart_id!r} colors {count} categories of {field!r} with a palette that
+    paints them all one color, so no category can be told from another. To fix: {fix}.'
+  doc: Fired when a heatmap or map colors a category column with a palette of one color, such
+    as a one-ink theme's, which would draw every category identically.
+  summary: Fired when a category color's palette paints every category the same color.
+  docs_topic: charts
 - code: ERR-SUPPORT-TABLE-FORMAT-NOT-NUMERIC
   level: error
   title: support_table entry formats a non-numeric column
@@ -2906,6 +2935,18 @@
     the data or other annotation text, so the text moved to another side of its point, and
     the note draws no connector to say which point it names.
   summary: Fired when a note's text moves off its point without a connector.
+  docs_topic: charts
+- code: WARN-ANNOTATION-TEXT-LEFT-OUT
+  level: warning
+  title: Annotation text left out for want of a clear spot
+  template: 'Chart {chart_id!r}: the text of annotation {indices} was left out for want of
+    a clear spot; the band still draws.'
+  fix: Shorten the text, give the chart more room, or move the band so its text can sit clear
+    of the marks and their labels.
+  doc: Fired once per annotation when a band's text has no spot inside its band clear of the marks,
+    their value labels and other annotation text, so it is left out instead of drawn over them.
+    The band itself still draws.
+  summary: Fired when a band's text is left out for want of a clear spot.
   docs_topic: charts
 - code: WARN-ANNOTATION-RULE-LABELS-NUMBERED
   level: warning

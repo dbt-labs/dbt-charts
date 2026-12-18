@@ -181,7 +181,7 @@ pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
     let (heatmap, geoshape, scatter) = (&patch.charts.heatmap, &patch.charts.geoshape, &patch.charts.scatter);
     let looks: Vec<(&'static str, bool)> = match slot {
         "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored())],
-        "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored())],
+        "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored()), ("canvas_borders", geoshape.canvas_borders.is_authored())],
         "scatter" => vec![("frame", scatter.frame.is_authored())],
         _ => Vec::new(),
     };

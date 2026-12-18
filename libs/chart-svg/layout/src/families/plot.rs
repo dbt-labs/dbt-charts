@@ -167,7 +167,7 @@ impl PlotCard<'_> {
         } else {
             Vec::new()
         };
-        if let Some(unviewed) = drawn.view().and_then(|view| view.unviewed.as_ref()) {
+        if let Some(unviewed) = drawn.view().filter(|view| !view.pinned).and_then(|view| view.unviewed.as_ref()) {
             c.align.refuse_unhonored("a plot with a legend view")?;
             let fixed = |height: f64| Constraints { width: c.width, height: Height::Fill(height), band: c.band, frozen: c.frozen, align: c.align.clone() };
             let chart_of = |plane: &Plane, padding: PaddingStyle| bound::Chart { title: self.chart.title.clone(), subtitle: self.chart.subtitle.clone(), frame: Some(bound::Frame { padding, ..frame.clone() }), family: Ok(BoundFamily::Cartesian(Cartesian::Plane(Box::new(plane.clone())))) };

@@ -275,6 +275,43 @@ class InvitationList(ContractModel):
     )
 
 
+class ServiceAccountSummary(ContractModel):
+    """One service account: a machine identity in one organization."""
+
+    slug: str = Field(description="The service account's address within the org.")
+    name: str = Field(description="Display name.")
+    email: str = Field(
+        description="The bot member's address; grant it access like any member."
+    )
+    role: str = Field(description="Organization role the account holds.")
+    scopes: list[str] = Field(
+        description="Scopes its newest token carries; empty once it has none."
+    )
+    expires_at: datetime | None = Field(
+        description="When its newest token expires; null once expired tokens are"
+        " cleared. `rotate` issues a new one."
+    )
+    created_at: datetime = Field(description="When the account was created.")
+    created_by: str = Field(
+        description="Email of the admin who created it; empty once that account is gone."
+    )
+
+
+class ServiceAccountList(ContractModel):
+    service_accounts: list[ServiceAccountSummary] = Field(
+        default_factory=list, description="The organization's service accounts."
+    )
+
+
+class ServiceAccountToken(ContractModel):
+    """A service account and its freshly issued token, shown once."""
+
+    service_account: ServiceAccountSummary
+    token: str = Field(
+        description="The bearer token. Set it as DCT_CLOUD_TOKEN; it is never shown again."
+    )
+
+
 class DeleteResult(ContractModel):
     """The answer to deleting a resource."""
 

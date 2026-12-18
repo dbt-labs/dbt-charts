@@ -1,8 +1,8 @@
 //! How a finished plot's marks meet its gridlines, run over the plot's nodes once everything is placed.
 //!
 //! - An area's fill covers the whole of a gridline standing at its first or last x: the crisp snap stands the rule up to a
-//!   pixel off the data, which would leave a sliver of canvas and a rule just outside the fill. A fill stroked in the canvas
-//!   hides the outer half of that stroke, so it reaches that much further, and the knockout cut along it moves with it.
+//!   pixel off the data, which would leave a sliver of canvas and a rule just outside the fill. The knockout cut along it
+//!   moves with it.
 //! - A value-axis tick starts at the center of the gridline the fill now covers, so it would run over the fill: it starts
 //!   where the fill ends instead, as if it stood under it. A gridline [`TICK_MOVES_PX`] or more wide leaves that much of the
 //!   tick under the fill, which hides too much of it, so the tick moves out by the overlap and keeps its length.
@@ -36,7 +36,7 @@ type Capsule = ([f64; 2], [f64; 2], f64);
 pub(crate) fn finish(nodes: &mut [Node], canvas: &str) -> Result<(), Diagnostic> {
     let mut rules = Vec::new();
     gridlines(nodes, &mut rules)?;
-    square_area_ends(nodes, &rules, canvas)?;
+    square_area_ends(nodes, &rules)?;
     let mut halos = Vec::new();
     halo_capsules(nodes, canvas, false, &mut halos)?;
     let mut patches: Vec<Node> = rules.iter().flat_map(|rule| slivers(rule, &rules, &halos, canvas)).collect();
@@ -77,61 +77,107 @@ fn is_area_fill(node: &Node) -> bool {
 }
 
 /// Visits every path inside a node `within` picks out, with that path's node.
-fn each_path(nodes: &mut [Node], inside: bool, within: fn(&Node) -> bool, visit: &mut impl FnMut(Option<&str>, Option<f64>, &mut PathData)) {
+fn each_path(nodes: &mut [Node], inside: bool, within: fn(&Node) -> bool, visit: &mut impl FnMut(&mut PathData)) {
     for node in nodes {
         let inside = inside || within(node);
-        let (stroke, width) = (node.attrs.get("stroke"), node.attrs.get_num("stroke-width"));
         match &mut node.shape {
-            Shape::Group(children) | Shape::Link(children) | Shape::Mask { children, .. } => each_path(children, inside, within, visit),
-            Shape::Path(path) if inside => visit(stroke, width, path),
+            Shape::Group(children) | Shape::Link(children) | Shape::Mask { children, .. } | Shape::ClipPath(children) => each_path(children, inside, within, visit),
+            Shape::Path(path) if inside => visit(path),
             _ => {}
         }
     }
 }
 
-/// What takes a fill's shape: the fill itself and the undercoat and mask a stack's envelope is knocked out with.
+/// What takes a fill's shape: the fill itself, the undercoat and mask a stack's envelope is knocked out with, and the clip its
+/// seams draw in.
 fn takes_the_fill_shape(node: &Node) -> bool {
-    is_area_fill(node) || knockout::is_undercoat(node) || matches!(node.shape, Shape::Mask { .. })
+    is_area_fill(node) || knockout::is_undercoat(node) || matches!(node.shape, Shape::Mask { .. }) || areas::is_seam_clip(node)
 }
 
-/// Every area fill's edge at the first and last x any fill reaches, stepped out over the gridline there.
-fn square_area_ends(nodes: &mut [Node], rules: &[Rule], canvas: &str) -> Result<(), Diagnostic> {
-    let (mut left, mut right, mut canvas_strokes, mut points) = (f64::INFINITY, f64::NEG_INFINITY, Vec::new(), Vec::new());
-    each_path(nodes, false, is_area_fill, &mut |stroke, width, path| {
-        for (x, y) in path.commands().iter().filter_map(end_of) {
-            (left, right) = (left.min(x), right.max(x));
-            points.push((x, y));
+/// What strokes a stack's seam: the seams and the canvas under them, both drawn in the seam clip, and the cut along them.
+fn strokes_a_seam(node: &Node) -> bool {
+    areas::in_seam_clip(node) || areas::is_seam_mask(node)
+}
+
+/// Every unfilled path inside a node `within` picks out, with its stroke width.
+fn each_stroke(nodes: &mut [Node], inside: bool, within: fn(&Node) -> bool, visit: &mut impl FnMut(&mut PathData, f64) -> Result<(), Diagnostic>) -> Result<(), Diagnostic> {
+    for node in nodes {
+        let inside = inside || within(node);
+        let unfilled = node.attrs.get("fill") == Some("none");
+        let width = node.attrs.get_num("stroke-width");
+        match &mut node.shape {
+            Shape::Group(children) | Shape::Link(children) | Shape::Mask { children, .. } => each_stroke(children, inside, within, visit)?,
+            Shape::Path(path) if inside && unfilled => visit(path, width_of(width)?)?,
+            _ => {}
         }
-        if painted(stroke, canvas) {
-            canvas_strokes.push(width);
-        }
-    });
-    let hidden = canvas_strokes.into_iter().try_fold(0.0_f64, |hidden, width| Ok::<_, Diagnostic>(hidden.max(width_of(width)? / 2.0)))?;
-    let outer = |edge: f64, side: f64| {
-        rules
-            .iter()
-            .filter(|rule| rule.vertical && (rule.at - edge).abs() <= 1.0)
-            .map(|rule| (rule.at, rule.at + side * (rule.width / 2.0 + hidden)))
-            .find(|(_, outer)| side * (outer - edge) > 0.0)
-            .map(|(at, outer)| End { side, edge, outer, at, visible: outer - side * hidden, span: ys_at(&points, edge) })
-    };
-    let ends: Vec<End> = [outer(left, -1.0), outer(right, 1.0)].into_iter().flatten().collect();
-    let steps: Vec<(f64, f64)> = ends.iter().map(|end| (end.edge, end.outer)).collect();
-    each_path(nodes, false, takes_the_fill_shape, &mut |_, _, path| *path = stepped(path, &steps));
-    for end in &ends {
-        under_the_fill(nodes, end, (0.0, 0.0));
     }
     Ok(())
 }
 
+/// Every area fill's edge at the first and last x any fill reaches, stepped out over the gridline there. A seam starting or ending
+/// there runs on flat past the fill's edge, where the seam clip stepped out with the fill cuts it square.
+fn square_area_ends(nodes: &mut [Node], rules: &[Rule]) -> Result<(), Diagnostic> {
+    let (mut left, mut right, mut points) = (f64::INFINITY, f64::NEG_INFINITY, Vec::new());
+    each_path(nodes, false, is_area_fill, &mut |path| {
+        for (x, y) in path.commands().iter().filter_map(end_of) {
+            (left, right) = (left.min(x), right.max(x));
+            points.push((x, y));
+        }
+    });
+    let outer = |edge: f64, side: f64| {
+        rules
+            .iter()
+            .filter(|rule| rule.vertical && (rule.at - edge).abs() <= 1.0)
+            .map(|rule| (rule.at, rule.at + side * rule.width / 2.0))
+            .find(|(_, outer)| side * (outer - edge) > 0.0)
+            .map(|(at, outer)| End { side, edge, outer, at, span: ys_at(&points, edge) })
+    };
+    let ends: Vec<End> = [outer(left, -1.0), outer(right, 1.0)].into_iter().flatten().collect();
+    let steps: Vec<(f64, f64)> = ends.iter().map(|end| (end.edge, end.outer)).collect();
+    each_path(nodes, false, takes_the_fill_shape, &mut |path| *path = stepped(path, &steps));
+    for end in &ends {
+        under_the_fill(nodes, end, (0.0, 0.0));
+    }
+    let reach = |side: f64, edge: f64| ends.iter().find(|end| end.side == side).map_or(edge, |end| end.outer);
+    let (from, to) = (reach(-1.0, left), reach(1.0, right));
+    each_stroke(nodes, false, strokes_a_seam, &mut |path, width| {
+        *path = run_past(path, (left, right), (from - width, to + width));
+        Ok(())
+    })
+}
+
+/// `path` with each subpath that starts at `left` led in flat from `from`, and each that ends at `right` led out flat to `to`.
+fn run_past(path: &PathData, (left, right): (f64, f64), (from, to): (f64, f64)) -> PathData {
+    let mut out = Vec::with_capacity(path.commands().len() + 2);
+    let mut last: Option<(f64, f64)> = None;
+    let lead_out = |out: &mut Vec<PathCommand>, last: Option<(f64, f64)>| {
+        if let Some((_, y)) = last.filter(|&(x, _)| x == right) {
+            out.push(PathCommand::L(to, y));
+        }
+    };
+    for command in path.commands() {
+        if let PathCommand::M(x, y) = *command {
+            lead_out(&mut out, last);
+            if x == left {
+                out.extend([PathCommand::M(from, y), PathCommand::L(x, y)]);
+                last = Some((x, y));
+                continue;
+            }
+        }
+        out.push(*command);
+        last = end_of(command).or(last);
+    }
+    lead_out(&mut out, last);
+    PathData(out)
+}
+
 /// Where an area fill ends at its first or last x: the edge, how far the step out over its gridline goes, the gridline's
-/// center, where the fill is last seen (the canvas stroke hides the rest) and the fill's vertical span there.
+/// center and the fill's vertical span there.
 struct End {
     side: f64,
     edge: f64,
     outer: f64,
     at: f64,
-    visible: f64,
     span: (f64, f64),
 }
 
@@ -149,7 +195,7 @@ fn under_the_fill(nodes: &mut [Node], end: &End, across: (f64, f64)) {
             Shape::Group(children) => under_the_fill(children, end, across),
             Shape::Line { x1, y1, x2, y2 } if node.role == Role::Axis && y1 == y2 && (end.span.0..=end.span.1).contains(&(*y1 + across.1)) => {
                 let (inner, outward) = if end.side * (*x1 - *x2) < 0.0 { (x1, x2) } else { (x2, x1) };
-                let overlap = end.side * (end.visible - (*inner + across.0));
+                let overlap = end.side * (end.outer - (*inner + across.0));
                 if (*inner + across.0 - end.at).abs() < 0.01 && overlap > 0.0 {
                     *inner += end.side * overlap;
                     if overlap >= TICK_MOVES_PX {

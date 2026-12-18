@@ -214,7 +214,10 @@ pub fn bind_pie(
         Engine::Value(authored) => authored.as_str().to_string(),
         Engine::Rule(_) => palette[0].clone(),
     };
-    let pattern = pattern_field.map(|field| resolved_pattern(placed, &dataset, field, authored_color.filter(|_| fill_series.is_none()), fill_series.is_some())).transpose();
+    let pattern = match pattern_field {
+        Some(field) => resolved_pattern(placed, &dataset, field, authored_color.filter(|_| fill_series.is_none()), fill_series.is_some()).map(Some),
+        None => authored_color.map(|field| pinned_pattern(placed, field)).transpose().map(Option::flatten),
+    };
     let pattern = match pattern {
         Ok(pattern) => pattern,
         Err(diagnostic) => return chart_error(diagnostic.with_sink_param("chart_id", placed.public_id.into())),
@@ -406,7 +409,7 @@ pub fn bind_pie(
             None
         };
         let href = link.map(|(template, _)| slice_href(template, row, theta, color, run, placed.public_id)).transpose()?;
-        slices.push(PieSlice { value: thetas[idx], fill, slot: pattern_slot, aria, label, short, href, patch });
+        slices.push(PieSlice { value: thetas[idx], fill, slot: pattern_slot, category: names[idx].to_string(), aria, label, short, href, patch });
     }
     // `merge_unset(board_pie, primary)`: a pie-typed chart whose own `style:` sets the hole takes the
     // donut's derived caption too.
@@ -469,7 +472,14 @@ fn resolved_pattern(placed: &Placed, dataset: &Dataset, field: &str, color: Opti
         Tri::Unset | Tri::Null => None,
     };
     let single_color = placed.pie_single_series_ink()?;
-    pattern::resolve(&PatternInput { board_ink: placed.ink(), by_series, ..PatternInput::of(field, color, &placed.style.charts.pie.pattern, local_ink, &single_color) }, scale, &pattern::roles(placed.style))
+    let resolved = pattern::resolve(&PatternInput { board_ink: placed.ink(), by_series, ..PatternInput::of(field, color, &placed.style.charts.pie.pattern, local_ink, &single_color) }, scale, &pattern::roles(placed.style))?;
+    Ok(ResolvedPattern { pins: pattern::pins(placed.style, field), ..resolved })
+}
+
+/// The pattern of a pie that authors no `pattern:` but whose `color:` column the board pins in `category_patterns`.
+fn pinned_pattern(placed: &Placed, field: &str) -> Result<Option<ResolvedPattern>, Diagnostic> {
+    let single_color = placed.pie_single_series_ink()?;
+    pattern::pinned(&PatternInput { board_ink: placed.ink(), ..PatternInput::of(field, Some(field), &placed.style.charts.pie.pattern, None, &single_color) }, placed.style)
 }
 
 /// A value as a link writes it: text, a number or a flag, as JS `String` prints it.

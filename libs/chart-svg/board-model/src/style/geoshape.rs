@@ -81,6 +81,9 @@ pub struct GeoshapeChartStyle {
     /// Dash pattern in pixels, such as `[2, 2]`, of the outline a region with no value draws in the `tints` ink, with no fill. Needs `tints`.
     #[model(absent = "no outline")]
     pub no_data_dash: Option<Vec<f64>>,
+    /// Part two touching regions that both draw a category pattern's solid fill with a canvas border, so each reads as its own region. Needs a category map drawn in patterns (a theme that binds `palettes.fill_category`).
+    #[model(absent = "no border between solid regions")]
+    pub canvas_borders: Option<bool>,
     /// Rules that restyle a region by its row's value, keyed by column name. Each rule is one condition (eq, ne, lt, lte, gt, gte, between, in, is_null, or default) plus the style it applies: marks.geoshape fill and stroke (color, width). A rule's color overrides an authored color channel for the matched region only; the legend is unchanged. Every matching rule applies; where two set the same key the later one wins, so list the more specific rule last. A `default: true` rule applies only when no other rule matched. Two columns cannot patch the same property.
     #[model(fill = fill_empty)]
     pub conditional: IndexMap<String, Vec<GeoshapeChartStyleConditional>>,

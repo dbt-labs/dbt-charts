@@ -191,7 +191,7 @@ fn annotation(ann: &bound::Annotation, maps: &Maps) -> Result<Annotation, Diagno
                 ladder: rule.ladder.clone(),
                 avoid: rule.avoid.clone(),
             }),
-            rect: ann.style.rect.as_ref().map(|rect| RectStyle { opacity: rect.opacity, fill: rect.fill.clone(), stroke: rect.stroke.as_ref().map(stroke), padding: rect.padding }),
+            rect: ann.style.rect.as_ref().map(|rect| RectStyle { opacity: rect.opacity, fill: rect.fill.clone(), stroke: rect.stroke.as_ref().map(stroke), padding: rect.padding, halftone: rect.halftone }),
             line: ann
                 .style
                 .line
@@ -296,6 +296,7 @@ fn annotation_ctx<'a>(maps: &'a Maps, annotations: &'a [Annotation], occupied: V
         canvas: maps.canvas,
         clip_id: format!("{}-ann{}", maps.scope, maps.panel),
         occupied,
+        inked: Vec::new(),
         tear: paper,
     }
 }
@@ -318,10 +319,11 @@ fn overhang_of(context: &Context, maps: &Maps, ctx: &AnnotationCtx) -> Insets {
 
 /// The background plane: the clip and the tints, behind the line. A chart with a rail reserves its own
 /// room past the plot for text, and refuses what overruns it; any other chart grew its margin
-/// to hold the text ([`overhang`]).
-pub fn background(context: &Context, maps: &Maps, baked: &[bound::Annotation]) -> Result<Vec<Node>, Diagnostic> {
+/// to hold the text ([`overhang`]). `occupied` is what the text moves off, as the foreground plane reads it, so both
+/// planes seat the text alike; `inked` is the chart's ink, outlines included, that a halftone keeps clear of.
+pub fn background(context: &Context, maps: &Maps, baked: &[bound::Annotation], occupied: Vec<DataMark>, inked: Vec<DataMark>) -> Result<Vec<Node>, Diagnostic> {
     let anns = annotations(maps, baked)?;
-    let ctx = annotation_ctx(maps, &anns, Vec::new());
+    let ctx = AnnotationCtx { inked, ..annotation_ctx(maps, &anns, occupied) };
     if let Some(reserved) = maps.reserved {
         if let Some(index) = margin_overrun(context, &ctx, reserved)? {
             return Err(diag::err_annotation_margin_unsupported(maps.chart_id, index));
@@ -406,7 +408,10 @@ pub fn over_bars(plot: &bound::Plane, panel: usize, size: Size, reach: Reach, ch
     let context = plot.context();
     let Some(maps) = bar_maps(plot, panel, size, reach, chart)? else { return Ok(()) };
     let under = painted.marks.iter().take_while(|node| crate::knockout::is_undercoat(node)).count();
-    let planes = background(context, &maps, plot.annotations(panel))?;
+    let labels = DataMark::labels_in(&painted.labels, (0.0, 0.0));
+    let occupied = [DataMark::plot_marks(&painted.marks[under..]), labels.clone()].concat();
+    let inked = [DataMark::outlined(&painted.marks[under..]), labels].concat();
+    let planes = background(context, &maps, plot.annotations(panel), occupied, inked)?;
     painted.marks.splice(under..under, planes);
     // The value labels are ink the text clears, in the plot's own frame.
     let mut occupied = DataMark::plot_marks(&painted.marks);
@@ -454,7 +459,7 @@ fn point_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach
 pub fn over_points(plot: &bound::Plane, panel: usize, size: Size, reach: Reach, chart: (&FontBook, &str, &str, &str), painted: &mut crate::plot::cartesian::Painted) -> Result<(), Diagnostic> {
     let context = plot.context();
     let Some(maps) = point_maps(plot, panel, size, reach, chart)? else { return Ok(()) };
-    let planes = background(context, &maps, plot.annotations(panel))?;
+    let planes = background(context, &maps, plot.annotations(panel), DataMark::plot_marks(&painted.marks), DataMark::outlined(&painted.marks))?;
     painted.rules_at += planes.len();
     painted.marks.splice(0..0, planes);
     painted.foreground.extend(foreground(context, &maps, plot.annotations(panel), DataMark::plot_marks(&painted.marks))?);

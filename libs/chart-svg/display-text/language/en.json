@@ -207,5 +207,6 @@
   "unit.points": "pts",
   "unit.second": "s",
   "legend.size_scale_log": "Log scale",
-  "legend.size_scale_sqrt": "Square-root scale"
+  "legend.size_scale_sqrt": "Square-root scale",
+  "map.no_data_key": "dashed: no data"
 }

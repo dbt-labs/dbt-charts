@@ -207,5 +207,6 @@
   "unit.points": "pkt.",
   "unit.second": "s",
   "legend.size_scale_log": "Logaritmisk skala",
-  "legend.size_scale_sqrt": "Kvadratrotskala"
+  "legend.size_scale_sqrt": "Kvadratrotskala",
+  "map.no_data_key": "stiplet: ingen data"
 }

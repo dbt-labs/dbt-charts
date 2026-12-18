@@ -13,7 +13,7 @@ pub fn plan(plot: &Plane, chart_id: &str) -> Result<PatternPlan, Diagnostic> {
     }
 }
 
-/// Each series' paint under `plan`: the motif of its slot when a `color:` field splits the series, else its plain hue.
+/// Each series' paint under `plan`: its pinned motif, else the motif of its slot, when a `color:` field splits the series; else its plain hue.
 pub fn series_paints(plan: &PatternPlan, plot: &Plane) -> Result<Vec<Paint>, Diagnostic> {
     (0..plot.series().len()).map(|series| recolored(plan, plot, series, None)).collect()
 }
@@ -29,15 +29,16 @@ pub fn recolored(plan: &PatternPlan, plot: &Plane, series: usize, hue: Option<&s
     };
     let recolor = hue;
     let hue = hue.unwrap_or(&own);
-    match drawn.key {
-        SeriesKey::Value(_) => {
+    match &drawn.key {
+        SeriesKey::Value(key) => {
+            let value = bind::support_table::key_text(key);
             let position = plot.series()[..series].iter().filter(|before| matches!(before.key, SeriesKey::Value(_))).count();
             let (rung, count) = drawn.rung.unwrap_or((position, values));
             // A gray series draws the open end of the ladder (`hollowed`), so beside one the others stop a step short of it.
             let count = count + usize::from(!drawn.gray && plot.series().iter().any(|series| series.gray));
             match recolor {
-                Some(color) => plan.recolored(drawn.slot, rung, count, color),
-                None => plan.category(drawn.slot, rung, count, hue),
+                Some(color) => plan.recolored(Some(&value), drawn.slot, rung, count, color),
+                None => plan.category(Some(&value), drawn.slot, rung, count, hue),
             }
             .map_err(Diagnostic::from)
         }

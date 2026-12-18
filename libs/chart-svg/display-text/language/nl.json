@@ -207,5 +207,6 @@
   "unit.points": "pnt.",
   "unit.second": "s",
   "legend.size_scale_log": "Logaritmische schaal",
-  "legend.size_scale_sqrt": "Vierkantswortelschaal"
+  "legend.size_scale_sqrt": "Vierkantswortelschaal",
+  "map.no_data_key": "gestreept: geen gegevens"
 }

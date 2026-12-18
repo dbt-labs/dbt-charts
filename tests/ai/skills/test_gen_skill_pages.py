@@ -212,3 +212,16 @@ def test_no_page_offers_a_spreadsheet_pattern_as_a_format() -> None:
 
     for name in ("chart", "styling"):
         assert "Excel pattern" not in get_skill(name, surface="cli").body, name
+
+
+@pytest.mark.parametrize(
+    ("canvas", "word"),
+    [
+        ("#FEFCF9", "cream"),
+        ("#FAF7F0", "cream"),
+        ("#FAFAFA", "white"),
+        ("#161616", "dark"),
+    ],
+)
+def test_a_hint_of_cream_is_cream(gen: ModuleType, canvas: str, word: str) -> None:
+    assert gen._canvas_word(canvas, "dbt-grays") == word

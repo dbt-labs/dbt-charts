@@ -262,6 +262,14 @@ pub fn err_category_color_pin_duplicate(field: impl Into<Value>, first_value: im
     Diagnostic::new(&codes::ERR_CATEGORY_COLOR_PIN_DUPLICATE, [("field", field.into()), ("first_value", first_value.into()), ("second_value", second_value.into()), ("color", color.into())])
 }
 
+pub fn err_category_colors_indistinct(chart_id: impl Into<Value>, count: impl Into<Value>, field: impl Into<Value>, fix: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CATEGORY_COLORS_INDISTINCT, [("chart_id", chart_id.into()), ("count", count.into()), ("field", field.into()), ("fix", fix.into())])
+}
+
+pub fn err_category_pattern_pin_undrawn(field: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_CATEGORY_PATTERN_PIN_UNDRAWN, [("field", field.into())])
+}
+
 pub fn err_chart_card_too_narrow(chart_id: impl Into<Value>, card_width: impl Into<Value>, min_width: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_CHART_CARD_TOO_NARROW, [("chart_id", chart_id.into()), ("card_width", card_width.into()), ("min_width", min_width.into())])
 }
@@ -1818,6 +1826,10 @@ pub fn warn_annotation_rule_labels_numbered(chart_id: impl Into<Value>) -> Diagn
     Diagnostic::new(&codes::WARN_ANNOTATION_RULE_LABELS_NUMBERED, [("chart_id", chart_id.into())])
 }
 
+pub fn warn_annotation_text_left_out(chart_id: impl Into<Value>, indices: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_ANNOTATION_TEXT_LEFT_OUT, [("chart_id", chart_id.into()), ("indices", indices.into())])
+}
+
 pub fn warn_area_unstacked_reads_as_stacked(chart_id: impl Into<Value>, count: impl Into<Value>, field: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_AREA_UNSTACKED_READS_AS_STACKED, [("chart_id", chart_id.into()), ("count", count.into()), ("field", field.into())])
 }
@@ -2110,6 +2122,10 @@ pub fn warn_outliers_torn_unsupported(chart_id: impl Into<Value>) -> Diagnostic 
     Diagnostic::new(&codes::WARN_OUTLIERS_TORN_UNSUPPORTED, [("chart_id", chart_id.into())])
 }
 
+pub fn warn_palette_follows_ink(chart_id: impl Into<Value>, problem: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_PALETTE_FOLLOWS_INK, [("chart_id", chart_id.into()), ("problem", problem.into())])
+}
+
 pub fn warn_palette_unsupported(chart_id: impl Into<Value>, requested: impl Into<Value>, recommended: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_PALETTE_UNSUPPORTED, [("chart_id", chart_id.into()), ("requested", requested.into()), ("recommended", recommended.into())])
 }
@@ -2120,6 +2136,10 @@ pub fn warn_parse_error(query_name: impl Into<Value>, message: impl Into<Value>)
 
 pub fn warn_pattern_fallback_flat(chart_id: impl Into<Value>, count: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_PATTERN_FALLBACK_FLAT, [("chart_id", chart_id.into()), ("count", count.into())])
+}
+
+pub fn warn_pattern_overridden_by_diverging_texture(chart_id: impl Into<Value>, problem: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_PATTERN_OVERRIDDEN_BY_DIVERGING_TEXTURE, [("chart_id", chart_id.into()), ("problem", problem.into())])
 }
 
 pub fn warn_period_order(chart_id: impl Into<Value>, column: impl Into<Value>, kind: impl Into<Value>, order: impl Into<Value>) -> Diagnostic {

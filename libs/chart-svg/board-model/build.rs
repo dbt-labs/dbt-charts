@@ -2,7 +2,8 @@
 //!
 //! Theme and palette names, the `category[N]` slot tokens and the warning codes are read from the
 //! `dbt-charts` defaults (located as `migrate/build.rs` locates its schemas) and from
-//! `diagnostic/codes/*.yaml`, by the rules `core/models/schema_names.py` derives them with.
+//! `diagnostic/codes/*.yaml`, by the rules `core/models/schema_names.py` derives them with; the
+//! pattern motif names from the motif library, `layout/assets/pattern_motifs.json`.
 //! Adding a palette or theme YAML needs no Rust edit. The constants below are Python constants the
 //! rules read, not data; `tests/it/name_lists.rs` pins each against Python.
 
@@ -142,6 +143,15 @@ fn main() {
             panic!("the dbt-charts defaults were not found at {DEFAULTS:?} from {manifest:?}")
         });
     let codes = manifest.join("../diagnostic/codes");
+    let motifs_file = manifest.join("../layout/assets/pattern_motifs.json");
+    println!("cargo:rerun-if-changed={}", motifs_file.display());
+    let motifs: Vec<String> = {
+        let text = std::fs::read_to_string(&motifs_file).unwrap_or_else(|e| panic!("{}: {e}", motifs_file.display()));
+        let data: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", motifs_file.display()));
+        let mut names: Vec<String> = data["motifs"].as_object().expect("pattern_motifs.json has a `motifs` map").keys().cloned().collect();
+        names.sort();
+        names
+    };
     for dir in [
         defaults.join("themes"),
         defaults.join("palettes"),
@@ -206,12 +216,13 @@ fn main() {
     let (warning, chart_warning) = warning_codes(&codes);
 
     let mut out = String::new();
-    let lists: [(&str, &str, Vec<String>); 11] = [
+    let lists: [(&str, &str, Vec<String>); 12] = [
         ("ThemeName", "A built-in theme: the names `theme:` and `extends:` take.", themes),
         ("PaletteName", "A built-in palette, or one of its tonal steps: the names `style.palettes` takes.", palette_names.into_iter().collect()),
         ("StopsPaletteName", "A palette that resolves to stops: the names a `palette:` field takes.", stops.into_iter().collect()),
         ("PatternPaletteName", "A pattern palette or a theme's pattern role: the names `style.pattern.palette` takes.", pattern.into_iter().collect()),
         ("ScalePaletteName", "A stops palette or a Vega scheme: the names `ScaleTargetConfig.palette` takes.", scale.into_iter().collect()),
+        ("PatternMotifName", "A pattern motif of the engine's library: the names a `category_patterns` pin takes.", motifs),
         ("CategorySlotToken", "`category[1]` to `category[N]`, N the widest palette a built-in theme binds to `category`.", (1..=slots).map(|i| format!("category[{i}]")).collect()),
         ("WarningCode", "A warning code, retired ones included: a board that suppresses one keeps loading.", warning),
         ("ChartWarningCode", "A warning code a chart-scoped `warnings_ignore` can name.", chart_warning),

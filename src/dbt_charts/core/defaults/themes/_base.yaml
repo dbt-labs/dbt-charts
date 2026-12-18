@@ -544,6 +544,23 @@ style:
       drop_line_color: chrome[7]
       drop_line_width: 1.0
       drop_line_dash: [0.1, 2.5]
+      # The value scale over the marks: gridlines and the scale labels beside
+      # them, shown on card hover where a person can hover, drawn at rest in a
+      # static render. Off here; a theme that draws no scale at rest turns it on.
+      details:
+        visible: false
+        color: muted
+        overhang: 5
+        grid:
+          width: 0.75
+          zero_width: 1.5
+          count: 4
+        labels:
+          inset: 3
+          font:
+            size: 11
+            weight: 400
+            features: [tnum]
 
     # `auto` shows a legend unless direct labels name the series; a concrete
     # type from any tier wins.
@@ -1323,7 +1340,7 @@ style:
       pattern:
         ground: background
         inverse: false
-      cell_padding: 2.0
+      gap: 0
       color:
         gradient:
           palette: blues

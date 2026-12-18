@@ -17,7 +17,7 @@ use super::constants::LABEL_FIT_LINE_HEIGHT_MULTIPLIER;
 use crate::chrome::font::weight_css;
 use crate::geom::{Insets, Size};
 use crate::labels_expr::colors::Color;
-use crate::pattern::{LabelOn, STACK_EDGE_W};
+use crate::pattern::{LabelOn, Tiling, STACK_EDGE_W};
 use crate::plot::annotation::{intersection, rule_gray, DataMark};
 use crate::plot::seat::{Own, Seats, CLEAR_PX};
 use bind::value_labels::LeftOut;
@@ -128,14 +128,56 @@ pub fn pattern_ground(on: &LabelOn, neutral: &str, canvas: &str) -> Result<(Stri
     Ok((ink.to_string(), ground.clone()))
 }
 
-/// A label's ground: its [`label_box`] around the middle of its `ink`, kept half a seam inside `mark`.
-pub fn ground_node(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64) -> Node {
+/// A label's ground rectangle: its [`label_box`] around the middle of its `ink`, kept half a seam inside `mark`. Where the mark
+/// cuts one side short, the other side is cut to match, so the label stays in the middle of its ground.
+fn ground_rect(ink: &Bounds, mark: &Bounds, font_size: f64) -> Bounds {
     let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
     let (w, h) = label_box(ink.x2 - ink.x1, font_size);
     let half = STACK_EDGE_W / 2.0;
-    let (x1, x2) = ((center.0 - w / 2.0).max(mark.x1 + half), (center.0 + w / 2.0).min(mark.x2 - half));
-    let (y1, y2) = ((center.1 - h / 2.0).max(mark.y1 + half), (center.1 + h / 2.0).min(mark.y2 - half));
-    Node::rect(Role::Chrome, (x1, y1, x2 - x1, y2 - y1), Attrs::new().set("fill", fill).set("pointer-events", "none"))
+    let reach_x = (w / 2.0).min(center.0 - (mark.x1 + half)).min(mark.x2 - half - center.0);
+    let reach_y = (h / 2.0).min(center.1 - (mark.y1 + half)).min(mark.y2 - half - center.1);
+    Bounds { x1: center.0 - reach_x, y1: center.1 - reach_y, x2: center.0 + reach_x, y2: center.1 + reach_y }
+}
+
+fn ground_fill(rect: &Bounds, fill: &str) -> Node {
+    Node::rect(Role::Chrome, (rect.x1, rect.y1, rect.x2 - rect.x1, rect.y2 - rect.y1), Attrs::new().set("fill", fill).set("pointer-events", "none"))
+}
+
+/// A label's ground: its [`ground_rect`] in `fill`.
+pub fn ground_node(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64) -> Node {
+    ground_fill(&ground_rect(ink, mark, font_size), fill)
+}
+
+/// The canvas a knockout keeps past a dot it removes, so the dot's antialiased edge goes with it.
+const DOT_MARGIN: f64 = 0.5;
+
+/// A mark's tile moved to a new phase: the tile `from` is drawn as `to` (an id [`PatternPlan::phased`] defines) on the mark whose
+/// drawn rectangle is `mark`, `origin` in from the plot's.
+pub struct Rephase {
+    pub mark: Bounds,
+    pub origin: (f64, f64),
+    pub from: String,
+    pub shift: (f64, f64),
+}
+
+/// A label's knockout on a mark of `tiling`: the [`ground_node`] rectangle and, over dots, the tile phase that centers the label
+/// ([`crate::pattern::Lattice::seat`]) with each touched dot covered whole inside the mark. A mark phased for an earlier label
+/// (`taken`) keeps its phase.
+pub fn knockout_nodes(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64, tiling: Option<&Tiling>, taken: Option<(f64, f64)>) -> (Vec<Node>, Option<Rephase>) {
+    let rect = ground_rect(ink, mark, font_size);
+    let mut nodes = vec![ground_fill(&rect, fill)];
+    let Some(tiling) = tiling else { return (nodes, None) };
+    let (shift, dots) = tiling.lattice.seat(tiling.origin, &rect, mark, ink, taken);
+    let half = STACK_EDGE_W / 2.0;
+    nodes.extend(dots.iter().map(|dot| {
+        let reach = dot.half() + DOT_MARGIN;
+        let x1 = (dot.center.0 - reach).max(mark.x1 + half);
+        let y1 = (dot.center.1 - reach).max(mark.y1 + half);
+        let x2 = (dot.center.0 + reach).min(mark.x2 - half);
+        let y2 = (dot.center.1 + reach).min(mark.y2 - half);
+        Node::rect(Role::Chrome, (x1, y1, x2 - x1, y2 - y1), Attrs::new().set("fill", fill).set("pointer-events", "none"))
+    }));
+    (nodes, Some(Rephase { mark: *mark, origin: tiling.origin, from: tiling.id.clone(), shift }))
 }
 
 /// The room a label needs inside its bar along the measure axis: its [`label_box`] on that axis.
@@ -504,6 +546,8 @@ pub struct Site<'a> {
     pub on: &'a LabelOn,
     /// The bar's drawn rectangle, plot-local: the mark a pattern label's ground stays inside.
     pub rect: Option<Bounds>,
+    /// The bar's tile where it is a tile of dots: what its label's knockout removes whole.
+    pub tiling: Option<&'a Tiling>,
     /// The bar's series as a left-out warning names it (`line_labels::series_names`).
     pub series: Option<&'a str>,
 }
@@ -823,7 +867,7 @@ fn bar_box(center: f64, thickness: f64, (base, tip): (f64, f64), horizontal: boo
 /// clear seat (`Seats::clear`) of its home, a slide inside its own bar and the spot just past its bar's end, and holds it
 /// against every later label; a label with none is left out. Returns the nodes, each series' left-out count among the values,
 /// and whether any label printed.
-pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), seats: &mut Seats, book: &FontBook, link_open: LinkOpen) -> Result<(Vec<Node>, Vec<LeftOut>, bool), Diagnostic> {
+pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), seats: &mut Seats, rephased: &mut Vec<Rephase>, book: &FontBook, link_open: LinkOpen) -> Result<(Vec<Node>, Vec<LeftOut>, bool), Diagnostic> {
     let placed = place(labels, horizontal, sites, at, size, torn, book)?;
     let printed = placed.iter().any(|label| !label.blank);
     let position = resolved_position(position_name(labels.position), labels.stacked);
@@ -972,7 +1016,10 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
         };
         if let Some((ink, rect)) = held {
             let ground = pattern_ground(on, neutral_outside, canvas)?.1;
-            nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground_node(&ground, &ink, &rect, labels.size)));
+            let taken = rephased.iter().find(|done| done.mark == rect).map(|done| done.shift);
+            let (grounds, rephase) = knockout_nodes(&ground, &ink, &rect, labels.size, site.tiling, taken);
+            nodes.extend(grounds.into_iter().map(|ground| linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground)));
+            rephased.extend(rephase.filter(|_| taken.is_none()));
         }
         if labels.dy.is_none() && spot.baseline == "middle" {
             spot.y += optical;
@@ -1075,5 +1122,75 @@ mod clear_of_floating_legend_tests {
         let mut nodes = labeled(CANVAS, 15.0);
         run(&mut nodes, false, 200.0);
         assert!(only(&nodes).text_content().unwrap().is_empty(), "white on a white ground");
+    }
+}
+
+#[cfg(test)]
+mod pattern_knockout_tests {
+    use super::*;
+    use crate::pattern::{Dot, DotShape, Lattice};
+
+    /// The one-ink ladder's brick of dots: a dot at each corner and one in the middle of a `tile` px square.
+    fn brick(tile: f64, r: f64) -> Tiling {
+        let dots = [(0.0, 0.0), (tile / 2.0, tile / 2.0)].map(|center| Dot { center, shape: DotShape::Circle(r) }).to_vec();
+        Tiling { id: "t".into(), lattice: Lattice { tile: (tile, tile), dots }, origin: (0.0, 0.0) }
+    }
+
+    /// Every dot of `tiling`, shifted by `shift`, whose extent meets `mark`.
+    fn dots_on(tiling: &Tiling, shift: (f64, f64), mark: &Bounds) -> Vec<Dot> {
+        let origin = (tiling.origin.0 + shift.0, tiling.origin.1 + shift.1);
+        tiling.lattice.touched(origin, mark, &[crate::pattern::Clearance::Box(*mark)])
+    }
+
+    /// The gaps between the label's ink and the nearest dot left standing (or the mark's edge) on each side: left, right,
+    /// top, bottom. A dot stands beside the label when it overlaps the label's rows (left and right) or columns (top and
+    /// bottom).
+    fn gaps(ink: &Bounds, mark: &Bounds, standing: &[Dot]) -> [f64; 4] {
+        let rows = |dot: &Dot| dot.center.1 + dot.half() > ink.y1 && dot.center.1 - dot.half() < ink.y2;
+        let cols = |dot: &Dot| dot.center.0 + dot.half() > ink.x1 && dot.center.0 - dot.half() < ink.x2;
+        let left = standing.iter().filter(|d| rows(d) && d.center.0 < ink.x1).map(|d| d.center.0 + d.half()).fold(mark.x1, f64::max);
+        let right = standing.iter().filter(|d| rows(d) && d.center.0 > ink.x2).map(|d| d.center.0 - d.half()).fold(mark.x2, f64::min);
+        let top = standing.iter().filter(|d| cols(d) && d.center.1 < ink.y1).map(|d| d.center.1 + d.half()).fold(mark.y1, f64::max);
+        let bottom = standing.iter().filter(|d| cols(d) && d.center.1 > ink.y2).map(|d| d.center.1 - d.half()).fold(mark.y2, f64::min);
+        [ink.x1 - left, right - ink.x2, ink.y1 - top, bottom - ink.y2]
+    }
+
+    /// A horizontal bar's numeric label ("55", "40": 13 px of ink, 8 tall) at fractional spots near a bar's end, on the coarse
+    /// and the fine brick: every dot the knockout touches is removed whole, the rest stand clear of it, no cover reaches past the
+    /// bar, and the label sits in the middle of the opening it sees, to within a pixel each way.
+    #[test]
+    fn a_numeric_label_on_a_horizontal_bar_of_dots_is_centered_in_a_knockout_of_whole_dots() {
+        let mark = Bounds { x1: 0.0, y1: 20.33, x2: 266.0, y2: 38.0 };
+        for (name, tiling) in [("coarse", brick(12.0, 2.832)), ("fine", brick(8.0, 1.316)), ("coarse at 75%", brick(9.0, 2.124))] {
+            for step in 0..424 {
+                let (x, y) = if step < 24 { (250.0 + f64::from(step) * 0.37, 28.765 + f64::from(step % 5) * 0.21) } else { (250.0 + f64::from(step % 40) * 0.13, 28.665 + f64::from(step / 40) * 0.1) };
+                let ink = Bounds { x1: x - 6.5, y1: y - 4.0, x2: x + 6.5, y2: y + 4.0 };
+                let (nodes, rephase) = knockout_nodes("#fff", &ink, &mark, 11.0, Some(&tiling), None);
+                let shift = rephase.expect("a tile of dots rephases its mark").shift;
+                assert_eq!((shift.0.fract(), shift.1.fract()), (0.0, 0.0), "{name}: the tile moves by whole pixels, so its dots draw as the bar's other dots do");
+                let rect = nodes[0].bounds().unwrap();
+                let half = STACK_EDGE_W / 2.0;
+                let inner = Bounds { x1: mark.x1 + half, y1: mark.y1 + half, x2: mark.x2 - half, y2: mark.y2 - half };
+                let covers: Vec<Bounds> = nodes[1..].iter().map(|node| node.bounds().unwrap()).collect();
+                for cover in &covers {
+                    assert!(cover.x1 >= inner.x1 - 1e-9 && cover.x2 <= inner.x2 + 1e-9 && cover.y1 >= inner.y1 - 1e-9 && cover.y2 <= inner.y2 + 1e-9, "{name} at {x:.2}: a cover {cover:?} reaches past the mark");
+                }
+                let all = dots_on(&tiling, shift, &mark);
+                let is_removed = |dot: &Dot| {
+                    let h = dot.half();
+                    let seen = Bounds { x1: (dot.center.0 - h).max(inner.x1), y1: (dot.center.1 - h).max(inner.y1), x2: (dot.center.0 + h).min(inner.x2), y2: (dot.center.1 + h).min(inner.y2) };
+                    covers.iter().any(|c| c.x1 <= seen.x1 && c.y1 <= seen.y1 && c.x2 >= seen.x2 && c.y2 >= seen.y2)
+                };
+                let standing: Vec<Dot> = all.iter().copied().filter(|dot| !is_removed(dot)).collect();
+                for dot in &standing {
+                    let near = |lo: f64, hi: f64, c: f64| (lo - c).max(c - hi).max(0.0);
+                    let apart = near(rect.x1, rect.x2, dot.center.0).hypot(near(rect.y1, rect.y2, dot.center.1));
+                    assert!(apart > dot.half(), "{name} at {x:.2}: a dot at {:?} is partly under the knockout", dot.center);
+                }
+                let [left, right, top, bottom] = gaps(&ink, &mark, &standing);
+                assert!((left - right).abs() <= 1.0, "{name} at {x:.2}: {left:.2} px of opening left of the label, {right:.2} right");
+                assert!((top - bottom).abs() <= 1.0, "{name} at {x:.2}: {top:.2} px of opening above the label, {bottom:.2} below");
+            }
+        }
     }
 }

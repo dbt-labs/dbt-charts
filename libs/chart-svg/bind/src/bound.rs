@@ -389,6 +389,15 @@ pub enum Family {
     Custom(Box<Custom>),
 }
 
+/// What a textured diverging heatmap needs to pick each cell's step (`color_scale::diverging_step`): the hinge, whether the arms
+/// share one width, and the canvas a cell at the hinge is.
+#[derive(Debug)]
+pub struct DivergingTexture {
+    pub hinge: f64,
+    pub shared_arm: bool,
+    pub canvas: String,
+}
+
 /// A heatmap: a grid of cells over a nominal x and y, each filled by its row's color: a number on a gradient, or a
 /// category's palette slot.
 #[derive(Debug)]
@@ -407,8 +416,12 @@ pub struct Heatmap {
     pub pattern: Option<PlanePattern>,
     /// `style.tints`: each cell and legend rung paints its pattern step's flat tint, never the tile.
     pub tints: bool,
+    /// A `tints` heatmap whose color scale is diverging draws its steps as textures about the scale's hinge.
+    pub texture: Option<DivergingTexture>,
     /// `style.label_divides`: each x label and its tick stand on the divide where its column starts.
     pub label_divides: bool,
+    /// `style.gap`: the widest canvas gap between two neighboring cells, half of it inset on each side of every cell.
+    pub gap: f64,
     /// `style.strip_key`: the two ends of the strip key that stands over the cells in place of the legend, in the column's datum format.
     pub strip_ends: Option<[String; 2]>,
     /// The calendar grain of a date x: its bands are ISO dates in date order, which layout's label ladder reads.
@@ -460,6 +473,14 @@ pub struct Heatmap {
     pub labels: Option<CellLabelFace>,
     /// The warnings the chart's own style raised at its bind.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Heatmap {
+    /// The canvas gap between two cells whose shorter side is `short`: `gap`, narrowed to a whole pixel for every eight
+    /// the cell spans, so smaller cells stand closer and cells under eight pixels touch.
+    pub fn cell_gap(&self, short: f64) -> f64 {
+        self.gap.min((short / 8.0).floor())
+    }
 }
 
 /// The face a heatmap's cell value labels paint in, and where they sit against the cell's center.
@@ -796,6 +817,8 @@ pub struct PieSlice {
     pub fill: String,
     /// The palette slot the wedge paints, which a patterned wedge takes its motif from (`category_paint`).
     pub slot: usize,
+    /// The slice's category as text, which a board `category_patterns` pin names.
+    pub category: String,
     /// The slice's tooltip description: its wedge's and its label's `aria-label`.
     pub aria: String,
     /// The text and ink of its label; none for a slice too small to label.
@@ -1038,10 +1061,24 @@ pub struct Choropleth {
     pub coloring: Coloring,
     /// The legend a map draws on the left or right strip; none when the author hid it.
     pub key: Option<MapKey>,
+    /// A category value drawn in fill patterns, which tell the categories apart where one ink does not.
+    pub pattern: Option<MapPattern>,
     /// The `legend.values` entries the legend dropped for naming no entry (`WARN-LEGEND-VALUES-UNRESOLVED`).
     pub unresolved: Option<Diagnostic>,
     /// A categorical map's text cells past what a reader can tell apart (`WARN-TOO-MANY-COLOR-CATEGORIES`).
     pub excess_categories: Option<Diagnostic>,
+}
+
+/// A category map's identity pattern and the pattern slot of each domain entry. A patterned key's fills are domain indexes,
+/// which layout paints from the plan.
+#[derive(Debug, Clone)]
+pub struct MapPattern {
+    pub plane: PlanePattern,
+    pub slots: Vec<usize>,
+    /// `no_data_dash` as the `stroke-dasharray` of the outline a region with no row draws in the pattern's ink.
+    pub no_data_dash: Option<String>,
+    /// `canvas_borders`: two touching solid regions part with a canvas border.
+    pub canvas_borders: bool,
 }
 
 /// A choropleth's legend: a categorical map's symbols, or a gradient map's color bar.
@@ -1119,6 +1156,8 @@ pub struct Region {
     pub fill: Option<String>,
     /// Under `tints`: the value whose ramp step paints the region, unless a conditional rule set its `fill`.
     pub tint: Option<f64>,
+    /// Under a category `pattern`: the region's domain entry, whose pattern paints it unless a conditional rule set its `fill`.
+    pub category: Option<usize>,
     pub label: String,
     /// What a `style.conditional` rule sets of this region's stroke, over the map's own: a color alone draws no width, a width alone
     /// the map's color.
@@ -1340,13 +1379,16 @@ pub struct CellPaint {
     pub own_ink: bool,
     /// The column authors a font color, so a linked cell with no ink takes the table's, not the link's.
     pub ink_authored: bool,
+    /// A folded diverging scale's texture over the fill: its step of the diverging ramp and the color it is drawn in.
+    pub texture: Option<(usize, String)>,
 }
 
 impl CellPaint {
     /// The paint with a scale's `fill` and `ink` under the column's own rules.
-    pub fn scaled(&self, (fill, ink): &crate::table_conditional::ScaledPaint) -> CellPaint {
+    pub fn scaled(&self, (fill, ink, texture): &crate::table_conditional::ScaledPaint) -> CellPaint {
         let under = |own: bool, scaled: &Option<String>, kept: &Option<String>| if own { kept.clone() } else { scaled.clone().or_else(|| kept.clone()) };
-        CellPaint { background: under(self.own_background, fill, &self.background), ink: under(self.own_ink, ink, &self.ink), ..self.clone() }
+        let texture = if self.own_background { None } else { texture.clone() };
+        CellPaint { background: under(self.own_background, fill, &self.background), ink: under(self.own_ink, ink, &self.ink), texture, ..self.clone() }
     }
 }
 
@@ -1797,6 +1839,9 @@ pub enum DirectPlacement {
 pub struct PlaneView {
     pub held: HeldView,
     pub unviewed: Option<Plane>,
+    /// The plot is being laid out inside the unviewed twin's box ([`Plane::viewed_alone`]): the twin stays, for what the view
+    /// leaves where the whole chart draws it, and the layout does not pin to it again.
+    pub pinned: bool,
 }
 
 /// A plot's `pattern:` channel as resolved, and the opaque canvas a `background` ground lies on.
@@ -2479,11 +2524,11 @@ impl Plane {
         Plane { held, ..self }
     }
 
-    /// This plot with its unviewed twin taken off: the plot a layout pins to the twin's box.
+    /// This plot marked as pinned to its unviewed twin's box, which a layout draws it in.
     pub fn viewed_alone(&self) -> Self {
         let mut plane = self.clone();
         if let Some(view) = plane.view.as_mut() {
-            view.unviewed = None;
+            view.pinned = true;
         }
         plane
     }
@@ -3325,6 +3370,25 @@ pub struct Baselines {
 pub struct AxisStyles {
     pub x: AxisStyle,
     pub y: Vec<AxisStyle>,
+    /// The value scale shown while the pointer is over the card (`style.charts.hover_emphasis.details`), `None` where the theme keeps it off.
+    pub xray: Option<Xray>,
+}
+
+/// The x-ray: a bar chart's value scale over its marks, gridlines and the scale labels beside them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Xray {
+    pub grid: Line,
+    /// The gridline at zero.
+    pub zero_width: f64,
+    /// How far every gridline runs past the marks at both ends.
+    pub overhang: f64,
+    /// The most gridlines drawn.
+    pub lines: usize,
+    /// The gap between a scale label and the end of its gridline.
+    pub inset: f64,
+    pub face: Face,
+    /// Hidden at rest and shown while the card is hovered: the page ships the hover runtime. A static render draws it.
+    pub on_hover: bool,
 }
 
 /// One axis's parts. A part is `None` where the engine draws nothing for it and reserves no
@@ -3549,6 +3613,10 @@ pub struct BarStyle {
     pub folded: bool,
     /// The text layers the engine paints over the bars, in paint order: the value labels, then the stack totals.
     pub labels: Vec<BarLabels>,
+    /// The x-ray's value in each stacked segment, hidden at rest and shown while the card is hovered; held apart from
+    /// `labels` so nothing that places or sizes by the resting labels reads it. `None` where the x-ray is off or the bars
+    /// do not stack.
+    pub xray_values: Option<BarLabels>,
     /// How a linked bar's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
     /// A bar on a time scale: how it is sized and how far the scale's range stands off the plot's edges.
@@ -4131,6 +4199,9 @@ pub struct LineLabelSite {
     pub digits: Option<crate::formats::DigitRun>,
     /// The datum's own measure value, which orders the labels' placement: an area pile's datum stands at its segment's end.
     pub value: f64,
+    /// Its rank by prominence among its series' turns that no other anchor picks (`value_labels::Anchored::turn_rank`), 0 the
+    /// most prominent: layout keeps as many as the series' label budget leaves room for.
+    pub turn: Option<usize>,
 }
 
 /// A scatter layer's point over a bar's bands, as the engine's layer painter draws it (`layer_point`): a circle
@@ -5409,6 +5480,8 @@ pub struct AnnotationRect {
     pub stroke: Option<AnnotationStroke>,
     /// A note's enclosure inset around its text box, px; a band has none.
     pub padding: Option<f64>,
+    /// Whether the fill paints as a halftone.
+    pub halftone: bool,
 }
 
 /// A length that is a pixel count or the engine's to pick at layout (`auto`).

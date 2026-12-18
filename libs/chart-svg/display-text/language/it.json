@@ -218,5 +218,6 @@
   "unit.points": "pt",
   "unit.second": "s",
   "legend.size_scale_log": "Scala logaritmica",
-  "legend.size_scale_sqrt": "Scala a radice quadrata"
+  "legend.size_scale_sqrt": "Scala a radice quadrata",
+  "map.no_data_key": "tratteggiato: nessun dato"
 }

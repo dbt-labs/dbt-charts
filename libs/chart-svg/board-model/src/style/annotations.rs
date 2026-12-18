@@ -33,6 +33,11 @@ string_enum!(
     /// A rule label's color keyword: the color of the rule's own line.
     MatchLine { Line = "line" }
 );
+string_enum!(
+    /// How a band's region paints its fill: `halftone` is whole-pixel dots of the fill color, kept a pixel clear of the chart's
+    /// marks.
+    RegionPattern { Halftone = "halftone" }
+);
 
 string_enum!(
     /// The weights an annotation font names.
@@ -510,6 +515,16 @@ pub struct BandRectMarkStyle {
     pub fill: Color,
 }
 
+/// A band's shaded region: the rect and how its fill is painted.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct BandRegionMarkStyle {
+    #[flatten]
+    pub rect: BandRectMarkStyle,
+    /// Paints the fill as a pattern instead of one flat color.
+    #[model(absent = "a flat fill", local)]
+    pub pattern: Option<RegionPattern>,
+}
+
 /// A box around a note: the band rect plus the inset around the text.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct NoteRectMarkStyle {
@@ -557,7 +572,7 @@ pub struct RuleAnnotationMarksStyle {
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct BandAnnotationMarksStyle {
     /// The shaded region.
-    pub rect: BandRectMarkStyle,
+    pub rect: BandRegionMarkStyle,
     /// The band's text.
     pub text: BandTextMarkStyle,
 }

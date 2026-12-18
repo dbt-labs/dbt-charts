@@ -499,23 +499,39 @@ struct LaneWidths {
     magnitude: bool,
     /// Each left-run row's digits as (start past the padding, width), which the alignment warnings compare.
     runs: Vec<(f64, f64)>,
+    /// A summary row's digits width where it is detached from the lane: more than one digit longer than the body's widest.
+    /// Its digits still end at the lane's number edge, but its prefix hugs them and its width is its own.
+    detached: Vec<Option<f64>>,
 }
 
 impl LaneWidths {
     /// layout.rs:`NumericLane::value_w`: the value text's width, glyph, prefix, digits and suffix with their gaps.
     fn value_width(&self) -> f64 {
+        self.width_around(self.digits)
+    }
+
+    /// The lane's value width when its digits are `digits` wide.
+    fn width_around(&self, digits: f64) -> f64 {
         let reserved = self.prefix + self.gap + self.glyph;
-        reserved + if reserved > 0.0 { SUFFIX_GAP } else { 0.0 } + self.digits + if self.magnitude { SUFFIX_GAP } else { 0.0 } + self.suffix
+        reserved + if reserved > 0.0 { SUFFIX_GAP } else { 0.0 } + digits + if self.magnitude { SUFFIX_GAP } else { 0.0 } + self.suffix
+    }
+
+    /// The narrowest a number column's content can be: the lane, and each detached summary's own width.
+    fn floor_width(&self) -> f64 {
+        self.detached.iter().flatten().fold(self.value_width(), |floor, &own| floor.max(self.width_around(own)))
     }
 }
 
-/// layout.rs:`measure_numeric_lane`. A date wider than `date_cap` is cut at paint time, so its lane is no wider than that.
-fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_cap: f64) -> Result<LaneWidths, Diagnostic> {
+/// layout.rs:`measure_numeric_lane`. A date wider than `date_cap` is cut at paint time, so its lane is no wider than that. The
+/// body rows set the digits' width; a summary row widens it when it has at most one more digit than the body's widest, and
+/// otherwise detaches (`LaneWidths::detached`). The rule counts digits, as the authored "one digit longer" reads, so a separator or a narrow figure never tips it.
+fn measure_lane(column: &TableColumn, roles: &[RowRole], measure: &Measurer, font_size: f64, date_cap: f64) -> Result<LaneWidths, Diagnostic> {
     let advance = |cell: &TableCell, text: &str| measure.cell_advance(column, cell, text, font_size).map_err(diag::err_internal);
     let left_run = column.is_left_run();
     let (mut digits, mut prefix, mut glyph, mut suffix) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     let mut runs: Vec<(f64, f64)> = Vec::new();
-    for (cell, paint) in column.cells.iter().zip(&column.paint) {
+    let mut numbers: Vec<(usize, usize, f64)> = Vec::new();
+    for (row, (cell, paint)) in column.cells.iter().zip(&column.paint).enumerate() {
         let glyph_width = |cell: &TableCell| paint.glyph.as_deref().map_or(Ok(0.0), |text| advance(cell, text));
         match cell {
             TableCell::Number(number) => {
@@ -523,7 +539,7 @@ fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_c
                 let text = measure.digits(number);
                 let unsigned = text.trim_start_matches('-');
                 let measured = advance(cell, unsigned)?;
-                digits = digits.max(measured);
+                numbers.push((row, unsigned.chars().filter(char::is_ascii_digit).count(), measured));
                 glyph = glyph.max(glyph_width(cell)?);
                 prefix = prefix.max(number.prefix.as_deref().map_or(Ok(0.0), |text| advance(cell, text))?);
                 suffix = suffix.max(number.suffix.as_deref().map_or(Ok(0.0), |text| advance(cell, text))?);
@@ -544,6 +560,15 @@ fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_c
             TableCell::Text(_) | TableCell::Null | TableCell::Tabular(_) | TableCell::TabularNull | TableCell::List(_) => {}
         }
     }
+    let body_count = numbers.iter().filter(|&&(row, ..)| !roles[row].is_summary()).map(|&(_, count, _)| count).max();
+    let mut detached = vec![None; column.cells.len()];
+    for &(row, count, measured) in &numbers {
+        if !left_run && roles[row].is_summary() && body_count.is_some_and(|body| count > body + 1) {
+            detached[row] = Some(measured);
+        } else {
+            digits = digits.max(measured);
+        }
+    }
     if column.is_date_lane() {
         digits = digits.min(date_cap);
     }
@@ -552,7 +577,7 @@ fn measure_lane(column: &TableColumn, measure: &Measurer, font_size: f64, date_c
         _ => None,
     });
     let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.run(" ", &Font { family: &measure.numeral, size: font_size, weight: Some(400.0), italic: false, features: &measure.numeral_features }).map(|run| run.advance).map_err(diag::err_internal)? } else { 0.0 };
-    Ok(LaneWidths { digits, prefix, glyph, suffix, gap, magnitude: magnitude.unwrap_or(false), runs })
+    Ok(LaneWidths { digits, prefix, glyph, suffix, gap, magnitude: magnitude.unwrap_or(false), runs, detached })
 }
 
 /// Where a number column's three lanes sit: the x each is anchored at and the digits' width.
@@ -568,6 +593,8 @@ struct Lane {
     left_run: bool,
     /// The column's padded left edge, where a left run starts.
     left_x: f64,
+    /// Each row's digits width where a summary cell detaches its prefix from the lane (`LaneWidths::detached`).
+    detached: Vec<Option<f64>>,
     /// The lane's whole span, prefix's left edge to suffix's right edge, which a header rule under the column is as wide as; none
     /// for a column that measured no digits (`lane_extents`).
     extent: Option<(f64, f64)>,
@@ -578,13 +605,14 @@ struct Lane {
 /// layout.rs:`numeric_lane_positions`: the number lane's right edge puts its widest cell's center on the
 /// content's midpoint, the prefix sits `SUFFIX_GAP` left of the digits when any row shows one, and a
 /// magnitude word `SUFFIX_GAP` right (a unit touches). A band that pokes past one side of the content while
-/// the other has room shifts by the smaller of the overflow and that room.
-fn lane_positions(x: f64, width: f64, pad: f64, (digits, prefix, suffix): (f64, f64, f64), magnitude: bool) -> (f64, f64, f64) {
+/// the other has room shifts by the smaller of the overflow and that room. `reach` is the widest digits a prefix hangs left of: the
+/// body's, or a detached summary's own.
+fn lane_positions(x: f64, width: f64, pad: f64, (digits, prefix, suffix): (f64, f64, f64), reach: f64, magnitude: bool) -> (f64, f64, f64) {
     let (left, right) = (x + pad, x + width - pad);
     let number_x = (left + right) / 2.0 + digits / 2.0;
     let suffix_x = number_x + if magnitude { SUFFIX_GAP } else { 0.0 };
     let prefix_x = number_x - digits - if prefix > 0.0 { SUFFIX_GAP } else { 0.0 };
-    let overflow_left = left - (prefix_x - prefix);
+    let overflow_left = left - (number_x - reach - if prefix > 0.0 { SUFFIX_GAP } else { 0.0 } - prefix);
     let overflow_right = (suffix_x + suffix) - right;
     let shift = if overflow_left > 0.0 && overflow_right < 0.0 {
         overflow_left.min(-overflow_right)
@@ -857,6 +885,9 @@ struct Column {
     wrapping: bool,
     /// A `spark.value` column's narrowest width: its value lane plus `spark.width`, or the minimum mark lane (layout.rs:`spark_floors`).
     spark_floor: Option<f64>,
+    /// A number lane's width with both paddings, which the column never narrows past; 0 for any other column. It binds only
+    /// on a column allocated less, so a table whose lanes all fit draws its natural widths.
+    lane_floor: f64,
 }
 
 /// A px `max_width`.
@@ -904,7 +935,7 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
         .map(|(col, column)| {
             // layout.rs:`column_inputs`: a swatch cell holds a color, not text: the painted square sets the width.
             if column.swatch {
-                return Ok(Column { name: column.key.clone(), demand: SWATCH_CELL_DEMAND + 2.0 * pad, header_demand: SWATCH_CELL_DEMAND, word_floor: SWATCH_CELL_DEMAND + 2.0 * pad, cell_floor: SWATCH_CELL_DEMAND + 2.0 * pad, header_word: None, max_width: fixed_cap(column), max_share: share_cap(column), spark: false, wrapping: false, spark_floor: None });
+                return Ok(Column { name: column.key.clone(), demand: SWATCH_CELL_DEMAND + 2.0 * pad, header_demand: SWATCH_CELL_DEMAND, word_floor: SWATCH_CELL_DEMAND + 2.0 * pad, cell_floor: SWATCH_CELL_DEMAND + 2.0 * pad, header_word: None, max_width: fixed_cap(column), max_share: share_cap(column), spark: false, wrapping: false, spark_floor: None, lane_floor: 0.0 });
             }
             let cell_demand = measure::column_demand_of(column.cells.iter().zip(&column.paint).enumerate().map(|(row, (cell, paint))| Ok(card.indent(col, row) + measure.cell_advance(column, cell, &glyphed(paint, measure.demand_text(cell)), font_size)?)), pad).map_err(diag::err_internal)?;
             // layout.rs:`spark_bar_demand`: a horizontal bar asks for its own width (`spark.width`, else the theme's bar width) plus the
@@ -932,15 +963,19 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             let cell_token = token;
             let token = token.max(header_token);
             let header_word = (header_token > 0.0 && header_token >= cell_token).then(|| header_word.to_string());
-            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? + if sortable(poolable(card), card, column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 } } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None };
+            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? + if sortable(poolable(card), card, column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 } } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None, lane_floor: 0.0 };
             // layout.rs:`column_inputs`: a `spark.value` column asks for its value lane and its mark's width, and never narrows past
             // the lane and the mark's authored width (else the minimum).
             if let Some((spark, lane)) = column.spark.as_ref().and_then(|spark| spark.value_lane.map(|lane| (spark, lane))) {
-                let value_lane = measure_lane(column, measure, font_size, f64::INFINITY)?.value_width() + lane.gap + 2.0 * pad;
+                let value_lane = measure_lane(column, &card.table.row_roles, measure, font_size, f64::INFINITY)?.floor_width() + lane.gap + 2.0 * pad;
                 input.demand = value_lane + spark.width.unwrap_or(if spark.bar { card.style.spark.bar.width } else { SPARK_LANE_AUTO_WIDTH });
                 input.word_floor = input.word_floor.max(value_lane + SPARK_LANE_MIN_WIDTH);
                 input.cell_floor = input.cell_floor.max(value_lane + SPARK_LANE_MIN_WIDTH);
                 input.spark_floor = Some(value_lane + spark.width.unwrap_or(SPARK_LANE_MIN_WIDTH));
+            }
+            // A number lane never paints into its column's padding: a squeeze holds the lane and each detached summary's own width.
+            if column.is_number_lane() && !column.is_left_run() && column.spark.is_none() {
+                input.lane_floor = measure_lane(column, &card.table.row_roles, measure, font_size, f64::INFINITY)?.floor_width() + 2.0 * pad;
             }
             Ok(input)
         })
@@ -1202,12 +1237,17 @@ fn allocate(columns: &[Column], law: Widths, (table_width, pinned): (f64, f64)) 
 /// allocated what the pins leave (a single one takes it all).
 fn column_widths(pins: &[Option<Pin>], inputs: &[Column], law: Widths, table_width: f64) -> Vec<f64> {
     let widths = column_widths_pinned(pins, inputs, law, table_width);
-    // layout.rs:`allocate`: a `spark.value` column never narrows past its floor; the pin takes its width out of the other auto columns.
-    let short: Vec<usize> = (0..inputs.len()).filter(|&i| pins[i].is_none() && inputs[i].spark_floor.is_some_and(|floor| widths[i] < floor)).collect();
+    // layout.rs:`allocate`: a `spark.value` column never narrows past its floor, nor a number column past its lane while the
+    // lanes fit the budget; the pin takes its width out of the other auto columns, so a table whose lanes all fit keeps its
+    // widths, and one too narrow for them squeezes as before, for the fit cascade to step its type down.
+    let pinned = py_float_sum(&resolved(pins, table_width).into_iter().flatten().collect::<Vec<_>>());
+    let lanes_fit = py_float_sum(&(0..inputs.len()).filter(|&i| pins[i].is_none()).map(|i| inputs[i].lane_floor).collect::<Vec<_>>()) <= table_width - pinned;
+    let floor = |i: usize| inputs[i].spark_floor.or((lanes_fit && inputs[i].lane_floor > 0.0).then_some(inputs[i].lane_floor));
+    let short: Vec<usize> = (0..inputs.len()).filter(|&i| pins[i].is_none() && floor(i).is_some_and(|floor| widths[i] < floor)).collect();
     if short.is_empty() {
         return widths;
     }
-    let held: Vec<Option<Pin>> = pins.iter().enumerate().map(|(i, pin)| if short.contains(&i) { inputs[i].spark_floor.map(Pin::Px) } else { *pin }).collect();
+    let held: Vec<Option<Pin>> = pins.iter().enumerate().map(|(i, pin)| if short.contains(&i) { floor(i).map(Pin::Px) } else { *pin }).collect();
     column_widths(&held, inputs, law, table_width)
 }
 
@@ -1280,7 +1320,8 @@ struct ScrollWidths {
 /// table fits or pins no compact column.
 fn scroll_plan(card: &TableCard, measure: &Measurer, inputs: &[Column], pins: &[Option<Pin>], law: Widths, (slot, header_size): (f64, f64)) -> Result<Option<ScrollWidths>, Diagnostic> {
     let style = card.style;
-    let mut columns: Vec<NaturalColumn> = inputs.iter().zip(pins).map(|(c, &pin)| NaturalColumn { pin, max_width: c.max_width, spark: c.spark, demand: c.demand, header_demand: c.header_demand, word_floor: c.word_floor }).collect();
+    // A table that scrolls is squeezed: its number lanes hold their floors.
+    let mut columns: Vec<NaturalColumn> = inputs.iter().zip(pins).map(|(c, &pin)| NaturalColumn { pin, max_width: c.max_width, spark: c.spark, demand: c.demand, header_demand: c.header_demand, word_floor: c.word_floor.max(c.lane_floor) }).collect();
     let wrap_headers = |columns: &mut [NaturalColumn]| -> Result<(), Diagnostic> {
         if !style.header.visible {
             return Ok(());
@@ -2080,18 +2121,18 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
                 return Ok(None);
             }
             let left_run = column.is_left_run();
-            let measured = measure_lane(column, &measure, font_size, w - 2.0 * pad)?;
-            let LaneWidths { digits, prefix, glyph, suffix, gap, magnitude, ref runs } = measured;
+            let measured = measure_lane(column, &card.table.row_roles, &measure, font_size, w - 2.0 * pad)?;
+            let LaneWidths { digits, prefix, glyph, suffix, gap, magnitude, ref runs, ref detached } = measured;
             // layout.rs:`lay_out`'s lane pass: a `spark.value` column splits into the value's lane, on its side of the mark, and the
             // mark's lane; the mark is refused less than `SPARK_LANE_MIN_WIDTH` or its authored width.
             let mut mark_lane = None;
             let (x, w) = match column.spark.as_ref().and_then(|spark| spark.value_lane.map(|lane| (spark, lane))) {
                 Some((spark, lane)) => {
-                    let free = w - 2.0 * pad - measured.value_width() - lane.gap;
+                    let free = w - 2.0 * pad - measured.floor_width() - lane.gap;
                     if free < SPARK_LANE_MIN_WIDTH || spark.width.is_some_and(|width| width > free) {
                         return Err(diag::err_chart_slot_too_small(format!("table column '{}' leaves {free:.0}px for its spark lane beside the value; the lane needs {:.0}px (widen the column or drop spark.value)", column.key, spark.width.unwrap_or(SPARK_LANE_MIN_WIDTH))));
                     }
-                    let lane_w = measured.value_width() + 2.0 * pad;
+                    let lane_w = measured.floor_width() + 2.0 * pad;
                     let mark_x = if lane.right { x + pad } else { x + lane_w - pad + lane.gap };
                     mark_lane = Some((mark_x, spark.width.unwrap_or(free)));
                     (if lane.right { x + w - lane_w } else { x }, lane_w)
@@ -2099,7 +2140,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
                 None => (x, w),
             };
             let reserved = prefix + gap + glyph;
-            let (prefix_x, number_x, suffix_x) = lane_positions(x, w, pad, (digits, reserved, suffix), magnitude);
+            let (prefix_x, number_x, suffix_x) = lane_positions(x, w, pad, (digits, reserved, suffix), detached.iter().flatten().fold(digits, |reach, &own| reach.max(own)), magnitude);
             if let (Some(id), true) = (chart_id, left_run) {
                 // layout.rs:`lay_out`: runs of differing widths never stack; equal ones that already start at the lane's own left edge
                 // change nothing.
@@ -2119,6 +2160,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
                 suffix_x,
                 left_run,
                 left_x: x + pad,
+                detached: detached.clone(),
                 extent: (digits > 0.0 && !left_run && mark_lane.is_none()).then_some((prefix_x - reserved, suffix_x + suffix)),
                 mark: mark_lane,
             }))
@@ -2609,6 +2651,11 @@ fn link_ink(color: &str) -> Result<String, Diagnostic> {
 }
 
 /// The table as nodes: its root `<svg>`, drawn at the plan's size.
+/// How far a textured cell's number ground reaches past its lane on each side, and in from the cell's top and bottom, in px.
+const TEXTURE_GROUND_PAD: f64 = 4.0;
+/// The library ramp a folded diverging scale draws in: hatch at its low end, dots at its high end, lightest at the middle.
+const DIVERGING_RAMP: &str = "hatch-dots";
+
 fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Result<(Vec<Node>, Vec<(String, usize)>), Diagnostic> {
     let (style, faces) = (card.style, card.faces);
     let pad = plan.pad;
@@ -2620,6 +2667,9 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
         Node::new(Role::Chrome, attrs, scene::Shape::Rect { x: -left, y: -top, w: plan.width + left + right, h: plan.height + top + bottom, rx: style.border.radius })
     });
     let mut nodes = Vec::new();
+    // The diverging steps and inks drawn so far: each tile is defined once, with its first cell.
+    let mut textures: Vec<(usize, String)> = Vec::new();
+    let scope = card.cell.map_or_else(|| "table".to_string(), |cell| crate::knockout::placed_scope(cell.id, cell.placement));
     if let Some(title) = &faces.title {
         let attrs = Attrs::new()
             .quick("font-size", title.face.size.to_string())
@@ -2754,7 +2804,7 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
     let pool_open = plan.pool.as_ref().map_or(1, |pool| pool.open);
     // The scroll runtime windows a body that scrolls its rows by each row's place, pooled or not.
     let scrolls_rows = plan.scroll.as_ref().is_some_and(|scroll| scroll.max_y > 0.0);
-    let paint_rows = |page: std::ops::Range<usize>, pool: Option<usize>, columns: usize| -> Result<Vec<Node>, Diagnostic> {
+    let mut paint_rows = |page: std::ops::Range<usize>, pool: Option<usize>, columns: usize| -> Result<Vec<Node>, Diagnostic> {
         // layout.rs:`render_data_rows`: a frozen pane repaints cells the full pass already counted as cut.
         let counted = (columns < card.table.columns.len()).then(|| cuts.borrow().clone());
         // The row each column's `$` and unit suffix anchor on in the opening page: its first number.
@@ -2906,6 +2956,28 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                 };
                 if let Some(fill) = &paint.background {
                     cells.push(Node::rect(Role::Chrome, (x, row_y, w, row_height - rule_height), Attrs::new().quick("fill", fill.as_str()).quick_some("class", inert)));
+                    // A folded diverging scale's cell: its step of the diverging ramp drawn over the fill, its straight edges crisp, and
+                    // the number on a ground of the fill across the column's lane.
+                    if let Some(texture @ (step, ink)) = &paint.texture {
+                        let id = format!("{scope}-{}-diverge-{step}", ink.trim_start_matches('#'));
+                        if !textures.contains(texture) {
+                            let steps = 2 * bind::color_scale::DIVERGING_SIDE_STEPS;
+                            let tile = crate::pattern::library::shipped()
+                                .ramps
+                                .get(DIVERGING_RAMP)
+                                .and_then(|ramp| ramp.get(&steps.to_string()))
+                                .and_then(|ramp| ramp.get(*step))
+                                .ok_or_else(|| diag::err_internal(format!("the pattern library has no {DIVERGING_RAMP} step {step} of {steps}")))?;
+                            cells.push(Node::new(Role::Chrome, Attrs::new(), scene::Shape::Defs(vec![crate::pattern::tile_node(&id, &id, &tile.tile, ink, "none")])));
+                            textures.push(texture.clone());
+                        }
+                        let height = row_height - rule_height;
+                        cells.push(Node::rect(Role::Chrome, (x, row_y, w, height), Attrs::new().quick("fill", format!("url(#{id})")).quick("shape-rendering", "crispEdges").quick("pointer-events", "none").quick_some("class", inert)));
+                        if let Some((x1, x2)) = plan.lanes[col].as_ref().and_then(|lane| lane.extent) {
+                            let (inset, room) = (TEXTURE_GROUND_PAD, TEXTURE_GROUND_PAD.min(height / 4.0));
+                            cells.push(Node::rect(Role::Chrome, (x1 - inset, row_y + room, x2 - x1 + 2.0 * inset, height - 2.0 * room), Attrs::new().quick("fill", fill.as_str()).quick("shape-rendering", "crispEdges").quick("pointer-events", "none").quick_some("class", inert)));
+                        }
+                    }
                 }
                 // layout.rs:`paint_data_rows`: a cell's own link wraps its text in an anchor and a `color` group; the link
                 // color replaces the body's unless the column authors an ink (one a row may leave empty), and a linked cell weighs 500 unless the column does.
@@ -2960,6 +3032,16 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                 let centered_date = matches!(*cell, TableCell::Date(_)) && column.align == CellAlign::Center;
                 let lane = plan.lanes[col].as_ref().filter(|_| !bare_null && !centered_date);
                 if let Some(lane) = lane {
+                    // A detached summary's prefix, and its glyph with it, hugs the cell's own digits instead of the body's lane.
+                    let detached_lane;
+                    let lane = match lane.detached[row] {
+                        Some(own) => {
+                            let prefix_x = lane.number_x - own - SUFFIX_GAP;
+                            detached_lane = Lane { prefix_x, glyph_x: lane.glyph_x - (lane.prefix_x - prefix_x), detached: Vec::new(), ..lane.clone() };
+                            &detached_lane
+                        }
+                        None => lane,
+                    };
                     let cut = |text: &str| cut_to(&column.key, w - 2.0 * pad - glyph_width(paint)?, text);
                     cells.push(wrap(lane_cell(book, &cell, lane, plan.pad_units.as_ref(), (text_y, col + first_col, plan.font_size), faces, (ink, weight, class), pooled.as_ref(), paint, &cut)?));
                     continue;

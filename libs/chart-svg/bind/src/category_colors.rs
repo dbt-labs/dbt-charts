@@ -581,6 +581,14 @@ pub(crate) fn backticked_list(values: &[String]) -> String {
     }
 }
 
+/// `ERR-CATEGORY-COLORS-INDISTINCT` for chart `chart_id` when `fills` paint two or more categories of `field` in one color (a
+/// one-ink palette), which tells no category from another; none when one category or two colors are drawn. `fix` names what tells
+/// them apart in the chart's family.
+pub fn indistinct(chart_id: &str, field: &str, fills: &[String], fix: &str) -> Option<Diagnostic> {
+    let colors: HashSet<&str> = fills.iter().map(String::as_str).collect();
+    (fills.len() > 1 && colors.len() == 1).then(|| diag::err_category_colors_indistinct(chart_id, fills.len(), field, fix))
+}
+
 #[cfg(test)]
 mod pin_warning_tests {
     use super::backticked_list;

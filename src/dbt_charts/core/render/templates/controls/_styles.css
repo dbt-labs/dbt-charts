@@ -751,6 +751,18 @@
     cursor: pointer;
 }
 
+{# The x-ray: a chart's scale, drawn hidden, shows while the pointer is over
+   its card. It keys off .dbt-chart, not .dbt-interactive, which only a board
+   with variables carries. The scale takes no pointer events, so it never
+   steals a mark's hover. #}
+.dbt-chart:hover .role-xray-over {
+    visibility: visible;
+}
+
+.dbt-chart .role-xray-over {
+    pointer-events: none;
+}
+
 .dbt-chart text::selection {
     background: rgba(102, 126, 234, 0.25);
 }

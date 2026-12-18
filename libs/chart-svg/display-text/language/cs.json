@@ -229,5 +229,6 @@
   "unit.points": "b.",
   "unit.second": "s",
   "legend.size_scale_log": "Logaritmická škála",
-  "legend.size_scale_sqrt": "Odmocninová škála"
+  "legend.size_scale_sqrt": "Odmocninová škála",
+  "map.no_data_key": "čárkovaně: žádná data"
 }

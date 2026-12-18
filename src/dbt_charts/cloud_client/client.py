@@ -73,6 +73,8 @@ from dbt_charts.cloud_client.contract import (
     RepoPick,
     RoleList,
     RoleSummary,
+    ServiceAccountList,
+    ServiceAccountToken,
     SourceList,
     SyncResult,
     TeamList,
@@ -111,7 +113,13 @@ CLIENT_ID = "dct"
 # What `dct cloud login` requests. Every verb the CLI can reach needs some
 # atom of this, and the device grant asks once, up front, rather than
 # escalating scope per verb.
-DEVICE_LOGIN_SCOPE = "dashboards:read orgs:admin projects:admin connections:admin comments:read comments:write"
+DEVICE_LOGIN_SCOPE: str = "dashboards:read orgs:admin projects:admin connections:admin comments:read comments:write"
+# What `dct cloud service-accounts create` asks for when no --scope is given:
+# the sync, render and project verbs (`projects:admin`) and reading boards back.
+# Deliberately not DEVICE_LOGIN_SCOPE: widening a person's login must not widen
+# every long-lived CI token, and `orgs:admin`/`connections:admin` are asked for
+# with --scope only when a job needs them.
+SERVICE_ACCOUNT_SCOPE: str = "dashboards:read projects:admin"
 DEVICE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code"
 DISCOVERY_PATH = "/.well-known/oauth-authorization-server"
 # RFC 8628's own backoff: a `slow_down` response widens the poll interval by
@@ -300,6 +308,75 @@ class CloudClient:
             else:
                 changes.changed.append(email)
         return changes
+
+    def list_service_accounts(self, org: str) -> ServiceAccountList:
+        return self._request(
+            "GET", f"/orgs/{_seg(org)}/service-accounts", ServiceAccountList
+        )
+
+    def create_service_account(
+        self,
+        org: str,
+        *,
+        name: str,
+        role: str,
+        scopes: list[str],
+        expires_in_days: int,
+    ) -> ServiceAccountToken:
+        return self._request(
+            "POST",
+            f"/orgs/{_seg(org)}/service-accounts",
+            ServiceAccountToken,
+            payload={
+                "name": name,
+                "role": role,
+                "scope": scopes,
+                "expires_in_days": expires_in_days,
+            },
+        )
+
+    def rotate_service_account(
+        self,
+        org: str,
+        slug: str,
+        *,
+        scopes: list[str] | None,
+        expires_in_days: int,
+    ) -> ServiceAccountToken:
+        """``scopes=None`` keeps the scopes the account's newest token carries."""
+        if scopes is None:
+            current = {
+                a.slug: a for a in self.list_service_accounts(org).service_accounts
+            }
+            if slug not in current:
+                raise ApiFailed(
+                    404,
+                    ApiError(
+                        code=ErrorCode.NOT_FOUND,
+                        message=f"No service account {slug!r}.",
+                    ),
+                )
+            scopes = current[slug].scopes
+            if not scopes:
+                raise ApiFailed(
+                    400,
+                    ApiError(
+                        code=ErrorCode.INVALID_REQUEST,
+                        message=f"{slug!r} holds no token to copy scopes from;"
+                        " pass --scope.",
+                    ),
+                )
+        return self._request(
+            "POST",
+            f"/orgs/{_seg(org)}/service-accounts/{_seg(slug)}/token",
+            ServiceAccountToken,
+            payload={"scope": scopes, "expires_in_days": expires_in_days},
+        )
+
+    def delete_service_account(self, org: str, slug: str) -> DeleteResult:
+        return self._request(
+            "DELETE", f"/orgs/{_seg(org)}/service-accounts/{_seg(slug)}", DeleteResult
+        )
 
     def list_invitations(self, org: str) -> InvitationList:
         return self._request("GET", f"/orgs/{_seg(org)}/invitations", InvitationList)

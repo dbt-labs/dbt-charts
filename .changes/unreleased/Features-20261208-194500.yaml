@@ -1,0 +1,5 @@
+kind: Features
+body: A map drawn 900 px wide or more draws its region borders twice as wide, and a map that dashes its regions with no value (`no_data_dash`) generalizes their coasts and names the dash in a key note. `style.canvas_borders` parts touching solid regions of a patterned category map with a canvas border.
+time: 2026-12-08T19:45:00.000000-08:00
+custom:
+    Feature: chart_map

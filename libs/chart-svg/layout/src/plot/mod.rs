@@ -53,5 +53,6 @@ pub mod tilt;
 pub mod time_axis;
 pub mod time_cadence;
 pub mod value_axis;
+pub mod xray;
 
 pub use cartesian::{draw, plan, plan_at, plan_strip, Env, Heading, Painted, PlotPlan};

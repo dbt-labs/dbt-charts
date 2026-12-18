@@ -1,0 +1,3 @@
+kind: Fixes
+body: In a table's money column, a total or summary row more than one digit longer than the other rows no longer pushes every row's currency symbol away from its number; that row's symbol sits beside its own digits instead. A number column is also never squeezed narrower than its symbol, digits and padding, so its symbol never touches the column to its left.
+time: 2026-12-17T03:40:29.000000000Z

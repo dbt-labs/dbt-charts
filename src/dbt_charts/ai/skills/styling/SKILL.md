@@ -91,7 +91,7 @@ Also exist: `sign_placement`, `repeat`.
 - `default_table_height` (number): Placeholder table height in pixels
 - `marks` (mapping): Global mark defaults (tier-1 of the marks cascade)
 - `font` (mapping|text): Chart-level font overrides
-Also exist: `preferred_width`, `padding`, `background`, `aspect_ratio`, `min_height`, `max_height`, `color`, `title`, `hover_emphasis`, `dashes`, `label_usable_ratio`, `axis`, `axis_x`, `axis_y`, `axis_quantitative`, `axis_band`, `plot`, `bar`, `funnel`, `line`, `area`, `scatter`, `histogram`, `heatmap`, `geoshape`, `point_map`, `pie`, `donut`, `key`, `kpi`, `table`, `spark_bar`, `support_table`, `callout`.
+Also exist: `preferred_width`, `padding`, `background`, `aspect_ratio`, `min_height`, `max_height`, `color`, `title`, `category_patterns`, `hover_emphasis`, `dashes`, `label_usable_ratio`, `axis`, `axis_x`, `axis_y`, `axis_quantitative`, `axis_band`, `plot`, `bar`, `funnel`, `line`, `area`, `scatter`, `histogram`, `heatmap`, `geoshape`, `point_map`, `pie`, `donut`, `key`, `kpi`, `table`, `spark_bar`, `support_table`, `callout`.
 
 `style.charts.bar, a bar chart's style`:
 - `background`: Chart-local background color override
@@ -251,7 +251,7 @@ Also exist: `font`, `format`, `glyph`.
 - `column_defaults` ({width, align, format, background, font}): Table-level column defaults applied to every column
 - `columns` (map of mapping): Per-column display configuration keyed by column name (label, format, width, etc.)
 - `row_numbers` ({visible, header, align, font}): Leading row-number column configuration
-Also exist: `title`, `preferred_width`, `padding`, `background`, `font`, `border`, `color`, `outer_padding`, `bottom_padding`, `column_layout`, `title_row`, `hide_underscore_columns`, `paginator`, `scrollbar`, `scroll_shadow`, `symbol_mode`, `more_rows`, `empty_state`, `spark`, `transpose`, `text_baseline_offset`, `title_subtitle_gap`.
+Also exist: `title`, `preferred_width`, `padding`, `background`, `font`, `border`, `color`, `scale_palettes_follow_ink`, `outer_padding`, `bottom_padding`, `column_layout`, `title_row`, `hide_underscore_columns`, `paginator`, `scrollbar`, `scroll_shadow`, `symbol_mode`, `more_rows`, `empty_state`, `spark`, `transpose`, `text_baseline_offset`, `title_subtitle_gap`.
 
 `table style.header`: `visible`, `height`, `font`, `font_compact`, `background`, `max_lines`, `divider`.
 

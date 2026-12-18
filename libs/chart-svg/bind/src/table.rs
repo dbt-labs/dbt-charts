@@ -190,7 +190,13 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let carve = match text_color.as_deref() {
         Some(text_color) => {
             let canvas = placed.canvas(&style.background.clone().map_or(Tri::Unset, Tri::Value), placed.scope())?;
-            Some(table_conditional::Carve { text_color, dark_canvas: !color::is_light_canvas(&canvas).map_err(diag::err_internal)? })
+            let dark_canvas = !color::is_light_canvas(&canvas).map_err(diag::err_internal)?;
+            let ink_tints = match (style.scale_palettes_follow_ink == Some(true), placed.ink()) {
+                (false, _) => None,
+                (true, Some(ink)) => Some((canvas, ink)),
+                (true, None) => return Err(diag::err_table_shape_invalid("`scale_palettes_follow_ink` shades named palettes in tints of the ink, and `style.roles.ink` is not a color")),
+            };
+            Some(table_conditional::Carve { text_color, dark_canvas, ink_tints })
         }
         None => None,
     };
@@ -701,11 +707,16 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
         return Err(diag::err_table_shape_invalid("no column is visible"));
     }
     let summary: Vec<bool> = roles.iter().map(|role| role.is_summary()).collect();
+    // A column `scale_palettes_follow_ink` shades in tints of the ink.
+    let shaded = |name: &str| {
+        style.scale_palettes_follow_ink == Some(true)
+            && style.columns.get(name).and_then(|column| column.scale.as_ref()).and_then(|scale| scale.background.as_ref()).is_some_and(|target| matches!(&target.palette, ColumnPalette::Name(name) if board_model::palette::palette_family(name.as_str()).is_ok_and(|family| matches!(family, "sequential" | "diverging"))))
+    };
     let numbers: Vec<Vec<Option<&serde_json::Number>>> = pending.iter().map(|column| column.numbers.iter().map(Option::as_ref).collect()).collect();
     let inputs: Vec<NumberInput<'_>> = pending
         .iter()
         .zip(&numbers)
-        .map(|(column, cells)| NumberInput { cells, name: &column.name, tiers: Tiers { own: column.own.as_ref(), column: column.declared, board: column.board, inferred: None }, at: &column.at, pivot_leaf: pivot.as_ref().is_some_and(|wide| wide.col_order.iter().skip(wide.n_row_dims).any(|leaf| *leaf == column.name)), role: if column.out.is_some() { Role::Painted } else if column.text { Role::TextVote } else { Role::Vote } })
+        .map(|(column, cells)| NumberInput { cells, name: &column.name, tiers: Tiers { own: column.own.as_ref(), column: column.declared, board: column.board, inferred: None }, at: &column.at, every_row: pivot.as_ref().is_some_and(|wide| wide.col_order.iter().skip(wide.n_row_dims).any(|leaf| *leaf == column.name)) || shaded(&column.name), role: if column.out.is_some() { Role::Painted } else if column.text { Role::TextVote } else { Role::Vote } })
         .collect();
     match number_columns(&inputs, formats, style.symbol_mode, &summary, source.shared_scale) {
         Err(error) if error.code == codes::ERR_PERCENT_RANGE.id => return Ok(Err(chart_failure(id, error))),
@@ -1624,8 +1635,9 @@ pub struct NumberInput<'a> {
     pub tiers: Tiers<'a>,
     pub at: &'a str,
     pub role: Role,
-    /// A pivot's leaf column: a cross-tab has no top row to carry a unit down, so it prints its symbols on every row.
-    pub pivot_leaf: bool,
+    /// The column prints its symbols on every row: a pivot's leaf, whose cross-tab has no top row to carry a unit down, or a
+    /// column a one-ink theme shades in tints, whose fills leave no row to carry it.
+    pub every_row: bool,
 }
 
 /// What a column bakes before its cells are formatted.
@@ -1690,7 +1702,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
             }
             // `column_symbol_mode`: the format's own `repeat` over the table's.
             let symbols = match baked.format.repeat {
-                None if input.pivot_leaf => SymbolMode::All,
+                None if input.every_row => SymbolMode::All,
                 None => symbols,
                 Some(Repeat::Anchor) => SymbolMode::Anchors,
                 Some(Repeat::Every) => SymbolMode::All,

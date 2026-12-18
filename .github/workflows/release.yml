@@ -1,8 +1,6 @@
 name: Release to PyPI
 
-# Tag naming: dbt-charts-vX.Y.Z. dbt-charts-playground publishes from the
-# monorepo (.github/workflows/release-dbt-charts-playground.yml there) — this
-# repo builds and publishes a single root-level package.
+# Tag naming: dbt-charts-vX.Y.Z.
 #
 # Guard sequence (non-semver tag, tag not on main or a release branch, frozen-schema verify,
 # artifact audit) matches what the monorepo's own dbt-charts PyPI publish

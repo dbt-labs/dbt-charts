@@ -7,6 +7,7 @@ pub mod bar;
 pub mod board;
 pub mod callout;
 pub mod category_colors;
+pub mod category_patterns;
 pub mod chart_base;
 pub mod charts;
 pub mod dump_shape;

@@ -107,7 +107,7 @@ type Measure<'a> = &'a mut dyn FnMut(&str) -> Result<f64, Diagnostic>;
 /// data's first to its last (`resolve_vega_label_layout`, a line or area's continuous scale).
 /// `label_auto`: no `labels.time_unit` was authored (or the one authored named no period the data
 /// spans), so daily and weekly data try their native labels before the bucketed ladder.
-pub fn resolve(context: &Context, 
+pub fn resolve(context: &Context,
     span: &[Date],
     data: TimeUnit,
     format: TimeUnit,
@@ -141,7 +141,7 @@ pub fn resolve(context: &Context,
 /// The labels `cadence` draws over `span` (`build_temporal_labels`): the dates that open its
 /// visibility grain (every `year_step`-th year at year cadence), each with the rows it paints. The
 /// first, the span's earliest, carries the axis's context row.
-pub fn labeled(context: &Context, 
+pub fn labeled(context: &Context,
     span: &[Date],
     data: TimeUnit,
     cadence: &Cadence,
@@ -202,7 +202,8 @@ impl Ladder<'_> {
     /// Daily data, or weekly data over bucket-aligned marks, labels unset (`resolve_vega_label_layout`'s
     /// first native branch): the day numbers (daily only), then the weeks' (the Mondays' over daily
     /// data), when each clears; else the month ladder when two month starts are there to promote to;
-    /// else the weeks alone, tilted rather than thinned.
+    /// else the weeks alone, tilted rather than thinned. A span holding no Monday is refused, except on a
+    /// fiscal board, whose days stand as they are ([`Self::crowded`]).
     fn submonth(&self, context: &Context, measure: Measure) -> Result<Cadence, Diagnostic> {
         for &candidate in self.native_candidates() {
             if self.candidate_fits(context, candidate, measure)? {
@@ -214,6 +215,11 @@ impl Ladder<'_> {
         }
         let mondays = submonth_candidate_indices(self.dates, self.data, TimeUnit::YearWeek);
         if mondays.is_empty() {
+            // A fiscal board's first day names its month beside the day, so its days stop clearing on cards a
+            // calendar board's still clear on: they stand, crowded as any row is, where a calendar axis is refused.
+            if self.fiscal_start != 1 {
+                return self.crowded(context, TimeUnit::YearMonthDate, measure);
+            }
             return Err(Diagnostic::refused(
                 "a continuous daily axis spanning no Monday has no weekly rung",
             ));
@@ -242,7 +248,7 @@ impl Ladder<'_> {
         let space = measure(" ")?;
         let (mut day_row, mut context_row) = (Vec::new(), Vec::new());
         for (position, &index) in indices.iter().enumerate() {
-            let (day, context) = label_rows(context, 
+            let (day, context) = label_rows(context,
                 self.dates[index],
                 candidate,
                 position == 0,
@@ -278,6 +284,12 @@ impl Ladder<'_> {
         if self.openers(TimeUnit::YearMonth, 1).len() >= 2 {
             return self.resolve(context, TimeUnit::YearMonth, measure);
         }
+        self.crowded(context, format, measure)
+    }
+
+    /// Every label of `format` as it stands, each as wide as its widest row plus a space, thinned or tilted where
+    /// they crowd.
+    fn crowded(&self, context: &Context, format: TimeUnit, measure: Measure) -> Result<Cadence, Diagnostic> {
         let gap = measure(" ")?;
         let mut gapped = |text: &str| Ok(measure(text)? + gap);
         let widths = (0..self.dates.len())
@@ -402,7 +414,7 @@ impl Ladder<'_> {
         vocabulary: TimeUnit,
         first: bool,
     ) -> Result<(String, String), Diagnostic> {
-        label_rows(context, 
+        label_rows(context,
             self.dates[at],
             vocabulary,
             first,
@@ -462,7 +474,7 @@ impl Ladder<'_> {
         measure: Measure,
     ) -> Result<bool, Diagnostic> {
         let mut text_width = |text: &str| measure(text).map_err(|error| error.to_string());
-        visibility_fits(context, 
+        visibility_fits(context,
             labeled,
             self.dates,
             self.data,
@@ -479,8 +491,10 @@ impl Ladder<'_> {
 
 /// The two rows a tick of `grain` paints (`format_label`): the grain's own text and its context,
 /// the year for a month or quarter that opens a fiscal year or is the axis's first, the month for
-/// a day or week that opens one (with the year when it opens a fiscal year too).
-pub fn label_rows(context: &Context, 
+/// a day or week that opens one (with the year when it opens a year too). On a board whose fiscal
+/// year does not start in January a day or week names its month in its own text, and its context is
+/// the fiscal year alone.
+pub fn label_rows(context: &Context,
     date: Date,
     grain: TimeUnit,
     first: bool,

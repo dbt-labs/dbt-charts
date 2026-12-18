@@ -1942,6 +1942,20 @@
     nested ones and is not a conflict.
   summary: Fired when two nested boards pin the same value to different colors.
   docs_topic: charts
+- code: ERR-CATEGORY-PATTERN-PIN-UNDRAWN
+  level: error
+  title: A category_patterns pin names a field no patterned chart draws
+  template: '`style.charts.category_patterns.{field}` pins patterns for `{field}`, but no chart
+    on this board that draws patterns (bar, area, pie, donut, heatmap) has `color: {field}` or
+    `pattern: {field}`, so no pin can draw.'
+  fix: Pin a field a bar, area, pie, donut or heatmap chart names in `color:` or `pattern:`.
+    Lines, scatters and the other families draw no pattern fills.
+  doc: Fired when a field pinned under `style.charts.category_patterns` is named by the `color:`
+    or `pattern:` channel of no bar, area, pie, donut or heatmap chart, on the root board or any
+    nested one. Typical causes are a misspelled column, or a pin meant for a family that draws no
+    pattern fills, such as a line or scatter chart.
+  summary: Fired when a category_patterns pin names a field no patterned chart draws.
+  docs_topic: charts
 - code: WARN-CATEGORY-COLOR-PIN-ORPHAN
   level: warning
   title: A category_colors pin names a field no chart colors by

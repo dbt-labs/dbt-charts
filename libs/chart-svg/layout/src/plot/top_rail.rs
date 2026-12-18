@@ -9,6 +9,7 @@ use scene::{Attrs, Node, Role};
 
 use crate::contract::{mark_group, series_label_attrs, SERIES_KEY};
 use crate::geom::{Insets, Size};
+use crate::legend_view::{clear_in_row, LegendView};
 use crate::plot::endpoint_rail::Face;
 use crate::plot::points::linear;
 use crate::plot::value_axis::pixel;
@@ -82,28 +83,45 @@ impl<'a> RowRail<'a> {
     /// The labels in the card's coordinates, around a plot of `size` at `origin` whose pane's ink reaches `axes` past it, and
     /// `headers` above it.
     pub fn labels(&self, (origin, size): ((f64, f64), Size), axes: Insets, headers: f64, fonts: &FontBook) -> Result<Vec<Node>, Diagnostic> {
-        let plane = self.plane;
+        // A held view leaves the strip where the whole chart draws it: names and segments come from the unviewed twin, whose
+        // value axis the held plot box is pinned to; the view only recedes the names it hides.
+        let held = self.plane;
+        let plane = held.view().and_then(|view| view.unviewed.as_ref()).unwrap_or(held);
         let Some((base, [datums])) = plane.layers().first().map(|base| (base, base.panels.as_slice())) else { return Err(diag::err_internal("a top rail stands over one panel of bars")) };
         let y = &linear(&plane.y()[base.y_scale], "y")?.domain;
         let at = |value: f64| origin.0 + pixel(y, value, 0.0, size.width);
-        let rail = self.face.rail();
+        let Some(rail) = plane.naming().rail.as_ref() else { return Err(diag::err_internal("the unviewed twin of a railed plot names its series on a rail")) };
         let baseline = if self.below() { self.strip.baseline_below(origin.1 + size.height, axes.bottom) } else { self.strip.baseline(origin.1, axes.top.max(headers)) };
         let row = if self.below() { datums.iter().filter_map(|datum| match datum.x { Pos::Band(band) => Some(band), _ => None }).max().unwrap_or(0) } else { 0 };
+        let view = self.face.rail().toggle.as_ref().map(LegendView::of_toggle);
+        let family = self.face.family.as_str();
+        let axis = measure::fonts::css_weight_axis(&self.face.weight).map_err(diag::err_internal)?;
+        let width = |text: &str, size: f64| fonts.run(text, &measure::shaped::Font { family, size, weight: axis, italic: false, features: &[] }).map(|run| run.advance);
+        let gap = width(" ", self.face.size).map_err(diag::err_internal)?;
         let mut labels = Vec::new();
+        let mut last = f64::NEG_INFINITY;
         // A segment holding no positive value is not named.
         for end in &rail.ends {
             let Some(datum) = datums.iter().find(|datum| datum.defined && datum.series == end.series && matches!(datum.x, Pos::Band(band) if band == row) && datum.y1 > datum.y0) else { continue };
             let name = plane.series()[end.series].display.as_str();
+            let center = segment_mid(at(datum.y0), at(datum.y1));
+            last = last.max(center + width(name, self.face.size).map_err(diag::err_internal)? / 2.0);
             let attrs = Attrs::new().set("text-anchor", "middle").vega("font-family", self.face.family.as_str()).num("font-size", self.face.size).set("font-weight", self.face.weight.as_str()).set("font-style", "normal").set(SERIES_KEY, plane.rail_key(end.series)).set("fill", Face::fill(end));
             let attrs = match rail.field.as_deref() {
                 Some(field) => attrs.extend(series_label_attrs(field, name).map_err(diag::err_internal)?),
                 None => attrs,
             };
-            labels.push(crate::text::plain(fonts, Role::Label, (segment_mid(at(datum.y0), at(datum.y1)), baseline), self.face.press(attrs, name), name).map_err(diag::err_internal)?);
+            labels.push(crate::text::plain(fonts, Role::Label, (center, baseline), self.face.press(attrs, name), name).map_err(diag::err_internal)?);
         }
+        let clear_ink = held.naming().authored.style.base.label.element.font.color.as_ref();
+        let font = (self.face.family.as_str(), self.face.size, self.face.weight.as_str(), "normal");
+        let clear = match &view {
+            Some(view) if last.is_finite() => clear_in_row(view, clear_ink, (last + gap, baseline), origin.0 + size.width - last - gap, font, width).map_err(diag::err_internal)?,
+            _ => None,
+        };
         match rail.field {
-            Some(_) => Ok(vec![mark_group("text", "concat_0_marks", labels).map_err(diag::err_internal)?]),
-            None => Ok(labels),
+            Some(_) => Ok([mark_group("text", "concat_0_marks", labels).map_err(diag::err_internal)?].into_iter().chain(clear).collect()),
+            None => Ok(labels.into_iter().chain(clear).collect()),
         }
     }
 }

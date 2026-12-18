@@ -1188,7 +1188,7 @@ pub fn complete_buckets(domain: &Dates, tu: TimeUnit, fiscal_start: u8) -> Dates
 /// modes fill the interior gaps of each series from its observed rows). Rows
 /// that carry no parseable `x` are dropped, as the engine's key lookup never
 /// matches them to a bucket.
-pub fn complete_ordinal_rows(context: &crate::context::Context, 
+pub fn complete_ordinal_rows(context: &crate::context::Context,
     rows: &[serde_json::Map<String, serde_json::Value>],
     x_field: &str,
     dim_fields: &[&str],
@@ -1421,6 +1421,17 @@ pub fn opens_fiscal_period(m: u8, period_len: i32, fiscal_start: u8) -> bool {
     (m as i32 - fiscal_start as i32).rem_euclid(period_len) == 0
 }
 
+/// The year stamp an axis paints for a date: the calendar year when the fiscal year
+/// starts in January, else `FY` and the two-digit year the date's fiscal year ends in
+/// (a February start: February 2026 to January 2027 is `FY27`).
+pub fn year_stamp(year: i32, month: u8, fiscal_start: u8) -> String {
+    if fiscal_start == 1 {
+        return format!("{year:04}");
+    }
+    let ends_in = if month >= fiscal_start { year + 1 } else { year };
+    format!("FY{:02}", ends_in % 100)
+}
+
 /// Position within `labeled` of the earliest date: the tick that carries the
 /// year-context row, wherever a descending domain paints it.
 pub fn chronological_first(dates: &[(i32, u8, u8)], labeled: &[usize]) -> usize {
@@ -1433,8 +1444,10 @@ pub fn chronological_first(dates: &[(i32, u8, u8)], labeled: &[usize]) -> usize 
 /// - `year`:         ("2024", "")
 /// - `yearquarter`:  ("Q1",   "2024" at anchor/yr-start, else "")
 /// - `yearmonth`:    ("Jan",  "2024" at anchor/Jan, else "")
+/// - a non-January fiscal start reads `FY27` wherever a year stamp is drawn (`year_stamp`)
 /// - `yearweek`/`yearmonthdate`: (day_of_month, "Jan'24" at anchor/yr-start opener, "Jan" at other month openers, else "")
-pub fn format_label(context: &crate::context::Context, 
+/// - the same over a non-January fiscal start: ("1 Feb" at anchor/month openers, else day_of_month; "FY27" at anchor/yr-start opener, else "")
+pub fn format_label(context: &crate::context::Context,
     year: i32,
     month: u8,
     day: u8,
@@ -1445,10 +1458,10 @@ pub fn format_label(context: &crate::context::Context,
     // True when `month` falls in the
     // fiscal year's first month. A no-op at the default `fiscal_start == 1`.
     let is_year_start = opens_fiscal_period(month, 12, fiscal_start);
-    let year2 = year % 100;
+    let stamp = year_stamp(year, month, fiscal_start);
 
     Ok(match label_tu {
-        TimeUnit::Year => (format!("{year:04}"), String::new()),
+        TimeUnit::Year => (stamp, String::new()),
 
         TimeUnit::YearQuarter => {
             // Shift the
@@ -1458,7 +1471,7 @@ pub fn format_label(context: &crate::context::Context,
             let q = fiscal_month / 3 + 1;
             let row1 = display_text::language::tr("time.quarter", None, &[("n", &q.to_string())])?;
             let row2 = if is_first || is_year_start {
-                format!("{year:04}")
+                stamp
             } else {
                 String::new()
             };
@@ -1468,7 +1481,7 @@ pub fn format_label(context: &crate::context::Context,
         TimeUnit::YearMonth => {
             let row1 = month_abbr(context, month)?;
             let row2 = if is_first || is_year_start {
-                format!("{year:04}")
+                stamp
             } else {
                 String::new()
             };
@@ -1476,22 +1489,24 @@ pub fn format_label(context: &crate::context::Context,
         }
 
         TimeUnit::YearWeek | TimeUnit::YearMonthDate => {
-            let row1 = format!("{day}");
-            // Row 2: "Mon'YY" at anchor or (month-opener AND year-start), "Mon" at other month openers
             let opens_month = match label_tu {
                 TimeUnit::YearWeek => day <= 7,
                 _ => day == 1,
             };
-            let row2 = if is_first || (opens_month && is_year_start) {
-                // Anchor or fiscal-year-opening month opener: "Jan'24"
-                let mon = month_abbr(context, month)?;
-                format!("{mon}'{year2:02}")
-            } else if opens_month {
-                // Other month openers: bare month name
-                month_abbr(context, month)?
-            } else {
-                String::new()
-            };
+            let names_month = is_first || opens_month;
+            let stamped = is_first || (opens_month && is_year_start);
+            if fiscal_start == 1 {
+                // Row 2: "Jan'24" at the first label or a January opener, "Feb" at other month openers.
+                let row2 = match (names_month, stamped) {
+                    (_, true) => format!("{}'{:02}", month_abbr(context, month)?, year % 100),
+                    (true, false) => month_abbr(context, month)?,
+                    (false, false) => String::new(),
+                };
+                return Ok((format!("{day}"), row2));
+            }
+            // A fiscal board names the month beside the day and keeps the second row for the fiscal year alone.
+            let row1 = if names_month { format!("{day} {}", month_abbr(context, month)?) } else { format!("{day}") };
+            let row2 = if stamped { stamp } else { String::new() };
             (row1, row2)
         }
     })

@@ -317,10 +317,10 @@ impl Found<'_> {
                         ..Node::new(Role::Chrome, Attrs::new(), node.shape.clone())
                     }));
                 }
-                // A second stroke pass (a bar's outline-only pass, a pattern's edge): the same
-                // outline with no fill. The undercoat and the mask each take it again, so an
+                // A second stroke pass (a bar's outline-only pass, a pattern's edge), or an open ring a bar draws in its own
+                // fill: the same outline, in the undercoat and the mask only. The undercoat and the mask each take it again, so an
                 // antialiased edge pixel is covered once per pass.
-                let overlay = node.role == Role::Chrome && unfilled;
+                let overlay = node.role == Role::Chrome;
                 let outline = Node::new(
                     Role::Chrome,
                     stroke_shape(

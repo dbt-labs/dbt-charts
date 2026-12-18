@@ -59,6 +59,7 @@ from dbt_charts.cloud_client.client import (
     MIN_POLL_INTERVAL_SECONDS,
     PICK_POLL_SECONDS,
     PICK_WAIT_SECONDS,
+    SERVICE_ACCOUNT_SCOPE,
     CloudClient,
     GitHubConnectBegun,
     client_from_config,
@@ -135,6 +136,8 @@ from dbt_charts.cloud_client.contract import (
     PublicAccess,
     RepoPick,
     RoleList,
+    ServiceAccountList,
+    ServiceAccountToken,
     SetupStage,
     SourceList,
     TeamList,
@@ -296,6 +299,11 @@ member_app = typer.Typer(
 invite_app = typer.Typer(
     name="invite", help="Manage pending invitations.", no_args_is_help=True
 )
+service_account_app = typer.Typer(
+    name="service-accounts",
+    help="Machine identities with long-lived tokens, for CI and agents.",
+    no_args_is_help=True,
+)
 grant_app = typer.Typer(
     name="grant", help="Manage connector grants.", no_args_is_help=True
 )
@@ -323,6 +331,7 @@ cloud_app.add_typer(connection_app, name="connection")
 cloud_app.add_typer(source_app, name="source")
 cloud_app.add_typer(member_app, name="member")
 cloud_app.add_typer(invite_app, name="invite")
+cloud_app.add_typer(service_account_app, name="service-accounts")
 cloud_app.add_typer(grant_app, name="grant")
 cloud_app.add_typer(access_app, name="access")
 cloud_app.add_typer(team_app, name="team")
@@ -1496,6 +1505,138 @@ def member_show(
         print_json_result(result)
         return
     _print_member_access(result)
+
+
+# Documented CLI defaults; the API requires both fields and defaults neither.
+SERVICE_TOKEN_DEFAULT_DAYS = 365
+SERVICE_ACCOUNT_DEFAULT_ROLE = "creator"
+
+ServiceScopeOption = Annotated[
+    list[str] | None,
+    typer.Option(
+        "--scope",
+        help="Scope the token carries; repeat for several. Cannot exceed your own"
+        f" token's. Default: {SERVICE_ACCOUNT_SCOPE.replace(' ', ', ')} (rotate keeps"
+        " the account's current scopes).",
+    ),
+]
+ServiceExpiryOption = Annotated[
+    int,
+    typer.Option(
+        "--expires-in-days",
+        min=1,
+        help="Days until the token expires (the server allows at most 730).",
+    ),
+]
+
+
+def _print_new_service_token(result: ServiceAccountToken) -> None:
+    """The token alone on stdout, so `TOKEN=$(dct cloud service-accounts create ...)`
+    captures it; everything a person needs to read goes to stderr."""
+    account = result.service_account
+    err_console.print(
+        f"{escape(account.slug)} ({escape(account.email)}), {account.role},"
+        f" expires {account.expires_at:%Y-%m-%d}."
+    )
+    err_console.print(
+        "Set the token as DCT_CLOUD_TOKEN in your CI secrets."
+        " It is shown once and cannot be recovered."
+    )
+    typer.echo(result.token)
+
+
+@service_account_app.command("list")
+def service_account_list(
+    org: OrgOption = None, host: HostOption = None, as_json: JsonOption = False
+) -> None:
+    """List the organization's service accounts."""
+    with _cloud(host, as_json) as (client, config):
+        result = client.list_service_accounts(_org(client, config, org))
+    if as_json:
+        print_json_result(result)
+        return
+    _print_service_accounts(result)
+
+
+@service_account_app.command("create")
+def service_account_create(
+    name: Annotated[str, typer.Option("--name", help="Display name, e.g. ci")],
+    role: Annotated[
+        str,
+        typer.Option(
+            "--role",
+            help="Organization role: admin, creator, or viewer. Bounds what the"
+            " account can do whatever its scopes say.",
+        ),
+    ] = SERVICE_ACCOUNT_DEFAULT_ROLE,
+    scope: ServiceScopeOption = None,
+    expires_in_days: ServiceExpiryOption = SERVICE_TOKEN_DEFAULT_DAYS,
+    org: OrgOption = None,
+    host: HostOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Create a service account and print its token once.
+
+    The account is a bot member of this organization. Set the token as
+    DCT_CLOUD_TOKEN and every `dct cloud` verb runs as the account, bounded by its
+    role, its grants, its scopes, and this one organization. Grant it access by
+    its email like any member.
+    """
+    scopes: list[str] = scope or SERVICE_ACCOUNT_SCOPE.split()
+    with _cloud(host, as_json) as (client, config):
+        result = client.create_service_account(
+            _org(client, config, org),
+            name=name,
+            role=role,
+            scopes=scopes,
+            expires_in_days=expires_in_days,
+        )
+    if as_json:
+        print_json_result(result)
+        return
+    _print_new_service_token(result)
+
+
+@service_account_app.command("rotate")
+def service_account_rotate(
+    slug: Annotated[str, typer.Argument(help="Service account slug")],
+    scope: ServiceScopeOption = None,
+    expires_in_days: ServiceExpiryOption = SERVICE_TOKEN_DEFAULT_DAYS,
+    org: OrgOption = None,
+    host: HostOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Revoke every token the account holds and print a new one once."""
+    with _cloud(host, as_json) as (client, config):
+        result = client.rotate_service_account(
+            _org(client, config, org),
+            slug,
+            scopes=scope,
+            expires_in_days=expires_in_days,
+        )
+    if as_json:
+        print_json_result(result)
+        return
+    _print_new_service_token(result)
+
+
+@service_account_app.command("delete")
+def service_account_delete(
+    slug: Annotated[str, typer.Argument(help="Service account slug")],
+    org: RefusingOrgOption = None,
+    yes: YesOption = False,
+    host: HostOption = None,
+    as_json: JsonOption = False,
+) -> None:
+    """Delete a service account; its tokens stop working at once."""
+    with _cloud(host, as_json) as (client, config):
+        org_slug = _org(client, config, org, refuse_default=REFUSE_DEFAULT_DESTRUCTIVE)
+        _confirm_destructive("service account", f"{org_slug}/{slug}", yes)
+        result = client.delete_service_account(org_slug, slug)
+    if as_json:
+        print_json_result(result)
+        return
+    typer.echo(result.message)
 
 
 def _filters(**values: str | bool | None) -> dict[str, str]:
@@ -3712,6 +3853,22 @@ def _print_members(result: MemberList) -> None:
     table = _table("EMAIL", "NAME", "ROLE")
     for member in result.members:
         table.add_row(member.email, member.name, member.role)
+    dct_console().print(table)
+
+
+def _print_service_accounts(result: ServiceAccountList) -> None:
+    if not result.service_accounts:
+        typer.echo("No service accounts yet.")
+        return
+    table = _table("SLUG", "EMAIL", "ROLE", "SCOPES", "EXPIRES")
+    for account in result.service_accounts:
+        table.add_row(
+            account.slug,
+            account.email,
+            account.role,
+            " ".join(account.scopes),
+            f"{account.expires_at:%Y-%m-%d}" if account.expires_at else "no token",
+        )
     dct_console().print(table)
 
 

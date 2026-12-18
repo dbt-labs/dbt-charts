@@ -166,6 +166,8 @@ pub struct RectStyle {
     pub stroke: Option<Stroke>,
     /// Enclosure inset around a note's text box, px; a band has none.
     pub padding: Option<f64>,
+    /// Whether the fill paints as a halftone.
+    pub halftone: bool,
 }
 
 #[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -724,7 +726,7 @@ pub(crate) mod tests {
             (0, Box::new(|v: &mut Value| v["text"] = "two\nlines".into())),
             // a mark the type never draws
             (0, Box::new(|v: &mut Value| v["style"]["area"] = serde_json::json!({"opacity": 1, "fill": "red"}))),
-            (11, Box::new(|v: &mut Value| v["style"]["rect"] = serde_json::json!({"opacity": 1, "fill": "red", "stroke": null, "padding": null}))),
+            (11, Box::new(|v: &mut Value| v["style"]["rect"] = serde_json::json!({"opacity": 1, "fill": "red", "stroke": null, "padding": null, "halftone": false}))),
             (3, Box::new(|v: &mut Value| v["style"]["rule"] = serde_json::json!({"opacity": 1, "stroke": {"color": "red", "width": 1, "dasharray": null}, "ladder": [], "avoid": []}))),
             // an `auto` stroke with no ladder to pick from
             (0, Box::new(|v: &mut Value| v["style"]["rule"]["ladder"] = serde_json::json!([]))),

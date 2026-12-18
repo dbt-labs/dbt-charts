@@ -187,12 +187,20 @@ impl CellMarks {
     }
 }
 
-/// The paint of `value` on a pattern ramp over `[min, max]`: its step, inked in the end of the gradient the value leans to.
-fn ramp_paint(plan: &PatternPlan, (min, max, colors): (f64, f64, &bind::color_scale::GradientColors), value: f64) -> Result<PatternPaint, Diagnostic> {
+/// The paint of `value` on a pattern ramp over `[min, max]`: its step, inked in the end of the gradient the value leans to. A textured
+/// diverging ramp steps by distance from its hinge, and a value at the hinge is plain canvas.
+fn ramp_paint(plan: &PatternPlan, heat: &Heatmap, (min, max, colors): (f64, f64, &bind::color_scale::GradientColors), value: f64) -> Result<PatternPaint, Diagnostic> {
     let diverging = plan.spec().is_some_and(|spec| spec.scale == PatternKind::Diverging);
-    let end = if diverging && value < 0.0 { min } else { max };
+    let hinge = heat.texture.as_ref().map_or(0.0, |texture| texture.hinge);
+    let end = if diverging && value < hinge { min } else { max };
     let hue = colors.at(min, max, end).map_err(diag::err_internal)?;
-    Ok(plan.step(plan.step_of(value, min, max)?, &hue)?)
+    match &heat.texture {
+        Some(texture) => match bind::color_scale::diverging_step(value, texture.hinge, (min, max), texture.shared_arm) {
+            Some(step) => Ok(plan.step(step, &hue)?),
+            None => Ok(PatternPaint::Color(texture.canvas.clone())),
+        },
+        None => Ok(plan.step(plan.step_of(value, min, max)?, &hue)?),
+    }
 }
 
 /// The plan of a heatmap's pattern channel and each cell's paint under it: a ramp's step, a category's motif of its slot, any other cell its
@@ -203,16 +211,16 @@ pub(crate) fn paints(heat: &Heatmap, chart_id: &str) -> Result<(PatternPlan, Vec
         None => PatternPlan::default(),
     };
     // `tints`: every step and slot draws the flat tint the pattern library gives a mark too small for its tile.
-    let plan = if heat.tints { plan.tinted() } else { plan };
+    let plan = if heat.tints && heat.texture.is_none() { plan.tinted() } else { plan };
     match (&heat.coloring, plan.is_active()) {
-        (HeatColoring::Categories { fills, .. }, true) => {
+        (HeatColoring::Categories { fills, domain }, true) => {
             for (rung, (&slot, hue)) in heat.slots.iter().zip(fills).enumerate() {
-                plan.category(slot, rung, fills.len(), hue)?;
+                plan.category(domain.get(rung).map(String::as_str), slot, rung, fills.len(), hue)?;
             }
         }
         (HeatColoring::Gradient { min, max, ticks, colors }, true) => {
             for &tick in ticks {
-                ramp_paint(&plan, (*min, *max, colors), tick)?;
+                ramp_paint(&plan, heat, (*min, *max, colors), tick)?;
             }
         }
         _ => {}
@@ -221,8 +229,11 @@ pub(crate) fn paints(heat: &Heatmap, chart_id: &str) -> Result<(PatternPlan, Vec
         .cells
         .iter()
         .map(|cell| match (&heat.coloring, plan.is_active(), cell.slot, cell.value) {
-            (HeatColoring::Gradient { min, max, colors, .. }, true, _, Some(value)) => ramp_paint(&plan, (*min, *max, colors), value),
-            (HeatColoring::Categories { fills, .. }, true, Some(slot), _) => Ok(plan.category(slot, slot, fills.len(), cell.fill.as_deref().unwrap_or("none"))?),
+            (HeatColoring::Gradient { min, max, colors, .. }, true, _, Some(value)) => ramp_paint(&plan, heat, (*min, *max, colors), value),
+            (HeatColoring::Categories { fills, domain }, true, Some(slot), _) => {
+                let value = heat.slots.iter().position(|&at| at == slot).and_then(|at| domain.get(at)).map(String::as_str);
+                Ok(plan.category(value, slot, slot, fills.len(), cell.fill.as_deref().unwrap_or("none"))?)
+            }
             _ => Ok(PatternPaint::Color(cell.fill.clone().unwrap_or_else(|| "none".to_string()))),
         })
         // A matched rule's color paints the cell whatever its scale or pattern; the legend keeps the scale's.
@@ -237,7 +248,7 @@ pub(crate) fn paints(heat: &Heatmap, chart_id: &str) -> Result<(PatternPlan, Vec
 fn strip_key(heat: &Heatmap, plan: &PatternPlan, title: Option<&str>, width: f64, book: &FontBook) -> Result<Option<StripKey>, Diagnostic> {
     let Some(ends) = &heat.strip_ends else { return Ok(None) };
     let (steps, ink) = plan.spec().and_then(|spec| Some((spec.steps?, spec.color.as_deref()?))).ok_or_else(|| diag::err_internal("a strip key steps a pattern ramp that carries its step count and ink"))?;
-    let fills = (0..steps).map(|step| Ok(plan.step(step, ink)?.color().to_string())).collect::<Result<Vec<_>, Diagnostic>>()?;
+    let fills = (0..steps).map(|step| Ok(if heat.texture.is_some() { plan.step(step, ink)?.swatch("none", 0.0).fill } else { plan.step(step, ink)?.color().to_string() })).collect::<Result<Vec<_>, Diagnostic>>()?;
     let font = &heat.legend.style.base.label.element.font;
     let weight = crate::families::failed::Weight::of(&font.weight).attr();
     let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
@@ -262,6 +273,7 @@ pub(crate) fn cell_nodes<'c>(context: &Context, heat: &Heatmap, bands: (&[String
     let mut rules = Vec::new();
     let mut labels = Vec::new();
     let mut described_label = false;
+    let gap = heat.cell_gap(x.bandwidth.min(y.bandwidth));
     for (datum, (cell, cell_paint)) in cells.enumerate() {
         let aria = cell.tooltip.as_ref().map(Tooltip::text).or_else(|| cell.native_aria.clone());
         let (cx, cy) = (x.position(place(bands.0, &heat.x.domain, cell.x)?), y.position(place(bands.1, &heat.y.domain, cell.y)?));
@@ -282,7 +294,13 @@ pub(crate) fn cell_nodes<'c>(context: &Context, heat: &Heatmap, bands: (&[String
             Some(href) => link(Attrs::new().set("href", href.as_str()), heat.link_open, vec![node]),
             None => node,
         };
-        let rect = cell_rect(datum, (cx, cy, x.bandwidth, y.bandwidth), &paint).map_err(diag::err_internal)?;
+        let mut rect = cell_rect(datum, (cx + gap / 2.0, cy + gap / 2.0, x.bandwidth - gap, y.bandwidth - gap), &paint).map_err(diag::err_internal)?;
+        // The plot stands at a fractional offset in its card, so only the renderer knows where a device pixel falls: each edge
+        // rounds there on its own, a whole-pixel gap stays whole with no soft rim, and cells a gapped grid steps down to touching
+        // meet with no soft seam.
+        if heat.gap > 0.0 {
+            rect.attrs = rect.attrs.quick("shape-rendering", "crispEdges");
+        }
         nodes.push(described(linked(rect), aria.as_deref()).map_err(diag::err_internal)?);
         if let (Some(face), Some(label)) = (&heat.labels, &cell.label) {
             let (ink, ground) = cell_label_ink(label.ink.as_deref(), &face.neutral, canvas, cell_paint.color(), &mark.label_on, label.names_series)?;
@@ -608,7 +626,7 @@ impl HeatmapCard<'_> {
         let symbols = match &heat.coloring {
             _ if !drawn => None,
             HeatColoring::Categories { domain, fills } => {
-                let entries = heat.legend_order.iter().map(|&at| Ok((domain[at].clone(), plan.category(heat.slots[at], at, domain.len(), &fills[at])?.swatch("none", 0.0).fill))).collect::<Result<Vec<(String, String)>, Diagnostic>>()?;
+                let entries = heat.legend_order.iter().map(|&at| Ok((domain[at].clone(), plan.category(Some(&domain[at]), heat.slots[at], at, domain.len(), &fills[at])?.swatch("none", 0.0).fill))).collect::<Result<Vec<(String, String)>, Diagnostic>>()?;
                 Some(SideLegend::squares(placement, flow(&heat.wrap_entries)?, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?)
             }
             HeatColoring::Gradient { min, max, ticks, colors } if y_style.mirror || ramp => {
@@ -619,7 +637,7 @@ impl HeatmapCard<'_> {
                     .map(|(label, &tick)| {
                         // A pattern ramp stands for the gradient: a stepped swatch per rung.
                         let fill = match ramp {
-                            true => ramp_paint(&plan, (*min, *max, colors), tick)?.swatch("none", 0.0).fill,
+                            true => ramp_paint(&plan, heat, (*min, *max, colors), tick)?.swatch("none", 0.0).fill,
                             false => colors.at(*min, *max, tick).map_err(diag::err_internal)?,
                         };
                         Ok((label.clone(), fill))
@@ -703,8 +721,10 @@ impl HeatmapCard<'_> {
         x_planned.unpainted = x_parts.labels_unpainted;
         let mut y_planned = band_planned(y_axis.place(at)?, &y_parts, ("Y", false), (&heat.y.domain, y_text.iter().any(String::is_empty)), (y_axis.axis.angle().rem_euclid(360.0), &[]));
         y_planned.parity = greedy.is_some();
-        let x_ticks = x_parts.ticks.as_ref().map(|ticks| x_tick_nodes(&x_planned, ticks, if x_planned.above { (0.0, 0.0) } else { (at.height, at.height) })).unwrap_or_default();
-        let y_ticks = y_parts.ticks.as_ref().map(|ticks| y_tick_nodes(&y_planned, ticks, (y_parts.edge == Edge::Left, at))).unwrap_or_default();
+        let touching = heat.gap > 0.0 && heat.cell_gap((at.width / heat.x.domain.len() as f64).min(at.height / heat.y.domain.len() as f64)) == 0.0;
+        let drawn_ticks = |parts: &Parts| parts.ticks.clone().or_else(|| touching.then(|| parts.tick_look.clone()));
+        let x_ticks = drawn_ticks(&x_parts).map(|ticks| x_tick_nodes(&x_planned, &ticks, if x_planned.above { (0.0, 0.0) } else { (at.height, at.height) })).unwrap_or_default();
+        let y_ticks = drawn_ticks(&y_parts).map(|ticks| y_tick_nodes(&y_planned, &ticks, (y_parts.edge == Edge::Left, at))).unwrap_or_default();
         let ghost = match (&ghost_axis, &ghost_parts) {
             (Some(axis), Some(parts)) => {
                 let mut planned = band_planned(axis.place(at)?, parts, ("Y", false), (&heat.y.domain, false), (axis.axis.angle().rem_euclid(360.0), &[]));

@@ -44,6 +44,10 @@ pub struct PatternInput<'a> {
     pub board_ink: Option<&'a str>,
     /// A theme binding `palettes.fill_category` patterns the chart by its series (`identity_series`): that role is the default palette.
     pub by_series: bool,
+    /// `style.pattern.edge_width`.
+    pub edge_width: Option<f64>,
+    /// `style.pattern.ramp_reaches_ink`.
+    pub reaches_ink: bool,
 }
 
 impl<'a> PatternInput<'a> {
@@ -62,6 +66,8 @@ impl<'a> PatternInput<'a> {
             single_color,
             board_ink: None,
             by_series: false,
+            edge_width: style.edge_width,
+            reaches_ink: style.ramp_reaches_ink == Some(true),
         }
     }
 }
@@ -104,6 +110,13 @@ pub struct ResolvedPattern {
     pub inverse: bool,
     /// The board's hex `style.roles.ink`: a motif in it is never moved toward its ground's contrast.
     pub ink: Option<String>,
+    /// Category only: the board's `category_patterns` pins for the field, value to motif. A pinned value paints its motif
+    /// whatever its slot; with no `motifs` or `ladder`, a value not pinned paints flat.
+    pub pins: IndexMap<String, String>,
+    /// Width of the ink line a patterned mark shares with a neighbor; `None` keeps the engine's.
+    pub edge_width: Option<f64>,
+    /// A ramp's darkest step is the ink itself.
+    pub reaches_ink: bool,
 }
 
 /// The series field of a chart whose `pattern:` names none of its drawn `axes` and that
@@ -191,11 +204,7 @@ pub fn resolve(input: &PatternInput, scale: PatternScale, roles: &IndexMap<Strin
             r(ink)
         )));
     }
-    let ground = if palette::palette_names_of("categorical").map_err(|e| diag::err_internal(e.to_string()))?.iter().any(|name| name == input.ground) {
-        Ground::Slots(palette::palette_list(input.ground).map_err(|e| diag::err_internal(e.to_string()))?)
-    } else {
-        Ground::Named(input.ground.to_string())
-    };
+    let ground = ground_of(input.ground)?;
     if ramp && matches!(ground, Ground::Slots(_)) {
         return Err(raised(format!(
             "style.pattern.ground names a color palette, which colors the series of a category pattern; \
@@ -215,7 +224,49 @@ pub fn resolve(input: &PatternInput, scale: PatternScale, roles: &IndexMap<Strin
         ground,
         inverse: input.inverse,
         ink: input.board_ink.map(str::to_string),
+        pins: IndexMap::new(),
+        edge_width: input.edge_width,
+        reaches_ink: input.reaches_ink,
     })
+}
+
+/// `style.pattern.ground`: a categorical palette's name grounds each series slot in its stop, anything else names one ground.
+fn ground_of(ground: &str) -> Result<Ground, Diagnostic> {
+    Ok(if palette::palette_names_of("categorical").map_err(|e| diag::err_internal(e.to_string()))?.iter().any(|name| name == ground) {
+        Ground::Slots(palette::palette_list(ground).map_err(|e| diag::err_internal(e.to_string()))?)
+    } else {
+        Ground::Named(ground.to_string())
+    })
+}
+
+/// The board's `style.charts.category_patterns` pins for `field`, value to motif; empty when the board pins none.
+pub fn pins(style: &Style, field: &str) -> IndexMap<String, String> {
+    style.charts.category_patterns.get(field).map_or_else(IndexMap::new, |binding| binding.values.iter().map(|(value, motif)| (value.clone(), motif.as_str().to_string())).collect())
+}
+
+/// The pattern of a chart that authors no `pattern:` but whose `color:` field (`input.field`) the board pins in
+/// `category_patterns`: each pinned value paints its motif in its series hue over `style.pattern.ground`, every other
+/// value paints flat. `None` when the board pins nothing for the field.
+pub fn pinned(input: &PatternInput, style: &Style) -> Result<Option<ResolvedPattern>, Diagnostic> {
+    let pins = pins(style, input.field);
+    if pins.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(ResolvedPattern {
+        field: input.field.to_string(),
+        scale: PatternKind::Categorical,
+        motifs: Vec::new(),
+        ladder: None,
+        ramp: None,
+        steps: None,
+        color: None,
+        ground: ground_of(input.ground)?,
+        inverse: input.inverse,
+        ink: input.board_ink.map(str::to_string),
+        pins,
+        edge_width: input.edge_width,
+        reaches_ink: input.reaches_ink,
+    }))
 }
 
 /// `inked_palette`: `palette` with every series in the pattern's one color, for a chart whose pattern alone splits its
@@ -262,7 +313,7 @@ mod tests {
 
     #[test]
     fn a_pattern_over_a_single_color_channel_inks_every_series_alike() {
-        let pattern = ResolvedPattern { field: "f".into(), scale: PatternKind::Categorical, motifs: vec![], ladder: None, ramp: None, steps: None, color: Some("#111".into()), ground: Ground::Named("background".into()), inverse: false, ink: None };
+        let pattern = ResolvedPattern { field: "f".into(), scale: PatternKind::Categorical, motifs: vec![], ladder: None, ramp: None, steps: None, color: Some("#111".into()), ground: Ground::Named("background".into()), inverse: false, ink: None, edge_width: None, reaches_ink: false, pins: IndexMap::new() };
         assert_eq!(inked_palette(vec!["#a".into(), "#b".into()], Some(&pattern)), ["#111", "#111"]);
         assert_eq!(inked_palette(vec!["#a".into()], None), ["#a"]);
         let hued = ResolvedPattern { color: None, ..pattern };
@@ -280,7 +331,7 @@ mod tests {
     /// A pattern role bound to a line palette is refused, naming the palette as a line palette.
     #[test]
     fn a_pattern_role_bound_to_a_line_palette_is_refused() {
-        let input = PatternInput { field: "tier", color: None, palette: None, steps: None, style_ink: None, local_ink: None, ground: "background", inverse: false, single_color: "#111111", board_ink: None, by_series: false };
+        let input = PatternInput { field: "tier", color: None, palette: None, steps: None, style_ink: None, local_ink: None, ground: "background", inverse: false, single_color: "#111111", board_ink: None, by_series: false, edge_width: None, reaches_ink: false };
         let bound = IndexMap::from([("pattern_category".to_string(), "line-one-ink".to_string())]);
         let refused = resolve(&input, PatternScale::Category, &bound).unwrap_err().to_string();
         assert!(refused.contains("'line-one-ink' is a line palette, not a pattern palette"), "{refused}");
@@ -306,6 +357,8 @@ mod tests {
                 single_color: "#111111",
                 board_ink: None,
                 by_series: false,
+                edge_width: None,
+                reaches_ink: false,
             };
             let scale = if case["data"] == "quantitative" { PatternScale::Ramp } else { PatternScale::Category };
             let want = match resolve(&input, scale, &roles(text("roles").unwrap())) {

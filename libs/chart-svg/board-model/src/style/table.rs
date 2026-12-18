@@ -1285,6 +1285,9 @@ pub struct TableChartStyle {
     /// Table color: gradient scale only (no categorical arm). Cell text color is `column_defaults.font.color`.
     #[model(default_empty)]
     pub color: GradientColorStyle,
+    /// A column scale that names a palette shades in tints of the theme's ink instead, from the canvas to the darkest tint the cell text reads on, with one warning per table. A diverging palette shades by distance from its hinge on both sides, and the cells below the hinge carry a hatch in the canvas color. A color list draws as written.
+    #[model(absent = "a named palette draws as named")]
+    pub scale_palettes_follow_ink: Option<bool>,
     /// Outer table padding in pixels.
     pub outer_padding: f64,
     /// Extra bottom padding below the last row in pixels.

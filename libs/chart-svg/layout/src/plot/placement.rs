@@ -221,7 +221,8 @@ pub type Frame<'a> = (&'a [Node], (f64, f64));
 
 /// What a value label keeps off, read from the laid-out nodes: the marks among `plot`, and in
 /// `plot` and every `beside` frame the gridlines (`Role::Grid` lines), reference and annotation rules
-/// (`Role::Rule` and drawn `Role::Annotation` lines) and measured axis, label and annotation text. A line is inflated by its stroke width.
+/// (`Role::Rule` and drawn `Role::Annotation` lines), axis lines and tick marks, and measured axis, label and annotation text. A line
+/// is inflated by its stroke width.
 /// A gridline at `HEAVY_GRID_CONTRAST` or more against `canvas` is heavy.
 pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Obstacle>, Diagnostic> {
     let mut out: Vec<Obstacle> = DataMark::plot_marks(plot).iter().flat_map(Obstacle::of_mark).collect();
@@ -243,6 +244,7 @@ pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Ob
                     out.push(Obstacle::grid(shifted(half), heavy));
                 }
                 (Role::Rule, Shape::Line { .. }) => out.push(Obstacle::rule(shifted(half))),
+                (Role::Axis, Shape::Line { .. }) => out.push(Obstacle::mark(shifted(half))),
                 // An annotation's hover target is an invisible wide line: only its drawn rule is in the way.
                 (Role::Annotation, Shape::Line { .. }) if d.paint_num("opacity").unwrap_or(1.0) > 0.0 => out.push(Obstacle::rule(shifted(half))),
                 (Role::Axis | Role::Label | Role::Annotation, Shape::Text { .. }) => out.push(Obstacle::mark(shifted(0.0))),

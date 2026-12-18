@@ -4,6 +4,7 @@
 pub mod geoshape;
 pub mod point_map;
 pub mod projection;
+pub mod simplify;
 pub mod vega;
 
 use board_model::style::legend::LegendStyleBase;
@@ -11,10 +12,44 @@ use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
 use scene::Node;
 
+use scene::{PathCommand, PathData};
+
 use crate::board::band::TitleShift;
 use crate::family::{Constraints, Layout};
 use crate::geom::{Insets, Rect};
 use crate::title::ChartTitle;
+
+/// A projected point to a hundredth of a pixel: two regions' points that round alike are one vertex.
+pub(super) type PointKey = (i64, i64);
+
+pub(super) fn point_key((x, y): (f64, f64)) -> PointKey {
+    ((x * 100.0).round() as i64, (y * 100.0).round() as i64)
+}
+
+/// The edge from `a` to `b` whichever way a region walks it, so two neighbors share one key; none for a repeated point, which is
+/// no edge.
+pub(super) fn edge_key(a: (f64, f64), b: (f64, f64)) -> Option<(PointKey, PointKey)> {
+    let (a, b) = (point_key(a), point_key(b));
+    (a != b).then(|| if a < b { (a, b) } else { (b, a) })
+}
+
+/// Every edge `d` draws, in order, a curve or an arc as its chord.
+pub(super) fn path_edges(d: &PathData) -> Vec<((f64, f64), (f64, f64))> {
+    let (mut edges, mut start, mut at) = (Vec::new(), (0.0, 0.0), (0.0, 0.0));
+    for command in d.commands() {
+        let to = match *command {
+            PathCommand::M(x, y) => {
+                (start, at) = ((x, y), (x, y));
+                continue;
+            }
+            PathCommand::Z => start,
+            PathCommand::L(x, y) | PathCommand::C(.., x, y) | PathCommand::A { x, y, .. } => (x, y),
+        };
+        edges.push((at, to));
+        at = to;
+    }
+    edges
+}
 
 /// A map card's layout under the D-45 contract, `geoshape`'s and `point_map`'s: `at(height, pad, lift)` plans and draws
 /// the map at the height the constraints resolve to, inside `pad`, with its title raised `lift` from the padded top,
@@ -60,6 +95,12 @@ impl LabelFace {
         let weight = crate::families::failed::Weight::of(&font.weight).attr();
         let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
         Ok(Self { family: font.family.as_ref().to_string(), size: font.size, weight, color: font.color.as_ref().to_string(), features: font.features.iter().map(|feature| feature.as_str().to_string()).collect(), axis })
+    }
+
+    /// This face at regular weight.
+    pub(super) fn regular(self) -> Result<Self, Diagnostic> {
+        let axis = measure::fonts::css_weight_axis("400").map_err(diag::err_internal)?;
+        Ok(Self { weight: "400".to_string(), axis, ..self })
     }
 
     pub(super) fn advance(&self, book: &FontBook, text: &str) -> Result<f64, String> {

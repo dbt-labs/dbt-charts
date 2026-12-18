@@ -927,7 +927,7 @@ def _canvas_word(token: str, chrome: str) -> str:
     r, g, b = (int(hexcolor[k : k + 2], 16) / 255 for k in (0, 2, 4))
     if 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.5:
         return "dark"
-    return "cream" if r - b > 0.02 else "white"
+    return "cream" if r - b > 0.01 else "white"
 
 
 @functools.cache

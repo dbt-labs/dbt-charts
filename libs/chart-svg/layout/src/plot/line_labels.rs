@@ -51,6 +51,8 @@ fn axis_channel(ticks: &[Tick]) -> Option<(f64, &'static str, f64)> {
 
 /// One label before it is placed: its datum's pixel, what it prints and measures, and the hover text it announces.
 struct Site {
+    /// The datum it labels, by its place among the panel's datums.
+    datum: usize,
     anchor: (f64, f64),
     width: f64,
     /// How far a centered spot slides so the anchor stands inside the label's digits.
@@ -153,9 +155,17 @@ pub struct Late {
     over: Option<String>,
     /// How many of the painter's marks stand before the labels, which they are placed against; `None` places them over all.
     after: Option<usize>,
+    /// The points of the turns the label budget leaves out: an anchor-only dot is drawn for its label, so they take none.
+    unbudgeted: Vec<(f64, f64)>,
 }
 
-/// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel.
+/// The plot width each label past a series' first two takes in its budget at rest: two plus one per this many pixels.
+const LABEL_WIDTH: f64 = 150.0;
+
+/// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel. A turn picked by no
+/// other anchor prints only within its series' budget (two plus one per [`LABEL_WIDTH`]) less the series' other anchors, the
+/// most prominent first.
+///
 /// `axis` is the value axis the labels stand beside, which repaints a run of them (`value_axis::run_format`); a
 /// nominal y has none.
 pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
@@ -174,7 +184,18 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
     }
     let starting: std::collections::HashSet<usize> = datums.iter().filter(|datum| at(datum).is_ok_and(|(x, _)| Some(x) == first_x)).map(|datum| datum.series).collect();
     let mut sites = Vec::with_capacity(labels.sites.len());
+    let budget = 2 + (size.width / LABEL_WIDTH).floor() as usize;
+    let mut anchors: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    for site in labels.sites.iter().filter(|site| site.panel == panel && site.turn.is_none()) {
+        *anchors.entry(datums[site.datum].series).or_default() += 1;
+    }
+    let turns = |series: usize| budget.saturating_sub(anchors.get(&series).copied().unwrap_or(0));
+    let mut unbudgeted = Vec::new();
     for site in labels.sites.iter().filter(|site| site.panel == panel) {
+        if site.turn.is_some_and(|rank| rank >= turns(datums[site.datum].series)) {
+            unbudgeted.push(at(&datums[site.datum])?);
+            continue;
+        }
         let datum = &datums[site.datum];
         let (text, digits) = match &run {
             Some(format) => {
@@ -191,7 +212,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
             _ => 0.0,
         };
         let anchor = at(datum)?;
-        sites.push(Site { anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
+        sites.push(Site { datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
     }
     let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for site in &sites {
@@ -228,6 +249,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         fills,
         over: None,
         after: None,
+        unbudgeted,
     })
 }
 
@@ -249,10 +271,9 @@ impl Late {
     }
 
     /// Each label takes the ink and weight a `style.conditional` rule sets on its datum; `patches` is per panel datum.
-    pub fn patched(mut self, patches: impl Fn(&bound::Datum) -> Option<(Option<String>, Option<String>)>, datums: &[bound::Datum], labels: &LineLabels, panel: usize) -> Late {
-        let own = labels.sites.iter().filter(|site| site.panel == panel);
-        for (site, label) in self.sites.iter_mut().zip(own) {
-            site.patch = patches(&datums[label.datum]);
+    pub fn patched(mut self, patches: impl Fn(&bound::Datum) -> Option<(Option<String>, Option<String>)>, datums: &[bound::Datum]) -> Late {
+        for site in &mut self.sites {
+            site.patch = patches(&datums[site.datum]);
         }
         self
     }
@@ -260,10 +281,9 @@ impl Late {
     /// Each label on a plateau takes the spot of its band: `left` and `right` anchor at the band's edge, and the domain's leading or
     /// trailing band, with no room on that side, falls back to `top` at the band's center (`CaptionSpot::of`). `band` is a datum's
     /// `(leading, trailing)`, `None` off a plateau.
-    pub fn banded(mut self, band: impl Fn(&bound::Datum) -> Option<(bool, bool)>, datums: &[bound::Datum], labels: &LineLabels, panel: usize) -> Result<Late, Diagnostic> {
-        let own = labels.sites.iter().filter(|site| site.panel == panel);
-        for (site, label) in self.sites.iter_mut().zip(own) {
-            if let Some(band) = band(&datums[label.datum]) {
+    pub fn banded(mut self, band: impl Fn(&bound::Datum) -> Option<(bool, bool)>, datums: &[bound::Datum], labels: &LineLabels) -> Result<Late, Diagnostic> {
+        for site in &mut self.sites {
+            if let Some(band) = band(&datums[site.datum]) {
                 site.spot = Some(CaptionSpot::of(&labels.position, (labels.dx, labels.dy), Some(band)).map_err(diag::err_internal)?);
             }
         }
@@ -371,11 +391,14 @@ impl Late {
         // An anchor-only dot marks the point its label names: no drawn label and no tick telling it, no dot. A rail that
         // names each series beside its end already labels the dot there.
         let dots_of = |drawn: &[(f64, f64)]| -> Vec<(f64, f64)> {
-            if !self.anchored_only || (rail.is_some() && !self.dense_only) {
+            if !self.anchored_only {
                 return Vec::new();
             }
+            if rail.is_some() && !self.dense_only {
+                return self.unbudgeted.clone();
+            }
             let told_at: Vec<(f64, f64)> = sole.iter().map(|entry| entry.3).collect();
-            self.sites.iter().map(|site| site.anchor).filter(|at| !drawn.contains(at) && !told_at.contains(at)).collect()
+            self.sites.iter().map(|site| site.anchor).filter(|at| !drawn.contains(at) && !told_at.contains(at)).chain(self.unbudgeted.iter().copied()).collect()
         };
         if kept.is_empty() {
             return Ok(Placed { nodes: Vec::new(), told, gone: dots_of(&[]) });
@@ -465,7 +488,7 @@ mod tests {
     use super::*;
 
     fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
-        let sites = anchors.iter().map(|&anchor| Site { anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
+        let sites = anchors.iter().map(|&anchor| Site { datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
         Late {
             sites,
             spot: CaptionSpot::top(),
@@ -492,6 +515,7 @@ mod tests {
             fills: None,
             over: None,
             after: None,
+            unbudgeted: Vec::new(),
         }
     }
 

@@ -363,7 +363,7 @@ pub fn late_labels(plot: &bound::Plane, panel: usize, size: Size, (book, chart_i
         _ => None,
     }, (book, chart_id))?;
     let patched = |datum: &Datum| style.patches.get(&datum.row.0).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
-    Ok(Some(late.patched(patched, datums, labels, panel).opening(style.link_open)))
+    Ok(Some(late.patched(patched, datums).opening(style.link_open)))
 }
 
 /// The ink of each point label of panel `panel` at its preferred spot, which the fit unions in.

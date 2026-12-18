@@ -166,12 +166,17 @@ pub fn key_node(key_id: &str, tile_id: &str, tile: &Tile, ink: &str) -> Node {
 /// The `<defs>` of a legend key `key_id` whose fill is the flat `fill`: a `KEY_W` x `KEY_H` pattern
 /// of that color under the same 1 px outline in `ink` a tiled key has.
 pub fn flat_key_node(key_id: &str, fill: &str, ink: &str) -> Node {
+    boxed_key_node(key_id, fill, Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", 1.0))
+}
+
+/// [`flat_key_node`] with the outline dashed: `dash` is its `stroke-dasharray`.
+pub fn dashed_key_node(key_id: &str, fill: &str, ink: &str, dash: &str) -> Node {
+    boxed_key_node(key_id, fill, Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", 1.0).set("stroke-dasharray", dash))
+}
+
+fn boxed_key_node(key_id: &str, fill: &str, outline: Attrs) -> Node {
     let bed = Node::rect(Role::Chrome, (0.0, 0.0, KEY_W, KEY_H), Attrs::new().set("fill", fill));
-    let outline = Node::rect(
-        Role::Chrome,
-        (0.5, 0.5, KEY_W - 1.0, KEY_H - 1.0),
-        Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", 1.0),
-    );
+    let outline = Node::rect(Role::Chrome, (0.5, 0.5, KEY_W - 1.0, KEY_H - 1.0), outline);
     let attrs = Attrs::new().set("id", key_id).set("patternUnits", "userSpaceOnUse");
     Node::new(Role::Chrome, attrs, Shape::Pattern { w: KEY_W, h: KEY_H, transform: None, children: vec![bed, outline] })
 }

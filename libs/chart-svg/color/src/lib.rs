@@ -521,6 +521,15 @@ fn linear_to_srgb(c: f64) -> f64 {
     }
 }
 
+/// The color whose linear luminance is `(1 - t) * a + t * b`, what the eye averages across a tile: the step of a tint
+/// ramp from `a` toward `b`.
+pub fn lin_mix(a: &str, b: &str, t: f64) -> Result<String, String> {
+    let (ar, ag, ab, _) = parse_css_color(a)?;
+    let (br, bg, bb, _) = parse_css_color(b)?;
+    let mix = |x: f64, y: f64| linear_to_srgb((srgb_to_linear(x) * (1.0 - t) + srgb_to_linear(y) * t).clamp(0.0, 1.0));
+    Ok(rgb01_to_hex(mix(ar, br), mix(ag, bg), mix(ab, bb)))
+}
+
 fn cbrt(x: f64) -> f64 {
     if x >= 0.0 {
         x.powf(1.0 / 3.0)
@@ -610,8 +619,19 @@ fn luminance((r, g, b): (f64, f64, f64)) -> f64 {
     0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
 }
 
-fn relative_luminance(hex: &str) -> Result<f64, String> {
+/// WCAG relative luminance of a 6-digit hex color.
+pub fn relative_luminance(hex: &str) -> Result<f64, String> {
     Ok(luminance(hex_rgb01(hex)?))
+}
+
+/// The relative luminance of CIE lightness `l_star`.
+pub fn luminance_of_lightness(l_star: f64) -> f64 {
+    if l_star > 8.0 { ((l_star + 16.0) / 116.0).powi(3) } else { l_star * 27.0 / 24389.0 }
+}
+
+/// The CIE lightness of relative luminance `y`.
+pub fn lightness_of_luminance(y: f64) -> f64 {
+    if y > 216.0 / 24389.0 { 116.0 * y.cbrt() - 16.0 } else { y * 24389.0 / 27.0 }
 }
 
 fn contrast_of(a: f64, b: f64) -> f64 {

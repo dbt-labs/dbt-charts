@@ -196,5 +196,6 @@
   "unit.points": "ポイント",
   "unit.second": "秒",
   "legend.size_scale_log": "対数スケール",
-  "legend.size_scale_sqrt": "平方根スケール"
+  "legend.size_scale_sqrt": "平方根スケール",
+  "map.no_data_key": "破線: データなし"
 }

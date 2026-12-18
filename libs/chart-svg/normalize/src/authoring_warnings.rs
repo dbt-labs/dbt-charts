@@ -378,25 +378,59 @@ fn line_reading(text: &str, name: &str) -> Option<String> {
         .map(|(_, line)| line.to_string())
 }
 
-/// The fields the board file pins under `style.charts.category_colors`, on the board or any board
-/// below it, in file order.
-fn own_pins(node: &Node, path: &mut Vec<String>, out: &mut Vec<String>) {
+/// The fields the board file pins under `style.charts.<key>` (`category_colors`, `category_patterns`), on the board or
+/// any board below it, in file order.
+fn own_pins(node: &Node, key: &str, path: &mut Vec<String>, out: &mut Vec<String>) {
     match &node.kind {
-        Kind::Seq(items) => items.iter().for_each(|item| own_pins(item, path, out)),
+        Kind::Seq(items) => items.iter().for_each(|item| own_pins(item, key, path, out)),
         Kind::Map(entries) => {
-            for (key, entry) in entries.iter().filter(|(k, _)| !DATA_KEYS.contains(&k.as_str())) {
-                if key == "category_colors" && path.ends_with(&["style".into(), "charts".into()]) {
+            for (name, entry) in entries.iter().filter(|(k, _)| !DATA_KEYS.contains(&k.as_str())) {
+                if name == key && path.ends_with(&["style".into(), "charts".into()]) {
                     if let Kind::Map(pins) = &entry.value.kind {
                         out.extend(pins.keys().cloned());
                     }
                 }
-                path.push(key.clone());
-                own_pins(&entry.value, path, out);
+                path.push(name.clone());
+                own_pins(&entry.value, key, path, out);
                 path.pop();
             }
         }
         Kind::Scalar(_) => {}
     }
+}
+
+/// ERR-CATEGORY-PATTERN-PIN-UNDRAWN for each `category_patterns` pin the board file writes whose field no bar, area,
+/// pie, donut or heatmap splits its series by, with `color:` or, lacking one, `pattern:`.
+pub(crate) fn undrawn_pattern_pins(as_written: &Node, patch: &Patch) -> Vec<Diagnostic> {
+    let patterned: BTreeSet<&str> = patch
+        .body
+        .charts
+        .values()
+        .flatten()
+        .filter_map(|c| {
+            let pattern = match c {
+                ChartPatch::Bar(c) => &c.pattern.pattern,
+                ChartPatch::Area(c) => &c.pattern.pattern,
+                ChartPatch::Pie(c) | ChartPatch::Donut(c) => &c.pattern.pattern,
+                ChartPatch::Heatmap(c) => &c.pattern.pattern,
+                _ => return None,
+            };
+            c.categorical_color_field().or(match pattern {
+                model_core::Tri::Value(field) => Some(field.as_str()),
+                model_core::Tri::Unset | model_core::Tri::Null => None,
+            })
+        })
+        .collect();
+    let mut pins = Vec::new();
+    own_pins(as_written, "category_patterns", &mut Vec::new(), &mut pins);
+    let mut seen = BTreeSet::new();
+    pins.into_iter()
+        .filter(|field| !patterned.contains(field.as_str()) && seen.insert(field.clone()))
+        .map(|field| {
+            let at = ModelPath(["style", "charts", "category_patterns", field.as_str()].map(str::to_string).to_vec());
+            diag::err_category_pattern_pin_undrawn(field).at_path(at)
+        })
+        .collect()
 }
 
 /// WARN-CATEGORY-COLOR-PIN-ORPHAN for each `category_colors` pin the board file writes whose field no
@@ -409,7 +443,7 @@ pub(crate) fn orphan_pins(as_written: &Node, patch: &Patch) -> Vec<Diagnostic> {
     }
     let colored: BTreeSet<&str> = charts().filter_map(ChartPatch::categorical_color_field).collect();
     let mut pins = Vec::new();
-    own_pins(as_written, &mut Vec::new(), &mut pins);
+    own_pins(as_written, "category_colors", &mut Vec::new(), &mut pins);
     let mut seen = BTreeSet::new();
     pins.into_iter()
         .filter(|field| !colored.contains(field.as_str()) && seen.insert(field.clone()))

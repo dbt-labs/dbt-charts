@@ -44,6 +44,8 @@ pub(crate) struct Placed<'a> {
     pub spot: Option<Spot>,
     /// A note's text left its edge for another side and has no connector.
     pub strayed: bool,
+    /// A band's text found no spot clear of the chart and other text, so it draws none.
+    pub left_out: bool,
     /// A rule label placed by `crowd`: later passes keep it where it is.
     pub settled: bool,
     /// A rule's solid run from its end to its own label, which the plot clip does not cut.
@@ -636,6 +638,11 @@ pub(crate) fn arrange(items: &mut [Placed], ctx: &AnnotationCtx, occupied: &[Bou
         }
         let scored: Vec<(u8, Bounds)> = candidates.iter().map(|&(group, b, _)| (group, b)).collect();
         let k = best_spot(&scored, &room, &obstacles);
+        if band_label && overlap(&candidates[k].1, &obstacles) >= EPS {
+            items[i].text = None;
+            items[i].left_out = true;
+            continue;
+        }
         if k == 0 {
             continue;
         }
@@ -694,6 +701,7 @@ pub(crate) fn place<'a>(context: &Context, ann: &'a Annotation, ctx: &Annotation
         tether: None,
         spot: None,
         strayed: false,
+        left_out: false,
         settled: false,
         stem: None,
         badges: Vec::new(),
@@ -993,6 +1001,7 @@ mod tests {
             canvas: "#fff",
             clip_id: "c-ann0".into(),
             occupied: Vec::new(),
+            inked: Vec::new(),
             tear: None,
         }
     }

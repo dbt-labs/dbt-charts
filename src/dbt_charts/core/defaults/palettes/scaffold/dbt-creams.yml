@@ -18,7 +18,7 @@ description: |
   secondary text on editorial/print-styled themes.
 
 colors:
-  - "#FAF7F0"    # 1
+  - "#FEFCF9"    # 1
   - "#F5F2EB"    # 2
   - "#E9E1D2"    # 3
   - "#DDD3C0"    # 4

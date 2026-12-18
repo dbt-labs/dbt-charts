@@ -196,5 +196,6 @@
   "unit.points": "포인트",
   "unit.second": "초",
   "legend.size_scale_log": "로그 스케일",
-  "legend.size_scale_sqrt": "제곱근 스케일"
+  "legend.size_scale_sqrt": "제곱근 스케일",
+  "map.no_data_key": "점선: 데이터 없음"
 }

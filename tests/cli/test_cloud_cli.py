@@ -66,6 +66,7 @@ from dbt_charts.cloud_client.contract import (
     ProjectSettings,
     ProjectSummary,
     RenderResult,
+    ServiceAccountToken,
     SourceList,
     SyncResult,
     WhoAmI,
@@ -5021,6 +5022,196 @@ class TestMemberRoleAll:
         assert [(f.email, f.error) for f in changes.failed] == [
             ("sam@example.com", "Refused.")
         ]
+
+
+def _service_account(**overrides: object) -> dict[str, object]:
+    return {
+        "slug": "ci",
+        "name": "CI",
+        "email": "ci.acme-data@service-accounts.invalid",
+        "role": "creator",
+        "scopes": ["dashboards:read"],
+        "expires_at": "2027-01-01T00:00:00Z",
+        "created_at": "2026-01-01T00:00:00Z",
+        "created_by": "a@example.com",
+        **overrides,
+    }
+
+
+SA_PATH = "/api/orgs/acme-data/service-accounts"
+
+
+class TestServiceAccounts:
+    def test_create_prints_only_the_token_on_stdout(self, api: FakeApi) -> None:
+        api.add(
+            "POST",
+            SA_PATH,
+            {"service_account": _service_account(), "token": "dctsa_secret"},
+            status=201,
+        )
+        result = runner.invoke(
+            app,
+            [
+                "cloud",
+                "service-accounts",
+                "create",
+                "--name",
+                "CI",
+                "--org",
+                "acme-data",
+            ],
+        )
+        assert result.exit_code == 0, out(result)
+        assert result.stdout.strip() == "dctsa_secret"
+        assert "DCT_CLOUD_TOKEN" in result.stderr
+
+    def test_create_sends_documented_defaults(self, api: FakeApi) -> None:
+        api.add(
+            "POST",
+            SA_PATH,
+            {"service_account": _service_account(), "token": "dctsa_secret"},
+            status=201,
+        )
+        runner.invoke(
+            app,
+            [
+                "cloud",
+                "service-accounts",
+                "create",
+                "--name",
+                "CI",
+                "--org",
+                "acme-data",
+            ],
+        )
+        assert api.body("POST", SA_PATH) == {
+            "name": "CI",
+            "role": "creator",
+            "scope": ["dashboards:read", "projects:admin"],
+            "expires_in_days": 365,
+        }
+
+    def test_create_sends_explicit_flags(self, api: FakeApi) -> None:
+        api.add(
+            "POST",
+            SA_PATH,
+            {"service_account": _service_account(), "token": "dctsa_secret"},
+            status=201,
+        )
+        result = runner.invoke(
+            app,
+            [
+                "cloud", "service-accounts", "create",
+                "--name", "CI",
+                "--role", "viewer",
+                "--scope", "dashboards:read",
+                "--scope", "connections:query",
+                "--expires-in-days", "30",
+                "--org", "acme-data",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 0, out(result)
+        assert api.body("POST", SA_PATH) == {
+            "name": "CI",
+            "role": "viewer",
+            "scope": ["dashboards:read", "connections:query"],
+            "expires_in_days": 30,
+        }
+
+    def test_create_json_is_the_contract_model(self, api: FakeApi) -> None:
+        api.add(
+            "POST",
+            SA_PATH,
+            {"service_account": _service_account(), "token": "dctsa_secret"},
+            status=201,
+        )
+        result = runner.invoke(
+            app,
+            [
+                "cloud", "service-accounts", "create",
+                "--name", "CI", "--org", "acme-data", "--json",
+            ],
+        )  # fmt: skip
+        assert ServiceAccountToken.model_validate_json(result.stdout).token == (
+            "dctsa_secret"
+        )
+
+    def test_list_shows_metadata_and_never_a_token(self, api: FakeApi) -> None:
+        api.add("GET", SA_PATH, {"service_accounts": [_service_account()]})
+        result = runner.invoke(
+            app, ["cloud", "service-accounts", "list", "--org", "acme-data"]
+        )
+        assert result.exit_code == 0, out(result)
+        assert "ci" in result.output
+        assert "ci.acme-data@" in result.output
+
+    def test_rotate_keeps_the_accounts_current_scope_by_default(
+        self, api: FakeApi
+    ) -> None:
+        api.add(
+            "GET",
+            SA_PATH,
+            {"service_accounts": [_service_account(scopes=["dashboards:read"])]},
+        )
+        api.add(
+            "POST",
+            f"{SA_PATH}/ci/token",
+            {"service_account": _service_account(), "token": "dctsa_new"},
+        )
+        result = runner.invoke(
+            app, ["cloud", "service-accounts", "rotate", "ci", "--org", "acme-data"]
+        )
+        assert result.exit_code == 0, out(result)
+        assert result.stdout.strip() == "dctsa_new"
+        assert api.body("POST", f"{SA_PATH}/ci/token") == {
+            "scope": ["dashboards:read"],
+            "expires_in_days": 365,
+        }
+
+    def test_rotate_an_unknown_account_is_a_json_404(self, api: FakeApi) -> None:
+        api.add("GET", SA_PATH, {"service_accounts": []})
+        result = runner.invoke(
+            app,
+            [
+                "cloud", "service-accounts", "rotate", "ghost",
+                "--org", "acme-data", "--json",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 1, out(result)
+        error = ApiError.model_validate_json(result.stdout)
+        assert error.code == ErrorCode.NOT_FOUND
+        assert "ghost" in error.message
+
+    def test_rotate_with_no_token_to_copy_names_scope(self, api: FakeApi) -> None:
+        api.add("GET", SA_PATH, {"service_accounts": [_service_account(scopes=[])]})
+        result = runner.invoke(
+            app, ["cloud", "service-accounts", "rotate", "ci", "--org", "acme-data"]
+        )
+        assert result.exit_code == 1, out(result)
+        assert "--scope" in out(result)
+
+    def test_delete_needs_yes_non_interactively(self, api: FakeApi) -> None:
+        result = runner.invoke(
+            app, ["cloud", "service-accounts", "delete", "ci", "--org", "acme-data"]
+        )
+        assert result.exit_code != 0
+        assert "--yes" in out(result)
+
+    def test_delete_with_yes(self, api: FakeApi) -> None:
+        api.add(
+            "DELETE",
+            f"{SA_PATH}/ci",
+            {"deleted": True, "message": "Deleted service account ci."},
+        )
+        result = runner.invoke(
+            app,
+            [
+                "cloud", "service-accounts", "delete", "ci",
+                "--yes", "--org", "acme-data",
+            ],
+        )  # fmt: skip
+        assert result.exit_code == 0, out(result)
+        assert "Deleted service account ci." in result.output
 
 
 class TestInvites:

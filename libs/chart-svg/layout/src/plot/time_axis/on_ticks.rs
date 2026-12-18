@@ -270,8 +270,8 @@ impl TimeAxis<'_> {
 
     /// The data's first and last points are named at the plot's edges when each has room beside the label
     /// it neighbors ([`edge_clear`]: row one against the nearest label, the context row against the
-    /// nearest label that has one). The first takes the context row the first tick's label would
-    /// have carried; a month or coarser that repeats its outermost tick's name is not repeated.
+    /// nearest label that has one). The first takes the context row, and the month, the first tick's label would
+    /// have carried for being first; a month or coarser that repeats its outermost tick's name is not repeated.
     pub(super) fn with_end_points(
         &self, context: &Context,
         grained: &Grained,
@@ -305,6 +305,12 @@ impl TimeAxis<'_> {
         let handed_over = first_context == first.1;
         if !handed_over {
             slots[0].rows.1.clone_from(&first_context);
+        }
+        // On a fiscal board the first tick's label named its month only for being first: beside a named first point
+        // it reads as any other tick of its day does.
+        let first_tick = slots[0].rows.0.clone();
+        if handed_over && point(slots[0].day, true)?.0 == first_tick {
+            slots[0].rows.0 = point(slots[0].day, false)?.0;
         }
         let widths = |rows: &Rows| -> Result<(f64, f64), Diagnostic> {
             let context = if rows.1.is_empty() {
@@ -368,7 +374,7 @@ impl TimeAxis<'_> {
                 },
             );
         } else if handed_over {
-            slots[0].rows.1 = first_context;
+            slots[0].rows = (first_tick, first_context);
         }
         if last_fits && last_context_fits && !last_repeats {
             slots.push(Slot {

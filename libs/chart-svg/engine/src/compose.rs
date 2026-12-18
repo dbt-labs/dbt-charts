@@ -3181,9 +3181,11 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         let total_height = board_height + margin_vertical;
         self.board_spacing(&geometry, (placed.width, total_height));
         let children = translated(group, px(margin.left), px(margin.top));
+        // The x-ray's scale may run past this nested board's edge.
+        let xray = scene::walk(&children).any(|(node, _)| node.role == Role::Xray);
         let svg = Node::new(
             Role::Chrome,
-            Attrs::new().set_if(live, "data-dbt-flow-box", ""),
+            Attrs::new().set_if(live, "data-dbt-flow-box", "").set_if(xray, "overflow", "visible"),
             Shape::Svg {
                 extent: Extent {
                     width: placed.width,

@@ -25,7 +25,7 @@ string_enum!(
 );
 string_enum!(
     /// Which marks of a series a value label names.
-    LabelAnchor { First = "first", Last = "last", Min = "min", Max = "max" }
+    LabelAnchor { First = "first", Last = "last", Min = "min", Max = "max", Turns = "turns" }
 );
 string_enum!(
     /// Where a bar's value label sits against its bar.

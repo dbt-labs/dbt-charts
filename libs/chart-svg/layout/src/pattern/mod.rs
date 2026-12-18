@@ -2,17 +2,19 @@
 //! one out per series slot or ramp step and collects the tiles a chart drew into its `<defs>`.
 //!
 //! Tiles are `userSpaceOnUse`, sized in multiples of 4 px, and never carry an
-//! `objectBoundingBox` or a `patternTransform`, so the period stays integral at the device
-//! scales a chart is shown at.
+//! `objectBoundingBox`, so the period stays integral at the device scales a chart is shown at.
+//! A mark that holds a value label on a tile of dots takes a copy of its tile shifted by a
+//! `patternTransform` translate ([`PatternPlan::phased`]).
 
 pub mod constants;
 pub mod library;
 
-use d3rs::color::{linear_to_rgb, rgb_to_linear};
+#[cfg(test)]
+use d3rs::color::rgb_to_linear;
 use dbt_charts_color::{parse_css_color, rgb01_to_hex};
 use constants::{PATTERN_FULL_TILE_MIN_PX, PATTERN_THREE_QUARTER_TILE_MIN_PX};
 use library::{Library, Mark, Tile};
-use scene::{Attrs, Node, PathData, Role, Shape};
+use scene::{Attrs, Bounds, Node, PathData, Role, Shape, Transform};
 use bind::bound::PatternAt;
 use bind::pattern::{Ground, ResolvedPattern};
 use board_model::palette::PatternKind;
@@ -21,6 +23,8 @@ use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
+use crate::plot::annotation::geometry::{distance_to_edge, inside};
+use crate::plot::placement::segment_box_distance;
 
 /// A mark with fewer repeats than this across its short side draws a flat tint instead.
 const MIN_REPEATS: f64 = 1.25;
@@ -29,12 +33,9 @@ const MIN_REPEATS: f64 = 1.25;
 const PATTERN_INK_MIN_CONTRAST: f64 = 3.0;
 /// Width of the outline every patterned mark carries, in the ink color.
 pub const OUTLINE_W: f64 = 1.0;
-/// Width of the one line two touching patterned shapes share, centered on their edge, whatever
-/// the ground: a pie wedge's and a stacked segment's or band's.
-pub const PIE_EDGE_W: f64 = 2.0;
+/// The ink line a patterned mark draws where it meets a neighbor, unless its pattern sets
+/// `edge_width`: the line two touching segments or bands share, and a wedge's line beside its gap.
 pub const STACK_EDGE_W: f64 = 1.5;
-/// Width of a patterned wedge's ink line, drawn inside its own edge beside the canvas gap.
-pub const INNER_RULE_W: f64 = 1.5;
 
 /// How a mark is filled: its plain color, or a pattern.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,6 +86,10 @@ pub struct PatternPaint {
     series: usize,
     /// What a value label over this fill takes.
     label: LabelOn,
+    /// The width of the ink line the mark shares with a neighbor.
+    edge_w: f64,
+    /// The pattern sets its edge width: a straight edge draws on whole device pixels ([`MarkPaint::crisp`]).
+    crisp: bool,
     fallbacks: Rc<Fallbacks>,
 }
 
@@ -102,6 +107,162 @@ struct TileRef {
     id: String,
     /// The tile's spacing in px, the unit repeats are counted in.
     spacing: f64,
+    /// Where the tile's dots fall, for a tile of dots alone.
+    lattice: Option<Lattice>,
+}
+
+/// A dot's shape about its center.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DotShape {
+    Circle(f64),
+    Square(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dot {
+    pub center: (f64, f64),
+    pub shape: DotShape,
+}
+
+impl Dot {
+    /// Half the dot's extent along either axis.
+    pub fn half(&self) -> f64 {
+        match self.shape {
+            DotShape::Circle(r) => r,
+            DotShape::Square(side) => side / 2.0,
+        }
+    }
+}
+
+/// A shape that clears the dots it touches.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Clearance {
+    Box(Bounds),
+    /// A segment `width` wide with round ends: a line's stroke.
+    Capsule { from: (f64, f64), to: (f64, f64), width: f64 },
+    Polygon(Vec<(f64, f64)>),
+}
+
+/// The dots of a tile that repeats every `tile` px, each placed from the tile's origin.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lattice {
+    pub tile: (f64, f64),
+    pub dots: Vec<Dot>,
+}
+
+/// Two shapes that meet within this many px touch, so a grazing edge counts.
+const TOUCH_EPS: f64 = 1e-9;
+
+impl Dot {
+    fn extent(&self) -> Bounds {
+        let h = self.half();
+        Bounds { x1: self.center.0 - h, y1: self.center.1 - h, x2: self.center.0 + h, y2: self.center.1 + h }
+    }
+
+    /// Whether `clear` reaches this dot, a grazing edge included.
+    fn touched_by(&self, clear: &Clearance) -> bool {
+        let (c, extent) = (self.center, self.extent());
+        let reach = |distance_to_center: f64, distance_to_square: f64, slack: f64| match self.shape {
+            DotShape::Circle(r) => distance_to_center <= r + slack + TOUCH_EPS,
+            DotShape::Square(_) => distance_to_square <= slack + TOUCH_EPS,
+        };
+        match clear {
+            Clearance::Box(b) => reach(segment_box_distance(c, c, &(*b).into()), (b.x1 - extent.x2).max(extent.x1 - b.x2).max(0.0).hypot((b.y1 - extent.y2).max(extent.y1 - b.y2).max(0.0)), 0.0),
+            Clearance::Capsule { from, to, width } => reach(distance_to_edge(c, *from, *to), segment_box_distance(*from, *to, &extent.into()), width / 2.0),
+            Clearance::Polygon(points) => {
+                let edges = || points.iter().enumerate().map(|(i, &from)| (from, points[(i + 1) % points.len()]));
+                if inside(points, c) {
+                    return true;
+                }
+                reach(edges().map(|(a, b)| distance_to_edge(c, a, b)).fold(f64::INFINITY, f64::min), edges().map(|(a, b)| segment_box_distance(a, b, &extent.into())).fold(f64::INFINITY, f64::min), 0.0)
+            }
+        }
+    }
+}
+
+impl Lattice {
+    /// The lattice of `tile`'s dots, where every mark is a circle; `None` for a tile with any other mark. A dot a tile draws
+    /// on its edge and again on the far one is one dot.
+    fn of(tile: &Tile) -> Option<Lattice> {
+        let mut dots: Vec<Dot> = Vec::new();
+        for mark in &tile.marks {
+            let Mark::Circles { circles, r } = mark else { return None };
+            for &[x, y] in circles {
+                let center = (x.rem_euclid(tile.width), y.rem_euclid(tile.height));
+                let seen = |dot: &Dot| (dot.center.0 - center.0).abs().min(tile.width - (dot.center.0 - center.0).abs()) < 1e-6 && (dot.center.1 - center.1).abs().min(tile.height - (dot.center.1 - center.1).abs()) < 1e-6;
+                if !dots.iter().any(seen) {
+                    dots.push(Dot { center, shape: DotShape::Circle(*r) });
+                }
+            }
+        }
+        (!dots.is_empty()).then_some(Lattice { tile: (tile.width, tile.height), dots })
+    }
+
+    /// The dots, laid out from `origin`, whose extent meets `region` and that any of `clear` touches: the ones to remove whole.
+    pub fn touched(&self, origin: (f64, f64), region: &Bounds, clear: &[Clearance]) -> Vec<Dot> {
+        let mut found = Vec::new();
+        for dot in &self.dots {
+            let h = dot.half();
+            let (kx, ky) = (
+                ((region.x1 - h - origin.0 - dot.center.0) / self.tile.0).ceil() as i64..=((region.x2 + h - origin.0 - dot.center.0) / self.tile.0).floor() as i64,
+                ((region.y1 - h - origin.1 - dot.center.1) / self.tile.1).ceil() as i64..=((region.y2 + h - origin.1 - dot.center.1) / self.tile.1).floor() as i64,
+            );
+            for i in kx {
+                for j in ky.clone() {
+                    let placed = Dot { center: (origin.0 + dot.center.0 + i as f64 * self.tile.0, origin.1 + dot.center.1 + j as f64 * self.tile.1), shape: dot.shape };
+                    if clear.iter().any(|shape| placed.touched_by(shape)) {
+                        found.push(placed);
+                    }
+                }
+            }
+        }
+        found
+    }
+}
+
+/// The tile of dots a mark is filled with, laid from `origin` in the plane the mark is drawn in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tiling {
+    pub id: String,
+    pub lattice: Lattice,
+    pub origin: (f64, f64),
+}
+
+impl Lattice {
+    /// The whole-pixel shift of this tiling, laid from `origin`, that centers `ink` in the opening a knockout of `rect` leaves
+    /// on `mark`, and the dots it removes: every dot `rect` touches, whole. A `fixed` shift is taken as it is.
+    pub fn seat(&self, origin: (f64, f64), rect: &Bounds, mark: &Bounds, ink: &Bounds, fixed: Option<(f64, f64)>) -> ((f64, f64), Vec<Dot>) {
+        let near = Bounds { x1: (rect.x1 - self.tile.0).max(mark.x1), y1: (rect.y1 - self.tile.1).max(mark.y1), x2: (rect.x2 + self.tile.0).min(mark.x2), y2: (rect.y2 + self.tile.1).min(mark.y2) };
+        let at = |shift: (f64, f64)| {
+            let laid = (origin.0 + shift.0, origin.1 + shift.1);
+            let dots = self.touched(laid, rect, &[Clearance::Box(*rect)]);
+            let gone = |dot: &Dot| dots.iter().any(|d| d.center == dot.center);
+            let standing: Vec<Dot> = self.touched(laid, &near, &[Clearance::Box(near)]).into_iter().filter(|dot| !gone(dot)).collect();
+            let rows = |d: &&Dot| d.center.1 + d.half() > ink.y1 && d.center.1 - d.half() < ink.y2;
+            let cols = |d: &&Dot| d.center.0 + d.half() > ink.x1 && d.center.0 - d.half() < ink.x2;
+            let left = standing.iter().filter(rows).filter(|d| d.center.0 < ink.x1).map(|d| d.center.0 + d.half()).fold(mark.x1, f64::max);
+            let right = standing.iter().filter(rows).filter(|d| d.center.0 > ink.x2).map(|d| d.center.0 - d.half()).fold(mark.x2, f64::min);
+            let top = standing.iter().filter(cols).filter(|d| d.center.1 < ink.y1).map(|d| d.center.1 + d.half()).fold(mark.y1, f64::max);
+            let bottom = standing.iter().filter(cols).filter(|d| d.center.1 > ink.y2).map(|d| d.center.1 - d.half()).fold(mark.y2, f64::min);
+            let off = (((ink.x1 - left) - (right - ink.x2)).abs(), ((ink.y1 - top) - (bottom - ink.y2)).abs());
+            (shift, dots, off)
+        };
+        if let Some(shift) = fixed {
+            let (shift, dots, _) = at(shift);
+            return (shift, dots);
+        }
+        let steps = |size: f64| (0..size.ceil() as usize).map(|i| i as f64);
+        let tried: Vec<_> = steps(self.tile.0).flat_map(|dx| steps(self.tile.1).map(move |dy| (dx, dy))).map(at).collect();
+        let lopsided = |(x, y): (f64, f64)| x + y;
+        let centered = |(x, y): (f64, f64)| x <= 1.0 && y <= 1.0;
+        let pick = if tried.iter().any(|t| centered(t.2)) {
+            tried.into_iter().filter(|t| centered(t.2)).min_by(|a, b| a.1.len().cmp(&b.1.len()).then(lopsided(a.2).total_cmp(&lopsided(b.2))))
+        } else {
+            tried.into_iter().min_by(|a, b| lopsided(a.2).total_cmp(&lopsided(b.2)).then(a.1.len().cmp(&b.1.len())))
+        };
+        let (shift, dots, _) = pick.expect("a lattice tries at least one shift");
+        (shift, dots)
+    }
 }
 
 /// The marks of one chart that drew a flat tint in place of their tile.
@@ -140,6 +301,15 @@ pub struct MarkPaint {
     /// What a value label over the mark takes; a mark drawn in a flat tint in place of its tile
     /// keeps the plain-color rule.
     pub label_on: LabelOn,
+    /// The width of a patterned mark's ink line where it meets a neighbor ([`Self::seam`]).
+    pub edge_w: f64,
+    /// A straight-edged mark draws `shape-rendering: crispEdges`, so its ink line fills whole device pixels wherever the
+    /// plot sits; an arc never does.
+    pub crisp: bool,
+}
+
+fn cut_at(anchored: bool, (x, y): (f64, f64)) -> (f64, f64) {
+    if anchored { (x.round(), y.round()) } else { (0.0, 0.0) }
 }
 
 impl MarkPaint {
@@ -147,16 +317,16 @@ impl MarkPaint {
     /// its base, so equal bars cut the pattern the same way. Any other fill keeps the chart's
     /// one sheet of tile, which is the origin.
     pub fn anchor(&self, x: f64, y: f64) -> (f64, f64) {
-        if self.anchored { (x.round(), y.round()) } else { (0.0, 0.0) }
+        cut_at(self.anchored, (x, y))
     }
 
     /// The line a mark shares with its neighbors, as (color, width): a patterned mark strokes its
-    /// ink `shared_w` wide, centered on the shape's edge, solid or inverse included; any other mark
-    /// draws its own stroke.
-    pub fn seam(&self, shared_w: f64) -> (&str, f64) {
+    /// ink [`Self::edge_w`] wide, centered on the shape's edge, solid or inverse included; any other
+    /// mark draws its own stroke.
+    pub fn seam(&self) -> (&str, f64) {
         match &self.ink {
             None => (&self.stroke, self.stroke_w),
-            Some(_) => (&self.stroke, shared_w),
+            Some(_) => (&self.stroke, self.edge_w),
         }
     }
 }
@@ -221,8 +391,8 @@ impl Paint {
     /// repeats across the short side draws its flat tint in place of the tile.
     pub fn for_mark(&self, short_side: f64, stroke: &str, stroke_w: f64) -> MarkPaint {
         match self {
-            Paint::Color(color) => MarkPaint { fill: color.clone(), stroke: stroke.to_string(), stroke_w, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color },
-            Paint::Hollow { canvas, ink } => MarkPaint { fill: canvas.clone(), stroke: ink.clone(), stroke_w: OUTLINE_W, ink: Some(ink.clone()), ink_heavy: false, anchored: false, label_on: LabelOn::Canvas },
+            Paint::Color(color) => MarkPaint { fill: color.clone(), stroke: stroke.to_string(), stroke_w, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color, edge_w: stroke_w, crisp: false },
+            Paint::Hollow { canvas, ink } => MarkPaint { fill: canvas.clone(), stroke: ink.clone(), stroke_w: OUTLINE_W, ink: Some(ink.clone()), ink_heavy: false, anchored: false, label_on: LabelOn::Canvas, edge_w: OUTLINE_W, crisp: false },
             Paint::Pattern(pattern) => {
                 let tiled = pattern.tile_at(short_side);
                 let fill = if let Some(tile) = tiled {
@@ -239,9 +409,17 @@ impl Paint {
                     pattern.flat.clone()
                 };
                 let label_on = self.label_on_mark(short_side);
-                MarkPaint { fill, stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: tiled.is_some() && pattern.ladder, label_on }
+                MarkPaint { fill, stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: tiled.is_some() && pattern.ladder, label_on, edge_w: pattern.edge_w, crisp: pattern.crisp }
             }
         }
+    }
+
+    /// The tile of dots a mark whose short side is `short_side` px draws, laid on the plane the mark is drawn in: a ladder's tile
+    /// is cut from the mark's `anchor` ([`MarkPaint::anchor`]), any other from the origin. `None` for a fill that is not a tile of dots.
+    pub fn tiling(&self, short_side: f64, anchor: (f64, f64)) -> Option<Tiling> {
+        let Paint::Pattern(pattern) = self else { return None };
+        let tile = pattern.tile_at(short_side)?;
+        Some(Tiling { id: tile.id.clone(), lattice: tile.lattice.clone()?, origin: cut_at(pattern.ladder, anchor) })
     }
 
     /// The ground a label on a mark whose short side is `short_side` px reads against, without
@@ -258,7 +436,7 @@ impl Paint {
     pub fn swatch(&self, stroke: &str, stroke_w: f64) -> MarkPaint {
         match self {
             Paint::Color(_) | Paint::Hollow { .. } => self.for_mark(f64::INFINITY, stroke, stroke_w),
-            Paint::Pattern(pattern) => MarkPaint { fill: format!("url(#{})", pattern.key), stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: false, label_on: LabelOn::Color },
+            Paint::Pattern(pattern) => MarkPaint { fill: format!("url(#{})", pattern.key), stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: false, label_on: LabelOn::Color, edge_w: pattern.edge_w, crisp: pattern.crisp },
         }
     }
 }
@@ -340,8 +518,8 @@ impl PatternPlan {
                         lib.ladders.get(name).ok_or_else(|| format!("pattern: unknown ladder {name:?}"))?;
                     }
                     None => {
-                        if spec.motifs.is_empty() {
-                            return Err(format!("pattern on {:?}: a category scale needs at least one motif or a ladder", spec.field));
+                        if spec.motifs.is_empty() && spec.pins.is_empty() {
+                            return Err(format!("pattern on {:?}: a category scale needs at least one motif, a ladder or a pin", spec.field));
                         }
                         spec.motifs.iter().try_for_each(|motif| known(motif))?;
                     }
@@ -388,24 +566,50 @@ impl PatternPlan {
         self.spec.as_ref().filter(|spec| spec.ladder.is_some()).and_then(|spec| spec.color.as_deref())
     }
 
+    /// The width of the ink line a patterned mark shares with a neighbor: the spec's
+    /// `edge_width`, else [`STACK_EDGE_W`].
+    pub fn edge_w(&self) -> f64 {
+        self.spec.as_ref().and_then(|spec| spec.edge_width).unwrap_or(STACK_EDGE_W)
+    }
+
+    /// Whether the spec sets its own edge width, which draws straight edges crisply.
+    fn crisp(&self) -> bool {
+        self.spec.as_ref().is_some_and(|spec| spec.edge_width.is_some())
+    }
+
     /// Fixes the tile size a ladder draws for the whole chart from its bars' thickness in px. Call
     /// it before the chart's first paint; a chart that never calls it draws full tiles.
     pub fn fit_tiles(&self, thickness: f64) {
         self.size.set(TileSize::for_thickness(thickness));
     }
 
-    /// The paint of category slot `slot` whose hue is `hue`: the spec's motif for the slot
-    /// (wrapping), or on a ladder the fill of step `rung` of `count` series, in the spec's color
-    /// (the hue when it names none) on the spec's ground; a chart with no `pattern` channel keeps
-    /// the plain hue. `slot` is the palette position; `rung` the value's place among the chart's
-    /// `count` series, which the two share only when no pin or link moves the slot.
-    pub fn category(&self, slot: usize, rung: usize, count: usize, hue: &str) -> Result<Paint, String> {
+    /// The paint of category slot `slot` whose hue is `hue`: the board's pinned motif of the series `value`, else the spec's
+    /// motif for the slot (wrapping), or on a ladder the fill of step `rung` of `count` series, in the spec's color (the hue
+    /// when it names none) on the spec's ground; a value a pins-only spec leaves unpinned, and a chart with no `pattern`
+    /// channel, keep the plain hue. `slot` is the palette position; `rung` the value's place among the chart's `count`
+    /// series, which the two share only when no pin or link moves the slot.
+    pub fn category(&self, value: Option<&str>, slot: usize, rung: usize, count: usize, hue: &str) -> Result<Paint, String> {
+        self.slot_paint(value, slot, rung, count, hue, false)
+    }
+
+    /// [`Self::category`] in `color`, which replaces the pattern's own authored color: a rule that colors a stretch of a patterned fill
+    /// keeps the series' motif and draws it in that color.
+    pub fn recolored(&self, value: Option<&str>, slot: usize, rung: usize, count: usize, color: &str) -> Result<Paint, String> {
+        self.slot_paint(value, slot, rung, count, color, true)
+    }
+
+    fn slot_paint(&self, value: Option<&str>, slot: usize, rung: usize, count: usize, hue: &str, forced: bool) -> Result<Paint, String> {
         match &self.spec {
             Some(spec) if spec.scale == PatternKind::Categorical => {
-                let (ink, ground, outline) = self.inks(spec, Some(slot), hue, false)?;
-                let paint = match &spec.ladder {
-                    Some(name) => self.ladder_paint(name, rung, count, &ink, &ground, &outline)?,
-                    None => self.motif_paint(&spec.motifs[slot % spec.motifs.len()], &ink, &ground, &outline, spec.inverse)?,
+                let pinned = value.and_then(|value| spec.pins.get(value));
+                if pinned.is_none() && spec.ladder.is_none() && spec.motifs.is_empty() {
+                    return Ok(Paint::Color(hue.to_string()));
+                }
+                let (ink, ground, outline) = self.inks(spec, Some(slot), hue, forced)?;
+                let paint = match (pinned, &spec.ladder) {
+                    (Some(motif), _) => self.motif_paint(motif, &ink, &ground, &outline, spec.inverse)?,
+                    (None, Some(name)) => self.ladder_paint(name, rung, count, &ink, &ground, &outline)?,
+                    (None, None) => self.motif_paint(&spec.motifs[slot % spec.motifs.len()], &ink, &ground, &outline, spec.inverse)?,
                 };
                 Ok(paint.in_series(slot))
             }
@@ -423,25 +627,9 @@ impl PatternPlan {
                 if rank >= longest {
                     return Err(format!("pattern ladder {name:?} has {longest} steps; {} series asked for its light end", rank + 1));
                 }
-                self.category(rank, longest - 1 - rank, longest, hue)
+                self.category(None, rank, longest - 1 - rank, longest, hue)
             }
             _ => Err("a light end is asked of a plan with no ladder".to_string()),
-        }
-    }
-
-    /// [`Self::category`] in `color`, which replaces the pattern's own authored color: a rule that colors a stretch of a patterned fill
-    /// keeps the series' motif and draws it in that color.
-    pub fn recolored(&self, slot: usize, rung: usize, count: usize, color: &str) -> Result<Paint, String> {
-        match &self.spec {
-            Some(spec) if spec.scale == PatternKind::Categorical => {
-                let (ink, ground, outline) = self.inks(spec, Some(slot), color, true)?;
-                let paint = match &spec.ladder {
-                    Some(name) => self.ladder_paint(name, rung, count, &ink, &ground, &outline)?,
-                    None => self.motif_paint(&spec.motifs[slot % spec.motifs.len()], &ink, &ground, &outline, spec.inverse)?,
-                };
-                Ok(paint.in_series(slot))
-            }
-            _ => self.category(slot, rung, count, color),
         }
     }
 
@@ -494,7 +682,7 @@ impl PatternPlan {
     /// the ramp, named by the axis.
     pub fn single_series(&self, at: PatternAt, hue: &str) -> Result<Paint, String> {
         let paint = match at {
-            PatternAt::Slot { slot, count } => self.category(slot, slot, count, hue),
+            PatternAt::Slot { slot, count } => self.category(None, slot, slot, count, hue),
             PatternAt::Ramp { value, lo, hi } => self.step_of(value, lo, hi).and_then(|step| self.step(step, hue)),
         };
         Ok(paint?.named_by_axis())
@@ -508,8 +696,15 @@ impl PatternPlan {
         let name = spec.ramp.as_deref().unwrap_or_default();
         let key = format!("{name}{}-{index}", steps.len());
         // The tint's ink share is what the step's measured L* implies on a black-on-white ground,
-        // not its nominal coverage: an inverse step's coverage is the ground's share.
-        let dark = 1.0 - ((step.l_star + 16.0) / 116.0).powi(3);
+        // not its nominal coverage: an inverse step's coverage is the ground's share. A ramp that
+        // reaches the ink stretches every L* so the darkest step lands on 0, the lightest staying put.
+        let l_star = if spec.reaches_ink {
+            let (lightest, darkest) = steps.iter().fold((f64::MIN, f64::MAX), |(hi, lo), s| (hi.max(s.l_star), lo.min(s.l_star)));
+            lightest * (step.l_star - darkest) / (lightest - darkest)
+        } else {
+            step.l_star
+        };
+        let dark = 1.0 - dbt_charts_color::luminance_of_lightness(l_star);
         let flipped = step.inverse != spec.inverse;
         Ok(self.build(&key, &step.tile, if flipped == step.inverse { dark } else { 1.0 - dark }, &ink, &ground, &outline, flipped)?.in_series(index))
     }
@@ -544,6 +739,7 @@ impl PatternPlan {
                 ink: outline.to_string(),
                 named_by_axis: false,
                 series: 0,
+                edge_w: self.edge_w(), crisp: self.crisp(),
                 fallbacks: self.fallbacks.clone(),
             }))
         };
@@ -571,15 +767,15 @@ impl PatternPlan {
             .map(|shown| {
                 let id = self.tile_id(&format!("{key}{}", size.suffix()), marks, bed)?;
                 self.define_tile(&id, &key_id, shown, marks, bed);
-                Ok::<_, String>(TileRef { id, spacing: shown.spacing })
+                Ok::<_, String>(TileRef { id, spacing: shown.spacing, lattice: Lattice::of(shown) })
             })
             .transpose()?;
         // The tint's ink share is the step's measured L* on a black-on-white ground, as a ramp step's.
-        let share = 1.0 - ((full.l_star + 16.0) / 116.0).powi(3);
+        let share = 1.0 - dbt_charts_color::luminance_of_lightness(full.l_star);
         Ok(Paint::Pattern(PatternPaint {
             tile,
             key: key_id,
-            flat: lin_mix(ground, ink, share)?,
+            flat: dbt_charts_color::lin_mix(ground, ink, share)?,
             ladder: true,
             flat_fill: false,
             ink_heavy: full.inverse,
@@ -587,6 +783,7 @@ impl PatternPlan {
             ink: outline.to_string(),
             named_by_axis: false,
             series: 0,
+            edge_w: self.edge_w(), crisp: self.crisp(),
             fallbacks: self.fallbacks.clone(),
         }))
     }
@@ -624,14 +821,14 @@ impl PatternPlan {
     /// flat tint.
     fn build(&self, key: &str, tile: &Tile, ink_share: f64, ink: &str, ground: &str, outline: &str, inverse: bool) -> Result<Paint, String> {
         let (marks_color, bed) = if inverse { (ground, ink) } else { (ink, ground) };
-        let flat = lin_mix(ground, ink, ink_share)?;
+        let flat = dbt_charts_color::lin_mix(ground, ink, ink_share)?;
         if self.flat {
             return Ok(Paint::Color(flat));
         }
         let id = self.tile_id(key, marks_color, bed)?;
         let key_id = self.define_key(key, &id, tile, marks_color, bed, outline)?;
         self.define_tile(&id, &key_id, tile, marks_color, bed);
-        Ok(Paint::Pattern(PatternPaint { tile: Some(TileRef { id, spacing: tile.spacing }), flat, ladder: false, flat_fill: false, ink_heavy: inverse, ink: outline.to_string(), key: key_id, named_by_axis: false, series: 0, label: if inverse { LabelOn::DarkPattern { ground: ink.to_string() } } else { LabelOn::LightPattern { ink: outline.to_string() } }, fallbacks: self.fallbacks.clone() }))
+        Ok(Paint::Pattern(PatternPaint { tile: Some(TileRef { id, spacing: tile.spacing, lattice: Lattice::of(tile) }), flat, ladder: false, flat_fill: false, ink_heavy: inverse, ink: outline.to_string(), key: key_id, named_by_axis: false, series: 0, label: if inverse { LabelOn::DarkPattern { ground: ink.to_string() } } else { LabelOn::LightPattern { ink: outline.to_string() } }, edge_w: self.edge_w(), crisp: self.crisp(), fallbacks: self.fallbacks.clone() }))
     }
 
     /// Registers the legend key of a flat fill the first time it is handed out: a key box in
@@ -656,6 +853,21 @@ impl PatternPlan {
         if !used.iter().any(|(seen, _)| seen == id) {
             used.push((id.to_string(), tile_node(id, key_id, tile, marks_color, bed)));
         }
+    }
+
+    /// The id of the tile `id` shifted by `shift` px, defined for the chart's `<defs>` the first time it is asked for. The copy
+    /// is no legend key.
+    pub fn phased(&self, id: &str, (dx, dy): (f64, f64)) -> Result<String, Diagnostic> {
+        let phased = format!("{id}-at{}x{}", (dx * 100.0).round(), (dy * 100.0).round());
+        let mut used = self.used.borrow_mut();
+        if used.iter().all(|(seen, _)| *seen != phased) {
+            let (_, tile) = used.iter().find(|(seen, _)| seen == id).ok_or_else(|| diagnostic::diag::err_internal(format!("no tile {id} to shift")))?;
+            let Shape::Pattern { w, h, children, .. } = tile.shape.clone() else { return Err(diagnostic::diag::err_internal(format!("{id} is no pattern"))) };
+            let attrs = tile.attrs.clone().without(&["data-dbt-key"]).map_values(&["id"], |_| phased.clone());
+            let node = Node::new(Role::Chrome, attrs, Shape::Pattern { w, h, transform: Some(Transform::Translate { x: dx, y: dy }), children });
+            used.push((phased.clone(), node));
+        }
+        Ok(phased)
     }
 
     /// Forgets the fallbacks counted so far. A chart laid out more than once (facet probes, a
@@ -711,12 +923,12 @@ pub fn edge_node(d: PathData, color: &str, width: f64, extra: &Attrs) -> Node {
     Node::path(Role::Chrome, d, attrs.extend(extra.clone()).set("pointer-events", "none"))
 }
 
-/// A patterned mark's ink line drawn just inside a canvas gap of `gap` (knocked out of the mark's
-/// own edge by the caller): a stroke `gap + 2 * INNER_RULE_W` wide, clipped to the mark's `shape`,
-/// so `INNER_RULE_W` of it shows beyond the gap.
-pub fn inner_rule_nodes(clip_id: &str, shape: PathData, ink: &str, gap: f64) -> Vec<Node> {
+/// A patterned mark's ink line, `width` wide, drawn just inside a canvas gap of `gap` (knocked out
+/// of the mark's own edge by the caller): a stroke `gap + 2 * width` wide, clipped to the mark's
+/// `shape`, so `width` of it shows beyond the gap.
+pub fn inner_rule_nodes(clip_id: &str, shape: PathData, ink: &str, gap: f64, width: f64) -> Vec<Node> {
     let clip = Node::new(Role::Chrome, Attrs::new().set("id", clip_id), Shape::ClipPath(vec![Node::path(Role::Chrome, shape.clone(), Attrs::new())]));
-    let rule = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", gap + 2.0 * INNER_RULE_W).set("clip-path", format!("url(#{clip_id})")).set("pointer-events", "none");
+    let rule = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", gap + 2.0 * width).set("clip-path", format!("url(#{clip_id})")).set("pointer-events", "none");
     vec![clip, Node::path(Role::Chrome, shape, rule)]
 }
 
@@ -767,14 +979,6 @@ fn hex(color: &str) -> Result<String, String> {
 fn mix(a: &str, b: &str, t: f64) -> Result<String, String> {
     let (a, b) = (rgb255(a)?, rgb255(b)?);
     let [r, g, bl] = std::array::from_fn(|i| (a[i] * (1.0 - t) + b[i] * t) / 255.0);
-    Ok(rgb01_to_hex(r, g, bl))
-}
-
-/// The color whose linear luminance is `(1 - t) * a + t * b`, what the
-/// eye averages across a tile.
-fn lin_mix(a: &str, b: &str, t: f64) -> Result<String, String> {
-    let (a, b) = (rgb255(a)?, rgb255(b)?);
-    let [r, g, bl] = std::array::from_fn(|i| linear_to_rgb((rgb_to_linear(a[i]) * (1.0 - t) + rgb_to_linear(b[i]) * t).clamp(0.0, 1.0)) / 255.0);
     Ok(rgb01_to_hex(r, g, bl))
 }
 
@@ -857,6 +1061,9 @@ mod tests {
             ground,
             inverse,
             ink: None,
+            pins: Default::default(),
+            edge_width: None,
+            reaches_ink: false,
         }
     }
 
@@ -866,7 +1073,7 @@ mod tests {
 
     fn ramp(scale: PatternKind, name: &str) -> ResolvedPattern {
         let steps = if scale == PatternKind::Sequential { 6 } else { 7 };
-        ResolvedPattern { field: "v".into(), scale, motifs: vec![], ladder: None, ramp: Some(name.into()), steps: Some(steps), color: None, ground: background(), inverse: false, ink: None }
+        ResolvedPattern { field: "v".into(), scale, motifs: vec![], ladder: None, ramp: Some(name.into()), steps: Some(steps), color: None, ground: background(), inverse: false, ink: None, edge_width: None, reaches_ink: false, pins: Default::default() }
     }
 
     fn plan(spec: Option<ResolvedPattern>) -> PatternPlan {
@@ -890,7 +1097,7 @@ mod tests {
 
     /// The fill slot `slot` of `count` series gives a mark `short_side` px across.
     fn ladder_fill(plan: &PatternPlan, slot: usize, count: usize, short_side: f64) -> MarkPaint {
-        plan.category(slot, slot, count, INK).unwrap().for_mark(short_side, "none", 0.0)
+        plan.category(None, slot, slot, count, INK).unwrap().for_mark(short_side, "none", 0.0)
     }
 
     #[test]
@@ -912,7 +1119,7 @@ mod tests {
     fn a_solid_or_open_legend_key_is_a_box_of_its_color_under_the_ink_outline() {
         let plan = ladder_plan();
         for (slot, color) in [(0, INK), (2, CANVAS)] {
-            let swatch = plan.category(slot, slot, 3, INK).unwrap().swatch("none", 0.0);
+            let swatch = plan.category(None, slot, slot, 3, INK).unwrap().swatch("none", 0.0);
             assert!(swatch.fill.starts_with("url(#dbt-key-c-"), "{}", swatch.fill);
             let defs = printed(&plan.finish(true).unwrap().unwrap());
             let id = swatch.fill.trim_start_matches("url(#").trim_end_matches(')');
@@ -934,7 +1141,7 @@ mod tests {
 
     #[test]
     fn a_slot_past_a_short_charts_series_count_is_refused() {
-        let err = ladder_plan().category(5, 5, 3, INK).unwrap_err();
+        let err = ladder_plan().category(None, 5, 5, 3, INK).unwrap_err();
         assert!(err.contains("slot 5 of 3"), "{err}");
     }
 
@@ -966,7 +1173,7 @@ mod tests {
         let plan = ladder_plan();
         plan.fit_tiles(8.0);
         let rung = (0..5).find(|&rung| ships(7, rung, "half")).expect("a step with a half tile");
-        let swatch = plan.category(rung + 1, rung + 1, 7, INK).unwrap().swatch("none", 0.0);
+        let swatch = plan.category(None, rung + 1, rung + 1, 7, INK).unwrap().swatch("none", 0.0);
         assert!(swatch.fill.starts_with(&format!("url(#dbt-key-c-one-ink7-{rung}-")), "{}", swatch.fill);
         let defs = printed(&plan.finish(true).unwrap().unwrap());
         assert!(defs.contains(&format!("id=\"dbt-pat-c-one-ink7-{rung}-")), "the key's full tile is defined");
@@ -979,7 +1186,7 @@ mod tests {
         let plan = ladder_plan();
         for slot in 0..7 {
             let mark = ladder_fill(&plan, slot, 7, 100.0);
-            assert_eq!(mark.seam(STACK_EDGE_W), (INK, STACK_EDGE_W), "slot {slot}");
+            assert_eq!(mark.seam(), (INK, STACK_EDGE_W), "slot {slot}");
         }
     }
 
@@ -991,16 +1198,42 @@ mod tests {
             assert_eq!(ladder_fill(&plan, slot, 7, 100.0).ink_heavy, slot < 4, "slot {slot}");
         }
         let inverse = self::plan(Some(category(&["hatch-45"], background(), true)));
-        assert!(inverse.category(0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0).ink_heavy);
+        assert!(inverse.category(None, 0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0).ink_heavy);
         let plain = self::plan(Some(category(&["hatch-45"], background(), false)));
-        assert!(!plain.category(0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0).ink_heavy);
+        assert!(!plain.category(None, 0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0).ink_heavy);
+    }
+
+    #[test]
+    fn a_patterns_edge_width_is_the_line_its_marks_share() {
+        let mark = |edge_width| {
+            let plan = PatternPlan::new("c", Some(ResolvedPattern { edge_width, ..ladder_spec() }), CANVAS).unwrap();
+            plan.category(None, 1, 1, 3, INK).unwrap().for_mark(100.0, "none", 0.0)
+        };
+        assert_eq!(mark(Some(1.0)).seam(), (INK, 1.0));
+        assert_eq!(mark(None).seam(), (INK, STACK_EDGE_W), "unset, the engine's width");
+        assert_eq!(mark(Some(1.0)).stroke_w, OUTLINE_W, "the outline a lone mark draws is not the shared line");
+    }
+
+    #[test]
+    fn a_ramp_that_reaches_the_ink_ends_on_it_and_keeps_its_lightest_step() {
+        for steps in 3..=9 {
+            let spec = ResolvedPattern { color: Some("#2a2a2a".into()), steps: Some(steps), ..ramp(PatternKind::Sequential, "dots") };
+            let off = PatternPlan::new("c", Some(spec.clone()), "#fefcf9").unwrap().tinted();
+            let on = PatternPlan::new("c", Some(ResolvedPattern { reaches_ink: true, ..spec }), "#fefcf9").unwrap().tinted();
+            let tint = |plan: &PatternPlan, i: usize| plan.step(i, "#000000").unwrap().color().to_string();
+            assert_eq!(tint(&on, steps - 1), "#2a2a2a", "{steps} steps: the darkest is the ink");
+            assert_ne!(tint(&off, steps - 1), "#2a2a2a", "{steps} steps: off, the darkest is the pattern's tint");
+            assert_eq!(tint(&on, 0), tint(&off, 0), "{steps} steps: the lightest step is unchanged");
+            let l: Vec<f64> = (0..steps).map(|i| lightness(&tint(&on, i)).unwrap()).collect();
+            assert!(l.windows(2).all(|pair| pair[1] < pair[0]), "{steps} steps darken in order: {l:?}");
+        }
     }
 
     #[test]
     fn an_inverse_tile_of_any_palette_edges_in_the_ink() {
         let plan = plan(Some(category(&["hatch-45"], background(), true)));
-        let mark = plan.category(0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0);
-        assert_eq!(mark.seam(STACK_EDGE_W), ("#4c78a8", STACK_EDGE_W));
+        let mark = plan.category(None, 0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0);
+        assert_eq!(mark.seam(), ("#4c78a8", STACK_EDGE_W));
     }
 
     #[test]
@@ -1051,7 +1284,7 @@ mod tests {
             assert!(!ladder_fill(&ladder_plan(), slot, 7, 100.0).anchored, "a flat fill has nothing to cut");
         }
         let plain = plan(Some(category(&["hatch-45"], background(), false)));
-        assert!(!plain.category(0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0).anchored);
+        assert!(!plain.category(None, 0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0).anchored);
     }
 
     #[test]
@@ -1068,7 +1301,7 @@ mod tests {
     fn a_ramp_steps_flat_tint_has_the_lightness_of_its_pattern() {
         let data: serde_json::Value = serde_json::from_str(include_str!("../../assets/pattern_motifs.json")).unwrap();
         for (name, count) in [("hatch-crosshatch", 6), ("hatch-crosshatch", 9), ("dots", 6), ("dots", 9), ("hatch-dots", 9)] {
-            let spec = ResolvedPattern { field: "v".into(), scale: PatternKind::Sequential, motifs: vec![], ladder: None, ramp: Some(name.into()), steps: Some(count), color: None, ground: background(), inverse: false, ink: None };
+            let spec = ResolvedPattern { field: "v".into(), scale: PatternKind::Sequential, motifs: vec![], ladder: None, ramp: Some(name.into()), steps: Some(count), color: None, ground: background(), inverse: false, ink: None, edge_width: None, reaches_ink: false, pins: Default::default() };
             let plan = PatternPlan::new("c", Some(spec), "#ffffff").unwrap();
             let mut previous = f64::INFINITY;
             for (i, step) in data["ramps"][name][count.to_string()].as_array().unwrap().iter().enumerate() {
@@ -1095,7 +1328,7 @@ mod tests {
         }
         let category = category(&["hatch-45", "dots"], background(), false);
         let (patterned, tinted) = (plan(Some(category.clone())), plan(Some(category)).tinted());
-        assert_eq!(tinted.category(1, 1, 2, "#335").unwrap(), Paint::Color(patterned.category(1, 1, 2, "#335").unwrap().color().to_string()));
+        assert_eq!(tinted.category(None, 1, 1, 2, "#335").unwrap(), Paint::Color(patterned.category(None, 1, 1, 2, "#335").unwrap().color().to_string()));
         assert!(tinted.finish(true).unwrap().is_none(), "a tinted plan defines no tile");
     }
 
@@ -1122,7 +1355,7 @@ mod tests {
     #[test]
     fn the_hue_variant_inks_the_series_color_on_the_canvas() {
         let plan = plan(Some(category(&["hatch-45", "dots"], background(), false)));
-        let paint = plan.category(0, 0, 3, "#4c78a8").unwrap();
+        let paint = plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
         let mark = paint.for_mark(100.0, "none", 0.0);
         assert_eq!(mark.fill, format!("url(#dbt-pat-{}-hatch-45-4c78a8-ffffff)", crate::knockout::safe_scope("c 1")));
         assert_eq!((mark.stroke.as_str(), mark.stroke_w), ("#4c78a8", 1.0));
@@ -1134,7 +1367,7 @@ mod tests {
     #[test]
     fn the_tint_ground_is_a_dark_shade_on_a_light_tint() {
         let plan = plan(Some(category(&["hatch-45"], Ground::Named("tint".into()), false)));
-        plan.category(0, 0, 3, "#4c78a8").unwrap();
+        plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
         let defs = printed(&plan.finish(true).unwrap().unwrap());
         assert!(defs.contains("fill=\"#dbe4ee\"") && defs.contains("stroke=\"#2a425c\""), "{defs}");
     }
@@ -1142,11 +1375,11 @@ mod tests {
     #[test]
     fn inverse_swaps_ink_and_ground_but_outlines_in_the_ink() {
         let plan = plan(Some(category(&["hatch-45"], background(), true)));
-        let mark = plan.category(0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0);
+        let mark = plan.category(None, 0, 0, 3, "#4c78a8").unwrap().for_mark(100.0, "none", 0.0);
         assert_eq!(mark.stroke, "#4c78a8");
         let defs = printed(&plan.finish(true).unwrap().unwrap());
         assert!(defs.contains("height=\"8\" fill=\"#4c78a8\"/>") && defs.contains("stroke=\"#ffffff\""), "{defs}");
-        let flat = plan.category(0, 0, 3, "#4c78a8").unwrap();
+        let flat = plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
         assert_eq!(flat.color(), "#b1bdd1", "an inverse tint runs from the ink toward the ground");
     }
 
@@ -1154,9 +1387,9 @@ mod tests {
     fn slots_wrap_and_identical_tiles_are_defined_once() {
         let plan = plan(Some(category(&["hatch-45", "dots"], background(), false)));
         for slot in [0, 2, 0] {
-            plan.category(slot, slot, 3, "#4c78a8").unwrap();
+            plan.category(None, slot, slot, 3, "#4c78a8").unwrap();
         }
-        plan.category(1, 1, 3, "#4c78a8").unwrap();
+        plan.category(None, 1, 1, 3, "#4c78a8").unwrap();
         let defs = printed(&plan.finish(true).unwrap().unwrap());
         assert_eq!(defs.matches(" id=\"dbt-pat-").count(), 2, "{defs}");
         assert_eq!(defs.matches("<pattern width=\"16\" height=\"12\"").count(), 2, "one key per tile: {defs}");
@@ -1165,7 +1398,7 @@ mod tests {
     #[test]
     fn a_dither_antialiases_and_draws_its_key_at_full_scale() {
         let plan = plan(Some(category(&["dither"], background(), false)));
-        let paint = plan.category(0, 0, 3, "#4c78a8").unwrap();
+        let paint = plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
         let defs = printed(&plan.finish(true).unwrap().unwrap());
         assert!(defs.contains("fill-rule=\"nonzero\""), "{defs}");
         assert!(!defs.contains("crispEdges"), "crispEdges snaps each pixel to a whole device pixel, so a scaled board draws the tile nearly solid: {defs}");
@@ -1175,8 +1408,8 @@ mod tests {
     #[test]
     fn a_swatch_is_the_slots_key_whose_pattern_crops_the_tile_under_an_ink_outline() {
         let plan = plan(Some(category(&["hatch-45", "dither"], background(), false)));
-        let tiled = plan.category(0, 0, 3, "#4c78a8").unwrap().swatch("none", 0.0);
-        let dither = plan.category(1, 1, 3, "#4c78a8").unwrap().swatch("none", 0.0);
+        let tiled = plan.category(None, 0, 0, 3, "#4c78a8").unwrap().swatch("none", 0.0);
+        let dither = plan.category(None, 1, 1, 3, "#4c78a8").unwrap().swatch("none", 0.0);
         let key = format!("dbt-key-{}-hatch-45-4c78a8-ffffff-4c78a8", crate::knockout::safe_scope("c 1"));
         assert_eq!((tiled.fill.as_str(), tiled.stroke.as_str()), (format!("url(#{key})").as_str(), "#4c78a8"));
         assert!(dither.fill.starts_with("url(#dbt-key-"), "every slot's key follows the same size and outline");
@@ -1188,7 +1421,7 @@ mod tests {
     #[test]
     fn a_mark_under_one_and_a_quarter_repeats_draws_the_tint_with_the_outline() {
         let plan = plan(Some(category(&["hatch-45"], background(), false)));
-        let paint = plan.category(0, 0, 3, "#4c78a8").unwrap();
+        let paint = plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
         let spacing = 5.657;
         assert!(paint.for_mark(spacing * 1.25, "none", 0.0).fill.starts_with("url(#"));
         let small = paint.for_mark(spacing * 1.25 - 0.01, "#000", 2.0);
@@ -1204,7 +1437,7 @@ mod tests {
         let mut spec = category(&["hatch-45", "dots"], background(), false);
         spec.color = Some(ink.into());
         let plan = plan(Some(spec));
-        let small = |slot, hue| plan.category(slot, slot, 2, hue).unwrap().for_mark(1.0, "none", 0.0);
+        let small = |slot, hue| plan.category(None, slot, slot, 2, hue).unwrap().for_mark(1.0, "none", 0.0);
         let (first, second) = (small(0, "#e45756"), small(1, "#4c78a8"));
         assert!(first.fill.starts_with('#') && second.fill.starts_with('#'), "{first:?} {second:?}");
         assert_eq!(first.fill, small(0, "#4c78a8").fill, "the shade is the ink's, not the series hue's");
@@ -1215,7 +1448,7 @@ mod tests {
     #[test]
     fn a_label_follows_the_tile_and_a_flat_tint_keeps_the_plain_color_rule() {
         let plan = plan(Some(category(&["hatch-45"], background(), false)));
-        let paint = plan.category(0, 0, 3, "#4c78a8").unwrap();
+        let paint = plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
         let spacing = 5.657;
         assert_eq!(paint.for_mark(spacing * 1.25, "none", 0.0).label_on, LabelOn::LightPattern { ink: "#4c78a8".into() });
         assert_eq!(paint.for_mark(spacing * 1.25 - 0.01, "none", 0.0).label_on, LabelOn::Color);
@@ -1224,7 +1457,7 @@ mod tests {
     #[test]
     fn a_plain_color_keeps_the_stroke_it_was_given() {
         let mark = Paint::Color("#abc".into()).for_mark(1.0, "#fff", 1.5);
-        assert_eq!(mark, MarkPaint { fill: "#abc".into(), stroke: "#fff".into(), stroke_w: 1.5, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color });
+        assert_eq!(mark, MarkPaint { fill: "#abc".into(), stroke: "#fff".into(), stroke_w: 1.5, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color, edge_w: 1.5, crisp: false });
     }
 
     #[test]
@@ -1232,7 +1465,7 @@ mod tests {
         let mut spec = category(&["hatch-45"], background(), false);
         spec.color = Some("#2b4c7e".into());
         let plan = plan(Some(spec));
-        let mark = plan.category(0, 0, 3, "#e45756").unwrap().for_mark(100.0, "none", 0.0);
+        let mark = plan.category(None, 0, 0, 3, "#e45756").unwrap().for_mark(100.0, "none", 0.0);
         assert_eq!(mark.stroke, "#2b4c7e");
         assert!(printed(&plan.finish(true).unwrap().unwrap()).contains("stroke=\"#2b4c7e\""));
     }
@@ -1241,15 +1474,15 @@ mod tests {
     fn a_color_ground_lies_under_every_series_and_a_palette_ground_under_its_slot() {
         let spec = category(&["hatch-45"], Ground::Named("#fff3d6".into()), false);
         let flat = plan(Some(spec));
-        flat.category(0, 0, 3, "#4c78a8").unwrap();
-        flat.category(1, 1, 3, "#e45756").unwrap();
+        flat.category(None, 0, 0, 3, "#4c78a8").unwrap();
+        flat.category(None, 1, 1, 3, "#e45756").unwrap();
         let defs = printed(&flat.finish(true).unwrap().unwrap());
         assert_eq!(defs.matches("height=\"8\" fill=\"#fff3d6\"/>").count(), 2, "{defs}");
 
         let slots = Ground::Slots(vec!["#dbe4ee".into(), "#f0dede".into()]);
         let by_slot = plan(Some(category(&["hatch-45"], slots, false)));
-        by_slot.category(0, 0, 3, "#4c78a8").unwrap();
-        by_slot.category(1, 1, 3, "#4c78a8").unwrap();
+        by_slot.category(None, 0, 0, 3, "#4c78a8").unwrap();
+        by_slot.category(None, 1, 1, 3, "#4c78a8").unwrap();
         let defs = printed(&by_slot.finish(true).unwrap().unwrap());
         assert!(defs.contains("fill=\"#dbe4ee\"") && defs.contains("fill=\"#f0dede\""), "{defs}");
     }
@@ -1274,12 +1507,12 @@ mod tests {
         let plan = plan(Some(spec));
         // The tile id ends in its marks' color and its bed: `...-<marks>-<bed>`.
         let motif = |slot: usize| {
-            let Paint::Pattern(pattern) = plan.category(slot, slot, 3, "#000000").unwrap() else { unreachable!() };
+            let Paint::Pattern(pattern) = plan.category(None, slot, slot, 3, "#000000").unwrap() else { unreachable!() };
             format!("#{}", pattern.tile.unwrap().id.rsplit('-').nth(1).unwrap())
         };
         for slot in 0..3 {
-            let paint = plan.category(slot, slot, 3, "#000000").unwrap().for_mark(100.0, "none", 0.0);
-            assert_eq!(paint.seam(STACK_EDGE_W), ("#2b4c7e", STACK_EDGE_W), "slot {slot}: the line stays the pattern color");
+            let paint = plan.category(None, slot, slot, 3, "#000000").unwrap().for_mark(100.0, "none", 0.0);
+            assert_eq!(paint.seam(), ("#2b4c7e", STACK_EDGE_W), "slot {slot}: the line stays the pattern color");
         }
         assert_eq!(motif(1), "#2b4c7e", "a light ground keeps the pattern color");
         for slot in [0, 2] {
@@ -1295,14 +1528,14 @@ mod tests {
         let mut spec = category(&["hatch-45"], background(), false);
         spec.color = Some("#ffffff".into());
         let plan = PatternPlan::with_library(library(), "c 1", Some(spec), "#ffffff").unwrap();
-        assert_eq!(plan.category(0, 0, 3, "#000000").unwrap().for_mark(100.0, "none", 0.0).stroke, "#ffffff");
+        assert_eq!(plan.category(None, 0, 0, 3, "#000000").unwrap().for_mark(100.0, "none", 0.0).stroke, "#ffffff");
     }
 
     #[test]
     fn a_ground_palette_shorter_than_the_series_is_an_error() {
         let slots = Ground::Slots(vec!["#dbe4ee".into()]);
         let plan = plan(Some(category(&["hatch-45"], slots, false)));
-        let err = plan.category(1, 1, 3, "#4c78a8").unwrap_err();
+        let err = plan.category(None, 1, 1, 3, "#4c78a8").unwrap_err();
         assert!(err.contains("fewer than the series count"), "{err}");
     }
 
@@ -1310,7 +1543,7 @@ mod tests {
     fn no_pattern_means_the_plain_hue() {
         let plan = plan(None);
         assert!(!plan.is_active());
-        assert_eq!(plan.category(3, 3, 3, "#abc").unwrap(), Paint::Color("#abc".into()));
+        assert_eq!(plan.category(None, 3, 3, 3, "#abc").unwrap(), Paint::Color("#abc".into()));
         assert!(plan.finish(true).unwrap().is_none());
     }
 
@@ -1361,5 +1594,66 @@ mod tests {
         unstepped.steps = None;
         assert!(build(unstepped).err().unwrap().contains("needs `steps`"));
         assert!(build(ramp(PatternKind::Sequential, "gone")).err().unwrap().contains("unknown ramp"));
+    }
+
+    fn grid(shape: DotShape) -> Lattice {
+        Lattice { tile: (10.0, 10.0), dots: vec![Dot { center: (5.0, 5.0), shape }] }
+    }
+
+    fn touched(lattice: &Lattice, clear: Clearance) -> Vec<(f64, f64)> {
+        let region = scene::Bounds { x1: 0.0, y1: 0.0, x2: 30.0, y2: 30.0 };
+        let mut at: Vec<_> = lattice.touched((0.0, 0.0), &region, &[clear]).iter().map(|dot| dot.center).collect();
+        at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        at
+    }
+
+    fn boxed(x1: f64, y1: f64, x2: f64, y2: f64) -> Clearance {
+        Clearance::Box(scene::Bounds { x1, y1, x2, y2 })
+    }
+
+    #[test]
+    fn a_box_grazing_a_dot_touches_it_and_one_just_clear_does_not() {
+        let circles = grid(DotShape::Circle(2.0));
+        assert_eq!(touched(&circles, boxed(7.0, 4.0, 8.0, 6.0)), vec![(5.0, 5.0)], "the box's edge meets the dot's");
+        assert!(touched(&circles, boxed(7.01, 4.0, 8.0, 6.0)).is_empty(), "0.01 px clear");
+        let squares = grid(DotShape::Square(4.0));
+        assert_eq!(touched(&squares, boxed(7.0, 4.0, 8.0, 6.0)), vec![(5.0, 5.0)]);
+        assert!(touched(&squares, boxed(7.01, 4.0, 8.0, 6.0)).is_empty());
+    }
+
+    #[test]
+    fn a_circle_is_touched_by_a_box_corner_only_within_its_radius() {
+        let circles = grid(DotShape::Circle(2.0));
+        assert!(touched(&circles, boxed(6.5, 6.5, 9.0, 9.0)).is_empty(), "the corner is 2.12 px from the center");
+        assert_eq!(touched(&circles, boxed(6.4, 6.4, 9.0, 9.0)), vec![(5.0, 5.0)]);
+        let squares = grid(DotShape::Square(4.0));
+        assert_eq!(touched(&squares, boxed(6.5, 6.5, 9.0, 9.0)), vec![(5.0, 5.0)], "a square's corner reaches it");
+    }
+
+    #[test]
+    fn a_capsule_touches_the_dots_within_half_its_width_of_its_segment() {
+        let along = Clearance::Capsule { from: (-5.0, 10.0), to: (35.0, 10.0), width: 4.0 };
+        assert_eq!(touched(&grid(DotShape::Circle(2.0)), along).len(), 0, "5 px from both rows of dots: 2 + 2 < 5");
+        let near = Clearance::Capsule { from: (-5.0, 9.0), to: (35.0, 9.0), width: 4.0 };
+        assert_eq!(touched(&grid(DotShape::Circle(2.0)), near).len(), 3, "the row of dots 4 px away: 2 + 2");
+        let squares = Clearance::Capsule { from: (-5.0, 9.0), to: (35.0, 9.0), width: 4.0 };
+        assert_eq!(touched(&grid(DotShape::Square(4.0)), squares).len(), 3, "a square's edge is 2 px from the segment");
+        let end = Clearance::Capsule { from: (5.0, 9.0), to: (5.0, 9.0), width: 3.9 };
+        assert!(touched(&grid(DotShape::Square(4.0)), end).is_empty(), "a round end 0.05 short of the edge");
+    }
+
+    #[test]
+    fn a_polygon_touches_the_dots_it_covers_or_crosses() {
+        let triangle = || Clearance::Polygon(vec![(0.0, 0.0), (18.0, 0.0), (0.0, 18.0)]);
+        assert_eq!(touched(&grid(DotShape::Circle(2.0)), triangle()), vec![(5.0, 5.0), (5.0, 15.0), (15.0, 5.0)]);
+        let inside = Clearance::Polygon(vec![(4.0, 4.0), (6.0, 4.0), (6.0, 6.0), (4.0, 6.0)]);
+        assert_eq!(touched(&grid(DotShape::Square(4.0)), inside).len(), 1, "a polygon inside a dot");
+    }
+
+    #[test]
+    fn a_dot_of_a_repeating_tile_is_found_in_every_repeat_of_the_region() {
+        let lattice = Lattice { tile: (10.0, 10.0), dots: vec![Dot { center: (5.0, 5.0), shape: DotShape::Circle(1.0) }] };
+        let all = lattice.touched((3.0, 0.0), &scene::Bounds { x1: 0.0, y1: 0.0, x2: 30.0, y2: 10.0 }, &[boxed(0.0, 0.0, 30.0, 10.0)]);
+        assert_eq!(all.iter().map(|dot| dot.center.0).collect::<Vec<_>>(), vec![8.0, 18.0, 28.0]);
     }
 }

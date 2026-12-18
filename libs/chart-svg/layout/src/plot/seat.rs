@@ -227,7 +227,8 @@ impl Seats {
             }
             let under_both = within(ink, fill) && fill.x1 <= anchor.0 && anchor.0 <= fill.x2 && fill.y1 <= anchor.1 && anchor.1 <= fill.y2;
             let off = if self.fills.iter().any(|other| within(ink, other)) { *ink } else { ink.expand(FILL_GAP_PX + self.paint_past(fill)) };
-            !under_both && (intersection(&off, fill) > 0.0 || (!at_end(fill) && intersection(&gap, fill) > 0.0))
+            // A fill that only touches the gap, its edge on the label's own end, is not between them.
+            !under_both && (intersection(&off, fill) > 0.0 || (!at_end(fill) && intersection(&gap, &fill.expand(-EPS)) > 0.0))
         };
         !self.fills.iter().any(|fill| divides(&fill))
     }

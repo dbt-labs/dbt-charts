@@ -9,7 +9,7 @@ description: |
   dotted, dash-dot, big dash, dash-hollow, beads, big dots and medium.
 kind: line
 styles:
-  - width: 3.5
+  - width: 3
   - width: 1.5
   - width: 1.5
     dash: [9, 5]

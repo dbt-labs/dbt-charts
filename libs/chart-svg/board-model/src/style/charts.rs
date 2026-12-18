@@ -18,6 +18,7 @@ use crate::style::bar::BarChartStyle;
 use crate::style::board::{ChartTitleStyle, PaddingStyle};
 use crate::style::callout::CalloutChartStyle;
 use crate::style::category_colors::CategoryColorBinding;
+use crate::style::category_patterns::CategoryPatternBinding;
 use crate::style::font::FontStyle;
 use crate::style::geoshape::GeoshapeChartStyle;
 use crate::style::heatmap::HeatmapChartStyle;
@@ -63,6 +64,46 @@ pub struct HoverEmphasisStyle {
     pub drop_line_width: f64,
     /// Dash pattern, in pixels, of the drop lines a hovered datum draws to its axes. Lines are round-capped, so a short dash such as [0.1, 2.5] draws dots.
     pub drop_line_dash: Vec<f64>,
+    /// The value scale a chart draws over its marks: on a page a person can hover, shown while the pointer is over the card.
+    pub details: HoverDetailsStyle,
+}
+
+/// A chart's value scale drawn over its marks: gridlines and the scale labels beside them. On a page a person can hover it
+/// is hidden until the pointer is over the card; a static render (an SVG file, a PNG or a PDF) draws it at rest. Nothing
+/// else drawn moves for it.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct HoverDetailsStyle {
+    /// Whether a chart draws its value scale details.
+    pub visible: bool,
+    /// Color of the details' gridlines.
+    pub color: Color,
+    /// How far, in pixels, every gridline runs past the marks at both ends.
+    pub overhang: f64,
+    /// The details' gridlines.
+    pub grid: HoverDetailsGridStyle,
+    /// The details' scale labels.
+    pub labels: HoverDetailsLabelsStyle,
+}
+
+/// The details' gridlines.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct HoverDetailsGridStyle {
+    /// Width, in pixels, of a gridline.
+    pub width: f64,
+    /// Width, in pixels, of the gridline at zero.
+    pub zero_width: f64,
+    /// The most gridlines the details draw.
+    pub count: u32,
+}
+
+/// The details' scale labels, set beside their gridline.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct HoverDetailsLabelsStyle {
+    /// Gap, in pixels, between a scale label and the end of its gridline.
+    pub inset: f64,
+    /// Scale label font overrides.
+    #[model(inherit_slot = "Style.charts.font")]
+    pub font: FontStyle,
 }
 
 /// Registry of all chart-type styles plus shared chart configuration.
@@ -108,6 +149,9 @@ pub struct ChartsStyle {
     /// Board-wide category colors as `<column>: {values: {<value>: color}}`. Pins a category to one swatch across every chart on the board.
     #[model(default_empty)]
     pub category_colors: IndexMap<String, CategoryColorBinding>,
+    /// Board-wide category patterns as `<column>: {values: {<value>: motif}}`. Pins a category to one pattern motif across every chart that draws patterns; a value not listed draws flat.
+    #[model(default_empty)]
+    pub category_patterns: IndexMap<String, CategoryPatternBinding>,
     /// Board-wide chart tooltip style.
     pub tooltip: TooltipStyle,
     /// Board-wide switch for hover emphasis on charts.

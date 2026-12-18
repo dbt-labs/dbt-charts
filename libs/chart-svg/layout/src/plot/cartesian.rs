@@ -40,6 +40,7 @@ use crate::time_labels::{build_all_temporal_labels, fold_steep, band_interval_ax
 use crate::plot::bar_labels::{category_clearance, clear_of_floating_legend, label_reach, BREATHING_ROOM};
 use crate::plot::annotation;
 use crate::plot::bars;
+use crate::plot::xray;
 use crate::plot::off_chart::OffChart;
 use crate::plot::rules::{floor_span, Rules};
 use crate::plot::tear::{self, snap, Law, LineTear, Tear};
@@ -373,6 +374,8 @@ struct TimeWords {
 /// A planned plot: the cell, the plot box in it, the title block and both axes.
 pub struct PlotPlan {
     size: Size,
+    /// The x-ray's scale: the value axis's rungs, spelled as the values print. No axis reads them.
+    xray_rungs: Option<Vec<crate::plot::value_axis::PlacedRung>>,
     /// A capped column plot's height and its width before the cap: the plot the next pass judges its names' wrap at.
     column_judged: Option<(f64, f64)>,
     /// How far a capped column plot stands right of where the fit left it: the card's content but its title moves as one piece to center it.
@@ -675,7 +678,7 @@ pub(crate) struct Parts {
     pub(crate) offset: f64,
     pub(crate) ticks: Option<Ticks>,
     /// The marks' look when an interval time axis draws them over `ticks.visible: false`.
-    tick_look: Ticks,
+    pub(crate) tick_look: Ticks,
     mirror: bool,
     /// The mirror's ghost stands on the primary's own edge, aligned as it is ([`ValueLabels::ghost_aligned`]).
     ghost_aligned: bool,
@@ -2594,6 +2597,11 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             parity: false,
         })
     };
+    // A horizontal bar's silent value axis places its rungs for the x-ray alone.
+    let silent_rungs = match (&x_axis, &x_final.kind) {
+        (XAxis::Silent, ScaleKind::Linear(_)) if xray_of(plot).is_some() && panel.is_none() => Some(place_x(context, &axis(x_final, &x_parts, true, env)?.shaped_parity(horizontal), at, x_parts.offset)?.rungs),
+        _ => None,
+    };
     let x = match &x_axis {
         XAxis::Silent => {
             let empty = Placement { rungs: Vec::new(), gutter: Insets::ZERO, title: None, ghost: None, mirror: Vec::new() };
@@ -2841,7 +2849,25 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         None => None,
     };
     let spacing = if crate::spacing::recording() { chart_spacing(&plot_box, horizontal, (&x_parts, &y_parts), (&x, &y), block.as_ref().map(|(title, _)| (title, heading_at, size.width - padding.left - padding.right)), legend.as_ref().filter(|(legends, _)| !legends.floats()).map(|(legends, origin)| legends.spacing((plot_box.x + origin.0, plot_box.y + origin.1)))) } else { Vec::new() };
-    Ok(PlotPlan { size, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
+    // The x-ray's scale stands on the value axis's rungs, each spelled whole in the values' own register, so a currency axis puts
+    // its symbol on every one, as its value labels carry it.
+    // A scale of numbers only: a time axis or a measure of dates reads its own labels, and a facet panel draws no x-ray.
+    let planned = match (horizontal, silent_rungs, &x) {
+        _ if xray_of(plot).is_none() || panel.is_some() => None,
+        (true, Some(silent), _) => Some((x_final, silent)),
+        (true, None, XPlanned::Value(planned)) => Some((x_final, planned.placement.rungs.clone())),
+        (true, None, XPlanned::Time(_)) => None,
+        (false, ..) => Some((y_scale, y.placement.rungs.clone())),
+    };
+    let numbers = planned.and_then(|(scale, rungs)| match &scale.kind {
+        ScaleKind::Linear(value) if !matches!(value.domain.ladder, bound::Ladder::Dates { .. }) => Some((&value.format, rungs)),
+        _ => None,
+    });
+    let xray_rungs = match numbers {
+        None => None,
+        Some((format, rungs)) => Some(rungs.into_iter().map(|rung| Ok(crate::plot::value_axis::PlacedRung { text: format.paint_house(&context.number_locale, rung.value)?, ..rung })).collect::<Result<Vec<_>, Diagnostic>>()?),
+    };
+    Ok(PlotPlan { size, xray_rungs, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
 }
 
 /// The chart's canvas color as a hex string: the paint a bar's outline knocks out of the grid.
@@ -3437,8 +3463,9 @@ pub(crate) fn plot_body(
             ticks.push(crate::plot::line_labels::Tick { ink: title.ink.into(), text: title.text.clone(), x: title.x, align: "center", width: 0.0, channel: false });
         }
         let at = late.after_marks().map_or(marks.len(), |after| if after >= rules_spliced.0 { after + rules_spliced.1 } else { after });
-        // The annotations drawn over the marks are laid out already: a label keeps off their rules and text too.
-        let under: Vec<Node> = inner.iter().chain(&marks[..at]).chain(&foreground).cloned().collect();
+        // The annotations drawn over the marks are laid out already: a label keeps off their rules and text too, and off the x
+        // axis' tick marks and labels.
+        let under: Vec<Node> = inner.iter().chain(&marks[..at]).chain(&foreground).chain(&x_axis).cloned().collect();
         let crate::plot::line_labels::Placed { nodes: placed, told, gone } = late.place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
         marks.splice(at..at, placed);
         // A clear hover target at the same spot keeps announcing its datum.
@@ -3605,6 +3632,10 @@ pub fn draw(plot: &bound::Plane,
         }
     }
     children.extend(plan.rail_labels.iter().cloned());
+    let xray = xray_scale(plot, plan, &inner, book)?;
+    let overflows = xray.is_some();
+    // The scale paints last, over the axes.
+    inner.extend(xray);
     // A layer on a value axis of its own wraps the plot in a unit of its own: its tick stubs lead the gridlines, not follow them.
     let stubbed = crate::contract::tick_stubs_under_marks(inner);
     let stubbed = if plot.y().len() > plot.layer_scales_from() && matches!(plot.y()[0].kind, ScaleKind::Linear(_)) { crate::contract::tick_stubs_first(stubbed) } else { stubbed };
@@ -3629,8 +3660,33 @@ pub fn draw(plot: &bound::Plane,
         let moved = children.split_off(kept);
         children.push(Node::group(Role::Chrome, Attrs::new().set("class", "plot-body"), moved).translate(plan.centering, 0.0));
     }
-    let root = Node::new(Role::Chrome, Attrs::new().set("class", "marks"), Shape::Svg { extent: Extent { width, height }, children });
+    // The x-ray's scale stands in the margin beside the plot and may run past the card: the chart's own svg clips nothing.
+    let root = Node::new(Role::Chrome, Attrs::new().set("class", "marks").set_if(overflows, "overflow", "visible"), Shape::Svg { extent: Extent { width, height }, children });
     Ok(Drawn { nodes: vec![root], warnings, unnamed })
+}
+
+/// The x-ray a plot draws: a bar plot's, where the theme turns it on.
+fn xray_of(plot: &bound::Plane) -> Option<&bind::bound::Xray> {
+    let style = plot.axis_styles().xray.as_ref()?;
+    matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)).then_some(style)
+}
+
+/// A bar plot's x-ray over its base layer's bars, at the value axis's rungs.
+fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontBook) -> Result<Option<Node>, Diagnostic> {
+    let Some(style) = xray_of(plot) else { return Ok(None) };
+    let bars: Vec<scene::Bounds> = scene::marks(inner).iter().filter(|mark| mark.layer == 0).map(|mark| mark.bounds).collect();
+    let Some(rungs) = plan.xray_rungs.as_ref() else { return Ok(None) };
+    let edge = plot.mark_style().bars.as_ref().and_then(|bars| bars.outline.as_ref()).map_or(0.0, |(_, width)| width / 2.0);
+    let axes = plot.axis_styles();
+    let side = match plan.horizontal {
+        true => axes.x.side,
+        false => axes.y.first().ok_or_else(|| diag::err_internal("a column plot has a value axis"))?.side,
+    };
+    let resting: Vec<scene::Bounds> = scene::walk(inner)
+        .filter(|(node, _)| matches!(node.role, scene::Role::Label))
+        .filter_map(|(node, map)| Some(node.bounds()?.transformed(&map)))
+        .collect();
+    xray::scale(style, side, rungs, &bars, edge, &resting, book)
 }
 
 /// The spacing a plan applies, in the card's coordinates: the header's gap to the plot and each axis's label and title

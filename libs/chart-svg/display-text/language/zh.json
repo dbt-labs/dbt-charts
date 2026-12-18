@@ -196,5 +196,6 @@
   "unit.points": "点",
   "unit.second": "秒",
   "legend.size_scale_log": "对数刻度",
-  "legend.size_scale_sqrt": "平方根刻度"
+  "legend.size_scale_sqrt": "平方根刻度",
+  "map.no_data_key": "虚线：无数据"
 }

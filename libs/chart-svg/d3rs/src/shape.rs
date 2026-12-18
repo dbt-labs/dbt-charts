@@ -215,44 +215,6 @@ impl AreaSegments {
     }
 }
 
-impl AreaSegments {
-    /// The band's perimeter as open strokes, leaving out the top-edge segments `omit` names:
-    /// the top edge out, down at the last point, the bottom edge back, up at the first point.
-    /// Each maximal stretch of kept pieces is its own subpath, so the omitted segments can be
-    /// stroked in another style.
-    pub fn outline_without_top(&self, omit: impl Fn(usize) -> bool) -> Result<Vec<Command>, String> {
-        let (Some(&top_first), Some(&top_last), Some(&(bx, by)), Some(&bottom_last)) =
-            (self.top.points.first(), self.top.points.last(), self.bottom.points.first(), self.bottom.points.last())
-        else {
-            return Err("an empty run has no outline".into());
-        };
-        let mut items: Vec<((f64, f64), bool, Vec<Command>)> = Vec::new();
-        for (k, (&point, piece)) in self.top.points.iter().zip(&self.top.pieces).enumerate() {
-            items.push((point, !omit(k), piece.clone()));
-        }
-        items.push((top_last, true, vec![Command::LineTo(bx, by)]));
-        for (&point, piece) in self.bottom.points.iter().zip(&self.bottom.pieces) {
-            items.push((point, true, piece.clone()));
-        }
-        let (tx, ty) = top_first;
-        items.push((bottom_last, true, vec![Command::LineTo(tx, ty)]));
-        let mut commands = Vec::new();
-        let mut open = false;
-        for ((x, y), kept, piece) in items {
-            if !kept {
-                open = false;
-                continue;
-            }
-            if !open {
-                commands.push(Command::MoveTo(x, y));
-                open = true;
-            }
-            commands.extend(piece);
-        }
-        Ok(commands)
-    }
-}
-
 /// [`stacked_area_path`]'s run `(x, top, bottom)`, cut at its points. A flat-baseline area
 /// passes the same `bottom` for every point.
 pub fn area_segments(run: &[(f64, f64, f64)], curve: Curve) -> Result<AreaSegments, String> {
@@ -819,14 +781,6 @@ mod tests {
         let run = vec![(0.0, 10.0, 20.0), (10.0, 12.0, 25.0), (20.0, 8.0, 22.0)];
         let cut = area_segments(&run, Curve::Linear).unwrap();
         assert_path(&cut.path(1, 2).unwrap(), "M10,12L20,8L20,22L10,25Z");
-    }
-
-    #[test]
-    fn a_band_outline_leaves_out_the_omitted_top_segments() {
-        let run = vec![(0.0, 1.0, 9.0), (1.0, 2.0, 9.0), (2.0, 3.0, 9.0)];
-        let cut = area_segments(&run, Curve::Linear).unwrap();
-        assert_path(&cut.outline_without_top(|k| k == 1).unwrap(), "M0,1L1,2M2,3L2,9L1,9L0,9L0,1");
-        assert_path(&cut.outline_without_top(|_| false).unwrap(), "M0,1L1,2L2,3L2,9L1,9L0,9L0,1");
     }
 
     /// A basis spline stands off its points, so it is cut at its knots: every segment's piece joins the next, and the whole run is the curve.

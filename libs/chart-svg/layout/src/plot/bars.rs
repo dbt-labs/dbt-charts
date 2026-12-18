@@ -28,7 +28,7 @@ use crate::vega_bounds::Bounds;
 use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, linked_receded, mark_group, GhostRule, GhostRun, ItemRole};
 use crate::geom::{bar_corner_radius, Insets, EdgePad, Size};
 use crate::chrome::font::weight_css;
-use crate::plot::bar_labels::{band_thickness, weight_value, grouped_column, label_center, place, sub_band_start, thinned, value_labels, zero_layer_drawn, Site};
+use crate::plot::bar_labels::{band_thickness, Rephase, weight_value, grouped_column, label_center, place, sub_band_start, thinned, value_labels, zero_layer_drawn, Site};
 use std::collections::HashMap;
 use crate::plot::cartesian::Painted;
 use crate::plot::rules::{layer_rule, Rules};
@@ -38,7 +38,7 @@ use crate::plot::lines::layer_lines;
 use crate::plot::points::layer_dots;
 use crate::knockout::plot_clipped;
 use crate::knockout::{knock_out, Knocked};
-use crate::pattern::{LabelOn, Paint as PatternPaint, STACK_EDGE_W};
+use crate::pattern::{LabelOn, Paint as PatternPaint, Tiling};
 use crate::plot::points::{linear, x_at};
 use crate::plot::ribbons::{label_node, LabelFace, RibbonDraft};
 use crate::plot::off_chart::OffChart;
@@ -164,9 +164,13 @@ pub fn column_pitch(plot: &Plane, plot_h: f64, plot_w: f64) -> Result<Option<f64
     Ok((plot_w * pitch_per_extent > pitch).then_some(pitch))
 }
 
+/// How far past its bar's start a name above a horizontal bar begins.
+const NAME_INSET_PX: f64 = 1.5;
+
 /// What a horizontal bar's names set above their bars, as the labels of its category axis (`horizontal.rs`: the `names_above` arm of
-/// `cat_labels`): each name one line, starting where its bar starts, its baseline a gap above the bar and its text cut to the room
-/// the plot leaves past it, which the cut name's hover reads whole. `advance` measures a name; `cut` cuts it to a width.
+/// `cat_labels`): each name one line, starting [`NAME_INSET_PX`] past where its bar starts, its baseline a gap above the bar and its text cut to the room
+/// the plot leaves past it, which the cut name's hover reads whole.
+/// `advance` measures a name; `cut` cuts it to a width.
 pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (advance, cut): (&dyn Fn(&str) -> Result<f64, Diagnostic>, &dyn Fn(&str, f64) -> Result<String, Diagnostic>)) -> Result<(Vec<crate::plot::value_axis::PlacedRung>, Vec<Option<String>>), Diagnostic> {
     use crate::plot::label::{vega_space, Align, Baseline};
     let (band, style) = band_of(plot, 0, size.height)?;
@@ -185,6 +189,8 @@ pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (a
             .map(|datum| at(datum.y0).min(at(datum.y1)))
             .fold(f64::INFINITY, f64::min);
         let left = if left.is_finite() { left.clamp(0.0, size.width) } else { 0.0 };
+        // The axis group adds its crisp half pixel to the rung's x when it draws.
+        let left = left + NAME_INSET_PX - crate::plot::band_axis::CRISP;
         let shown = cut(name, size.width - left)?;
         let width = advance(&shown)?;
         let baseline_y = band.position(slot) + pad - bind::plot::bar_width::NAME_ABOVE_BASELINE_GAP_PX;
@@ -295,6 +301,18 @@ fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64, far: Far) -> PathData {
     }
 }
 
+/// The outline of a horizontal bar standing on the zero line, open along its base: its top, its `far` end and its bottom, so its
+/// visible edge reaches the line. A leftward bar's base is its right side.
+fn open_edge(x: f64, y: f64, w: f64, h: f64, r: f64, far: Far) -> PathData {
+    let (x2, y2) = (x + w, y + h);
+    let round = |path: PathData, sweep: bool, (to_x, to_y): (f64, f64)| if r > 0.0 { path.arc_to(r, sweep, to_x, to_y) } else { path };
+    if matches!(far, Far::Right) {
+        round(round(PathData::new().move_to(x, y).line_to(x2 - r, y), true, (x2, y + r)).line_to(x2, y2 - r), true, (x2 - r, y2)).line_to(x, y2)
+    } else {
+        round(round(PathData::new().move_to(x2, y).line_to(x + r, y), false, (x, y + r)).line_to(x, y2 - r), false, (x + r, y2)).line_to(x2, y2)
+    }
+}
+
 /// One bar: its filled shape and, where it is outlined, the stroke-only pass drawn over it
 /// (`bar_passes`). A stack's inner segments stay square (`round_end` false): only its outermost is rounded (`round_end`).
 /// `halo` is whether an outline that would leave a column under half a pixel of fill draws none (`halo_w`, a base bar's
@@ -308,7 +326,7 @@ fn bar(
     label: &str,
     role: Role,
     href: Option<&Href>,
-    (halo, shared, patch): (bool, bool, &MarkPatch),
+    (halo, shared, patch, canvas): (bool, bool, &MarkPatch, &str),
     zero: f64,
     recede: Option<Recede>,
 ) -> Result<Vec<Node>, Diagnostic> {
@@ -317,7 +335,7 @@ fn bar(
     let outline = style.outline.as_ref().filter(|(_, width)| !halo || far.horizontal() || thickness - width >= 0.5);
     let mark = paint.for_mark(thickness.min(length), outline.map_or("none", |(color, _)| color.as_str()), outline.map_or(0.0, |(_, width)| *width));
     // A single series' tile strokes as any bar does: it has no neighbor to share an edge with.
-    let (stroke, stroke_w) = if shared { mark.seam(STACK_EDGE_W) } else { (mark.stroke.as_str(), mark.stroke_w) };
+    let (stroke, stroke_w) = if shared { mark.seam() } else { (mark.stroke.as_str(), mark.stroke_w) };
     // A matched rule's color replaces the fill, and the tile's ink with it, but not the tile's stroke.
     let fill = patch.color.as_deref().unwrap_or(&mark.fill);
     let ink = mark.ink.as_deref().filter(|_| patch.color.is_none());
@@ -327,6 +345,7 @@ fn bar(
     let stroked = if outlined_by_rule { stroke_w > 0.0 && stroke != "none" && !stroke.is_empty() } else { ink.is_some() || outline.is_some() };
     // A ladder tile is cut from the bar's own center line and base, so the bar is drawn at that origin and shifted back.
     let (ax, ay) = if far.horizontal() { mark.anchor(zero, y + h / 2.0) } else { mark.anchor(x + w / 2.0, zero) };
+    let open = matches!(far, Far::Left | Far::Right) && (if matches!(far, Far::Right) { x } else { x + w } - zero).abs() < 0.005;
     let (x, y) = (x - ax, y - ay);
     // A zero-width rect paints nothing; the path of the same box still prints and strokes its edge (`bar_passes`'s square arm).
     let collapsed = !far.horizontal() && w == 0.0;
@@ -343,8 +362,11 @@ fn bar(
     if let Some(opacity) = patch.opacity.or(style.opacity) {
         filled = filled.num("fill-opacity", opacity);
     }
-    if stroked {
+    if stroked && !open {
         filled = filled.set("stroke", stroke).num("stroke-width", stroke_w);
+    }
+    if mark.crisp && r == 0.0 {
+        filled = filled.set("shape-rendering", "crispEdges");
     }
     let filled = filled.extend(aria_attrs((!label.is_empty()).then_some(label), ItemRole::Bar).map_err(diag::err_internal)?);
     // A linked bar's `<a>` holds its fill; the second stroke pass sits outside it (`bar_passes`).
@@ -352,8 +374,17 @@ fn bar(
     // A bar the board's selection does not name has its paints mixed toward the canvas, inside its `<a>` (`href::linked`).
     let mut nodes = vec![linked_receded(href, style.link_open, recede, &["fill", "stroke"], mark_node)];
     // A stack's segments, a ranged bar and a grainless time bar stroke once (`bar_passes` with `double_stroke` false), and so does a patterned bar.
-    if stroked && style.double_stroke && ink.is_none() {
-        nodes.push(shape(Role::Chrome, Attrs::new().set("fill", "none").set("stroke", stroke).num("stroke-width", stroke_w)));
+    let ring = |fill: &str| Attrs::new().set("fill", fill).set("stroke", stroke).num("stroke-width", stroke_w);
+    if stroked && open {
+        // In the canvas color the knockout lifts the ring into its undercoat, and the first pass keeps the bar's fill so the undercoat
+        // still hides what lies under a translucent bar; any other border stays on the bar, and must not paint the fill again.
+        let edge = open_edge(x, y, w, h, r, far);
+        nodes.push(Node::path(Role::Chrome, edge.clone(), ring(if ink.is_none() && stroke.eq_ignore_ascii_case(canvas) { fill } else { "none" })));
+        if style.double_stroke && ink.is_none() {
+            nodes.push(Node::path(Role::Chrome, edge, ring("none")));
+        }
+    } else if stroked && style.double_stroke && ink.is_none() {
+        nodes.push(shape(Role::Chrome, ring("none")));
     }
     let group = mark_group("rect", "layer_0_marks", nodes).map_err(diag::err_internal)?;
     Ok(vec![if (ax, ay) == (0.0, 0.0) { group } else { Node::group(Role::Chrome, Attrs::new(), vec![group]).translate(ax, ay) }])
@@ -729,7 +760,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     patterns.fit_tiles(thickness);
     let paints = crate::plot::patterns::hollowed(crate::plot::patterns::series_paints(patterns, plot)?, patterns, plot, canvas)?;
     let none = MarkPatch::default();
-    let mut decors: HashMap<usize, (LabelOn, SceneBounds)> = HashMap::new();
+    let mut decors: HashMap<usize, (LabelOn, SceneBounds, Option<Tiling>)> = HashMap::new();
     let mut ribbons = style.ribbons.as_ref().map(|ribbons| RibbonDraft::new(ribbons.by_category[panel]));
     for (index, datum) in datums.iter().enumerate() {
         if !datum.defined {
@@ -793,8 +824,10 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         // A rule that replaces the fill takes the plain-color label rule.
         let patch = style.patches.get(&datum.row.0).unwrap_or(&none);
         let on = if patch.color.is_some() { LabelOn::Color } else { paint.label_on_mark(rect.2.min(rect.3)) };
-        decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }));
-        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none() && !matches!(paint, PatternPaint::Hollow { .. }), patch), at(0.0), selection_recede(plot, datum))?;
+        let tile_anchor = if far.horizontal() { (at(0.0), rect.1 + rect.3 / 2.0) } else { (rect.0 + rect.2 / 2.0, at(0.0)) };
+        let tiling = if patch.color.is_some() { None } else { paint.tiling(rect.2.min(rect.3), tile_anchor) };
+        decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }, tiling));
+        let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none() && !matches!(paint, PatternPaint::Hollow { .. }), patch, canvas), at(0.0), selection_recede(plot, datum))?;
         let segment = match off.as_deref_mut() {
             Some(off) => {
                 let ink = patch.color.as_deref().unwrap_or_else(|| paint.ink());
@@ -883,9 +916,12 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let mut diagnostics = Vec::new();
     diagnostics.extend(band_warning);
     let mut labeled = false;
-    for (layer, sites) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
+    let mut rephased = Vec::new();
+    for (layer, sites) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
         let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
-        let (group, out, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut seats, book, style.link_open)?;
+        let earlier = rephased.len();
+        let (group, out, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut seats, &mut rephased, book, style.link_open)?;
+        rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
         labeled |= printed;
         labels.extend(group);
         if layer.asked {
@@ -894,6 +930,15 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         // A stack total's group takes the next layer's name without claiming it (`vertical.rs`, `painted_layers`).
         if layer.kind != LabelKind::Total {
             layer_at += 1;
+        }
+    }
+    // The x-ray's segment values paint last through the same law; a facet panel draws no x-ray.
+    if let (Some(values), Some(xray)) = (style.xray_values.as_ref().filter(|_| !in_facet), plot.axis_styles().xray.as_ref()) {
+        for (layer, sites) in label_layers(plot, panel, datums, &spots, (style, std::slice::from_ref(values)), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
+            let earlier = rephased.len();
+            let (xray_nodes, _, _) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, None, layer_at, (canvas, &under, &strikes), &mut Seats::of(&under, &strikes), &mut rephased, book, style.link_open)?;
+            rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
+            labels.push(crate::plot::xray::values(xray_nodes, xray.on_hover));
         }
     }
     if let (Some((law, linear)), Some(torn_style)) = (&mut torn, style.torn.as_ref()) {
@@ -1104,24 +1149,46 @@ fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks,
             (true, false, _, true) => (Far::Right, (from.min(to), left, (to - from).abs(), width)),
         };
         let role = Role::Mark { layer, series: split.then(|| drawn.display.clone()), datum: Some(datum.row.0) };
-        painted.extend(bar(style, rect, (far, true), &if drawn.gray { PatternPaint::Hollow { canvas: canvas.to_string(), ink: drawn.paint.css() } } else { PatternPaint::Color(drawn.paint.css()) }, &hover_label(plot, panel, datum)?, role, datum.href.as_ref(), (false, !drawn.gray, &MarkPatch::default()), at(0.0), None)?);
+        painted.extend(bar(style, rect, (far, true), &if drawn.gray { PatternPaint::Hollow { canvas: canvas.to_string(), ink: drawn.paint.css() } } else { PatternPaint::Color(drawn.paint.css()) }, &hover_label(plot, panel, datum)?, role, datum.href.as_ref(), (false, !drawn.gray, &MarkPatch::default(), canvas), at(0.0), None)?);
     }
     Ok(knock_out(painted, canvas, &format!("ko0-layer{kind}"), scope, (0.0, 0.0, size.width, size.height)))
 }
 
+/// Moves each rephased mark's fill to its phased tile, so the opening a label's knockout leaves drops every dot whole.
+fn rephase_marks(nodes: &mut [Node], patterns: &crate::pattern::PatternPlan, rephased: &[Rephase]) -> Result<(), Diagnostic> {
+    for rephase in rephased {
+        let phased = format!("url(#{})", patterns.phased(&rephase.from, rephase.shift)?);
+        let from = format!("url(#{})", rephase.from);
+        let (ox, oy) = rephase.origin;
+        let drawn = [rephase.mark.x1 - ox, rephase.mark.y1 - oy, rephase.mark.x2 - ox, rephase.mark.y2 - oy];
+        let mut swapped = false;
+        scene::for_each_mut(nodes, &mut |node| {
+            let on_mark = node.bounds().is_some_and(|b| [b.x1, b.y1, b.x2, b.y2].iter().zip(drawn).all(|(a, b)| (a - b).abs() < 1e-6));
+            if on_mark && node.attrs.get("fill") == Some(from.as_str()) {
+                node.attrs = std::mem::replace(&mut node.attrs, Attrs::new()).map_values(&["fill"], |_| phased.clone());
+                swapped = true;
+            }
+        });
+        if !swapped {
+            return Err(diag::err_internal(format!("a knockout moved the tile of a bar at {drawn:?} that draws no {from}")));
+        }
+    }
+    Ok(())
+}
+
 /// What a label stands on: where it centers, the width of its bar, the label, its bar's description and, for a
 /// `color:` bar's own labels, the series color an outside label takes.
-type SiteParts<'a> = (f64, f64, &'a LabelSite, Option<String>, Option<String>, Option<&'a Href>, Option<&'a MarkPatch>, (LabelOn, Option<SceneBounds>), Option<Recede>, Option<&'a str>);
+type SiteParts<'a> = (f64, f64, &'a LabelSite, Option<String>, Option<String>, Option<&'a Href>, Option<&'a MarkPatch>, (LabelOn, Option<SceneBounds>, Option<Tiling>), Option<Recede>, Option<&'a str>);
 
 /// The text layers a bar plot paints on a plot of `size` in a cell of `cell`, each with its labels' sites. A
 /// genuine-zero layer draws only where some bar is too short to see on a plot of `MIN_PLOT_SHARE` of the cell
 /// ([`zero_layer_drawn`]).
-fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &Spots, style: &'a BarStyle, size: Size, cell: Size, at: &dyn Fn(f64) -> f64, paints: &[PatternPaint], decors: &HashMap<usize, (LabelOn, SceneBounds)>, recede: &dyn Fn(&Datum) -> Option<Recede>) -> Result<Vec<(&'a BarLabels, Vec<SiteParts<'a>>)>, Diagnostic> {
+fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &Spots, (style, of): (&'a BarStyle, &'a [BarLabels]), size: Size, cell: Size, at: &dyn Fn(f64) -> f64, paints: &[PatternPaint], decors: &HashMap<usize, (LabelOn, SceneBounds, Option<Tiling>)>, recede: &dyn Fn(&Datum) -> Option<Recede>) -> Result<Vec<(&'a BarLabels, Vec<SiteParts<'a>>)>, Diagnostic> {
     let context = plot.context();
     let horizontal = plot.orient() == Orient::Horizontal;
     let by_row: HashMap<usize, &Datum> = datums.iter().map(|datum| (datum.row.0, datum)).collect();
     let mut layers = Vec::new();
-    for layer in &style.labels {
+    for layer in of {
         // A facet panel labels its own bars: a layer is decided over the sites of the panel's rows.
         let own: Vec<&LabelSite> = layer.sites.iter().filter(|site| by_row.contains_key(&site.row.0)).collect();
         if layer.kind == LabelKind::Zero {
@@ -1149,7 +1216,7 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
                 LabelAria::Bare => None,
             };
             let name = (plot.series().len() > 1).then_some(series.display.as_str());
-            sites.push((center, bar_width, label, aria, series_fill, datum.href.as_ref(), patch, decors.get(&label.row.0).map_or((LabelOn::Color, None), |(on, rect)| (on.clone(), Some(*rect))), recede(datum), name));
+            sites.push((center, bar_width, label, aria, series_fill, datum.href.as_ref(), patch, decors.get(&label.row.0).map_or((LabelOn::Color, None, None), |(on, rect, tiling)| (on.clone(), Some(*rect), tiling.clone())), recede(datum), name));
         }
         layers.push((layer, sites));
     }
@@ -1157,7 +1224,7 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
 }
 
 fn sites_of<'a>(parts: &'a [SiteParts<'a>]) -> Vec<Site<'a>> {
-    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, series: *series }).collect()
+    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect, tiling), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, tiling: tiling.as_ref(), series: *series }).collect()
 }
 
 /// The labels of a bar plot placed on a plot of `size` in a cell of `cell`, each as its category's band and its ink,
@@ -1175,7 +1242,7 @@ pub fn value_label_inks(plot: &Plane, panel: usize, size: Size, cell: Size, book
     let mut inks = Vec::new();
     // A label's ink never reads its bar's paint, so the bars' plain hues stand in for their tiles.
     let plain = crate::plot::patterns::series_paints(&crate::pattern::PatternPlan::default(), plot)?;
-    for (layer, parts) in label_layers(plot, panel, datums, &spots, style, size, cell, &at, &plain, &HashMap::new(), &|_| None)? {
+    for (layer, parts) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &plain, &HashMap::new(), &|_| None)? {
         let (layer, sites) = thinned(layer, horizontal, sites_of(&parts), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
         for label in place(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), book)? {
             let Some(ink) = label.ink else { continue };
@@ -1461,8 +1528,8 @@ fn layer_bar_labels(plot: &Plane, (index, panel): (usize, usize), (over, mark): 
     let mut seats = crate::plot::layer_labels::seats_over(painted, nodes, &[], ahead);
     seats.add_strokes(&strikes);
     let (mut group, mut left_out) = (Vec::new(), Vec::new());
-    for (layer, sites) in label_layers(plot, panel, datums, &spots, &mark.bars, size, size, &at, &paints, &HashMap::new(), &|_| None)? {
-        let (nodes, out, _) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, None, 0, (canvas, &under, &strikes), &mut seats, book, mark.bars.link_open)?;
+    for (layer, sites) in label_layers(plot, panel, datums, &spots, (&mark.bars, &mark.bars.labels), size, size, &at, &paints, &HashMap::new(), &|_| None)? {
+        let (nodes, out, _) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, None, 0, (canvas, &under, &strikes), &mut seats, &mut Vec::new(), book, mark.bars.link_open)?;
         group.extend(nodes);
         if layer.asked {
             left_out.extend(out);
@@ -1503,9 +1570,13 @@ pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, ahead
     let mut bar_layers = 0;
     let mut clip_defined = false;
     let bars_end = painted.marks.len();
+    // The rules paint after every label is seated. A bar's value, the base's or a bar layer's, stands on its bar's end, which
+    // at zero is the rule; a line's or a point's caption keeps off them.
+    let mut ruled = ahead.clone();
+    ruled.add_strokes(&Rules::of(plot, size)?.obstacles(size));
     for (index, over) in plot.layers().iter().enumerate().skip(1) {
         painted.marks.extend(match &over.mark {
-            Mark::Dots(_) => layer_dots(plot, (index, panel), size, EdgePad::default(), (book, chart_id), (canvas, &painted.marks, ahead), Some((scope, &mut clip_defined)))?,
+            Mark::Dots(_) => layer_dots(plot, (index, panel), size, EdgePad::default(), (book, chart_id), (canvas, &painted.marks, &ruled), Some((scope, &mut clip_defined)))?,
             Mark::BarLayer(mark) => {
                 bar_layers += 1;
                 // The layer's own value labels follow its marks (`paint_layer_labels`).
@@ -1513,7 +1584,7 @@ pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, ahead
                 painted.diagnostics.extend(crowded);
                 nodes
             }
-            _ => layer_lines(plot, (index, panel), None, size, Some((scope, &mut clip_defined)), (book, chart_id), (canvas, &painted.marks, ahead), &[])?,
+            _ => layer_lines(plot, (index, panel), None, size, Some((scope, &mut clip_defined)), (book, chart_id), (canvas, &painted.marks, &ruled), &[])?,
         });
         if plot.y().len() > plot.layer_scales_from() {
             painted.nested_rules.extend(layer_rule(plot, index, size, painted.marks.len(), Rules::of(plot, size)?.past_rules())?);

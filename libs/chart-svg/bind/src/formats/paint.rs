@@ -201,6 +201,11 @@ impl ResolvedFormat {
         self.paint_as(locale, &hover_spec(&self.spec), self.notation, value)
     }
 
+    /// [`Self::paint_house`] at a hover's digits ([`Self::paint_hover`]'s spec).
+    pub fn paint_house_hover(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        ResolvedFormat { spec: hover_spec(&self.spec), ..self.clone() }.paint_house(locale, value)
+    }
+
     /// `format_mark_label` with the house register: a predefined SI format paints a sub-1 value through its plain
     /// significant-digit sibling, or its exponential one below `SUB_UNIT_SCIENTIFIC_FLOOR`, and
     /// from 1 up at its notation, else the narrative register. Any other format is [`Self::paint`].

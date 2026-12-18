@@ -15,7 +15,7 @@ use board_model::facet::Color;
 use board_model::palette::{self, ThemeColors};
 use board_model::rule::Auto;
 use board_model::style::annotations::{
-    AnnotationFontWeight, AnnotationStrokeStyle, AnnotationsStyle, Dasharray, FontSlot, RuleAnnotationMarksStyle, TextMarkLook, TextMarkNudge,
+    AnnotationFontWeight, AnnotationStrokeStyle, AnnotationsStyle, Dasharray, FontSlot, RegionPattern, RuleAnnotationMarksStyle, TextMarkLook, TextMarkNudge,
 };
 use board_model::style::font::FontSlant;
 use board_model::style::legend::{LegendAlign, LegendEdge};
@@ -1307,7 +1307,7 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
             // A band scoped to a series wears its color on its region and text.
             if series.name.is_some() {
                 let marks = &mut upper.annotations.band.marks;
-                marks.rect.fill = Some(series_color(series)?);
+                marks.rect.rect.fill = Some(series_color(series)?);
                 marks.text.font.color = Some(series_color(series)?);
             }
             if let Some(own) = &band.style {
@@ -1361,10 +1361,11 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
         Annotation::Band(_) => {
             let marks = &total.annotations.band.marks;
             let rect = AnnotationRect {
-                opacity: marks.rect.opacity.get(),
-                fill: ink(marks.rect.fill.as_str(), series)?,
-                stroke: marks.rect.stroke.as_ref().map(|s| stroke_of(s, series)).transpose()?,
+                opacity: marks.rect.rect.opacity.get(),
+                fill: ink(marks.rect.rect.fill.as_str(), series)?,
+                stroke: marks.rect.rect.stroke.as_ref().map(|s| stroke_of(s, series)).transpose()?,
                 padding: None,
+                halftone: marks.rect.pattern == Some(RegionPattern::Halftone),
             };
             let font = font(&marks.text.font.slot, ink(marks.text.font.color.as_str(), series)?)?;
             let at = &marks.text.position;
@@ -1383,6 +1384,7 @@ fn style(plotted: &Plotted<'_>, annotation: &Annotation, anchors: &Anchors, seri
                 fill: ink(marks.rect.rect.fill.as_str(), series)?,
                 stroke: marks.rect.rect.stroke.as_ref().map(|s| stroke_of(s, series)).transpose()?,
                 padding: Some(marks.rect.padding.get()),
+                halftone: false,
             };
             let line = &marks.line;
             let line = AnnotationLine {

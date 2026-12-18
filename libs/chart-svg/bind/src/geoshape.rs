@@ -17,7 +17,7 @@ use diagnostic::{diag, refuse, Diagnostic};
 use model_core::{Engine, Tri};
 use serde_json::{Map, Value};
 
-use crate::bound::{Href, Choropleth, Coloring, Failure, Family, GeoStroke, Geoshape, GradientKey, KeyRun, MapKey, PlanePattern, Region, StrokePatch, StripKey, SymbolKey, TintSpan, Tints};
+use crate::bound::{Href, Choropleth, Coloring, MapPattern, Failure, Family, GeoStroke, Geoshape, GradientKey, KeyRun, MapKey, PlanePattern, Region, StrokePatch, StripKey, SymbolKey, TintSpan, Tints};
 use crate::conditional::matching;
 use board_model::style::geoshape::GeoshapeChartStyleConditional;
 use crate::legend_position::{decide, Placement};
@@ -142,7 +142,7 @@ pub fn bind_geoshape(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &R
     let title = placed.chart_text(context, id, geo.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(context, id, geo.shared.subtitle.as_ref(), run)?;
     let conditional = check_conditional(id, chart, run, &style.conditional)?;
-    let choropleth = match bind_choropleth(id, chart, board, run, placed, scales, input, &decoded, stroke.as_ref(), &conditional, tints.as_ref())? {
+    let choropleth = match bind_choropleth(id, chart, board, run, placed, scales, input, &decoded, stroke.as_ref(), &conditional, tints.as_ref(), &canvas)? {
         Ok(choropleth) => choropleth,
         Err(failure) => return Ok(Err(failure)),
     };
@@ -150,6 +150,9 @@ pub fn bind_geoshape(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &R
     // is the map's error when the author set the strip; a theme's stays off.
     if style.strip_key == Some(true) && placed.authored("strip_key") && !choropleth.as_ref().is_some_and(|choropleth| choropleth.tint.is_some()) {
         return Err(diag::err_geo_option_conflict("geoshape: a `strip_key` steps the `tints` of a numeric value, and the map has none"));
+    }
+    if style.canvas_borders == Some(true) && placed.authored("canvas_borders") && !choropleth.as_ref().is_some_and(|choropleth| choropleth.pattern.is_some()) {
+        return Err(diag::err_geo_option_conflict("geoshape: `canvas_borders` parts the solid regions of a patterned category map, and the map draws no pattern"));
     }
     let magnitude_colored = magnitude_colored(id, chart, run)?;
     let (href, link_open) = base_link(chart, board, run, placed, choropleth.is_some())?;
@@ -170,9 +173,10 @@ pub fn bind_geoshape(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &R
     }))))
 }
 
-/// The pattern ramp a map's `style.tints` draws the flat tints of over `field`'s values, `key` naming the channel
-/// that field is authored on. A `field` of none, or tints with no ink to draw in, fails the chart as the engine's resolve does.
-pub(crate) fn tint_pattern(id: &ChartId, run: &RunResult, placed: &Placed, query: Option<&board_model::ids::QueryId>, tints: &board_model::primitives::PatternStyle, (field, key): (Option<&str>, &str), canvas: &str) -> Result<PlanePattern, Diagnostic> {
+/// The pattern a map's `style.tints` draws over `field`'s values: a numeric field's flat ramp tints, or with `by_series` the
+/// category patterns a theme binding `palettes.fill_category` gives the field. `key` names the channel that field is authored on.
+/// A `field` of none, or tints with no ink to draw in, fails the chart as the engine's resolve does.
+pub(crate) fn tint_pattern(id: &ChartId, run: &RunResult, placed: &Placed, query: Option<&board_model::ids::QueryId>, tints: &board_model::primitives::PatternStyle, (field, key, by_series): (Option<&str>, &str, bool), canvas: &str) -> Result<PlanePattern, Diagnostic> {
     if tints.color.is_none() {
         return Err(Diagnostic::raised_by_resolve("ValueError: style.tints.color names the ink the tints are drawn in."));
     }
@@ -181,9 +185,14 @@ pub(crate) fn tint_pattern(id: &ChartId, run: &RunResult, placed: &Placed, query
     };
     let dataset = run.rows_of(query, id)?;
     let scale = crate::pattern::pattern_scale(crate::column_kind::field_kind(&dataset.schema, &dataset.rows, field)?, field)?;
-    let input = crate::pattern::PatternInput { board_ink: placed.ink(), ..crate::pattern::PatternInput::of(field, None, tints, None, "") };
+    let input = crate::pattern::PatternInput { board_ink: placed.ink(), by_series, ..crate::pattern::PatternInput::of(field, None, tints, None, "") };
     let resolved = crate::pattern::resolve(&input, scale, &crate::pattern::roles(placed.style))?;
     Ok(PlanePattern { resolved, canvas: canvas.to_string(), rows: Vec::new() })
+}
+
+/// `no_data_dash` as a `stroke-dasharray`.
+fn dasharray(dash: Option<&[f64]>) -> Option<String> {
+    dash.map(|dash| dash.iter().map(|d| d3rs::js_math::js_number_string(*d)).collect::<Vec<_>>().join(" "))
 }
 
 /// A geoshape's tints and the dash of the outline `no_data_dash` gives a region with no value. A `no_data_dash` without `tints`
@@ -205,8 +214,8 @@ fn bind_tints(id: &ChartId, chart: &GeoshapeChart, run: &RunResult, placed: &Pla
             return Ok(None);
         }
     }
-    let pattern = tint_pattern(id, run, placed, query, tints, (shading_column(chart), "value"), canvas)?;
-    let no_data_dash = style.no_data_dash.as_ref().map(|dash| dash.iter().map(|d| d3rs::js_math::js_number_string(*d)).collect::<Vec<_>>().join(" "));
+    let pattern = tint_pattern(id, run, placed, query, tints, (shading_column(chart), "value", false), canvas)?;
+    let no_data_dash = dasharray(style.no_data_dash.as_deref());
     Ok(Some(Tints { pattern, no_data_dash }))
 }
 
@@ -334,7 +343,7 @@ pub(crate) fn refused_legend_values(placed: &Placed, chart: &GeoshapeChart, data
 /// query with no row, is a base map. A shading column with no `lookup:` never compiles in the engine
 /// (`ERR-GEOSHAPE-SHADING-WITHOUT-LOOKUP`), so it is the host's bug.
 #[allow(clippy::too_many_arguments)]
-fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale], input: &GeoInput, decoded: &Decoded, stroke: Option<&GeoStroke>, conditional: &IndexMap<String, Vec<GeoshapeChartStyleConditional>>, tints: Option<&Tints>) -> Result<Result<Option<Choropleth>, Failure>, Diagnostic> {
+fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, scales: &[CategoryColorScale], input: &GeoInput, decoded: &Decoded, stroke: Option<&GeoStroke>, conditional: &IndexMap<String, Vec<GeoshapeChartStyleConditional>>, tints: Option<&Tints>, canvas: &str) -> Result<Result<Option<Choropleth>, Failure>, Diagnostic> {
     let context = placed.context;
     let geo = &chart.map;
     // The `value:` column shades the regions, else the `color:` column.
@@ -447,7 +456,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
                 (Some(_), Some(fill)) => (Some(fill), None),
                 (Some(_), None) => (None, Some(n)),
             };
-            regions.push(Region { feature, fill, tint, label: describe(tooltip.has_affix(), Some(row), value)?, stroke: patch.stroke });
+            regions.push(Region { feature, fill, tint, category: None, label: describe(tooltip.has_affix(), Some(row), value)?, stroke: patch.stroke });
         }
         if let Some(tints) = tints {
             // The key lists each step's tint from its lower bound; one value is one step, the ramp's middle, named once. Its fills
@@ -472,38 +481,71 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
             };
             let (key, unresolved) = if placed.style.charts.geoshape.strip_key == Some(true) { (None, None) } else { map_key(placed, legend, &value_title, &labels, &fills, value_field)? };
             let tint = TintSpan { extent, strip };
-            return Ok(Ok(Some(Choropleth { tint: Some(tint), regions, coloring: Coloring::Categories { domain: labels, fills }, key, unresolved, excess_categories: None })));
+            return Ok(Ok(Some(Choropleth { tint: Some(tint), regions, coloring: Coloring::Categories { domain: labels, fills }, key, pattern: None, unresolved, excess_categories: None })));
         }
         let key = gradient_key(placed, legend, &value_title, &scale, &target)?;
-        return Ok(Ok(Some(Choropleth { tint: None, regions, coloring: Coloring::Gradient { scale }, key, unresolved: None, excess_categories: None })));
+        return Ok(Ok(Some(Choropleth { tint: None, regions, coloring: Coloring::Gradient { scale }, key, pattern: None, unresolved: None, excess_categories: None })));
     }
     let affixed = tooltip_over(&[])?.has_affix();
     let domain = text_domain(rows, value_field);
     // A field the board's plan seats (shared by charts, or pinned) paints each category its board slot (`category_scale_for`).
     // The plan seats a choropleth's `color:` channel; one with a `value:` fills from that measure, so it takes palette positions.
-    let palette = palette(placed.style)?;
+    // A theme that binds `palettes.fill_category` patterns a category value (`identity_series`), as a bar's: one ink tells categories apart
+    // only by motif. A map has no `pattern:` style of its own, so its one-ink look, `tints`, styles them.
+    let pattern = match crate::pattern::identity_series(placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY), None, Some(value_field), &[], false, 0) {
+        Some(series) => {
+            let tints = placed.style.charts.geoshape.tints.as_ref().ok_or_else(|| diag::err_geo_option_conflict("geoshape: a theme that patterns a category map styles the patterns with `tints`, and `tints` is unset"))?;
+            // A category scale has no steps.
+            let style = board_model::primitives::PatternStyle { steps: None, ..tints.clone() };
+            match tint_pattern(id, run, placed, query, &style, (Some(series), "value", true), canvas) {
+                Ok(plane) => Some(plane),
+                Err(error) if crate::pattern::is_raised(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", placed.public_id.into()), table: None })),
+                Err(error) => return Err(error),
+            }
+        }
+        None => None,
+    };
+    let palette = crate::pattern::inked_palette(palette(placed.style)?, pattern.as_ref().map(|plane| &plane.resolved));
     let scale = if chart.value.is_none() { scale_for(scales, value_field, &palette) } else { None };
     let fills = series_colors(&domain, &palette, scale)?;
+    // A pattern tells the categories apart by its motifs; with none, one color for every category tells none apart.
+    if let (None, Some(diagnostic)) = (&pattern, crate::category_colors::indistinct(placed.public_id, value_field, &fills, "give the board's `style.charts.color.categorical.palette` more than one color")) {
+        return Ok(Err(Failure { chart: id.clone(), diagnostic, table: None }));
+    }
+    let slots = domain.iter().enumerate().map(|(position, value)| match scale {
+        Some(scale) => crate::category_colors::slot_for(scale, value, palette.len()).map_err(diag::err_internal),
+        None => Ok(position),
+    }).collect::<Result<Vec<_>, Diagnostic>>()?;
     let mut regions = Vec::with_capacity(keys.len());
     for feature in 0..keys.len() {
         let row = row_of(feature);
-        let (fill, value) = match row.map(|row| row.get(value_field)) {
+        let (fill, category, value) = match row.map(|row| row.get(value_field)) {
             Some(Some(Value::String(text))) => {
-                let slot = domain.iter().position(|d| d == text).ok_or_else(|| diag::err_internal("the domain holds every text cell"))?;
-                (Some(fills[slot].clone()), text.clone())
+                let at = domain.iter().position(|d| d == text).ok_or_else(|| diag::err_internal("the domain holds every text cell"))?;
+                (Some(fills[at].clone()), Some(at), text.clone())
             }
-            Some(Some(other)) => (None, crate::geo_join::description(other)?),
-            Some(None) => (None, "undefined".to_string()),
-            None => (None, "null".to_string()),
+            Some(Some(other)) => (None, None, crate::geo_join::description(other)?),
+            Some(None) => (None, None, "undefined".to_string()),
+            None => (None, None, "null".to_string()),
         };
         let patch = region_patch(conditional, row, stroke)?;
-        regions.push(Region { feature, fill: patch.fill.or(fill), tint: None, label: describe(affixed, row, value)?, stroke: patch.stroke });
+        let category = category.filter(|_| pattern.is_some() && patch.fill.is_none());
+        regions.push(Region { feature, fill: patch.fill.or(fill), tint: None, category, label: describe(affixed, row, value)?, stroke: patch.stroke });
     }
-    let (key, unresolved) = map_key(placed, legend, &value_title, &domain, &fills, value_field)?;
+    // A patterned key's fills are the domain's indexes, which layout paints from the plan.
+    let key_fills = if pattern.is_some() { (0..domain.len()).map(|at| at.to_string()).collect() } else { fills.clone() };
+    let (key, unresolved) = map_key(placed, legend, &value_title, &domain, &key_fills, value_field)?;
+    let style = &placed.style.charts.geoshape;
+    let pattern = pattern.map(|plane| MapPattern {
+        plane,
+        slots,
+        no_data_dash: dasharray(style.no_data_dash.as_deref()),
+        canvas_borders: style.canvas_borders == Some(true),
+    });
     let key_name = if chart.value.is_some() { "value" } else { "color" };
     let excess_categories = crate::bound::CategoryExcess::over(value_field, domain.len(), palette.len())
         .map(|excess| crate::checks::excess_warning(placed.public_id, key_name, value_field, excess.count, excess.max_categories));
-    Ok(Ok(Some(Choropleth { tint: None, regions, coloring: Coloring::Categories { domain, fills }, key, unresolved, excess_categories })))
+    Ok(Ok(Some(Choropleth { tint: None, regions, coloring: Coloring::Categories { domain, fills }, key, pattern, unresolved, excess_categories })))
 }
 
 /// Where a choropleth's legend stands and which way its entries run.

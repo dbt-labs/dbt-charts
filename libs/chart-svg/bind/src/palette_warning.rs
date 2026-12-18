@@ -25,6 +25,12 @@ fn warning(chart_id: &str, path: Option<String>, authored: &str) -> Option<Diagn
     })
 }
 
+/// `WARN-PALETTE-FOLLOWS-INK`: the palettes a table's column scales name, which a one-ink theme shades in tints of its ink.
+fn follows_ink(chart_id: &str, named: &[&str]) -> Diagnostic {
+    let names = named.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+    diag::warn_palette_follows_ink(chart_id, format!("column scales shade in tints of its ink in place of {names}"))
+}
+
 fn name_of(choice: &PaletteChoice) -> Option<&str> {
     match choice {
         PaletteChoice::Name(name) => Some(name.as_str()),
@@ -67,14 +73,22 @@ pub(crate) fn of(placed: &Placed, at: &ItemId) -> Vec<Diagnostic> {
     found.extend(authored.and_then(|name| warning(id, Some(categorical), &name)));
     match placed.chart {
         Chart::Table(_) => {
+            let mut named = Vec::new();
             for (name, column) in &placed.own.charts.table.columns {
                 let Tri::Value(scale) = &column.scale else { continue };
                 for (slot, target) in [("background", &scale.background), ("color", &scale.color)] {
                     if let Tri::Value(target) = target {
                         let Some(ColumnPalette::Name(palette)) = &target.palette else { continue };
                         found.extend(warning(id, Some(format!("charts.{id}.style.columns.{name}.scale.{slot}")), palette.as_str()));
+                        // Only a background's sequential or diverging palette follows the ink; the color slot and other families keep theirs.
+                        if slot == "background" && board_model::palette::palette_family(palette.as_str()).is_ok_and(|family| matches!(family, "sequential" | "diverging")) {
+                            named.push(palette.as_str());
+                        }
                     }
                 }
+            }
+            if placed.style.charts.table.scale_palettes_follow_ink == Some(true) && !named.is_empty() {
+                found.push(follows_ink(id, &named));
             }
         }
         Chart::Geoshape(_) | Chart::Map(_) => {
@@ -83,8 +97,18 @@ pub(crate) fn of(placed: &Placed, at: &ItemId) -> Vec<Diagnostic> {
             }
         }
         chart => {
-            if let Some(ScalePalette::Name(palette)) = crate::channels::style_gradient(chart, placed.own).map(|gradient| &gradient.palette) {
+            let gradient = crate::channels::style_gradient(chart, placed.own);
+            if let Some(ScalePalette::Name(palette)) = gradient.map(|gradient| &gradient.palette) {
                 found.extend(warning(id, None, palette.as_str()));
+            }
+            if let Chart::Heatmap(heat) = chart {
+                let textured = heat.style.tints == Some(true) && heat.pattern.pattern.is_none() && gradient.is_some_and(|gradient| crate::color_scale::scale_family(&gradient.palette) == Some("diverging"));
+                let own = &placed.own.charts.heatmap.pattern;
+                let authored: Vec<&str> = [("palette", matches!(own.palette, Tri::Value(_))), ("steps", matches!(own.steps, Tri::Value(_)))].into_iter().filter_map(|(name, set)| set.then_some(name)).collect();
+                if textured && !authored.is_empty() {
+                    let names = authored.iter().map(|name| format!("`style.pattern.{name}`")).collect::<Vec<_>>().join(" and ");
+                    found.push(diag::warn_pattern_overridden_by_diverging_texture(id, format!("{names} did not apply")));
+                }
             }
         }
     }

@@ -39,6 +39,8 @@ struct Field {
     column: String,
     label: String,
     format: Option<ResolvedFormat>,
+    /// Whether the entry's own `format:` states a `spec`, which prints exactly; otherwise the column's format paints at hover precision.
+    exact: bool,
     /// `url` or `email` when the column's format links its values.
     link: Option<&'static str>,
 }
@@ -123,7 +125,7 @@ pub fn resolve(
                 ))
                 .with_sink_param("chart_id", chart_id.into()));
             }
-            Ok(Field { column: column.to_string(), label, format, link })
+            Ok(Field { column: column.to_string(), label, format, exact: own.as_ref().is_some_and(|own| own.spec.is_some()), link })
         })
         .collect::<Result<_, Diagnostic>>()?;
     Ok(Tooltip { fields })
@@ -218,7 +220,7 @@ impl Field {
             }
             (Value::Number(n), Some(format)) if !is_time_format(&format.spec) => {
                 let value = n.as_f64().ok_or_else(|| wrong(format!("{n} is not a finite number")))?;
-                format.paint_house(locale, value)?
+                if self.exact { format.paint_house(locale, value)? } else { format.paint_house_hover(locale, value)? }
             }
             (Value::String(text), Some(format)) if is_time_format(&format.spec) => {
                 let declared: &ColumnType = schema.get(&self.column).map_err(wrong)?;

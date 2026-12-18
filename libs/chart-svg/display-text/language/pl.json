@@ -229,5 +229,6 @@
   "unit.points": "pkt",
   "unit.second": "s",
   "legend.size_scale_log": "Skala logarytmiczna",
-  "legend.size_scale_sqrt": "Skala pierwiastkowa"
+  "legend.size_scale_sqrt": "Skala pierwiastkowa",
+  "map.no_data_key": "linia przerywana: brak danych"
 }

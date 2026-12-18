@@ -54,6 +54,17 @@ CATALOG_SLUGS = frozenset(
         "pattern-mixed-8",
         "pattern-one-ink",
         "pattern-regular-8",
+        # Pattern motifs (`layout/assets/pattern_motifs.json`, named by `category_patterns` pins)
+        "bendday-hex",
+        "bluenoise-dots",
+        "dash-field",
+        "dots-brick",
+        "hatch-0",
+        "hatch-135",
+        "hatch-45",
+        "hatch-90",
+        "pebbles-fine",
+        "worms-fine",
     }
 )
 CATALOG_PREFIXES = ("dbt-seq-", "dbt-div-", "category-6-tonal-")

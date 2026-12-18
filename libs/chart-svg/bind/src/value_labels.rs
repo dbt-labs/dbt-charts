@@ -12,39 +12,87 @@ use serde_json::{Map, Value};
 
 use crate::label_template::{owned_by, RowScope, Template, TemplateError};
 
+/// How a chart's anchors read its marks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// Each mark answers for itself: every position tied for an extreme prints.
+    Marks,
+    /// A line reads its extremes off one point each: a tied extreme prints once, at a first or last position that prints it,
+    /// else at the latest tied position. Two or more series read as one batch: each its first and last, and the chart's one
+    /// least and greatest value on whichever series holds it; none of them turns.
+    Line,
+}
+
+/// The positions [`anchored_points`] picks, and the rank by prominence (0 the most prominent) of each picked by `turns` alone,
+/// which a turn budget keeps in that order.
+#[derive(Default)]
+pub struct Anchored {
+    pub picked: HashSet<(String, usize)>,
+    pub turn_rank: HashMap<(String, usize), usize>,
+}
+
 /// The `(series, axis position)` each anchor picks from `points`, the non-null
-/// `(series, axis position, value)` of a chart. Every series answers for itself,
-/// and `min` or `max` picks every position tied for it.
-pub fn anchored_points(anchors: &[LabelAnchor], points: &[(String, usize, f64)]) -> HashSet<(String, usize)> {
-    #[derive(Clone, Copy)]
-    struct Span {
-        first: usize,
-        last: usize,
-        min: f64,
-        max: f64,
-    }
-    let mut spans: HashMap<&str, Span> = HashMap::new();
+/// `(series, axis position, value)` of a chart. Every series answers for itself, but for a batch of lines (`reading`);
+/// `min` or `max` picks the positions tied for it as `reading` says, and `turns` each of its [`turns`].
+pub fn anchored_points(anchors: &[LabelAnchor], points: &[(String, usize, f64)], reading: Reading) -> Anchored {
+    let batch = reading == Reading::Line && points.iter().map(|p| p.0.as_str()).collect::<HashSet<_>>().len() > 1;
+    let scope = |series: &str| if batch { String::new() } else { series.to_string() };
+    let mut ends: HashMap<&str, (usize, usize)> = HashMap::new();
+    let mut extremes: HashMap<String, (f64, f64)> = HashMap::new();
     for (series, at, value) in points {
-        let (at, value) = (*at, *value);
-        let span = spans.entry(series).or_insert(Span { first: at, last: at, min: value, max: value });
-        span.first = span.first.min(at);
-        span.last = span.last.max(at);
-        span.min = span.min.min(value);
-        span.max = span.max.max(value);
+        let end = ends.entry(series).or_insert((*at, *at));
+        *end = (end.0.min(*at), end.1.max(*at));
+        let extreme = extremes.entry(scope(series)).or_insert((*value, *value));
+        *extreme = (extreme.0.min(*value), extreme.1.max(*value));
     }
+    let mut turned: HashMap<(String, usize), f64> = HashMap::new();
+    if anchors.contains(&LabelAnchor::Turns) && !batch {
+        let mut marks: HashMap<&str, Vec<(usize, f64)>> = HashMap::new();
+        for (series, at, value) in points {
+            marks.entry(series).or_default().push((*at, *value));
+        }
+        for (series, marks) in marks {
+            turned.extend(turns(&marks).into_iter().map(|(at, prominence)| ((series.to_string(), at), prominence)));
+        }
+    }
+    let at_end = |series: &str, at: usize| {
+        let (first, last) = ends[series];
+        (anchors.contains(&LabelAnchor::First) && at == first) || (anchors.contains(&LabelAnchor::Last) && at == last)
+    };
     let mut picked = HashSet::new();
+    let mut by_other = HashSet::new();
     for (series, at, value) in points {
-        let span = &spans[series.as_str()];
-        if anchors.iter().any(|anchor| match anchor {
-            LabelAnchor::First => *at == span.first,
-            LabelAnchor::Last => *at == span.last,
-            LabelAnchor::Min => *value == span.min,
-            LabelAnchor::Max => *value == span.max,
-        }) {
+        let (lo, hi) = extremes[&scope(series)];
+        let other = at_end(series, *at) || (anchors.contains(&LabelAnchor::Min) && *value == lo) || (anchors.contains(&LabelAnchor::Max) && *value == hi);
+        if other {
+            by_other.insert((series.clone(), *at));
+        }
+        if other || turned.contains_key(&(series.clone(), *at)) {
             picked.insert((series.clone(), *at));
         }
     }
-    picked
+    if reading == Reading::Line {
+        for (key, (lo, hi)) in &extremes {
+            let asked = [(LabelAnchor::Min, *lo), (LabelAnchor::Max, *hi)].into_iter().filter(|(anchor, _)| anchors.contains(anchor));
+            for (_, extreme) in asked {
+                let tied: Vec<(usize, &String)> = points.iter().filter(|(series, at, value)| scope(series) == *key && *value == extreme && picked.contains(&(series.clone(), *at))).map(|(series, at, _)| (*at, series)).collect();
+                let held: Vec<(usize, &String)> = tied.iter().copied().filter(|(at, series)| at_end(series, *at)).collect();
+                let kept = if held.is_empty() { tied.iter().copied().max().into_iter().collect() } else { held };
+                for (at, series) in tied.iter().filter(|point| !kept.contains(point)) {
+                    picked.remove(&((*series).clone(), *at));
+                    by_other.remove(&((*series).clone(), *at));
+                }
+            }
+        }
+    }
+    let mut alone: Vec<(&(String, usize), f64)> = turned.iter().filter(|(key, _)| picked.contains(*key) && !by_other.contains(*key)).map(|(key, prominence)| (key, *prominence)).collect();
+    alone.sort_by(|a, b| a.0 .0.cmp(&b.0 .0).then_with(|| b.1.total_cmp(&a.1)).then_with(|| a.0.cmp(b.0)));
+    let mut turn_rank = HashMap::new();
+    for (key, _) in alone {
+        let rank = turn_rank.keys().filter(|(series, _): &&(String, usize)| *series == key.0).count();
+        turn_rank.insert(key.clone(), rank);
+    }
+    Anchored { picked, turn_rank }
 }
 
 /// The places among `marks` (`(place in order, value)` of one series) that hold `extreme`, thinned to the earliest and then
@@ -62,6 +110,42 @@ pub fn tied_spread(marks: &[(usize, f64)], extreme: f64, printed: &[usize]) -> V
             picked.push(at);
         }
     }
+    picked
+}
+
+/// A turn's least prominence, as a share of its series' range, for `labels.visible: turns` to print it.
+const TURN_PROMINENCE: f64 = 0.4;
+
+/// The places among `marks` (`(place, value)` of one series) where it turns, each with its prominence: a peak or a trough, a flat top or bottom at its
+/// first place, with lower (higher) neighbors on both sides, whose prominence is at least [`TURN_PROMINENCE`] of the series'
+/// range. A peak's prominence is its rise over the higher of the lowest values on its two sides, each side reaching to the
+/// nearest higher value or to the series' end; a trough's mirrors it. An end is never a turn.
+pub fn turns(marks: &[(usize, f64)]) -> Vec<(usize, f64)> {
+    let mut marks = marks.to_vec();
+    marks.sort_by_key(|m| m.0);
+    let values: Vec<f64> = marks.iter().map(|m| m.1).collect();
+    let (lo, hi) = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+    let least = TURN_PROMINENCE * (hi - lo);
+    let mut picked = Vec::new();
+    if least <= 0.0 {
+        return picked;
+    }
+    for sign in [1.0, -1.0] {
+        let v: Vec<f64> = values.iter().map(|value| sign * value).collect();
+        let mut at = 1;
+        while at + 1 < v.len() {
+            let end = at + v[at..].iter().take_while(|value| **value == v[at]).count();
+            if end < v.len() && v[at - 1] < v[at] && v[end] < v[at] {
+                let side = |run: &mut dyn Iterator<Item = &f64>| run.take_while(|value| **value <= v[at]).fold(f64::INFINITY, |low, value| low.min(*value));
+                let base = side(&mut v[..at].iter().rev()).max(side(&mut v[end..].iter()));
+                if v[at] - base >= least {
+                    picked.push((marks[at].0, v[at] - base));
+                }
+            }
+            at = end;
+        }
+    }
+    picked.sort_by_key(|turn| turn.0);
     picked
 }
 
@@ -217,7 +301,46 @@ fn has_nonzero_digit(text: &str) -> bool {
 
 #[cfg(test)]
 mod span_tests {
-    use super::{span_rises_only, tied_spread};
+    use super::{anchored_points, span_rises_only, tied_spread, turns, LabelAnchor, Reading};
+
+    fn placed(values: &[f64]) -> Vec<(usize, f64)> {
+        values.iter().copied().enumerate().collect()
+    }
+
+    #[test]
+    fn a_strong_peak_and_the_trough_beside_it_turn_and_a_wiggle_does_not() {
+        assert_eq!(turns(&placed(&[10.0, 12.0, 11.0, 40.0, 14.0, 13.0, 35.0, 12.0, 13.0, 11.0])).into_iter().map(|turn| turn.0).collect::<Vec<_>>(), [3, 5, 6]);
+    }
+
+    fn series(name: &str, values: &[f64]) -> Vec<(String, usize, f64)> {
+        values.iter().enumerate().map(|(at, value)| (name.to_string(), at, *value)).collect()
+    }
+
+    #[test]
+    fn a_line_asked_for_turns_alone_keeps_every_tied_trough() {
+        let picked = anchored_points(&[LabelAnchor::Turns], &series("a", &[50.0, 0.0, 60.0, 0.0, 55.0]), Reading::Line).picked;
+        assert!(picked.contains(&("a".to_string(), 1)) && picked.contains(&("a".to_string(), 3)), "{picked:?}");
+    }
+
+    #[test]
+    fn each_series_ranks_its_own_turns() {
+        let points: Vec<_> = series("a", &[0.0, 10.0, 0.0]).into_iter().chain(series("b", &[0.0, 5.0, 0.0])).collect();
+        let ranks = anchored_points(&[LabelAnchor::Turns], &points, Reading::Marks).turn_rank;
+        assert_eq!((ranks.get(&("a".to_string(), 1)), ranks.get(&("b".to_string(), 1))), (Some(&0), Some(&0)), "{ranks:?}");
+    }
+
+    #[test]
+    fn a_flat_top_turns_once_at_its_start_and_an_end_never_turns() {
+        assert_eq!(turns(&placed(&[0.0, 10.0, 10.0, 0.0])), [(1, 10.0)]);
+        assert!(turns(&placed(&[0.0, 5.0, 10.0])).is_empty());
+        assert!(turns(&placed(&[3.0, 3.0, 3.0])).is_empty());
+    }
+
+    #[test]
+    fn a_peak_reads_its_prominence_from_the_higher_of_its_side_lows() {
+        // The 6 rises 5 over the 1 on its left but only 2 over the 4 before the 9 on its right: 2 is under 40% of the range of 9.
+        assert!(!turns(&placed(&[1.0, 6.0, 4.0, 9.0, 0.0])).iter().any(|turn| turn.0 == 1));
+    }
 
     #[test]
     fn of_tied_marks_the_earliest_is_kept_and_a_later_one_only_a_quarter_span_on() {
@@ -344,6 +467,15 @@ pub fn layer_asks(layer: crate::layers::Layer<'_>) -> bool {
         CartesianLayer::Line(line) => line.style.as_ref().is_some_and(|style| labels_asked(&style.marks.line.labels.base) || labels_asked(&style.marks.point.labels.base)),
         CartesianLayer::Area(area) => area.style.as_ref().is_some_and(|style| labels_asked(&style.marks.line.labels.base) || labels_asked(&style.marks.point.labels.base)),
         CartesianLayer::Scatter(scatter) => scatter.style.as_ref().is_some_and(|style| labels_asked(&style.marks.point.labels.base)),
+    }
+}
+
+/// How a layer's anchors read its marks: as a line along a line or an area's line, mark by mark on scatter dots and bars.
+pub fn layer_reading(layer: crate::layers::Layer<'_>) -> Reading {
+    use crate::layers::Layer as CartesianLayer;
+    match layer {
+        CartesianLayer::Line(_) | CartesianLayer::Area(_) => Reading::Line,
+        CartesianLayer::Bar(_) | CartesianLayer::Scatter(_) => Reading::Marks,
     }
 }
 

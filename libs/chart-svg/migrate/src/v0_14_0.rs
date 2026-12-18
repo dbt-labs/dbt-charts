@@ -42,6 +42,8 @@
 //!   `trusted_raw` and `safe_subset`.
 //!   Each is a value respelled where the field is authored; catalog slugs and upstream names
 //!   keep their hyphens (`docs/contributing/grammar-value-spelling.md`).
+//! - **A heatmap's `cell_padding` is renamed `gap`**, on the theme and board tiers
+//!   (`style.charts.heatmap`) and on a heatmap chart's own `style`. The value carries over as is.
 //! - **A line's `halo_multiplier` is `halo_pad`, in pixels.** The halo was the line's width times the multiplier; it is
 //!   now the line's width plus the pad. A multiplier `m` becomes a pad of `(m - 1) * 2` px, exact on a 2 px line, and
 //!   a multiplier of 1 or less (a halo no wider than its line) becomes 0, no halo. On `marks.line` and an area's
@@ -57,7 +59,7 @@ use std::sync::LazyLock;
 use crate::decl::{path, value_map, Declarations, Deletion, Grammars, Move, Rewritten, Rewrote};
 use crate::v0_12_0::{holder, value_at};
 
-const RENAMES: &[(&[&str], &[&str])] = &[(&["charts", "plot"], &["charts", "view"])];
+const RENAMES: &[(&[&str], &[&str])] = &[(&["charts", "plot"], &["charts", "view"]), (&["charts", "heatmap", "gap"], &["charts", "heatmap", "cell_padding"])];
 
 const POINT_MAP_TYPES: [&str; 2] = ["point_map", "bubble_map"];
 const STYLE_BASEMAP_SOURCE_REASON: &str = "A style never chose a map's geography and nothing drew it. Set `geo_source:` on the chart.";
@@ -89,6 +91,7 @@ pub fn declarations(g: &Grammars) -> Declarations {
     moves.extend(halo_pad_moves(g));
     moves.extend(retired_family_moves(g));
     moves.extend(respelled_keywords(g));
+    moves.extend(g.suffix_rename_moves(&[(&["style", "gap"], &["style", "cell_padding"])], None, Some("heatmap")));
     moves.extend(ribbon_template_moves(g));
     for t in POINT_MAP_TYPES {
         deletions.push(del(&["style", "basemap", "source"], STYLE_BASEMAP_SOURCE_REASON, Some(t)));

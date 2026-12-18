@@ -995,6 +995,7 @@ pub(crate) fn plain_bar_style(bar: &BarMarkStyle) -> Result<BarStyle, Diagnostic
         double_stroke: true,
         folded: false,
         labels: Vec::new(),
+        xray_values: None,
         link_open: LinkOpen::Page,
         flat: false,
         time: None,
@@ -1074,7 +1075,11 @@ struct Face {
 
 /// A stack total's face: its font is whole (`total_label.font` inherits `charts.font`), so it paints every leaf.
 fn total_face(placed: &Placed) -> Face {
-    let font = &placed.style.charts.bar.marks.bar.total_label.font;
+    whole_face(&placed.style.charts.bar.marks.bar.total_label.font)
+}
+
+/// `font` as a face, every leaf painted.
+fn whole_face(font: &FontStyle) -> Face {
     Face { family: font.family.as_ref().to_string(), features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(), size: font.size, color: Some(font.color.as_str().to_string()), weight: Some(font.weight.clone()), slant: Some(font.style), series: false }
 }
 
@@ -1303,7 +1308,8 @@ type LabelFormat<'a> = dyn for<'f> Fn(Option<&'f board_model::primitives::Number
 /// anchors, the totals of the piles they pick), or the genuine-zero labels where none are authored; then a stack's
 /// `total_label`. `labels.stacked: false` leaves a stack's segments unlabeled. `label_format` is a label's own format
 /// over the measure axis's.
-fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixed_stack: bool, named: bool) -> Result<Vec<BarLabels>, Diagnostic> {
+/// The second is the x-ray's segment values (`BarStyle.xray_values`), where `xray` gives its face.
+fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixed_stack: bool, named: bool, xray: Option<Face>) -> Result<(Vec<BarLabels>, Option<BarLabels>), Diagnostic> {
     // A labeled line layer over the stacks restates the totals its line crosses; so does a constant line that names itself (`named`).
     let restated = named || drawn_layers(l.chart).into_iter().any(|layer| matches!(layer, Layer::Line(_)) && value_labels::layer_asks(layer));
     let bar = &l.chart.style.marks.bar;
@@ -1352,7 +1358,7 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
     if drawn && stacked && !anchors.is_empty() {
         let (format, _) = label_format(labels.labels.base.format.as_ref(), true, None)?;
         let held: Vec<(String, usize, f64)> = l.by_row().into_iter().map(|datum| (String::new(), l.anchor_at(datum), l.stack.expect("an anchored total is a stack's").total(l.column(datum.row.0, l.band(datum))))).collect();
-        let picked = value_labels::anchored_points(anchors, &held);
+        let picked = value_labels::anchored_points(anchors, &held, value_labels::Reading::Marks).picked;
         let sites = l.total_sites(&format, |band| picked.contains(&(String::new(), l.date_ranks.as_ref().map_or(band, |ranks| ranks[band]))))?;
         layers.push(BarLabels { restated, ..layer(LabelKind::Total, BarLabelPosition::Above, offsets, label_face(l.chart, l.placed)?, false, sites) });
     } else if drawn {
@@ -1368,7 +1374,7 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
         }
         let picked = (!anchors.is_empty()).then(|| {
             let points: Vec<(String, usize, f64)> = ordered.iter().map(|datum| (String::new(), l.anchor_at(datum), datum.y1)).collect();
-            value_labels::anchored_points(anchors, &points)
+            value_labels::anchored_points(anchors, &points, value_labels::Reading::Marks).picked
         });
         let mut sites = Vec::new();
         let mut points = Vec::new();
@@ -1425,7 +1431,23 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
         let kept = kept_rows(labels.preferred(), l.piles(|_| true).into_iter().map(|(datum, total)| (datum.row, l.panel_of_row[datum.row.0].to_string(), l.anchor_at(datum), total)).collect());
         layers.push(BarLabels { run, kept, asked: l.placed.asks_totals, restated, ..layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.placed), false, sites) });
     }
-    Ok(layers)
+    let Some(face) = xray.filter(|_| stacked && !l.folded) else { return Ok((layers, None)) };
+    let (format, _) = label_format(labels.labels.base.format.as_ref(), true, None)?;
+    let mut ordered = l.labeled_order(colored);
+    ordered.sort_by_key(|datum| l.slot(datum));
+    let sites = ordered
+        .into_iter()
+        .map(|datum| {
+            let value = l.ys[datum.row.0].expect("a labeled datum is defined");
+            let segment = l.slot(datum).zip(l.stack).map(|(slot, stack)| {
+                let [start, end] = stack.label_span(slot, l.column(datum.row.0, l.band(datum)));
+                (start, end)
+            });
+            let text = l.text(context, datum, value, None, &format, false)?;
+            Ok(LabelSite { row: datum.row, value, segment, anchor: None, span: None, text, aria: LabelAria::Bar, mean: l.mean(datum.row.0), off_chart: false })
+        })
+        .collect::<Result<_, Diagnostic>>()?;
+    Ok((layers, Some(layer(LabelKind::Values, BarLabelPosition::Middle, (None, None), face, true, sites))))
 }
 
 /// The rows whose labels `preferred` keeps when they do not fit their columns, each with its rank (`BarLabels.kept`), from
@@ -1446,21 +1468,22 @@ fn kept_rows(preferred: Option<&[LabelAnchor]>, labels: Vec<(RowRef, String, usi
             let printed: Vec<usize> = anchors.iter().filter_map(|anchor| match anchor {
                 LabelAnchor::First => Some(first),
                 LabelAnchor::Last => Some(last),
-                LabelAnchor::Min | LabelAnchor::Max => None,
+                LabelAnchor::Min | LabelAnchor::Max | LabelAnchor::Turns => None,
             }).collect();
-            (*name, (first, last, value_labels::tied_spread(marks, lo, &printed), value_labels::tied_spread(marks, hi, &printed)))
+            (*name, (first, last, value_labels::tied_spread(marks, lo, &printed), value_labels::tied_spread(marks, hi, &printed), value_labels::turns(marks).into_iter().map(|turn| turn.0).collect::<Vec<_>>()))
         })
         .collect();
     Some(
         labels
             .iter()
             .filter_map(|(row, name, at, _)| {
-                let (first, last, lows, highs) = &ends[name.as_str()];
+                let (first, last, lows, highs, turns) = &ends[name.as_str()];
                 let rank = anchors.iter().position(|anchor| match anchor {
                     LabelAnchor::First => at == first,
                     LabelAnchor::Last => at == last,
                     LabelAnchor::Min => lows.contains(at),
                     LabelAnchor::Max => highs.contains(at),
+                    LabelAnchor::Turns => turns.contains(at),
                 })?;
                 Some((*row, rank))
             })
@@ -2228,7 +2251,7 @@ pub fn bars(
     let pattern = match (authored_pattern, identity) {
         (Some(field), _) => Some(cartesian::plane_pattern(placed, dataset, (field, authored_color), pattern_style, &canvas_hex)?),
         (None, Some(series)) => Some(cartesian::identity_pattern(placed, wide.is_none().then_some(dataset), series, pattern_style, &canvas_hex)?),
-        (None, None) => None,
+        (None, None) => authored_color.map(|field| cartesian::pinned_pattern(placed, field, pattern_style, &canvas_hex)).transpose()?.flatten(),
     };
     // A layer's ink draws from the palette the pattern has not yet inked.
     let layer_palette = effective.clone();
@@ -3028,6 +3051,7 @@ pub fn bars(
     // Layout reads the category's edge off the first y style, which the horizontal arm stands beside the plot, and the measure's edge (bottom, or
     // top for `axis_y.position: top`) off the x style.
     let (mut axis_styles, [x_shown, mut y_shown]) = cartesian::axes(context, &p, Some(&y_axis.domain), placed.scope, "bar", false, horizontal, !horizontal && !railed && layered_rail.is_none(), true, false, !layers.is_empty() && shared_y.is_some())?;
+    axis_styles.xray = cartesian::xray(&p.style.charts, run.env.page_runtime);
     // The continuous arm draws every baked rung of its value axis: the engine applies no `labelOverlap` there (`bar/continuous.rs`).
     if numeric_x {
         if let Some(labels) = axis_styles.y[0].labels.as_mut() {
@@ -3443,7 +3467,9 @@ pub fn bars(
         let mut ys = rows.iter().filter_map(|row| row.y);
         read.constant && ys.next().is_some_and(|first| ys.all(|y| y == first))
     });
-    let mut label_layers = label_layers(context, &labeled, &label_format, color_field.is_some(), mixed_colorless, named)?;
+    // An x-ray segment value takes no color of its own: its ink follows the fill it sits on.
+    let xray_face = p.style.charts.hover_emphasis.details.visible.then(|| Face { color: None, ..whole_face(&p.style.charts.hover_emphasis.details.labels.font) });
+    let (mut label_layers, xray_values) = label_layers(context, &labeled, &label_format, color_field.is_some(), mixed_colorless, named, xray_face)?;
     // A cut bar names its value itself, so its own value label prints nothing and rests at the scale's maximum (`OffChart::mute`).
     if let Some(max) = cut_at {
         for site in label_layers.iter_mut().flat_map(|layer| layer.sites.iter_mut()).filter(|site| site.value > max) {
@@ -4163,7 +4189,7 @@ pub fn bars(
         support,
         baselines,
         axis_styles,
-        style: names_above_style(names_above, BarStyle { folded: fold.is_some(), patches, ribbons, height: Some(Box::new(height)), torn: torn_style, off_chart: off_chart_style, flat: flat_center || reversed_past || point.as_ref().is_some_and(|(_, nan)| *nan), point: point.as_ref().map(|(bars, _)| bars.clone()), columns_among: among.or_else(|| led.map(|leader| vec![leader, 1 - leader])).filter(|_| column_steps.is_some()), groups: group_field.map(|_| groups), ..bar_style(chart, column_steps, (sign_layers, span.is_some()), stack_law, label_layers, (link.map_or(LinkOpen::Page, |(_, open)| open), time_bars, numeric_bars), point.as_ref().map(|(bars, _)| bars))? }),
+        style: names_above_style(names_above, BarStyle { xray_values, folded: fold.is_some(), patches, ribbons, height: Some(Box::new(height)), torn: torn_style, off_chart: off_chart_style, flat: flat_center || reversed_past || point.as_ref().is_some_and(|(_, nan)| *nan), point: point.as_ref().map(|(bars, _)| bars.clone()), columns_among: among.or_else(|| led.map(|leader| vec![leader, 1 - leader])).filter(|_| column_steps.is_some()), groups: group_field.map(|_| groups), ..bar_style(chart, column_steps, (sign_layers, span.is_some()), stack_law, label_layers, (link.map_or(LinkOpen::Page, |(_, open)| open), time_bars, numeric_bars), point.as_ref().map(|(bars, _)| bars))? }),
         link: selection_link,
         orient,
         dimension: if horizontal { dimension_texts(&dataset.rows, x_field) } else { Vec::new() },
@@ -4300,7 +4326,7 @@ pub fn bind(
 /// The plot `bars` bind to, with the plot as it draws with no view beside it when the board's view hides rows.
 fn plane_of(context: &Context, chart: &BarChart, subtitle_present: bool, mut bars: Bars) -> Result<bound::Plane, Diagnostic> {
     let view = match (bars.held_view.take(), bars.unviewed.take()) {
-        (Some(held), unviewed) => Some(Box::new(bound::PlaneView { held, unviewed: unviewed.map(|whole| plane_of(context, chart, subtitle_present, *whole)).transpose()? })),
+        (Some(held), unviewed) => Some(Box::new(bound::PlaneView { held, unviewed: unviewed.map(|whole| plane_of(context, chart, subtitle_present, *whole)).transpose()?, pinned: false })),
         (None, _) => None,
     };
     let has_layers = !bars.layers.is_empty() || bars.layer_gradients.iter().any(|gradient| !gradient.authored);

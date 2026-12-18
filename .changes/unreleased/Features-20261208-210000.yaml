@@ -1,0 +1,5 @@
+kind: Features
+body: 'Value labels take a `turns` anchor: `labels.visible: [first, last, max, min, turns]` also prints each turn that rises or falls at least 40% of the line''s range. A line at rest prints its first, last, high and low values, then turns, strongest first, up to two labels plus one per 150 px of plot; a high or low that is also an end counts once. Inkwell lines label this way. Two or more series on one line chart label as a batch: each series'' first and last, and the chart''s one high and one low. On a line or area a tied high or low prints once, and line value labels keep off the x axis'' ticks and tick labels.'
+time: 2026-12-08T21:00:00.000000000Z
+custom:
+    Feature: value_labels

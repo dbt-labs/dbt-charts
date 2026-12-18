@@ -229,5 +229,6 @@
   "unit.points": "пт.",
   "unit.second": "с",
   "legend.size_scale_log": "Логарифмическая шкала",
-  "legend.size_scale_sqrt": "Шкала квадратного корня"
+  "legend.size_scale_sqrt": "Шкала квадратного корня",
+  "map.no_data_key": "пунктир: нет данных"
 }

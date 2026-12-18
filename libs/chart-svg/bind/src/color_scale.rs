@@ -81,6 +81,16 @@ const VEGA_SEQUENTIAL: [&str; 41] = [
 ];
 const VEGA_DIVERGING: [&str; 10] = ["blueorange", "brownbluegreen", "purplegreen", "pinkyellowgreen", "purpleorange", "redblue", "redgrey", "redyellowblue", "redyellowgreen", "spectral"];
 
+/// The family of a named scale palette, `sequential` or `diverging`: a Vega scheme's by its role, any other name's by its palette.
+pub fn scale_family(palette: &ScalePalette) -> Option<&'static str> {
+    let ScalePalette::Name(name) = palette else { return None };
+    let name = name.as_str();
+    if d3rs::vega_schemes::scheme(name).is_some() {
+        return [("sequential", &VEGA_SEQUENTIAL[..]), ("diverging", &VEGA_DIVERGING[..])].into_iter().find(|(_, names)| names.contains(&name)).map(|(family, _)| family);
+    }
+    board_model::palette::palette_family(name).ok()
+}
+
 /// `gradient_hinge_mismatch._problem` over a color scale: a diverging palette with no hinge, a sequential one with a
 /// hinge, or `hinge: auto` over a domain with no neutral value to pivot on. `(lo, hi)` is the scale's authored bound
 /// where set, else the data's.
@@ -94,12 +104,7 @@ pub fn hinge_problem(
         ScalePalette::Name(name) => name.as_str(),
         _ => "",
     };
-    let family = match palette {
-        ScalePalette::Name(_) if d3rs::vega_schemes::scheme(name).is_some() => [("sequential", &VEGA_SEQUENTIAL[..]), ("diverging", &VEGA_DIVERGING[..])].into_iter().find(|(_, names)| names.contains(&name)).map(|(family, _)| family),
-        ScalePalette::Name(_) => board_model::palette::palette_family(name).ok(),
-        _ => None,
-    };
-    match (family, hinge) {
+    match (scale_family(palette), hinge) {
         (Some("diverging"), None) => Some(format!("uses the diverging palette '{name}' with no hinge, so its neutral color falls at the middle of the data, not at a chosen value")),
         (Some("sequential"), Some(_)) => Some(format!("sets a hinge on the sequential palette '{name}', which has no neutral center to pivot on")),
         (_, Some(auto)) if auto.as_str() == Some("auto") => match (lo, hi) {
@@ -208,6 +213,22 @@ pub fn interpolate_scale_color(
 }
 
 /// A gradient scale's authored target (`ResolvedScaleTarget`): the palette, its bounds and the diverging pivot.
+/// Steps a textured diverging scale draws on each side of its hinge: the ramp it draws in has twice as many.
+pub const DIVERGING_SIDE_STEPS: usize = 3;
+
+/// The step of the textured diverging ramp (hatch below the hinge, dots above, each denser with distance) that `number` takes
+/// over the domain `[lo, hi]`, or none at the hinge itself, which stays plain canvas. The nearest third of an arm is its lightest step.
+pub fn diverging_step(number: f64, hinge: f64, (lo, hi): (f64, f64), shared_arm: bool) -> Option<usize> {
+    if number == hinge {
+        return None;
+    }
+    let (below, above) = arm_denominators(hinge, (lo, hi), shared_arm);
+    let distance = if number < hinge { (hinge - number) / below } else { (number - hinge) / above };
+    let n = DIVERGING_SIDE_STEPS;
+    let tier = ((distance.min(1.0) * n as f64).ceil() as usize).clamp(1, n) - 1;
+    Some(if number < hinge { n - 1 - tier } else { n + tier })
+}
+
 /// `nice` unset follows the legend.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScaleTarget {

@@ -207,5 +207,6 @@
   "unit.points": "Pkt.",
   "unit.second": "s",
   "legend.size_scale_log": "Logarithmische Skala",
-  "legend.size_scale_sqrt": "Quadratwurzel-Skala"
+  "legend.size_scale_sqrt": "Quadratwurzel-Skala",
+  "map.no_data_key": "gestrichelt: keine Daten"
 }

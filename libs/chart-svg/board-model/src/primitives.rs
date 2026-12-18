@@ -886,7 +886,7 @@ impl SizeScaleStyle {
 
 /// `style.pattern`: how a chart's `pattern:` channel paints its fills.
 #[derive(Debug, Clone, PartialEq, Model)]
-#[model(constraint(range(steps, ge = 3, le = 9)))]
+#[model(constraint(range(steps, ge = 3, le = 9)), constraint(range(edge_width, gt = 0)))]
 pub struct PatternStyle {
     /// Color of the pattern marks, a color or palette token. Default is the theme's single-series color. Not allowed with a `color:` channel, which draws each series' pattern in its own hue.
     #[model(absent = "the theme's single-series color")]
@@ -902,6 +902,12 @@ pub struct PatternStyle {
     /// A pattern palette name or a pattern role (`pattern_category`, `pattern_sequential`, `pattern_diverging`). Default follows the field: a discrete field takes `pattern_category`, a quantitative one `pattern_sequential`.
     #[model(absent = "follows the field's kind")]
     pub palette: Option<crate::names::PatternPaletteName>,
+    /// Width in pixels of the ink line a patterned mark draws where it meets a neighbor: the line two touching bars, segments or bands share, and a wedge's line beside its gap.
+    #[model(absent = "the engine's shared-edge width")]
+    pub edge_width: Option<f64>,
+    /// End a quantitative ramp on the pattern color itself: its darkest step is the ink, and the steps between stay evenly spaced in lightness from its lightest step.
+    #[model(absent = "the darkest step is the tint of its pattern")]
+    pub ramp_reaches_ink: Option<bool>,
 }
 
 /// A CSS `box-shadow` minus `inset` and spread, which an SVG drop-shadow filter has neither of:

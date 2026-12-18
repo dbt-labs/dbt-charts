@@ -680,7 +680,7 @@ fn paints(card: &PieCard) -> Result<Paints, Diagnostic> {
         .enumerate()
         .map(|(rung, slice)| match &slice.patch.fill {
             Some(color) => Ok(Paint::Color(color.clone())),
-            None => plan.category(slice.slot, rung, pie.slices.len(), &slice.fill),
+            None => plan.category(Some(&slice.category), slice.slot, rung, pie.slices.len(), &slice.fill),
         })
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Paints { plan, wedges })
@@ -1276,7 +1276,7 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook)
             // A stroke of no color knocks nothing out, so it leaves no gap for the ink line to sit beside.
             let gap_w = gap.filter(|(color, ..)| *color != "none").map_or(0.0, |(_, width, _)| width);
             let id = format!("{}-rim{}", placed_scope(card.chart_id, card.placement), wedge.index);
-            wedges.extend(inner_rule_nodes(&id, outline, &mark.stroke, gap_w));
+            wedges.extend(inner_rule_nodes(&id, outline, &mark.stroke, gap_w, mark.edge_w));
         }
     }
     let knocked = knock_out(wedges, &pie_.canvas, "ko0", &placed_scope(card.chart_id, card.placement), (-radius, -radius, 2.0 * radius, 2.0 * radius));

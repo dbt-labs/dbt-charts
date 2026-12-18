@@ -257,10 +257,18 @@ pub struct ScaleTarget {
     null_color: Option<String>,
     /// The spec the column prints through, whose `%` an `auto` hinge reads.
     format: Option<String>,
+    /// `(canvas, ink)` for a diverging palette under `scale_palettes_follow_ink`: a cell is the canvas, textured in the ink at
+    /// its step of the diverging ramp, hatch below the hinge and dots above, denser with distance from it.
+    folded: Option<(String, String)>,
+    /// `(text, canvas)` when `stops` are tints of the ink: a number on a cell takes whichever reads more on its tint.
+    text_on: Option<(String, String)>,
 }
 
-/// The fill and ink a scale paints on one cell.
-pub type ScaledPaint = (Option<String>, Option<String>);
+/// The fill and ink a scale paints on one cell, and the texture over the fill of a folded scale's cell: its step of the diverging
+/// ramp and the color it is drawn in.
+pub type ScaledPaint = (Option<String>, Option<String>, Option<(usize, String)>);
+/// One cell's fill and, on a folded scale, its texture: the step of the diverging ramp and the color it is drawn in.
+type CellFill = Option<(String, Option<(usize, String)>)>;
 
 /// What a cell holds for a scale: nothing, text (which no scale paints), or a number.
 #[derive(Debug, Clone, PartialEq)]
@@ -295,28 +303,40 @@ pub fn check_carves(columns: &IndexMap<String, TableColumnConfig>, carve: &Carve
 pub struct Carve<'a> {
     pub text_color: &'a str,
     pub dark_canvas: bool,
+    /// `(canvas, ink)` when the theme sets `scale_palettes_follow_ink`: a named sequential palette shades in tints of the ink.
+    pub ink_tints: Option<(String, &'a str)>,
 }
 
 impl ScaleTarget {
     fn new(config: &ColumnScaleTargetConfig, format: Option<&str>, carve: Option<&Carve<'_>>) -> Result<Self, Diagnostic> {
+        let (mut folded, mut text_on) = (None, None);
         let (stops, palette) = match (&config.palette, carve) {
             (ColumnPalette::Colors(colors), _) => (colors.iter().map(|color| color.as_str().to_string()).collect(), ScalePalette::Colors(colors.clone())),
             (ColumnPalette::Name(name), Some(carve)) => {
                 // `check_carves` raised what the engine raises.
-                let stops = board_model::palette::table_palette_list(name.as_str(), carve.text_color, carve.dark_canvas)
+                let named = board_model::palette::table_palette_list(name.as_str(), carve.text_color, carve.dark_canvas)
                     .map_err(|_| diag::err_internal("a named scale palette that passed check_carves is carved again"))?;
+                let family = board_model::palette::palette_family(name.as_str()).map_err(|e| diag::err_internal(e.to_string()))?;
+                let stops = match &carve.ink_tints {
+                    Some((canvas, ink)) if matches!(family, "sequential" | "diverging") => {
+                        folded = (family == "diverging").then(|| (canvas.clone(), ink.to_string()));
+                        text_on = Some((carve.text_color.to_string(), canvas.clone()));
+                        board_model::palette::table_tint_list(canvas, ink, named.len()).map_err(|e| diag::err_internal(e.to_string()))?
+                    }
+                    _ => named,
+                };
                 (stops, ScalePalette::Name(name.clone()))
             }
             (ColumnPalette::Name(_), None) => return Err(diag::err_internal("a named scale palette is carved against the table's text and canvas")),
         };
         let target = color_scale::ScaleTarget::read(palette, &config.rest);
-        Ok(ScaleTarget { stops, target, null_color: config.rest.null_color.as_ref().map(|color| color.as_str().to_string()), format: format.map(str::to_string) })
+        Ok(ScaleTarget { stops, target, null_color: config.rest.null_color.as_ref().map(|color| color.as_str().to_string()), format: format.map(str::to_string), folded, text_on })
     }
 
     /// Each cell's color over the domain of the numbers of the rows painted: a null the `null_color` (if any), a number
     /// its place on the stops, text none (`coerce_numeric_cell` reads numbers, never text). A `summary` row is
     /// outside the domain and takes no color.
-    fn colors(&self, cells: &[ScaleCell], summary: &[bool]) -> Vec<Result<Option<String>, Diagnostic>> {
+    fn colors(&self, cells: &[ScaleCell], summary: &[bool]) -> Vec<Result<CellFill, Diagnostic>> {
         let target = &self.target;
         let counted = || cells.iter().zip(summary).filter(|(_, summary)| !**summary).map(|(cell, _)| cell);
         let raw = scale_domain(counted().filter_map(|cell| if let ScaleCell::Number(number) = cell { Some(*number) } else { None }), target.min, target.max);
@@ -327,11 +347,19 @@ impl ScaleTarget {
             .zip(summary)
             .map(|(cell, summary)| match cell {
                 _ if *summary => Ok(None),
-                ScaleCell::Null => Ok(self.null_color.clone()),
+                ScaleCell::Null => Ok(self.null_color.clone().map(|color| (color, None))),
                 ScaleCell::Other => Ok(None),
-                // `resolve_palette_stops` and `interpolate_scale_color` raise as the first numeric cell paints, so a column with no
-                // number paints whatever palette it was given.
-                ScaleCell::Number(number) => interpolate_scale_color(*number, lo, hi, &self.stops, hinge, &target.arm_mode).map(Some),
+                ScaleCell::Number(number) => match (&self.folded, hinge) {
+                    // A diverging palette with no hinge pivots at the middle of its domain, as an unfolded one does.
+                    (Some((canvas, ink)), hinge) => {
+                        let hinge = hinge.unwrap_or((lo + hi) / 2.0);
+                        let step = crate::color_scale::diverging_step(*number, hinge, (lo, hi), target.arm_mode == "asymmetric");
+                        Ok(Some((canvas.clone(), step.map(|step| (step, ink.clone())))))
+                    }
+                    // `resolve_palette_stops` and `interpolate_scale_color` raise as the first numeric cell paints, so a column with no
+                    // number paints whatever palette it was given.
+                    _ => interpolate_scale_color(*number, lo, hi, &self.stops, hinge, &target.arm_mode).map(|color| Some((color, None))),
+                },
             })
             .collect()
     }
@@ -341,7 +369,9 @@ impl ColumnScale {
     /// `format`: the spec the column prints through.
     pub fn new(config: Option<&ColumnScaleConfig>, rows: &[Map<String, Value>], column: &str, format: Option<&str>, carve: Option<&Carve<'_>>) -> Result<Self, Diagnostic> {
         let Some(config) = config else { return Ok(Self::default()) };
-        let target = |target: &Option<ColumnScaleTargetConfig>| target.as_ref().map(|target| ScaleTarget::new(target, format, carve)).transpose();
+        // The theme's ink shades a background; a number's color keeps its named palette as authored.
+        let plain = carve.map(|carve| Carve { text_color: carve.text_color, dark_canvas: carve.dark_canvas, ink_tints: None });
+        let target = |target: &Option<ColumnScaleTargetConfig>, carve: Option<&Carve<'_>>| target.as_ref().map(|target| ScaleTarget::new(target, format, carve)).transpose();
         let cells = rows
             .iter()
             .map(|row| match row.get(column).filter(|cell| !cell.is_null()) {
@@ -349,7 +379,7 @@ impl ColumnScale {
                 Some(cell) => cell.as_f64().map_or(ScaleCell::Other, ScaleCell::Number),
             })
             .collect();
-        Ok(ColumnScale { background: target(&config.background)?, ink: target(&config.color)?, cells })
+        Ok(ColumnScale { background: target(&config.background, carve)?, ink: target(&config.color, plain.as_ref())?, cells })
     }
 
     pub fn is_set(&self) -> bool {
@@ -364,7 +394,23 @@ impl ColumnScale {
         let cells = &self.cells[page];
         let of = |target: &Option<ScaleTarget>| target.as_ref().map_or_else(|| vec![Ok(None); cells.len()], |target| target.colors(cells, &summary));
         // The engine raises a cell's palette error as it paints that cell, its background's before its ink's.
-        of(&self.background).into_iter().zip(of(&self.ink)).map(|(background, ink)| Ok((background?, ink?))).collect()
+        let text_on = self.background.as_ref().and_then(|target| target.text_on.as_ref());
+        of(&self.background)
+            .into_iter()
+            .zip(of(&self.ink))
+            .map(|(background, ink)| {
+                let (fill, texture) = background?.map_or((None, None), |(fill, texture)| (Some(fill), texture));
+                // A number on a tint of the ink: the text or canvas color, whichever reads more on it.
+                let on_tint = match (text_on, &fill) {
+                    (Some((text, canvas)), Some(fill)) => {
+                        let reads = |ink: &str| color::wcag_contrast(ink, fill).map_err(diag::err_internal);
+                        Some(if reads(canvas)? > reads(text)? { canvas.clone() } else { text.clone() })
+                    }
+                    _ => None,
+                };
+                Ok((fill, ink?.map(|(ink, _)| ink).or(on_tint), texture))
+            })
+            .collect()
     }
 }
 
@@ -406,6 +452,7 @@ pub fn cell_paint(base: &CellPaint, tones: &KpiTonesStyle, fonts: &IndexMap<Stri
         weight: by_cell.weight.or(row_weight).filter(valid).or_else(|| base.weight.clone()),
         slant: by_cell.slant.or(named.slant.or(whole_row.slant)).or_else(|| base.slant.clone()),
         decoration: by_cell.decoration.or(named.decoration.or(whole_row.decoration)).or_else(|| base.decoration.clone()),
+        texture: base.texture.clone(),
     })
 }
 
@@ -550,6 +597,6 @@ mod tests {
         let rows = [row(json!(0)), row(json!(10)), row(json!(100))];
         let scale = scale(json!({"background": {"palette": ["#000000", "#ffffff"]}}), &rows);
         let fill = scale.colors(0..3, &[RowRole::Value, RowRole::Value, RowRole::Total]).into_iter().collect::<Result<Vec<_>, _>>().unwrap();
-        assert_eq!(fill, [(Some("#000000".to_string()), None), (Some("#ffffff".to_string()), None), (None, None)]);
+        assert_eq!(fill, [(Some("#000000".to_string()), None, None), (Some("#ffffff".to_string()), None, None), (None, None, None)]);
     }
 }

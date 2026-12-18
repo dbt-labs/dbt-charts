@@ -333,6 +333,26 @@ pub fn clear_control(
     Ok(Some(clear_node(view, text, tracked(text_width(text, size)?, text, size), ink, x, top, font)))
 }
 
+/// The control of a one-row key: left-aligned at `x` on the names' `baseline`, "× CLEAR" when that fits `room` and "×" when it
+/// does not.
+pub fn clear_in_row(
+    view: &LegendView,
+    ink: &str,
+    (x, baseline): (f64, f64),
+    room: f64,
+    font: (&str, f64, &str, &str),
+    text_width: impl Fn(&str, f64) -> Result<f64, String>,
+) -> Result<Option<Node>, String> {
+    if !view.clearable() {
+        return Ok(None);
+    }
+    let size = clear_size(font.1);
+    let text = clear_text_fitting(&text_width, room, size)?;
+    let width = tracked(text_width(text, size)?, text, size);
+    let top = baseline - measure::baseline_shift("top", size);
+    Ok(Some(clear_node(view, text, width, ink, x, top, font)))
+}
+
 /// What the placement of a boxed legend's clear control reads off the legend: where its last row and its box stand.
 #[derive(Clone, Copy, Debug)]
 pub struct ClearBox {

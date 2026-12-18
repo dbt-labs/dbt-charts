@@ -1,0 +1,5 @@
+kind: Features
+body: A heatmap's `style.gap` (renamed from `cell_padding`; `dct migrate` carries the value over) opens a canvas gap of that many pixels between neighboring cells, narrowing for smaller cells until cells under 8 px touch and draw their axis tick marks.
+time: 2026-12-07T17:00:00.000000Z
+custom:
+    Feature: chart_heatmap

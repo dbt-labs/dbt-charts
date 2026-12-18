@@ -2,7 +2,7 @@
 
 use crate::scene_path::scene_path;
 use d3rs::shape::{line_path, Curve as D3Curve};
-use scene::{Attrs, Node, PathCommand, PathData, Role, Shape};
+use scene::{Attrs, Node, PathCommand, PathData, Role, Shape, Transform};
 
 use super::model::{Curve, Stroke, Style};
 use super::crowd::BADGE_R;
@@ -14,9 +14,16 @@ use crate::contract::{aria_attrs, ItemRole, MUTED, ROLE_HEADER};
 use bind::tooltip::SEMICOLON_ESCAPE;
 use diagnostic::Diagnostic;
 use crate::vega_bounds::Bounds;
+use crate::pattern::{Clearance, Dot, DotShape, Lattice};
 
 /// Width of a rule's invisible hover target, px: a 1.5px line is too thin to aim at.
 const HIT_WIDTH: f64 = 12.0;
+/// A halftone's tile: square dots `HALFTONE_DOT` px wide on a diagonal grid `HALFTONE_PITCH` px apart, in whole pixels so
+/// no dot smears across two.
+const HALFTONE_PITCH: f64 = 4.0;
+const HALFTONE_DOT: f64 = 1.0;
+/// The canvas a halftone keeps between its dots and the chart's ink or its own text, px.
+const HALFTONE_CLEAR: f64 = 1.0;
 
 fn d3_curve(curve: Curve) -> D3Curve {
     match curve {
@@ -129,6 +136,69 @@ fn torn_band(cubics: &[crate::plot::tear::Cubic], far: f64, style: &Style) -> No
         None => attrs,
     };
     Node::path(Role::Annotation, d, attrs)
+}
+
+/// A rect whose fill paints as a halftone: its fill color in dots on a tile whose origin sits on a whole pixel of the chart, and
+/// a mask that shows the rect snapped in to the tile's pixels and hides, whole, every dot within [`HALFTONE_CLEAR`] of the
+/// chart's ink or the item's own text, so no dot touches a mark or a letter and none is cut.
+fn halftone(ctx: &AnnotationCtx, p: &Placed, (x, y, w, h): (f64, f64, f64, f64)) -> Node {
+    let rect = p.style.rect();
+    let id = format!("{}-{}-halftone", ctx.clip_id, p.index);
+    let mask_id = format!("{id}-clear");
+    let dot = |at: f64| Node::rect(Role::Chrome, (at, at, HALFTONE_DOT, HALFTONE_DOT), Attrs::new().set("fill", rect.fill.as_str()));
+    let snap_in = |at: f64, offset: f64, round: fn(f64) -> f64| round(offset + at) - offset;
+    let origin = (snap_in(x, ctx.plot.x, f64::ceil), snap_in(y, ctx.plot.y, f64::ceil));
+    let shown = scene::Bounds { x1: origin.0, y1: origin.1, x2: snap_in(x + w, ctx.plot.x, f64::floor), y2: snap_in(y + h, ctx.plot.y, f64::floor) };
+    let tile = Shape::Pattern { w: HALFTONE_PITCH, h: HALFTONE_PITCH, transform: Some(Transform::Translate { x: origin.0, y: origin.1 }), children: vec![dot(0.0), dot(HALFTONE_PITCH / 2.0)] };
+    let tile = Node::new(Role::Chrome, Attrs::new().set("id", id.as_str()).set("patternUnits", "userSpaceOnUse"), tile);
+    let lattice = Lattice { tile: (HALFTONE_PITCH, HALFTONE_PITCH), dots: [0.0, HALFTONE_PITCH / 2.0].map(|at| Dot { center: (at + HALFTONE_DOT / 2.0, at + HALFTONE_DOT / 2.0), shape: DotShape::Square(HALFTONE_DOT) }).to_vec() };
+    let region = Bounds::new(x - HALFTONE_CLEAR, y - HALFTONE_CLEAR, x + w + HALFTONE_CLEAR, y + h + HALFTONE_CLEAR);
+    let own_text = p.text.iter().map(|b| label_strip((x, y, w, h), b));
+    let clear: Vec<Clearance> = ctx.inked.iter().cloned().chain(own_text).filter(|m| m.touches(&region)).flat_map(|m| clearances(&m)).collect();
+    let mut kept = vec![Node::rect(Role::Chrome, (shown.x1, shown.y1, shown.x2 - shown.x1, shown.y2 - shown.y1), Attrs::new().set("fill", "#fff"))];
+    let half = HALFTONE_DOT / 2.0;
+    kept.extend(lattice.touched(origin, &shown, &clear).iter().map(|d| Node::rect(Role::Chrome, (d.center.0 - half, d.center.1 - half, HALFTONE_DOT, HALFTONE_DOT), Attrs::new().set("fill", "#000"))));
+    let mask = Node::new(Role::Chrome, Attrs::new().set("id", mask_id.as_str()), Shape::Mask { region: (x, y, w, h), children: kept });
+    let attrs = Attrs::new().set("fill", format!("url(#{id})")).set("mask", format!("url(#{mask_id})"));
+    let attrs = if rect.opacity < 1.0 { attrs.num("opacity", rect.opacity) } else { attrs };
+    let attrs = match &rect.stroke {
+        Some(stroke) => stroked(attrs, stroke, crate::dash::rect_perimeter(w, h, 0.0), true),
+        None => attrs,
+    };
+    let defs = Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![tile, mask]));
+    Node::group(Role::Annotation, Attrs::new(), vec![defs, Node::rect(Role::Annotation, (x, y, w, h), attrs)])
+}
+
+/// What a halftone keeps clear for its own text: a label inside the rect clears a strip across it, from the edge nearest the
+/// label to the label's far side, so no dots frame the letters; a label outside clears its own box.
+fn label_strip((x, y, w, h): (f64, f64, f64, f64), b: &TextBox) -> DataMark {
+    let inside = b.x < x + w && b.x + b.w > x && b.y < y + h && b.y + b.h > y;
+    if !inside {
+        return DataMark::rect(b.x, b.y, b.w, b.h);
+    }
+    let (cx, cy) = (b.x + b.w / 2.0, b.y + b.h / 2.0);
+    let nearest = [cy - y, y + h - cy, cx - x, x + w - cx];
+    let edge = (0..4).min_by(|&i, &j| nearest[i].total_cmp(&nearest[j])).expect("four edges");
+    match edge {
+        0 => DataMark::rect(x, y, w, b.y + b.h - y),
+        1 => DataMark::rect(x, b.y, w, y + h - b.y),
+        2 => DataMark::rect(x, y, b.x + b.w - x, h),
+        _ => DataMark::rect(b.x, y, x + w - b.x, h),
+    }
+}
+
+/// The shapes a halftone hides the dots of for one piece of ink: the ink grown by [`HALFTONE_CLEAR`] on every side.
+fn clearances(m: &DataMark) -> Vec<Clearance> {
+    let edges = |points: &[(f64, f64)], width: f64| points.windows(2).map(|pair| Clearance::Capsule { from: pair[0], to: pair[1], width }).collect::<Vec<_>>();
+    match m {
+        DataMark::Box(b) => vec![Clearance::Box(scene::Bounds { x1: b.x1 - HALFTONE_CLEAR, y1: b.y1 - HALFTONE_CLEAR, x2: b.x2 + HALFTONE_CLEAR, y2: b.y2 + HALFTONE_CLEAR })],
+        DataMark::Line { points, width } => edges(points, width + 2.0 * HALFTONE_CLEAR),
+        DataMark::Polygon(ring) => {
+            let closed: Vec<(f64, f64)> = ring.iter().chain(ring.first()).copied().collect();
+            [vec![Clearance::Polygon(ring.clone())], edges(&closed, 2.0 * HALFTONE_CLEAR)].concat()
+        }
+        DataMark::Tinted(inner, ..) => clearances(inner),
+    }
 }
 
 /// One mark in the style slot its kind reads: a segment is the rule, a rect
@@ -263,6 +333,7 @@ pub(crate) fn nodes(ctx: &AnnotationCtx, items: &[Placed], plane: Plane) -> Resu
         let whole = p.enclosure.is_none() && p.connector.is_none() && p.mark.as_ref().is_none_or(tint);
         let nodes = tints.into_iter().map(|m| match (&p.torn, m) {
             (Some((cubics, far)), Mark::Rect { .. }) => torn_band(cubics, *far, p.style),
+            (None, Mark::Rect { x, y, w, h }) if p.style.rect().halftone => halftone(ctx, p, (*x, *y, *w, *h)),
             _ => mark(m, p.style),
         });
         marks.push(item(ctx, p, whole && p.text.is_none(), false, nodes.collect())?);
@@ -303,6 +374,10 @@ pub(crate) fn nodes(ctx: &AnnotationCtx, items: &[Placed], plane: Plane) -> Resu
             }
         }
         links.push(item(ctx, p, p.text.is_none() && !lines, false, children)?);
+    }
+    // One warning per annotation: the sink keeps one of each, so the panels of a faceted chart share it.
+    for p in fore.iter().filter(|p| p.left_out) {
+        diagnostic::warn(diagnostic::diag::warn_annotation_text_left_out(ctx.chart_id, p.index.to_string()));
     }
     if fore.iter().any(|p| p.number.is_some()) {
         diagnostic::warn(Diagnostic::new(

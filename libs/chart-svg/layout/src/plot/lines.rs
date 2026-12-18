@@ -886,14 +886,18 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             let dropped = y.zero == bound::Zero::Pinned(false) && y.authored.is_none();
             areas::floor_y(lo, hi, log, dropped, pixel(y, 0.0, size.height, 0.0), size.height)
         });
-    if let (Some(_), Some(maps)) = (area, &maps) {
-        marks.extend(annotation::background(context, maps, plot.annotations(panel))?);
-    }
+    // The lines are drawn after the tints, so a halftone reads their runs: the widest stroke along every segment.
+    let inked = || -> Vec<annotation::DataMark> {
+        let width = plot.line_palette().iter().map(|style| style.width).fold(metrics.stroke, f64::max);
+        all_runs.iter().flatten().flat_map(|run| run.windows(2).map(|pair| annotation::DataMark::Line { points: pair.to_vec(), width })).collect()
+    };
+    // The tints draw here but seat their text against every mark, so they are built once the marks are.
+    let mut tints_at = area.and(maps.as_ref()).map(|_| marks.len());
     let runs_of = |series: usize| -> &[Vec<(f64, f64)>] { &all_runs[series] };
     // A line palette hands each series a stroke style by slot: plain order for a few lines, then sharing between lines that stay apart.
     let palette: Vec<crate::plot::line_styles::PaletteLineStyle> = plot.line_palette().iter().map(Into::into).collect();
     let slots: &[usize] = line_slots.first().map_or(&[], Vec::as_slice);
-    let base_ink_from = marks.len();
+    let mut base_ink_from = marks.len();
     if let (Some(area), Some(floor)) = (area, floor) {
         if area.backdrop && !stacked {
             for (position, &series) in order.iter().enumerate() {
@@ -901,7 +905,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             }
         }
     }
-    let backdrop_end = marks.len();
+    let mut backdrop_end = marks.len();
     let dot = |series: usize, point: f64| series_dot(plot, slots, metrics, series, point);
     if style.halo_pad != 0.0 && metrics.stroke != 0.0 {
         // The halo is solid under any dash.
@@ -927,8 +931,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
         }
     }
     // A line's tints sit above all of the halo and below the rules and the main line (`line/layout.rs`).
-    if let (None, Some(maps)) = (area, &maps) {
-        marks.extend(annotation::background(context, maps, plot.annotations(panel))?);
+    if area.is_none() && maps.is_some() {
+        tints_at = Some(marks.len());
     }
     // A fill between series lies over the halo and under the main lines, as an area's fill does.
     if let Some(fill_between) = &style.fill_between {
@@ -946,10 +950,12 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     }
     if let (Some(area), Some(floor)) = (area, floor) {
         if stacked {
-            // Each band is one path, its fill outlined by the perimeter stroke; its dash is none.
+            // Each band is a fill with no outline; a seam runs along its top, drawn once every fill is down so the band above covers none of it,
+            // in a clip of the bands' own extent so it ends square and flush with their edges.
             let (cap, join) = (style.cap.as_str(), style.join.as_str());
             let stroke = ink_of(&style.ink, "");
             let mut nodes: Vec<Node> = Vec::with_capacity(colors.len());
+            let mut seams: Vec<Node> = Vec::new();
             // The patterned bands' outlines draw over every fill once all are laid down.
             let mut band_rules: Vec<areas::BandRule> = Vec::new();
             for series in 0..colors.len() {
@@ -966,8 +972,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 // A band's thickness is its thickest column, which decides whether its tile or a flat tint draws.
                 let thickest = bands[series].iter().map(|&(_, top, bottom)| (bottom - top).abs()).fold(0.0, f64::max);
                 let mark = paints[series].for_mark(thickest, &stroke, metrics.stroke);
-                // A rule that restyles the band cuts its fills apart, and strokes the whole perimeter once so no separator crosses the band where
-                // two fills meet; a restyled stretch of the top edge is stroked in its own style over the perimeter's other three sides.
+                // A rule that restyles the band cuts its fills apart, and its seam runs whole so no separator crosses the band where two fills
+                // meet; a restyled stretch of the seam is stroked in its own style instead.
                 let band = &bands[series];
                 let fills = cut_spans(
                     std::slice::from_ref(band),
@@ -986,7 +992,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 };
                 if fills.is_some() || !edges.is_empty() {
                     let fills = fills.unwrap_or_else(|| vec![(d.clone(), band_datums[series][0].href.as_ref(), segments::AreaStyle::default())]);
-                    let mut group: Vec<Node> = fills
+                    let group: Vec<Node> = fills
                         .into_iter()
                         .map(|(piece, href, run)| {
                             let (color, ink) = run_fill(&patterns, plot, series, (&mark, thickest, (&stroke, metrics.stroke)), run.color.as_deref())?;
@@ -994,27 +1000,30 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                             Ok(linked(href, style.link_open, Node::path(role.clone(), piece, keyed(series, fill))))
                         })
                         .collect::<Result<_, Diagnostic>>()?;
-                    let perimeter = Attrs::new().set("fill", "none").set("stroke", mark.stroke.as_str()).num("stroke-width", mark.stroke_w).set("stroke-linecap", cap).set("stroke-linejoin", join);
-                    if edges.is_empty() {
-                        group.push(Node::path(role.clone(), d, keyed(series, perimeter)));
-                    } else {
-                        let mut restyled = vec![false; band.len() - 1];
-                        for &(from, to, _) in &edges {
-                            restyled[from..to].fill(true);
+                    let mut restyled = vec![false; band.len().saturating_sub(1)];
+                    for &(from, to, _) in &edges {
+                        restyled[from..to].fill(true);
+                    }
+                    let top: Vec<(f64, f64)> = band.iter().map(|&(x, top, _)| (x, top)).collect();
+                    let top_cut = line_segments(&top, style.curve).map_err(cut_error)?;
+                    let mut plain = Vec::new();
+                    for (k, _) in restyled.iter().enumerate().filter(|(_, restyled)| !**restyled) {
+                        match plain.last_mut() {
+                            Some((_, to)) if *to == k => *to = k + 1,
+                            _ => plain.push((k, k + 1)),
                         }
-                        let outline = area_segments(band, style.curve).map_err(cut_error)?.outline_without_top(|k| restyled[k]).map_err(cut_error)?;
-                        group.push(Node::path(role.clone(), scene_path(&outline), keyed(series, perimeter)));
-                        let top: Vec<(f64, f64)> = band.iter().map(|&(x, top, _)| (x, top)).collect();
-                        let top_cut = line_segments(&top, style.curve).map_err(cut_error)?;
-                        for (from, to, run) in edges {
-                            let edge = stroke_attrs(run.color.as_deref().unwrap_or(&mark.stroke), run.width.unwrap_or(mark.stroke_w), cap, join);
-                            let cut = scene_path(&top_cut.path(from, to).map_err(cut_error)?);
-                            let edge = keyed(series, match run.dasharray {
-                                Some(list) => fitted(edge.set("stroke-dasharray", list), &cut),
-                                None => edge,
-                            });
-                            group.push(linked(band_datums[series][from].href.as_ref(), style.link_open, Node::path(role.clone(), cut, edge)));
-                        }
+                    }
+                    for (from, to) in plain {
+                        seams.push(Node::path(role.clone(), scene_path(&top_cut.path(from, to).map_err(cut_error)?), keyed(series, stroke_attrs(&mark.stroke, mark.stroke_w, cap, join))));
+                    }
+                    for (from, to, run) in edges {
+                        let edge = stroke_attrs(run.color.as_deref().unwrap_or(&mark.stroke), run.width.unwrap_or(mark.stroke_w), cap, join);
+                        let cut = scene_path(&top_cut.path(from, to).map_err(cut_error)?);
+                        let edge = keyed(series, match run.dasharray {
+                            Some(list) => fitted(edge.set("stroke-dasharray", list), &cut),
+                            None => edge,
+                        });
+                        seams.push(linked(band_datums[series][from].href.as_ref(), style.link_open, Node::path(role.clone(), cut, edge)));
                     }
                     marks.push(connected_group("area", areas::FILL_LAYER, group));
                     bands_drawn[series] = Some(mark);
@@ -1024,30 +1033,54 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                 // A patterned band draws fill-only; its outline joins `band_rules`.
                 let path = match &mark.ink {
                     Some(_) => {
-                        let (ink, width) = mark.seam(crate::pattern::STACK_EDGE_W);
+                        let (ink, width) = mark.seam();
                         let (tops, bottoms): (Vec<(f64, f64)>, Vec<(f64, f64)>) = bands[series].iter().map(|&(x, top, bottom)| ((x, top), (x, bottom))).unzip();
                         band_rules.push(areas::BandRule { tops, bottoms, ink_heavy: mark.ink_heavy, ink: ink.to_string(), width });
                         Node::path(role, d, keyed(series, fill))
                     }
-                    None => Node::path(role, d, keyed(series, areas::band_attrs(fill, &mark.stroke, mark.stroke_w, cap, join))),
+                    None => {
+                        let top: Vec<(f64, f64)> = bands[series].iter().map(|&(x, top, _)| (x, top)).collect();
+                        seams.push(Node::path(role.clone(), scene_path(&line_path(&[top], style.curve)), keyed(series, stroke_attrs(&mark.stroke, mark.stroke_w, cap, join))));
+                        Node::path(role, d, keyed(series, fill))
+                    }
                 };
                 // A linked band links to its series' first datum, in x order, as its fill pieces do.
                 nodes.push(connected_group("area", areas::FILL_LAYER, vec![linked(band_datums[series][0].href.as_ref(), style.link_open, path)]));
                 bands_drawn[series] = Some(mark);
             }
+            // A patterned band's outline (`band_rules`) already runs along its bottom.
+            let lower = if bands_drawn.iter().flatten().any(|mark| mark.ink.is_some()) { None } else { areas::lower_edge(&bands, floor)? };
+            if let Some(edge) = &lower {
+                seams.push(Node::path(Role::Chrome, scene_path(&line_path(std::slice::from_ref(edge), style.curve)), stroke_attrs(&stroke, metrics.stroke, cap, join)));
+            }
+            let extent = bands.iter().filter_map(|band| Some((band.first()?.0, band.last()?.0))).fold((f64::INFINITY, f64::NEG_INFINITY), |(left, right), (first, last)| (left.min(first), right.max(last)));
+            let clip = (!seams.is_empty()).then(|| areas::seam_clip(scope, panel, extent, size.height, metrics.stroke));
+            if let Some((def, url)) = &clip {
+                marks.push(def.clone());
+                let mut group = connected_group("area", areas::SEAM_LAYER, seams);
+                group.attrs = std::mem::take(&mut group.attrs).set("clip-path", url);
+                nodes.push(group);
+            }
             nodes.extend(areas::band_rules_nodes(&band_rules, canvas, style.curve, cap, join).map_err(cut_error)?);
             if areas::edge_is_halo(&stroke, canvas, metrics.stroke) && bands_drawn.iter().flatten().all(|mark| mark.ink.is_none()) {
                 let knocked = areas::knock_out_envelope(
                     nodes,
-                    bands.iter(),
+                    &bands.iter().map(|band| band.iter().map(|&(x, top, _)| (x, top)).collect()).chain(lower).collect::<Vec<_>>(),
                     style.curve,
                     canvas,
-                    ("ko0", scope),
+                    scope,
                     (size.width, size.height),
                     (cap, join),
                     metrics.stroke,
                 );
-                marks.splice(0..0, knocked.undercoat);
+                tints_at = tints_at.map(|at| at + knocked.undercoat.len());
+                let undercoat = knocked.undercoat.into_iter().map(|mut node| {
+                    if let Some((_, url)) = &clip {
+                        node.attrs = std::mem::take(&mut node.attrs).set("clip-path", url);
+                    }
+                    node
+                });
+                marks.splice(0..0, undercoat);
                 marks.extend(knocked.marks);
             } else {
                 marks.extend(nodes);
@@ -1190,6 +1223,16 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
         has_points,
         style.link_open,
     )?);
+    if let (Some(at), Some(maps)) = (tints_at, &maps) {
+        let tints = annotation::background(context, maps, plot.annotations(panel), annotation::DataMark::plot_marks(&marks), inked())?;
+        let drawn = tints.len();
+        marks.splice(at..at, tints);
+        rules_at += drawn;
+        if area.is_some() {
+            base_ink_from += drawn;
+            backdrop_end += drawn;
+        }
+    }
     let foreground = match &maps {
         Some(maps) => annotation::foreground(context, maps, plot.annotations(panel), annotation::DataMark::plot_marks(&marks))?,
         None => Vec::new(),
@@ -1446,9 +1489,9 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
         (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Some((*slot == 0, *slot + 1 == domain.keys().len())),
         _ => None,
     };
-    let late = late.banded(band_of, datums, labels, panel)?;
+    let late = late.banded(band_of, datums, labels)?;
     let patched = |datum: &Datum| patches.get(&(datum.series, datum.row.0)).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
-    Ok(Some(late.patched(patched, datums, labels, panel)))
+    Ok(Some(late.patched(patched, datums)))
 }
 
 /// The ink of each of the plot's value labels at its preferred spot, which grows the plot's margins.

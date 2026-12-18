@@ -164,7 +164,7 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let background = style.geo.base.background.as_ref().map_or(placed.style.charts.background.as_str(), |c| c.as_str()).to_string();
     let title = placed.chart_text(context, id, geo.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(context, id, geo.shared.subtitle.as_ref(), run)?;
-    let tints = match style.tints.as_ref().map(|tints| crate::geoshape::tint_pattern(id, run, placed, query, tints, (chart.size.as_ref().map(|size| size.as_str()), "size"), &canvas)).transpose() {
+    let tints = match style.tints.as_ref().map(|tints| crate::geoshape::tint_pattern(id, run, placed, query, tints, (chart.size.as_ref().map(|size| size.as_str()), "size", false), &canvas)).transpose() {
         Ok(tints) => tints,
         Err(error) if crate::pattern::is_raised(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error.with_sink_param("chart_id", placed.public_id.into()), table: None })),
         Err(error) => return Err(error),

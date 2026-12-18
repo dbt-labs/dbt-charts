@@ -207,5 +207,6 @@
   "unit.points": "puan",
   "unit.second": "sn",
   "legend.size_scale_log": "Logaritmik ölçek",
-  "legend.size_scale_sqrt": "Karekök ölçeği"
+  "legend.size_scale_sqrt": "Karekök ölçeği",
+  "map.no_data_key": "kesikli: veri yok"
 }

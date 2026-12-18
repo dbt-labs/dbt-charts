@@ -288,7 +288,7 @@ fn point_labels(chart: &ScatterChart, placed: &Placed<'_>, p: &Prelude<'_>, (loc
         }
     }
     let painted: Vec<f64> = datums.iter().map(|datum| datum.y1).collect();
-    let mut bound = crate::families::line::line_labels(labels, placed, &datums, rows, axis_format, p, &painted, locale, (true, false, None, None, false), &row_panel, &|datum| datum.y1)?;
+    let mut bound = crate::families::line::line_labels(labels, placed, &datums, rows, axis_format, p, &painted, locale, (true, false, None, None, false), &row_panel, &|datum| datum.y1, crate::value_labels::Reading::Marks)?;
     bound.right = y_right;
     if y_nominal {
         bound.sites.clear();
@@ -2148,7 +2148,7 @@ pub fn bind(
             } else {
                 None
             };
-            plot.with_view(bound::PlaneView { held, unviewed })
+            plot.with_view(bound::PlaneView { held, unviewed, pinned: false })
         }
         None => plot,
     };

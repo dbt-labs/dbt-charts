@@ -376,8 +376,16 @@ fn pattern_plane(placed: &Placed<'_>, dataset: Option<&Dataset>, (field, color, 
     };
     let single_color = placed.pattern_ink()?;
     let input = crate::pattern::PatternInput { board_ink: placed.ink(), by_series, ..crate::pattern::PatternInput::of(field, color, style, local_ink, &single_color) };
-    let resolved = crate::pattern::resolve(&input, scale, &crate::pattern::roles(placed.style))?;
+    let resolved = crate::pattern::ResolvedPattern { pins: crate::pattern::pins(placed.style, field), ..crate::pattern::resolve(&input, scale, &crate::pattern::roles(placed.style))? };
     Ok(bound::PlanePattern { resolved, canvas: canvas.to_string(), rows: Vec::new() })
+}
+
+/// The pattern of a chart that authors no `pattern:` but whose `color:` column (`field`) the board pins in
+/// `category_patterns`; `None` when it pins none.
+pub fn pinned_pattern(placed: &Placed<'_>, field: &str, (style, _): (&PatternStyle, Tri<&Color>), canvas: &str) -> Result<Option<bound::PlanePattern>, Diagnostic> {
+    let single_color = placed.pattern_ink()?;
+    let input = crate::pattern::PatternInput { board_ink: placed.ink(), ..crate::pattern::PatternInput::of(field, Some(field), style, None, &single_color) };
+    Ok(crate::pattern::pinned(&input, placed.style)?.map(|resolved| bound::PlanePattern { resolved, canvas: canvas.to_string(), rows: Vec::new() }))
 }
 
 /// A cell of a number column as a value; `None` for a null, or for text Python's `float()` does not
@@ -494,6 +502,20 @@ pub fn band_format(context: &Context, p: &Prelude<'_>) -> Result<Option<String>,
     })
 }
 
+/// The x-ray, where the theme turns it on: hidden until hovered on a page that ships the hover runtime, else at rest.
+pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtime: bool) -> Option<bound::Xray> {
+    let style = &charts.hover_emphasis.details;
+    style.visible.then(|| bound::Xray {
+        grid: bound::Line { color: style.color.as_str().to_string(), width: style.grid.width, opacity: 1.0, dash: None },
+        zero_width: style.grid.zero_width,
+        overhang: style.overhang,
+        lines: style.grid.count as usize,
+        inset: style.labels.inset,
+        face: crate::style::axis_parts::face(&style.labels.font),
+        on_hover: page_runtime,
+    })
+}
+
 /// The one law the families call for the parts both axes draw, walked over the placing scope
 /// (`ChartStyles.scope`); the title of an axis is `None` where the walked `title.visible` hides it or its text is blank, and
 /// an `auto` title shows only where `p` says the chart authors the axis's label. `y_domain` is `None` for
@@ -558,7 +580,7 @@ pub fn axes(context: &Context,
         style.hidden_title_text = (style.title.is_none() && !title.is_empty()).then(|| title.clone());
     }
     let titles = [x_style.title.is_some().then(|| p.x_title.clone()), y_style.title.is_some().then(|| p.y_title.clone())];
-    Ok((AxisStyles { x: x_style, y: vec![y_style] }, titles))
+    Ok((AxisStyles { x: x_style, y: vec![y_style], xray: None }, titles))
 }
 
 /// Whether the axis's grid draws its threshold rules.

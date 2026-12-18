@@ -20,7 +20,7 @@ use crate::board::cut_marker::CutMarker;
 use board_model::style::legend::LegendEdge;
 use std::collections::HashSet;
 
-use bind::bound::{GeoStroke, Geoshape, KeyRun, MapKey, StrokePatch, SymbolKey, TintSpan};
+use bind::bound::{Choropleth, Coloring, GeoStroke, Geoshape, KeyRun, MapKey, MapPattern, StrokePatch, SymbolKey, TintSpan};
 use board_model::chart::projection::ProjectionChoice;
 use board_model::style::style::Style;
 use d3rs::geojson::{FeatureCollection, GeoJson};
@@ -31,6 +31,7 @@ use scene::{Attrs, Extent, Node, PathCommand, PathData, Role, Shape};
 use serde_json::{Map, Value};
 
 use super::projection::{is_fit, Fitter};
+use super::LabelFace;
 use crate::contract::link;
 use crate::family::{Constraints, Family, Layout};
 use crate::geom::{Insets, Rect, Size};
@@ -38,9 +39,9 @@ use crate::knockout::{clip, knock_out, placed_scope};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::key::Key;
 use crate::plot::legend::{entry_flow, wrap_columns, SideLegend, Unfit};
-use crate::pattern::PatternPlan;
+use crate::pattern::{library, Paint, PatternPlan, OUTLINE_W};
 use crate::plot::negotiate::{body, negotiate};
-use crate::plot::strip_key::StripKey;
+use crate::plot::strip_key::{row_baseline, row_height, StripKey};
 use crate::scene_path::scene_path;
 use crate::title::{chart_title, ChartTitle};
 
@@ -81,6 +82,29 @@ pub struct Plan {
     tints: Option<(Vec<Option<String>>, String)>,
     /// The `strip_key` standing over the map, which takes the legend's place.
     strip: Option<StripKey>,
+    /// Under a category pattern: how each region paints, and the tiles they define.
+    patterns: Option<Painted>,
+    /// What the dashed no-data outlines mean, drawn right-aligned on the strip's row over the plot.
+    no_data_key: Option<NoDataKey>,
+}
+
+struct NoDataKey {
+    text: String,
+    face: LabelFace,
+}
+
+/// The dash and ink of the outline a region with no value is drawn in, under `tints` or a category pattern.
+fn no_data_outline<'a>(geo: &'a Geoshape, tints: Option<&'a (Vec<Option<String>>, String)>, patterns: Option<&'a Painted>) -> Option<(&'a str, &'a str)> {
+    tints
+        .zip(geo.tints.as_ref().and_then(|tints| tints.no_data_dash.as_deref()))
+        .map(|((_, ink), dash)| (dash, ink.as_str()))
+        .or_else(|| patterns.and_then(|painted| painted.no_data.as_ref()).map(|(dash, ink)| (dash.as_str(), ink.as_str())))
+}
+
+/// The features a region with a fill or a tint draws; every other feature is a region with no value.
+fn valued_features(geo: &Geoshape, tints: Option<&(Vec<Option<String>>, String)>) -> HashSet<usize> {
+    let tint_of = |at: usize| tints.and_then(|(fills, _)| fills.get(at)).and_then(|fill| fill.as_deref());
+    geo.choropleth.iter().flat_map(|choropleth| choropleth.regions.iter().enumerate().filter(|&(at, region)| region.fill.is_some() || tint_of(at).is_some()).map(|(_, region)| region.feature)).collect()
 }
 
 pub(super) struct Tinted {
@@ -113,24 +137,12 @@ impl Tinted {
         Ok(self.plan.step(step, &self.ink).map_err(diag::err_internal)?.color().to_string())
     }
 
-    /// `key` with each entry's fill, which bind left as its ramp step's index, painted.
-    fn key(&self, key: &MapKey) -> Result<MapKey, Diagnostic> {
-        let MapKey::Symbols(symbols) = key else { return Ok(key.clone()) };
-        let paint = |entries: &[(String, String)]| {
-            entries
-                .iter()
-                .map(|(label, step)| Ok((label.clone(), self.tint(step.parse().map_err(|_| diag::err_internal("a tinted key's fill names its ramp step"))?)?)))
-                .collect::<Result<Vec<_>, Diagnostic>>()
-        };
-        Ok(MapKey::Symbols(SymbolKey { entries: paint(&symbols.entries)?, folded: paint(&symbols.folded)?, ..symbols.clone() }))
-    }
-
     /// The strip's steps: every one, or the ramp's middle alone over one value.
     fn strip(&self, span: &TintSpan, strip: &bind::bound::StripKey, width: f64, book: &FontBook) -> Result<Option<StripKey>, Diagnostic> {
         let Some((lo, hi)) = span.extent else { return Ok(None) };
         let steps = self.plan.spec().and_then(|spec| spec.steps).ok_or_else(|| diag::err_internal("geoshape: tints resolve a ramp's step count (resolver required)"))?;
         let fills = if lo == hi { vec![self.tint(steps / 2)?] } else { (0..steps).map(|step| self.tint(step)).collect::<Result<Vec<_>, _>>()? };
-        let label = super::LabelFace::of(&strip.base)?;
+        let label = LabelFace::of(&strip.base)?;
         let face = label.face();
         let advance = |text: &str| label.advance(book, text);
         let key = StripKey::new(&fills, strip.ends.clone(), &strip.title, &face, &advance).map_err(diag::err_internal)?;
@@ -138,43 +150,105 @@ impl Tinted {
     }
 }
 
+/// A category map's regions in their patterns: each region's fill and, where its paint is outlined (a motif, an open rung), the ink
+/// of that outline, parallel to the regions; the tiles they define; and the dash and ink a region with no row is outlined in.
+struct Painted {
+    regions: Vec<Option<(String, Option<String>)>>,
+    defs: Option<Node>,
+    no_data: Option<(String, String)>,
+}
+
+/// A category map's pattern plan: each domain entry's paint, in the slot the board seats it.
+struct Motifs<'a> {
+    plan: PatternPlan,
+    pattern: &'a MapPattern,
+    hues: &'a [String],
+}
+
+impl<'a> Motifs<'a> {
+    fn of(chart_id: &str, choropleth: &'a Choropleth) -> Result<Option<Self>, Diagnostic> {
+        let (Some(pattern), Coloring::Categories { fills, .. }) = (&choropleth.pattern, &choropleth.coloring) else { return Ok(None) };
+        let plan = PatternPlan::new(chart_id, Some(pattern.plane.resolved.clone()), &pattern.plane.canvas).map_err(diag::err_internal)?;
+        Ok(Some(Self { plan, pattern, hues: fills }))
+    }
+
+    fn paint(&self, at: usize) -> Result<Paint, Diagnostic> {
+        Ok(self.plan.category(None, self.pattern.slots[at], at, self.hues.len(), &self.hues[at])?)
+    }
+}
+
+/// `key` with each entry's fill, which bind left as an index into the map's steps or categories, painted.
+fn painted_key(key: &MapKey, paint: impl Fn(usize) -> Result<String, Diagnostic>) -> Result<MapKey, Diagnostic> {
+    let MapKey::Symbols(symbols) = key else { return Ok(key.clone()) };
+    let painted = |entries: &[(String, String)]| {
+        entries
+            .iter()
+            .map(|(label, index)| Ok((label.clone(), paint(index.parse().map_err(|_| diag::err_internal("a painted key's fill names its index"))?)?)))
+            .collect::<Result<Vec<_>, Diagnostic>>()
+    };
+    Ok(MapKey::Symbols(SymbolKey { entries: painted(&symbols.entries)?, folded: painted(&symbols.folded)?, ..symbols.clone() }))
+}
+
+/// A map drawn at least this many pixels wide draws its region borders at twice their width, so they hold their weight against
+/// the larger regions.
+const WIDE_MAP: f64 = 900.0;
+
+/// The factor a map drawn `drawn_width` wide scales its region borders by: two on a wide map, else one. A no-data dash keeps its
+/// width.
+fn border_scale(drawn_width: f64) -> f64 {
+    if drawn_width >= WIDE_MAP { 2.0 } else { 1.0 }
+}
+
+/// How wide the projected regions stand, from the leftmost point any of them reaches to the rightmost: a map fitted to a wide but
+/// short plot is drawn no wider than its height allows.
+fn drawn_width(paths: &[Option<PathData>]) -> f64 {
+    let xs = paths.iter().flatten().flat_map(|d| d.commands().iter()).filter_map(|command| match *command {
+        PathCommand::M(x, _) | PathCommand::L(x, _) | PathCommand::C(.., x, _) | PathCommand::A { x, .. } => Some(x),
+        _ => None,
+    });
+    let (lo, hi) = xs.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| (lo.min(x), hi.max(x)));
+    if lo.is_finite() { hi - lo } else { 0.0 }
+}
+
+/// The edges two or more of `paths` share, each once, joined into runs: where touching regions meet.
+fn shared_edges(paths: &[&PathData]) -> PathData {
+    let (mut seen, mut twice, mut segments) = (HashSet::new(), HashSet::new(), Vec::new());
+    for (from, to) in paths.iter().flat_map(|d| super::path_edges(d)) {
+        if let Some(edge) = super::edge_key(from, to) {
+            if !seen.insert(edge) && twice.insert(edge) {
+                segments.push((from, to));
+            }
+        }
+    }
+    let mut out = PathData::new();
+    let mut pen = None;
+    for (from, to) in segments {
+        if pen != Some(from) {
+            out = out.move_to(from.0, from.1);
+        }
+        out = out.line_to(to.0, to.1);
+        pen = Some(to);
+    }
+    out
+}
+
 /// The edges of `d` no earlier region stroked, joined into runs; every edge it keeps joins `stroked`.
 /// Two regions share an edge when it joins the same two points, in either direction, to 0.01 px.
 /// A region sharing none keeps its path as drawn, so its closed corner stays joined.
-pub fn owned_edges(d: &PathData, stroked: &mut HashSet<((i64, i64), (i64, i64))>) -> PathData {
-    let mut shared = false;
-    let key = |(x, y): (f64, f64)| ((x * 100.0).round() as i64, (y * 100.0).round() as i64);
-    let (mut owned, mut start, mut at, mut pen) = (PathData::new(), (0.0, 0.0), (0.0, 0.0), None::<(f64, f64)>);
-    let mut edge = |owned: PathData, from: (f64, f64), to: (f64, f64), pen: &mut Option<(f64, f64)>, shared: &mut bool| {
-        let (a, b) = (key(from), key(to));
-        if a == b {
-            return owned;
+fn owned_edges(d: &PathData, stroked: &mut HashSet<(super::PointKey, super::PointKey)>) -> PathData {
+    let (mut owned, mut pen, mut shared) = (PathData::new(), None::<(f64, f64)>, false);
+    for (from, to) in super::path_edges(d) {
+        let Some(edge) = super::edge_key(from, to) else { continue };
+        if !stroked.insert(edge) {
+            shared = true;
+            pen = None;
+            continue;
         }
-        if !stroked.insert(if a < b { (a, b) } else { (b, a) }) {
-            *shared = true;
-            *pen = None;
-            return owned;
+        if pen != Some(from) {
+            owned = owned.move_to(from.0, from.1);
         }
-        let owned = if *pen == Some(from) { owned } else { owned.move_to(from.0, from.1) };
-        *pen = Some(to);
-        owned.line_to(to.0, to.1)
-    };
-    for command in d.commands() {
-        match *command {
-            PathCommand::M(x, y) => (start, at, pen) = ((x, y), (x, y), None),
-            PathCommand::L(x, y) => {
-                owned = edge(owned, at, (x, y), &mut pen, &mut shared);
-                at = (x, y);
-            }
-            PathCommand::Z => {
-                owned = edge(owned, at, start, &mut pen, &mut shared);
-                at = start;
-            }
-            PathCommand::C(.., x, y) | PathCommand::A { x, y, .. } => {
-                owned = edge(owned, at, (x, y), &mut pen, &mut shared);
-                at = (x, y);
-            }
-        }
+        owned = owned.line_to(to.0, to.1);
+        pen = Some(to);
     }
     if shared {
         owned
@@ -244,19 +318,6 @@ fn stroke_reach(stroke: Option<&GeoStroke>) -> f64 {
     }
 }
 
-/// Whether the projection fitted to `size` draws a region that has no row: a feature no region of the choropleth fills.
-fn draws_a_region_with_no_row(geo: &Geoshape, fitter: &Fitter, (width, height): (f64, f64), fit: bool) -> Result<bool, Diagnostic> {
-    let Some(choropleth) = &geo.choropleth else { return Ok(false) };
-    let valued: HashSet<usize> = choropleth.regions.iter().filter(|region| region.fill.is_some()).map(|region| region.feature).collect();
-    let path = fitter.at((width, height))?.into_path((!fit).then_some((width, height)));
-    for (feature, region) in geo.features.features.iter().enumerate() {
-        if !valued.contains(&feature) && path.path(&GeoJson::Feature(region.clone()))?.is_some() {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// `key` with the entry of the regions that have no row, last (before a "+N more" note, which stands for the entries past the
 /// symbol limit).
 fn with_no_results(key: &SymbolKey, label: String, fill: String) -> SymbolKey {
@@ -285,28 +346,99 @@ fn plan(context: &Context, card: &GeoshapeCard, book: &FontBook, title: Option<C
     let fit = is_fit(params.as_ref());
     let layer = GeoJson::FeatureCollection(FeatureCollection { features: geo.features.features.clone() });
     let fitter = Fitter::new(&name, params.as_ref(), vec![layer]);
+    let paths_at = |(width, height): (f64, f64)| -> Result<Vec<Option<scene::PathData>>, Diagnostic> {
+        let path = fitter.at((width, height))?.into_path((!fit).then_some((width, height)));
+        geo.features.features.iter().map(|feature| Ok(path.path(&GeoJson::Feature(feature.clone()))?.map(|commands| scene_path(&commands)))).collect()
+    };
     let stroke_reach = stroke_reach(geo.stroke.as_ref());
     let tinted = Tinted::of(geo, card.chart_id)?;
     let span = geo.choropleth.as_ref().and_then(|choropleth| choropleth.tint.as_ref());
-    let painted_key;
-    let key = match (&tinted, geo.choropleth.as_ref().and_then(|choropleth| choropleth.key.as_ref())) {
-        (Some(tinted), Some(key)) => {
-            painted_key = tinted.key(key)?;
-            Some(&painted_key)
+    let motifs = geo.choropleth.as_ref().map(|choropleth| Motifs::of(card.chart_id, choropleth)).transpose()?.flatten();
+    let painted;
+    let key = match (geo.choropleth.as_ref().and_then(|choropleth| choropleth.key.as_ref()), &tinted, &motifs) {
+        (Some(key), Some(tinted), _) => {
+            painted = painted_key(key, |step| tinted.tint(step))?;
+            Some(&painted)
         }
-        // A category map names the regions with no row last, in the basemap fill they draw, when the projection draws one.
-        (None, Some(MapKey::Symbols(symbols))) if draws_a_region_with_no_row(geo, &fitter, (area.width, area.height), fit)? => {
-            let label = display_text::language::tr("chart.no_results", None, &[]).map_err(diag::err_internal)?;
-            painted_key = MapKey::Symbols(with_no_results(symbols, label, geo.fill.clone()));
-            Some(&painted_key)
+        (Some(key), None, Some(motifs)) => {
+            painted = painted_key(key, |at| Ok(motifs.paint(at)?.swatch("none", 0.0).fill))?;
+            Some(&painted)
         }
-        (_, key) => key,
+        (key, ..) => key,
     };
     let strip = match (&tinted, span.and_then(|span| Some((span, span.strip.as_ref()?)))) {
         (Some(tinted), Some((span, strip))) => tinted.strip(span, strip, w - pad.0 - pad.1, book)?,
         _ => None,
     };
-    let strip_h = strip.as_ref().map_or(0.0, |strip| strip.height);
+    let tints = match (&tinted, &geo.tints) {
+        (Some(tinted), Some(_)) => {
+            let regions = geo.choropleth.as_ref().map_or(&[][..], |choropleth| choropleth.regions.as_slice());
+            let fills = regions
+                .iter()
+                .map(|region| match (region.tint, span.and_then(|span| span.extent)) {
+                    (Some(n), Some(extent)) => tinted.tint(tinted.step(n, extent)?).map(Some),
+                    (Some(_), None) => Err(diag::err_internal("a tinted region stands in a map with no drawn value")),
+                    (None, _) => Ok(None),
+                })
+                .collect::<Result<Vec<_>, Diagnostic>>()?;
+            Some((fills, tinted.ink.clone()))
+        }
+        _ => None,
+    };
+    let mut patterns = match (&motifs, geo.choropleth.as_ref()) {
+        (Some(motifs), Some(choropleth)) => {
+            let paint = |at: usize| -> Result<(String, Option<String>), Diagnostic> {
+                let mark = motifs.paint(at)?.for_mark(f64::INFINITY, "none", 0.0);
+                Ok((mark.fill, mark.ink))
+            };
+            let regions = choropleth.regions.iter().map(|region| region.category.map(paint).transpose()).collect::<Result<Vec<_>, Diagnostic>>()?;
+            let ink = motifs.plan.spec().and_then(|spec| spec.color.clone());
+            let no_data = motifs.pattern.no_data_dash.clone().zip(ink);
+            Some(Painted { regions, defs: motifs.plan.finish(true)?, no_data })
+        }
+        _ => None,
+    };
+    // A feature the projection leaves out draws no outline, at any size.
+    let valued = valued_features(geo, tints.as_ref());
+    let unvalued = paths_at((area.width, area.height))?.iter().enumerate().any(|(feature, path)| path.is_some() && !valued.contains(&feature));
+    // A category map names the regions with no row last in its key, drawn as they are: the basemap's fill, or the dashed outline.
+    let no_results = match (key, unvalued) {
+        (Some(MapKey::Symbols(symbols)), true) if tints.is_none() => {
+            let label = display_text::language::tr("chart.no_results", None, &[]).map_err(diag::err_internal)?;
+            let dashed = no_data_outline(geo, tints.as_ref(), patterns.as_ref()).map(|(dash, ink)| (dash.to_string(), ink.to_string()));
+            let fill = match (dashed, patterns.as_mut()) {
+                (Some((dash, ink)), Some(painted)) => {
+                    let id = format!("{}{}-no-data", library::KEY_PREFIX, placed_scope(card.chart_id, card.placement));
+                    let swatch = library::dashed_key_node(&id, &geo.canvas, &ink, &dash);
+                    painted.defs = Some(match painted.defs.take() {
+                        Some(Node { role, transform, attrs, shape: Shape::Defs(mut nodes) }) => {
+                            nodes.push(swatch);
+                            Node { role, transform, attrs, shape: Shape::Defs(nodes) }
+                        }
+                        _ => Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![swatch])),
+                    });
+                    format!("url(#{id})")
+                }
+                _ => geo.fill.clone(),
+            };
+            Some(MapKey::Symbols(with_no_results(symbols, label, fill)))
+        }
+        _ => None,
+    };
+    let key = no_results.as_ref().or(key);
+    let no_data_key = match no_data_outline(geo, tints.as_ref(), patterns.as_ref()) {
+        // A key that names the regions with no row needs no note for their dash.
+        Some(_) if unvalued && no_results.is_none() => {
+            let base = span.and_then(|span| span.strip.as_ref()).map(|strip| &strip.base).or(match key {
+                Some(MapKey::Symbols(key)) => Some(&key.base),
+                Some(MapKey::Gradient(key)) => Some(&key.base),
+                None => None,
+            });
+            base.map(|base| Ok::<_, Diagnostic>(NoDataKey { text: display_text::language::tr("map.no_data_key", None, &[]).map_err(diag::err_internal)?, face: LabelFace::of(base)?.regular()? })).transpose()?
+        }
+        _ => None,
+    };
+    let strip_h = strip.as_ref().map_or(0.0, |strip| strip.height).max(no_data_key.as_ref().map_or(0.0, |key| row_height(key.face.size)));
     let gradient_id = format!("geo_grad-{}", placed_scope(card.chart_id, card.placement));
     let fitted = negotiate(area, |plot| {
         let mut reach = Insets::ZERO;
@@ -324,13 +456,13 @@ fn plan(context: &Context, card: &GeoshapeCard, book: &FontBook, title: Option<C
         }
         Ok(reach)
     })?;
-    let path = fitter.at((fitted.plot.width, fitted.plot.height))?.into_path((!fit).then_some((fitted.plot.width, fitted.plot.height)));
-    let paths = geo
-        .features
-        .features
-        .iter()
-        .map(|feature| Ok(path.path(&GeoJson::Feature(feature.clone()))?.map(|commands| scene_path(&commands))))
-        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let paths = paths_at((fitted.plot.width, fitted.plot.height))?;
+    // Only a region with no row is generalized, and only when a dash outlines it: a dash cannot show finer detail, and a filled
+    // region draws as projected.
+    let paths = match no_data_outline(geo, tints.as_ref(), patterns.as_ref()) {
+        Some(_) => super::simplify::simplified(&paths, super::simplify::DASH_DETAIL, |feature| !valued.contains(&feature)),
+        None => paths,
+    };
     let legend = key
         .map(|key| {
             let legend = legend_of(context, key, &gradient_id, book, w, fitted.plot.size())?;
@@ -338,26 +470,11 @@ fn plan(context: &Context, card: &GeoshapeCard, book: &FontBook, title: Option<C
             Ok::<_, Diagnostic>((legend, at))
         })
         .transpose()?;
-    let tints = match (&tinted, &geo.tints) {
-        (Some(tinted), Some(_)) => {
-            let regions = geo.choropleth.as_ref().map_or(&[][..], |choropleth| choropleth.regions.as_slice());
-            let fills = regions
-                .iter()
-                .map(|region| match (region.tint, span.and_then(|span| span.extent)) {
-                    (Some(n), Some(extent)) => tinted.tint(tinted.step(n, extent)?).map(Some),
-                    (Some(_), None) => Err(diag::err_internal("a tinted region stands in a map with no drawn value")),
-                    (None, _) => Ok(None),
-                })
-                .collect::<Result<Vec<_>, Diagnostic>>()?;
-            Some((fills, tinted.ink.clone()))
-        }
-        _ => None,
-    };
-    Ok(Plan { title, title_at: (pad.0, pad.2), plot: fitted.plot, paths, fit, legend, tints, strip })
+    Ok(Plan { title, title_at: (pad.0, pad.2), plot: fitted.plot, paths, fit, legend, tints, strip, patterns, no_data_key })
 }
 
 /// A card's root `<svg class="marks">` of `(w, h)`: the background, the title and the regions.
-fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Diagnostic> {
+fn draw(card: &GeoshapeCard, plan: &Plan, book: &FontBook, (w, h): (f64, f64)) -> Result<Node, Diagnostic> {
     let geo = card.geo;
     let internal = |e: String| diag::err_internal(e);
     let scope = placed_scope(card.chart_id, card.placement);
@@ -366,6 +483,7 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         nodes.extend(title.nodes(plan.title_at, &card.placed.charts.title));
     }
 
+    let scale = border_scale(drawn_width(&plan.paths));
     let stroke = geo.stroke.as_ref().map(|stroke| (stroke.color.as_str(), stroke.width));
     let item_role = display_text::language::tr("aria.role_geoshape", None, &[]).map_err(internal)?;
     let container = display_text::language::tr("aria.container_shape", None, &[]).map_err(internal)?;
@@ -384,7 +502,7 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         if let Some(ink) = ink {
             attrs = attrs.set("stroke", ink);
             if let Some(width) = own.and_then(|own| own.width).or(stroke.and_then(|(_, width)| width)) {
-                attrs = attrs.num("stroke-width", width);
+                attrs = attrs.num("stroke-width", width * scale);
             }
         }
         let region = Node::path(Role::Mark { layer, series: None, datum: Some(feature) }, path.clone(), attrs).translate(0.0, 0.0);
@@ -416,10 +534,11 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
     // A region with no value is its outline alone, dashed in the tints ink. It paints after every fill and border, or a neighbor's
     // fill and canvas gap cover it.
     let tint_of = |at: usize| plan.tints.as_ref().and_then(|(fills, _)| fills.get(at)).and_then(|fill| fill.as_deref());
-    let valued: HashSet<usize> = geo.choropleth.iter().flat_map(|choropleth| choropleth.regions.iter().enumerate().filter(|&(at, region)| region.fill.is_some() || tint_of(at).is_some()).map(|(_, region)| region.feature)).collect();
-    let no_data = plan.tints.as_ref().zip(geo.tints.as_ref().and_then(|tints| tints.no_data_dash.as_deref())).map(|((_, ink), dash)| (dash, ink.as_str()));
+    let valued = valued_features(geo, plan.tints.as_ref());
+    let no_data = no_data_outline(geo, plan.tints.as_ref(), plan.patterns.as_ref());
     let (mut outlines, mut base) = (Vec::new(), Vec::new());
     let mut stroked = HashSet::new();
+    let width = OUTLINE_W * scale;
     for (feature, path) in plan.paths.iter().enumerate() {
         let Some(path) = path else { continue };
         match no_data.filter(|_| !valued.contains(&feature)) {
@@ -429,7 +548,7 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
                 if owned.commands().is_empty() {
                     continue;
                 }
-                let attrs = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", 1.0).set("stroke-dasharray", dash);
+                let attrs = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", OUTLINE_W).set("stroke-dasharray", dash);
                 outlines.push(Node::path(Role::Mark { layer: 0, series: None, datum: Some(feature) }, owned, attrs).translate(0.0, 0.0));
             }
             None => base.extend(shape(0, feature, Some(geo.fill.as_str()), None, None)),
@@ -438,9 +557,33 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
     let mut layers = Vec::new();
     if let Some(choropleth) = &geo.choropleth {
         layers.push(group(0, "layer_0_marks", false, base));
+        let painted = |at: usize| plan.patterns.as_ref().and_then(|painted| painted.regions[at].as_ref());
+        let pattern_of = |at: usize| painted(at).map(|(fill, _)| fill.as_str());
         // A region with no row has no fill, and SVG paints a path with none black: it draws nothing, and the basemap shows.
-        let overlay = choropleth.regions.iter().enumerate().filter_map(|(at, region)| shape(1, region.feature, Some(region.fill.as_deref().or(tint_of(at))?), Some(region.label.as_str()), Some(&region.stroke))).collect();
+        let overlay = choropleth.regions.iter().enumerate().filter_map(|(at, region)| shape(1, region.feature, Some(pattern_of(at).or(region.fill.as_deref()).or(tint_of(at))?), Some(region.label.as_str()), Some(&region.stroke))).collect();
         layers.push(group(1, "layer_1_marks", true, overlay));
+        // An outlined paint's ink edge: an open rung reads only by it, and a motif's states by it. A border it shares with a state
+        // with no row stays that state's dash, which claimed it first, or the missing state would read as an open one.
+        let mut edges: Vec<Node> = choropleth
+            .regions
+            .iter()
+            .enumerate()
+            .filter_map(|(at, region)| {
+                let ink = painted(at)?.1.as_deref()?;
+                let owned = owned_edges(plan.paths[region.feature].as_ref()?, &mut stroked);
+                (!owned.commands().is_empty()).then(|| Node::path(Role::Chrome, owned, Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", width)).translate(0.0, 0.0))
+            })
+            .collect();
+        // Two touching solid regions part with a canvas border as wide as the ink ones, so each reads as its own region; a solid
+        // region's border with a lighter one is that one's ink edge.
+        if choropleth.pattern.as_ref().is_some_and(|pattern| pattern.canvas_borders) {
+            let solid: Vec<&PathData> = choropleth.regions.iter().enumerate().filter(|(at, _)| painted(*at).is_some_and(|(fill, ink)| ink.as_deref().is_none_or(|ink| fill.eq_ignore_ascii_case(ink)))).filter_map(|(_, region)| plan.paths[region.feature].as_ref()).collect();
+            let shared = shared_edges(&solid);
+            if !shared.commands().is_empty() {
+                edges.push(Node::path(Role::Chrome, shared, Attrs::new().set("fill", "none").set("stroke", geo.canvas.as_str()).num("stroke-width", width)).translate(0.0, 0.0));
+            }
+        }
+        let outlines: Vec<Node> = edges.into_iter().chain(std::mem::take(&mut outlines)).collect();
         if !outlines.is_empty() {
             // Outside the knockout mask, which would cut the outlines along every shared border.
             let mut attrs = Attrs::new().set("class", "mark-shape role-mark layer_2_marks");
@@ -456,6 +599,13 @@ fn draw(card: &GeoshapeCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
     nodes.push(Node::group(Role::Chrome, Attrs::new(), layers).translate(plan.plot.x, plan.plot.y));
     if let Some(strip) = &plan.strip {
         nodes.extend(strip.nodes((card.pad.0, plan.plot.y - strip.height)));
+    }
+    if let Some(key) = &plan.no_data_key {
+        let baseline = row_baseline(plan.plot.y - row_height(key.face.size), key.face.size);
+        nodes.push(key.face.text(book, (w - card.pad.1, baseline), &key.text, true).map_err(diag::err_internal)?);
+    }
+    if let Some(painted) = &plan.patterns {
+        nodes.extend(painted.defs.clone());
     }
     if let Some((legend, at)) = &plan.legend {
         nodes.extend(legend.nodes((plan.plot.x + at.0, plan.plot.y + at.1), geo.canvas.as_str()));
@@ -482,7 +632,7 @@ impl Family for GeoshapeCard<'_> {
         super::lay_out_map(c, "a geoshape", self.chart_id, (pad, self.natural_height), title.as_ref(), |height, pad, lift| {
             let mut plan = plan(context, self, book, title.clone(), (c.width, height), pad)?;
             plan.title_at.1 -= lift;
-            let node = draw(self, &plan, (c.width, height))?;
+            let node = draw(self, &plan, book, (c.width, height))?;
             Ok((plan.plot, node, plan.diagnostics().to_vec()))
         })
     }

@@ -14,7 +14,9 @@ use scene::{Attrs, Node, Role};
 use crate::chrome::axis_ticks::ThresholdRule;
 use crate::contract::hidden_mark_group;
 use crate::geom::{Insets, Size};
+use crate::vega_bounds::Bounds;
 use crate::plot::cartesian::NestedRule;
+use crate::plot::placement::Obstacle;
 use crate::plot::points::linear;
 use crate::plot::tear::{self, snap};
 use crate::plot::value_axis::pixel;
@@ -199,6 +201,14 @@ impl Rules {
     /// at zero stays on the plot, the one at 100% is where its value stands (`vertical.rs`, the panel's `ink`).
     pub(crate) fn horizontal_in_cell(&self, plot_height: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
         self.horizontal.iter().map(move |rule| (if rule.zero { rule.at.clamp(0.0, plot_height) } else { rule.at }, rule.width))
+    }
+
+    /// The rules as a value label keeps off them, for a plot whose labels are seated before its rules are drawn: each the
+    /// plot's full width or height, grown by half its stroke, as [`crate::plot::placement::obstacles`] reads a drawn one.
+    pub(crate) fn obstacles(&self, size: Size) -> Vec<Obstacle> {
+        let across = self.horizontal.iter().map(|rule| Bounds::new(0.0, rule.at - rule.width / 2.0, size.width, rule.at + rule.width / 2.0));
+        let upright = self.vertical.iter().map(|rule| Bounds::new(rule.at - rule.width / 2.0, 0.0, rule.at + rule.width / 2.0, size.height));
+        across.chain(upright).map(Obstacle::rule).collect()
     }
 
     /// Each vertical rule's x and stroke width, in plot coordinates.

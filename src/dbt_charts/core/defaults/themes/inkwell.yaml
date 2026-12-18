@@ -16,6 +16,11 @@ style:
     muted: ink
     accent: ink
   background: "#FEFCF9"
+  tones:
+    positive: ink
+    negative: ink
+    warning: ink
+    info: ink
   palettes:
     category: ink-12
     sequence: dbt-seq-gray
@@ -81,6 +86,11 @@ style:
             radius: 0
     band:
       marks:
+        rect:
+          # Full-strength ink in one-pixel dots reads as a light gray beside the marks.
+          fill: *ink
+          opacity: 1
+          pattern: halftone
         text:
           box:
             radius: 0
@@ -149,6 +159,7 @@ style:
             color: *ink
 
     table:
+      scale_palettes_follow_ink: true
       # The scroll thumb alone says rows scroll: no shade under the header.
       scroll_shadow:
         visible: false
@@ -228,6 +239,24 @@ style:
             with_color: "{{ percent | format('.0%') }} {{ color }}"
             no_color: "{{ percent | format('.0%') }}"
 
+    kpi:
+      support:
+        glyph:
+          font:
+            size: 8
+
+    callout:
+      background: theme.background
+      border:
+        color: *ink
+        radius: 0
+      title:
+        font:
+          color: *ink
+      message:
+        font:
+          color: *ink
+
     tooltip:
       background: theme.background
       label:
@@ -241,10 +270,9 @@ style:
 
     hover_emphasis:
       drop_line_color: *ink
-
-    callout:
-      border:
-        radius: 0
+      details:
+        visible: true
+        color: *ink
 
     histogram:
       marks:
@@ -279,6 +307,7 @@ style:
         max_share: 0.45
       pattern:
         color: *ink
+        edge_width: 2
       axis_quantitative:
         labels:
           visible: false
@@ -286,9 +315,14 @@ style:
       axis_quantitative:
         labels:
           visible: false
+      marks:
+        line:
+          labels:
+            visible: [first, last, max, min, turns]
     area:
       pattern:
         color: *ink
+        edge_width: 2
       axis_y:
         ticks:
           visible: false
@@ -298,6 +332,7 @@ style:
     pie:
       pattern:
         color: *ink
+        edge_width: 2
       total:
         value:
           font:
@@ -334,9 +369,11 @@ style:
           palette: sequence
       pattern:
         color: *ink
+        ramp_reaches_ink: true
       tints: true
       label_divides: true
       strip_key: true
+      gap: 2
     geoshape:
       color:
         gradient:
@@ -346,7 +383,9 @@ style:
         ground: background
         inverse: false
         steps: 5
+        ramp_reaches_ink: true
       no_data_dash: [2, 2]
+      canvas_borders: true
       strip_key: true
     point_map:
       tints: *tints

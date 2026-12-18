@@ -609,7 +609,7 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
                 if slot >= of {
                     return Err(invalid(format!("pattern_for(): {value:?} is series {} of of={of}", slot + 1)));
                 }
-                let paint = plan_of().map_err(invalid)?.category(slot, slot, of, &color).map_err(invalid)?;
+                let paint = plan_of().map_err(invalid)?.category(None, slot, slot, of, &color).map_err(invalid)?;
                 requests.lock().expect("pattern_for mutex poisoned").push((slot, of, color));
                 Ok(Value::from(paint.for_mark(f64::INFINITY, "none", 0.0).fill))
             },
@@ -701,7 +701,7 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
             let color_for = calls.lock().expect("color_for mutex poisoned").clone();
             let plan = plan_of()?;
             for (slot, of, color) in requests.lock().expect("pattern_for mutex poisoned").iter() {
-                plan.category(*slot, *slot, *of, color)?;
+                plan.category(None, *slot, *slot, *of, color)?;
             }
             let defs = plan.finish(true).map_err(|e| e.message().unwrap_or_else(|_| e.code.to_string()))?;
             Ok(Rendered { svg, color_for, defs })

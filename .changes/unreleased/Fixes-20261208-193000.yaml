@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heatmap or map that colors a category column with a palette of one color now raises `ERR-CATEGORY-COLORS-INDISTINCT` naming the fix, rather than drawing every category the same.
+time: 2026-12-08T19:30:00.000000-08:00

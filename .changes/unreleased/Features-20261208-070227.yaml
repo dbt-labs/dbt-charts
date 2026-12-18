@@ -1,0 +1,5 @@
+kind: Features
+body: 'A band annotation can paint its region as a halftone: `style.annotations.band.marks.rect.pattern: halftone` draws whole-pixel dots of the fill color, kept a pixel clear of the chart''s marks (and of a bar chart''s value labels), with a clean strip under the band''s text.'
+time: 2026-12-08T07:02:27.465834-08:00
+custom:
+    Feature: annotations

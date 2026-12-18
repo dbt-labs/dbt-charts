@@ -227,6 +227,8 @@ _NOT_DESIGN_ON: dict[str, tuple[tuple[str, str | None], ...]] = {
         ("style.pattern.steps", None),
         ("style.pattern.palette", None),
         ("style.pattern.ground", None),
+        ("style.pattern.edge_width", None),
+        ("style.pattern.ramp_reaches_ink", None),
         ("style.outliers.median_multiplier", None),
         ("style.outliers.variant", None),
         ("style.outliers.reveal", None),

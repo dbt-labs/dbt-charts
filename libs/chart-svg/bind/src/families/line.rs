@@ -522,7 +522,7 @@ fn label_format(context: &Context, own: Option<&board_model::primitives::NumberT
 /// voted by the values it paints. The face is the labels' own font over the text mark's. `dots_every` is a line whose every
 /// label may take a dot: not a step, an area or a scatter.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size, dots_every): (bool, bool, Option<f64>, Option<f64>, bool), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64) -> Result<bound::LineLabels, Diagnostic> {
+pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size, dots_every): (bool, bool, Option<f64>, Option<f64>, bool), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64, reading: crate::value_labels::Reading) -> Result<bound::LineLabels, Diagnostic> {
     let context = placed.context;
     let base = &labels.base;
     // Labels on every mark printing the measure are a run.
@@ -565,11 +565,13 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
     }
     let rank = |datum: &Datum| ranked[panel_of(datum)].iter().position(|at| *at == key(datum)).expect("a defined datum's x is ranked");
     let picked = |datum: &Datum| (panel_of(datum), datum.series.to_string(), rank(datum));
-    let (mut anchored, mut ends) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+    let (mut anchored, mut ends, mut turn_rank) = (std::collections::HashSet::new(), std::collections::HashSet::new(), std::collections::HashMap::new());
     for panel in 0..held.len() {
         let points: Vec<(String, usize, f64)> = datums.iter().filter(|datum| datum.defined && panel_of(datum) == panel).map(|datum| (datum.series.to_string(), rank(datum), value(datum))).collect();
-        anchored.extend(crate::value_labels::anchored_points(anchors, &points).into_iter().map(|(series, at)| (panel, series, at)));
-        ends.extend(crate::value_labels::anchored_points(&[LabelAnchor::Last], &points).into_iter().map(|(series, at)| (panel, series, at)));
+        let picks = crate::value_labels::anchored_points(anchors, &points, reading);
+        anchored.extend(picks.picked.into_iter().map(|(series, at)| (panel, series, at)));
+        turn_rank.extend(picks.turn_rank.into_iter().map(|((series, at), rank)| ((panel, series, at), rank)));
+        ends.extend(crate::value_labels::anchored_points(&[LabelAnchor::Last], &points, crate::value_labels::Reading::Line).picked.into_iter().map(|(series, at)| (panel, series, at)));
     }
     for (index, datum) in in_row_order {
         // A rail prints each series' last value, so its label is not drawn twice.
@@ -582,7 +584,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
             None => Some(format.paint_label(locale, value(datum))?),
         };
         let digits = if field_is_text { None } else { text.as_deref().and_then(crate::formats::DigitRun::of) };
-        sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum) });
+        sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum), turn: turn_rank.get(&picked(datum)).copied() });
     }
     let face = label_face(labels, placed)?;
     // A labeled point on a dense line gets a dot: wherever there is room for its label there is room for one.
@@ -646,10 +648,11 @@ fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_
                 let ends: Vec<usize> = anchors.iter().filter_map(|anchor| match anchor {
                     LabelAnchor::First => Some(first),
                     LabelAnchor::Last => Some(last),
-                    LabelAnchor::Min | LabelAnchor::Max => None,
+                    LabelAnchor::Min | LabelAnchor::Max | LabelAnchor::Turns => None,
                 }).collect();
                 let lows = crate::value_labels::tied_spread(&marks, marks.iter().map(|m| m.1).fold(f64::INFINITY, f64::min), &ends);
                 let highs = crate::value_labels::tied_spread(&marks, marks.iter().map(|m| m.1).fold(f64::NEG_INFINITY, f64::max), &ends);
+                let turns: Vec<usize> = crate::value_labels::turns(&marks).into_iter().map(|turn| turn.0).collect();
                 columns
                     .clone()
                     .filter(|&column| {
@@ -658,6 +661,7 @@ fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_
                             LabelAnchor::Last => column == last,
                             LabelAnchor::Min => lows.contains(&column),
                             LabelAnchor::Max => highs.contains(&column),
+                            LabelAnchor::Turns => turns.contains(&column),
                         })
                     })
                     .collect()
@@ -667,7 +671,7 @@ fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_
         for column in picked {
             let Some(datum) = tops[column] else { continue };
             let text = format.paint_label(locale, totals[column])?;
-            sites.push(bound::LineLabelSite { panel, datum: local[datum], digits: crate::formats::DigitRun::of(&text), text: Some(text), value: totals[column] });
+            sites.push(bound::LineLabelSite { panel, datum: local[datum], digits: crate::formats::DigitRun::of(&text), text: Some(text), value: totals[column], turn: None });
         }
     }
     let font = &placed.style.charts.area.marks.area.total_label.font;
@@ -705,6 +709,7 @@ fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_
 /// the `panel_count` panels. `aria` describes a datum, where tooltips are on.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &Prelude<'_>, (locale, layer_format): (&crate::formats::locale::NumberLocale, &crate::formats::ResolvedFormat), rows: &[serde_json::Map<String, Value>], datums: &[Datum], (row_panel, panel_count): (Option<&[usize]>, usize), aria: impl Fn(&Datum, &serde_json::Map<String, Value>) -> Result<Option<String>, Diagnostic>, layer: layers::Layer<'_>, constant: bool) -> Result<Option<bound::LayerLabels>, Diagnostic> {
+    let reading = crate::value_labels::layer_reading(layer);
     let context = placed.context;
     let base = &labels.base;
     // `labels.visible` anchors pick the layer's valued rows along x in each series (`LayerLabelStyle::printed`): the first, the last,
@@ -730,7 +735,7 @@ pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &P
             let mut picked = std::collections::HashSet::new();
             for panel in 0..xs.len() {
                 let points: Vec<(String, usize, f64)> = datums.iter().filter(|datum| datum.defined && panel_of(datum) == panel).map(|datum| { let (_, series, rank) = key(datum); (series, rank, datum.y1) }).collect();
-                picked.extend(crate::value_labels::anchored_points(anchors, &points).into_iter().map(|(series, at)| (panel, series, at)));
+                picked.extend(crate::value_labels::anchored_points(anchors, &points, reading).picked.into_iter().map(|(series, at)| (panel, series, at)));
             }
             Some(datums.iter().map(|datum| datum.defined && picked.contains(&key(datum))).collect())
         }
@@ -1550,7 +1555,8 @@ pub(crate) fn plotted(
     let pattern = match (pattern_field, identity) {
         (Some(field), _) => Some(cartesian::plane_pattern(placed, dataset, (field, authored_color), pattern_style, &canvas_hex)?),
         (None, Some(series)) => Some(cartesian::identity_pattern(placed, fold.is_none().then_some(dataset), series, pattern_style, &canvas_hex)?),
-        (None, None) => None,
+        (None, None) if kind.is_line() => None,
+        (None, None) => authored_color.map(|field| cartesian::pinned_pattern(placed, field, pattern_style, &canvas_hex)).transpose()?.flatten(),
     };
     let palette = crate::pattern::inked_palette(palette, pattern.as_ref().map(|pattern| &pattern.resolved));
     let dashes = dash_lists(placed).filter(|_| kind.is_line() && (color_field.is_some() || fold.is_some()));
@@ -2662,14 +2668,14 @@ pub(crate) fn plotted(
         (Mark::Lines(style), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
             let stepped = style.band_step.is_some() || matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);
-            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1))?;
+            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
             let mut bound_labels = bound::LineLabels { right, ..bound_labels };
             rest_in_themed_ink(&mut bound_labels, placed);
             Mark::Lines(LineStyle { labels: Some(bound_labels), ..style })
         }
         (Mark::Areas(area), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
-            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1))?;
+            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
             // A normalized pile's labels read the format the axis had before its `.0%` pin: the raw value, as the resolve fallback does.
             // A pile's rail prints no values and a layered rail names the layers, so neither takes the last label's place (`rail_has_value`).
             // A pile's subtotals do not read as values, so only an authored position labels them.
@@ -3603,7 +3609,7 @@ pub(crate) fn bind_plotted(
             } else {
                 None
             };
-            Some(bound::PlaneView { held, unviewed })
+            Some(bound::PlaneView { held, unviewed, pinned: false })
         }
         None => None,
     };
@@ -3642,7 +3648,7 @@ pub(crate) fn bind_plotted(
                     // The twin of the attempt's view is the attempt without it, as the plot's is the plot.
                     Some(view) => match &view.unviewed {
                         Some(_) => match bound_plane(true, true, false) {
-                            Ok(Ok((whole, _))) => plane.with_view(bound::PlaneView { held: view.held.clone(), unviewed: Some(named(whole)) }),
+                            Ok(Ok((whole, _))) => plane.with_view(bound::PlaneView { held: view.held.clone(), unviewed: Some(named(whole)), pinned: false }),
                             Ok(Err(_)) => plane.with_view(view.clone()),
                             Err(error) => return Err(error),
                         },

@@ -243,6 +243,8 @@ pub enum Role {
     Legend,
     Annotation,
     Title,
+    /// The x-ray: the value scale over the marks, hidden until hovered on a page with the hover runtime. No placement reads it.
+    Xray,
     /// Background, frame, hover bands, ghosts, clip shapes and plain containers.
     Chrome,
 }

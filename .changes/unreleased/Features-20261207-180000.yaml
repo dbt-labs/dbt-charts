@@ -1,0 +1,5 @@
+kind: Features
+body: "`style.charts.hover_emphasis.details` draws a bar chart's value scale over its marks: gridlines that meet the bars' edges and the scale labels beside them. Where a person can hover the chart, it shows while the pointer is over the card; a static render (an SVG file, a PNG or a PDF) draws it at rest. Off by default; set `visible: true` to turn it on."
+time: 2026-12-07T18:00:00.000000000Z
+custom:
+    Feature: hover_details

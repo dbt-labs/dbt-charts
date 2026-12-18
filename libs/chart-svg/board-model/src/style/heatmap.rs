@@ -87,13 +87,14 @@ pub struct HeatmapChartStyleConditional {
 
 /// Heatmap chart style.
 #[derive(Debug, Clone, PartialEq, Model)]
+#[model(constraint(range(gap, ge = 0)))]
 pub struct HeatmapChartStyle {
     #[flatten]
     pub keyed: LegendKeyedChartStyleBase,
     #[flatten]
     pub cartesian: CartesianChartStyle,
-    /// Padding between heatmap cells in pixels.
-    pub cell_padding: f64,
+    /// The widest canvas gap between two neighboring cells in pixels: each cell is inset by half of it on every side, and the grid does not move. Smaller cells take a narrower gap, and cells too small for one touch and draw their axes' tick marks.
+    pub gap: f64,
     /// How the `pattern:` channel paints fills.
     pub pattern: PatternStyle,
     /// Draw a numeric color as flat tints of the pattern color: each cell takes the tint of its `style.pattern` ramp step.

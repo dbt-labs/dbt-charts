@@ -57,6 +57,15 @@ def test_the_host_stylesheet_carries_the_bound_control_affordances() -> None:
     assert "stroke: var(--dbt-system-accent" in overlay_rule
 
 
+def test_card_hover_shows_the_xray_on_a_board_without_variables() -> None:
+    css = controls_stylesheet()
+
+    shown = css.split(".dbt-chart:hover .role-xray-over {")[1].split("}")[0]
+    assert "visibility: visible" in shown
+    inert = css.split(".dbt-chart .role-xray-over {")[1].split("}")[0]
+    assert "pointer-events: none" in inert
+
+
 def test_the_host_stylesheet_styles_the_table_header_menu() -> None:
     css = controls_stylesheet()
 

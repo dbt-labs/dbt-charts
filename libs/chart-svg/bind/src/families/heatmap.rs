@@ -413,22 +413,51 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // `tints` over a numeric color with no `pattern:` of its own tints that color's own ramp (`tinted_field`), which `color:` never names for a pattern.
     let tinted = tints && pattern_field.is_none() && measures.is_none() && authored_color.is_some_and(|field| matches!(infer_vega_type(&dataset.schema, &dataset.rows, field), Ok(VegaType::Quantitative)));
     let (pattern_source, pattern_color) = if tinted { (authored_color, None) } else { (pattern_field, authored_color) };
-    let pattern = match pattern_source {
-        None => None,
-        Some(field) if dated => {
+    // A color scale that names a diverging palette keeps its hinge under `tints`: its pattern is the theme's diverging ramp, drawn as textures.
+    let diverging_ramp = tinted && crate::channels::style_gradient(placed.chart, placed.own).is_some_and(|gradient| crate::color_scale::scale_family(&gradient.palette) == Some("diverging"));
+    let diverging_style;
+    let pattern_style = if diverging_ramp {
+        let palette = board_model::names::PatternPaletteName::try_from("pattern_diverging").map_err(diag::err_internal)?;
+        // Three hatch steps below the hinge and three dots above, whatever step count the theme's palette or the board author.
+        diverging_style = board_model::primitives::PatternStyle { palette: Some(palette), steps: Some(2 * crate::color_scale::DIVERGING_SIDE_STEPS as u32), ..placed.style.charts.heatmap.pattern.clone() };
+        &diverging_style
+    } else {
+        &placed.style.charts.heatmap.pattern
+    };
+    // A theme that binds `palettes.fill_category` patterns a category color the chart authors no `pattern:` for (`identity_series`),
+    // as a bar's: one ink tells categories apart only by motif.
+    let axes: Vec<&str> = chart.cartesian.x.iter().map(|x| x.as_str()).chain(match &chart.cartesian.y {
+        Some(Columns::One(y)) => Some(y.as_str()),
+        _ => None,
+    }).collect();
+    let identity = if categorical && !flat { crate::pattern::identity_series(placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY), pattern_field, authored_color, &axes, false, 0) } else { None };
+    let (style, local_ink, canvas) = (pattern_style, placed.own.charts.heatmap.pattern.color.as_ref(), cartesian::hex(derived.frame.canvas));
+    let resolved = match (pattern_source, identity) {
+        // A board that pins the color column's values in `category_patterns` patterns them where no theme identity does, as a bar's.
+        (None, None) => match authored_color.filter(|_| categorical).map(|field| cartesian::pinned_pattern(placed, field, (style, local_ink), &canvas)).transpose() {
+            Ok(pinned) => pinned.flatten().map(Ok),
+            Err(error) => Some(Err(error)),
+        },
+        (Some(field), _) if dated => {
             let text = format!("ValueError: chart.pattern ({}) names a date column, which has no pattern scale: pattern a discrete or numeric column.", pyrepr::py_str_repr(field));
             return Ok(failed(Diagnostic::raised_by_resolve(text)));
         }
-        Some(field) => match cartesian::plane_pattern(placed, dataset, (field, pattern_color), (&placed.style.charts.heatmap.pattern, placed.own.charts.heatmap.pattern.color.as_ref()), &cartesian::hex(derived.frame.canvas)) {
-            Ok(pattern) => Some(pattern),
-            Err(error) if crate::pattern::is_raised(&error) => return Ok(failed(error)),
-            Err(error) => return Err(error),
-        },
+        (Some(field), _) => Some(cartesian::plane_pattern(placed, dataset, (field, pattern_color), (style, local_ink), &canvas)),
+        (None, Some(series)) => Some(cartesian::identity_pattern(placed, Some(dataset), series, (style, local_ink), &canvas)),
+    };
+    let pattern = match resolved.transpose() {
+        Ok(pattern) => pattern,
+        Err(error) if crate::pattern::is_raised(&error) => return Ok(failed(error)),
+        Err(error) => return Err(error),
     };
     if tints && pattern.is_none() {
         if let Some(error) = cannot("tints", Unsupported::TintsWithoutRamp) {
             return Ok(error);
         }
+        tints = false;
+    }
+    // A theme's tints would flatten every motif of a category pattern to one tint.
+    if tints && !placed.authored("tints") && pattern.as_ref().is_some_and(|pattern| pattern.resolved.scale == board_model::palette::PatternKind::Categorical) {
         tints = false;
     }
     if let Some(pattern) = &pattern {
@@ -587,6 +616,15 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         if !flat && derived.key_visible {
             unresolved = crate::legend::unresolved_warning(placed.public_id, authored_values, &names[usize::from(null_is_js)..], None, Some(color_field));
         }
+        // A wide heatmap's categories are its measures, which no `pattern:` can name.
+        let (named, fix) = if color_field == crate::wide::WIDE_LABEL_FIELD {
+            ("y", "give `style.color.categorical.palette` more than one color".to_string())
+        } else {
+            (color_field, format!("set `pattern: {color_field}` to tell them apart by fill pattern, or give `style.color.categorical.palette` more than one color"))
+        };
+        if let (None, Some(error)) = (&pattern, crate::category_colors::indistinct(placed.public_id, named, &fills, &fix)) {
+            return Ok(failed(error));
+        }
         (HeatColoring::Categories { domain, fills }, Vec::new())
     } else if dated {
         let (lo, hi, aware) = date_color_extent(&dataset.schema, &rows, color_field).map_err(diag::err_internal)?;
@@ -608,10 +646,10 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         }
         label_divides = false;
     }
-    // The strip keys the ink of a sequential ramp over a numeric color; a hued ramp has no single ink to key it in.
+    // The strip keys the ink of a sequential or diverging ramp over a numeric color; a hued ramp has no single ink to key it in.
     if strip_key {
         let unkeyable = match (&coloring, pattern.as_ref().map(|pattern| &pattern.resolved)) {
-            (HeatColoring::Gradient { .. }, Some(ramp)) if ramp.scale == board_model::palette::PatternKind::Sequential => {
+            (HeatColoring::Gradient { .. }, Some(ramp)) if ramp.scale == board_model::palette::PatternKind::Sequential || diverging_ramp => {
                 if ramp.steps.is_none() {
                     return Err(diag::err_internal("a resolved ramp carries its step count"));
                 }
@@ -767,6 +805,13 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let [x_domain, y_domain] = domains;
     let [y_style] = axes.y.as_slice() else { return Err(diag::err_internal("a heatmap binds its one y axis")) };
     let y_axis_bare = y_parts_authored_off && y_style.title.is_none() && y_style.domain.is_none();
+    let texture = match (&coloring, &pattern, diverging_ramp) {
+        (HeatColoring::Gradient { min, max, colors, .. }, Some(pattern), true) => {
+            let config = chart.style.cartesian.painted.color.base.gradient.as_ref().ok_or_else(|| diag::err_internal("a heatmap's style holds `color.gradient`"))?;
+            Some(bound::DivergingTexture { hinge: colors.pivot_span().map_or((min + max) / 2.0, |(pivot, ..)| pivot), shared_arm: ScaleTarget::of(config).arm_mode == "asymmetric", canvas: pattern.canvas.clone() })
+        }
+        _ => None,
+    };
     let heatmap = Heatmap {
         x: Dimension { domain: x_domain, title: x_shown },
         y: Dimension { domain: y_domain, title: y_shown },
@@ -776,7 +821,9 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         slots: heat_slots,
         pattern,
         tints,
+        texture,
         label_divides,
+        gap: chart.style.gap,
         strip_ends,
         rows: dataset.rows.len(),
         x_grain,

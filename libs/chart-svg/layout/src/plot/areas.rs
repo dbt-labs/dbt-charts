@@ -5,11 +5,12 @@
 //!
 //! A single series' area paints as backdrop, halo line, fill, zero rule, edge line (the
 //! rule after the edge when the edge is a canvas-colored separator, so it does not notch the rule
-//! where the series runs along zero). A stack paints each band as one path, the fill outlined by the
-//! perimeter stroke, and knocks the stack's outer edge out when that stroke is the canvas's.
+//! where the series runs along zero). A stack paints each band as a fill with no outline, then a seam along each band's
+//! top, and knocks the tops out when the seam is the canvas's.
 
-use d3rs::shape::{area_path, line_segments, stacked_area_path, Curve};
-use scene::{Attrs, Node, PathData, Role};
+use d3rs::shape::{area_path, line_path, line_segments, Curve};
+use diagnostic::{diag, Diagnostic};
+use scene::{Attrs, Node, PathCommand, PathData, Role, Shape};
 
 use crate::knockout::{knock_out_along, Knocked};
 
@@ -19,6 +20,57 @@ use crate::scene_path::scene_path;
 /// The mark group of the backdrop and of the fills.
 pub const BACKDROP_LAYER: &str = "layer_0_marks";
 pub const FILL_LAYER: &str = "layer_2_marks";
+/// The mark group of a stack's seams, drawn over every band's fill.
+pub const SEAM_LAYER: &str = "layer_3_marks";
+
+const SEAM_CLIP: &str = "dbt-seam-clip-";
+
+/// The name of the mask a stack's envelope is knocked out with.
+const SEAM_MASK: &str = "ko-seam";
+
+/// The `<clipPath>` a stack's seams and the canvas under them draw in, and its `url(#id)`: the bands' own x extent `left..right`
+/// over the plot's `height`, `width` past it for a seam's stroke. A seam runs on past the band (`grid_meet`), and the grid meet
+/// steps this clip out with the fills, so each seam ends square and flush with the band's edge.
+pub fn seam_clip(scope: &str, panel: usize, (left, right): (f64, f64), height: f64, width: f64) -> (Node, String) {
+    let id = format!("{SEAM_CLIP}{scope}-{panel}");
+    let (top, bottom) = (-width, height + width);
+    let rect = PathData(vec![PathCommand::M(left, top), PathCommand::L(right, top), PathCommand::L(right, bottom), PathCommand::L(left, bottom), PathCommand::Z]);
+    let url = format!("url(#{id})");
+    (Node::new(Role::Chrome, Attrs::new().set("id", &id), Shape::ClipPath(vec![Node::path(Role::Chrome, rect, Attrs::new())])), url)
+}
+
+/// The stack's lower edge, the lowest bottom of `bands` at each x, when it leaves the `floor` anywhere: there it borders the
+/// canvas, as a centered stack's or one below zero does, and takes a seam as the bands' tops do. A stack on its floor has none.
+/// The bands a held legend view hides are empty; every other stands on the same xs.
+pub fn lower_edge(bands: &[Vec<(f64, f64, f64)>], floor: f64) -> Result<Option<Vec<(f64, f64)>>, Diagnostic> {
+    let mut drawn = bands.iter().filter(|band| !band.is_empty());
+    let Some(first) = drawn.next() else { return Ok(None) };
+    let mut edge: Vec<(f64, f64)> = first.iter().map(|&(x, _, bottom)| (x, bottom)).collect();
+    for band in drawn {
+        if band.len() != edge.len() || band.iter().zip(&edge).any(|(point, low)| point.0 != low.0) {
+            return Err(diag::err_internal("a stack's bands stand on different xs".to_string()));
+        }
+        for (low, &(_, _, bottom)) in edge.iter_mut().zip(band) {
+            low.1 = low.1.max(bottom);
+        }
+    }
+    Ok(edge.iter().any(|&(_, y)| y != floor).then_some(edge))
+}
+
+/// Whether `node` is the mask [`knock_out_envelope`] cuts.
+pub fn is_seam_mask(node: &Node) -> bool {
+    matches!(node.shape, Shape::Mask { .. }) && node.attrs.get("id").is_some_and(|id| id.starts_with(SEAM_MASK))
+}
+
+/// Whether `node` draws in a [`seam_clip`].
+pub fn in_seam_clip(node: &Node) -> bool {
+    node.attrs.get("clip-path").is_some_and(|clip| clip.strip_prefix("url(#").is_some_and(|id| id.starts_with(SEAM_CLIP)))
+}
+
+/// Whether `node` is a [`seam_clip`].
+pub fn is_seam_clip(node: &Node) -> bool {
+    matches!(node.shape, Shape::ClipPath(_)) && node.attrs.get("id").is_some_and(|id| id.starts_with(SEAM_CLIP))
+}
 
 /// Vega-Lite's area baseline (`zeroOrMin`): the scale's own zero when the domain `[lo, hi]` includes it,
 /// else the plot's bottom edge. A log scale has no zero, and an explicit `zero: false` yields to an
@@ -44,86 +96,37 @@ pub fn backdrop(runs: &[Vec<(f64, f64)>], floor: f64, curve: Curve, canvas: &str
     area(Role::Chrome, runs, floor, curve, fill_attrs(canvas, 1.0, None), BACKDROP_LAYER, anchor)
 }
 
-/// `fill` outlined by a stacked band's perimeter stroke: one path is both, so no separate edge line draws over it.
-pub fn band_attrs(fill: Attrs, stroke: &str, width: f64, cap: &str, join: &str) -> Attrs {
-    fill.set("stroke", stroke)
-        .num("stroke-width", width)
-        .set("stroke-linecap", cap)
-        .set("stroke-linejoin", join)
-}
-
-/// The outline of a drawn stack as runs of `(x, top, bottom)`: at each x the highest top and the lowest bottom of
-/// any series, one run per stretch of x that some series covers. Its edge is the part of the stack that borders
-/// nothing else. `runs` are every run of every series.
-pub fn stack_envelope<'a>(
-    runs: impl Iterator<Item = &'a Vec<(f64, f64, f64)>> + Clone,
-) -> Vec<Vec<(f64, f64, f64)>> {
-    let mut spans: Vec<(f64, f64)> = runs
-        .clone()
-        .filter_map(|run| Some((run.first()?.0, run.last()?.0)))
-        .collect();
-    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut merged: Vec<(f64, f64)> = Vec::new();
-    for (start, end) in spans {
-        match merged.last_mut() {
-            Some(last) if start <= last.1 => last.1 = last.1.max(end),
-            _ => merged.push((start, end)),
-        }
-    }
-    let mut columns: Vec<(f64, f64, f64)> = runs
-        .flatten()
-        .map(|&(x, top, bottom)| (x, top.min(bottom), top.max(bottom)))
-        .collect();
-    columns.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut by_x: Vec<(f64, f64, f64)> = Vec::new();
-    for (x, top, bottom) in columns {
-        match by_x.last_mut() {
-            Some(last) if last.0 == x => (last.1, last.2) = (last.1.min(top), last.2.max(bottom)),
-            _ => by_x.push((x, top, bottom)),
-        }
-    }
-    merged
-        .iter()
-        .map(|&(start, end)| {
-            by_x.iter()
-                .filter(|c| start <= c.0 && c.0 <= end)
-                .copied()
-                .collect()
-        })
-        .collect()
-}
-
-/// Whether a stack's perimeter is a halo: stroked in the canvas, so that along the stack's outer edge it knocks out
-/// the grid and tints under it (while the seams between bands keep their canvas stroke).
+/// Whether a stack's seams are a halo: stroked in the canvas, so that along the bands' tops they knock out the grid and
+/// tints under them.
 pub fn edge_is_halo(stroke: &str, canvas: &str, width: f64) -> bool {
     stroke.eq_ignore_ascii_case(canvas) && width > 0.0
 }
 
-/// `bands` with the stack's outer edge knocked out (`knockout::knock_out_along`): the envelope of `runs`, stroked `width`
-/// wide as the bands' perimeters are, cuts a mask `name` in the chart's id `scope` over the `plot` box. The
-/// undercoat goes in before the annotations that tint over it.
-pub fn knock_out_envelope<'a>(
+/// `bands` with their seams knocked out (`knockout::knock_out_along`): every one of `edges`, stroked `width` wide as the seams
+/// are, cuts the seam mask in the chart's id `scope` over the `plot` box. The undercoat goes in before the annotations that
+/// tint over it.
+pub fn knock_out_envelope(
     bands: Vec<Node>,
-    runs: impl Iterator<Item = &'a Vec<(f64, f64, f64)>> + Clone,
+    edges: &[Vec<(f64, f64)>],
     curve: Curve,
     canvas: &str,
-    (name, scope): (&str, &str),
+    scope: &str,
     plot: (f64, f64),
     (cap, join): (&str, &str),
     width: f64,
 ) -> Knocked {
-    let envelope = stacked_area_path(&stack_envelope(runs), curve);
     let outline = Node::path(
         Role::Chrome,
-        scene_path(&envelope),
+        scene_path(&line_path(edges, curve)),
         Attrs::new()
+            .set("fill", "none")
             .set("stroke-linecap", cap)
             .set("stroke-linejoin", join),
     );
     knock_out_along(
         bands,
         canvas,
-        name,
+        SEAM_MASK,
         scope,
         (0.0, 0.0, plot.0, plot.1),
         outline,

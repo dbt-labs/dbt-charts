@@ -64,7 +64,7 @@ def test_board_level_axis_quantitative_key_stripped(catalog: YamlSchemaCatalog) 
     )
     migrated = _migrate(raw, catalog)
     assert "axis_quantitative" not in migrated["style"]["charts"]["heatmap"]
-    assert migrated["style"]["charts"]["heatmap"]["cell_padding"] == 4
+    assert migrated["style"]["charts"]["heatmap"]["gap"] == 4
 
 
 @pytest.mark.parametrize("family", OTHER_CARTESIAN_FAMILIES)

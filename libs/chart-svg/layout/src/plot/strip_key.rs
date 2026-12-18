@@ -14,6 +14,16 @@ const LABEL_GAP: f64 = 5.0;
 /// The space between the strip and the chart under it.
 const STRIP_GAP: f64 = 12.0;
 
+/// The height of a strip's row, and the gap under it, for labels of `size`.
+pub fn row_height(size: f64) -> f64 {
+    SWATCH.max(size) + STRIP_GAP
+}
+
+/// The baseline of a strip's labels in a row starting at `y`.
+pub fn row_baseline(y: f64, size: f64) -> f64 {
+    y + (SWATCH.max(size) + size * 0.7) / 2.0
+}
+
 enum Item {
     Swatch { x: f64, fill: String },
     Label { x: f64, text: String, width: f64 },
@@ -65,7 +75,7 @@ impl StripKey {
         let last_width = measure(&last)?;
         let width = x + last_width;
         items.push(Item::Label { x, text: last, width: last_width });
-        Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), features: face.features.to_vec(), width, height: SWATCH.max(size) + STRIP_GAP })
+        Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), features: face.features.to_vec(), width, height: row_height(size) })
     }
 
     /// [`Self::new`] in a legend label's `font`, the face the measurer
@@ -81,7 +91,7 @@ impl StripKey {
     pub fn nodes(&self, (x, y): (f64, f64)) -> Vec<Node> {
         let size = self.size;
         let row = SWATCH.max(size);
-        let baseline = y + (row + size * 0.7) / 2.0;
+        let baseline = row_baseline(y, size);
         self.items
             .iter()
             .map(|item| match item {

@@ -1033,7 +1033,7 @@ fn compact_counterpart(format: &ResolvedFormat) -> Option<AuthoredFormat> {
 }
 
 /// How a key reads in the rows, the string a strip groups a row's x or color by ([`value_to_key`]).
-pub(crate) fn key_text(key: &Key) -> String {
+pub fn key_text(key: &Key) -> String {
     match key {
         Key::Null => String::new(),
         Key::Bool(value) => value.to_string(),

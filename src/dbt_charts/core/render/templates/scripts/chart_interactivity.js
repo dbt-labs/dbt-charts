@@ -602,13 +602,6 @@
             '" style="color:' + ts.value.font.color + ';text-decoration:underline;display:inline-block;max-width:100%;vertical-align:bottom;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + text + '</a>';
     }
 
-    function formatFieldName(key) {
-        return escapeHtml(key
-            .replace(/_/g, ' ')
-            .replace(/-/g, ' ')
-            .replace(/\b\w/g, function (c) { return c.toUpperCase(); }));
-    }
-
     function formatValue(value) {
         if (value === null || value === undefined) return "__DCT_NULL_DISPLAY__";
         return escapeHtml(value);
@@ -1576,8 +1569,10 @@
     /*{# carries the baseline in its own transform. #}*/
     const SVG_NS = 'http://www.w3.org/2000/svg';
     const MARKER_DOT_RADIUS = 5;
-    const MARKER_RING_GAP = 4;
+    const MARKER_RING_GAP = 3;
     const MARKER_STROKE_WIDTH = 2;
+    /*{# A scatter ring at a glyph's own weight. #}*/
+    const POINT_RING_STROKE_WIDTH = 1.25;
 
     function svgNode(name, attrs) {
         const el = document.createElementNS(SVG_NS, name);
@@ -2044,7 +2039,7 @@
             r: (Math.max(box.width, box.height) / 2) + MARKER_RING_GAP,
             fill: 'none',
             stroke: datumColor(mark, chartEl, chartBackground(mark)),
-            'stroke-width': MARKER_STROKE_WIDTH,
+            'stroke-width': POINT_RING_STROKE_WIDTH,
         }));
     }
 
@@ -2191,12 +2186,15 @@
         return isPatternUrl(paint) ? null : paint;
     }
 
-    /*{# A line is keyed with a line, not a filled square that reads as a bar; #}*/
-    /*{# a patterned mark (an area band's hover target too) is always a fill. #}*/
+    /*{# A line on a chart that also draws bars or points is keyed with a line; #}*/
+    /*{# on a chart of lines or areas alone it is keyed with the square. A #}*/
+    /*{# patterned mark (an area band's hover target too) is always a fill. #}*/
     /*{# Its hover target is either the stroke itself or the invisible point a #}*/
     /*{# line layer lays over each datum to be hoverable (opacity 0). #}*/
     function isStrokedMark(mark) {
         if (mark.hasAttribute('data-dbt-ink')) return false;
+        const chartEl = mark.closest('.dbt-chart');
+        if (isConnectedChart(chartEl) && !chartEl.querySelector('[data-dct-role="bar"]')) return false;
         const fill = mark.getAttribute('fill');
         if ((!fill || fill === 'none') && markSeriesColor(mark)) return true;
         /*{# Stored renders without data-dct-role are English. #}*/
@@ -2226,6 +2224,27 @@
         return '<svg data-dbt-tooltip-key width="16" height="12" viewBox="0 0 16 12" style="display:inline-block;' +
             'margin-right:6px;flex-shrink:0;"><rect x="0.5" y="0.5" width="15" height="11" fill="' +
             paint + '" stroke="' + swatchColor(ink) + '" stroke-width="1"/></svg>';
+    }
+
+    /*{# A hollow glyph keys its card with itself: a filled square names a mark #}*/
+    /*{# the chart never draws. The view box clears half the stroke all round, #}*/
+    /*{# so the glyph is never clipped. #}*/
+    const GLYPH_SWATCH_PX = 12;
+    const PATH_DATA = /^[MLHVCSQTAZmlhvcsqtaz0-9.,eE\s+-]+$/;
+    function glyphSwatch(mark) {
+        if (!isSymbolMark(mark) || isHoverTarget(mark) || mark.getAttribute('fill') !== 'none') return null;
+        const d = mark.getAttribute('d');
+        const ink = mark.getAttribute('stroke');
+        if (!d || !PATH_DATA.test(d) || !isColor(ink)) return null;
+        const width = Number(mark.getAttribute('stroke-width') || 1);
+        const box = mark.getBBox();
+        const pad = width / 2;
+        const view = [box.x - pad, box.y - pad, box.width + 2 * pad, box.height + 2 * pad];
+        const scale = GLYPH_SWATCH_PX / Math.max(view[2], view[3]);
+        return '<svg data-dbt-tooltip-glyph width="' + view[2] * scale + '" height="' + view[3] * scale +
+            '" viewBox="' + view.join(' ') + '" style="display:inline-block;margin-right:6px;flex-shrink:0;">' +
+            '<path d="' + d + '" fill="none" stroke="' + ink + '" stroke-width="' + width +
+            '" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>';
     }
 
     function seriesSwatch(color, asLine) {
@@ -2260,15 +2279,15 @@
     /*{# is which -- no title-text matching needed). Both set the themed value #}*/
     /*{# color EXPLICITLY: without it the text inherits the page/iframe default #}*/
     /*{# (black), which vanishes on dark-box themes (stark, plain, editorial). #}*/
-    function headerRow(entry, seriesColor, ts) {
-        const swatch = entry.swatch && seriesColor ? seriesSwatch(seriesColor) : '';
+    function headerRow(entry, seriesColor, ts, glyph) {
+        const swatch = entry.swatch && seriesColor ? glyph || seriesSwatch(seriesColor) : '';
         return '<div style="display:flex;align-items:center;font-weight:700;padding:2px 0 4px;color:' +
             ts.value.font.color + ';">' + swatch + formatValue(entry.value) + '</div>';
     }
 
-    function seriesRow(entry, seriesColor, ts) {
+    function seriesRow(entry, seriesColor, ts, glyph) {
         const color = entry.swatch || seriesColor;
-        const swatch = color ? seriesSwatch(color) : '';
+        const swatch = !entry.swatch && glyph ? glyph : color ? seriesSwatch(color) : '';
         return '<div style="display:flex;align-items:center;padding:2px 0;color:' +
             ts.value.font.color + ';">' + swatch + formatValue(entry.value) + '</div>';
     }
@@ -2284,12 +2303,13 @@
         return m ? { whole: m[1], tail: (m[2] || '') + m[3] } : null;
     }
 
-    /*{# The widest tail (point, fraction, suffix) among a tooltip's numbers, in #}*/
-    /*{# ch: every tail cell takes this width, so the points share one x. #}*/
+    /*{# The widest tail (point, fraction, suffix) among a tooltip's numbers, #}*/
+    /*{# `tooltip:` rows included, in ch: every tail cell takes this width, so #}*/
+    /*{# the points share one x. #}*/
     function decimalTailWidth(entries) {
         let widest = 0;
         entries.forEach(function (e) {
-            const parts = e.role === 'value' ? decimalParts(e.value) : null;
+            const parts = e.role === 'value' || (e.role === 'extra' && !e.link) ? decimalParts(e.value) : null;
             if (parts) widest = Math.max(widest, parts.tail.length);
         });
         return widest;
@@ -2315,7 +2335,7 @@
         const valueColor = entry.muted ? ts.label.font.color : ts.value.font.color;
         return (
             '<div style="' + rowStyle + '">' +
-                '<span style="display:flex;align-items:center;color:' + ts.label.font.color + ';font-weight:' + labelWeight + ';">' + (entry.swatch ? seriesSwatch(entry.swatch) : '') + (entry.role === 'extra' ? escapeHtml(entry.label) : formatFieldName(entry.label)) + '</span>' +
+                '<span style="display:flex;align-items:center;color:' + ts.label.font.color + ';font-weight:' + labelWeight + ';">' + (entry.swatch ? seriesSwatch(entry.swatch) : '') + escapeHtml(entry.label) + '</span>' +
                 '<span style="color:' + valueColor + ';font-weight:' + ts.value.font.weight + ';text-align:right;font-variant-numeric:tabular-nums lining-nums;' + (entry.link ? 'min-width:0;' : '') + '">' + (entry.link ? extraValueHtml(entry, ts) : alignedValue(entry.value, tailWidth)) + '</span>' +
             '</div>'
         );
@@ -2328,21 +2348,21 @@
     /*{# An 'order' entry carries no `label` -- it's sort metadata for the #}*/
     /*{# x-unified path (xUnifiedRow filters to role === 'value' and never sees #}*/
     /*{# it), not a row to render here. Skipping it explicitly, rather than #}*/
-    /*{# falling through to valueRow(), avoids formatFieldName(undefined). #}*/
+    /*{# falling through to valueRow(), avoids escapeHtml(undefined). #}*/
     /*{# A value row with nothing to say (an optional second line, like a #}*/
     /*{# duration's other unit when it matches the first) is left out. #}*/
-    function singleMarkHtml(entries, seriesColor, ts) {
+    function singleMarkHtml(entries, seriesColor, ts, glyph) {
         const tailWidth = decimalTailWidth(entries);
         let dividerDrawn = false;
         return entries.map(function (entry) {
-            if (entry.role === 'header') return headerRow(entry, seriesColor, ts);
-            if (entry.role === 'series') return seriesRow(entry, seriesColor, ts);
+            if (entry.role === 'header') return headerRow(entry, seriesColor, ts, glyph);
+            if (entry.role === 'series') return seriesRow(entry, seriesColor, ts, glyph);
             if (entry.role === 'order') return '';
             if (entry.role === 'value' && entry.value === '') return '';
             if (entry.role === 'extra') {
                 const ruled = !dividerDrawn;
                 dividerDrawn = true;
-                return valueRow(entry, ts, false, 0, ruled);
+                return valueRow(entry, ts, false, tailWidth, ruled);
             }
             return valueRow(entry, ts, entry.role === 'total', tailWidth, false);
         }).join('');
@@ -2375,7 +2395,7 @@
     function xUnifiedRow(entries, seriesColor, isActive, ts, hasPercent, asLine, recede) {
         const series = markSeriesEntry(entries);
         const values = entries.filter(function (e) { return e.role === 'value'; });
-        const label = series ? formatValue(series.value) : (values[0] ? formatFieldName(values[0].label) : '');
+        const label = series ? formatValue(series.value) : (values[0] ? escapeHtml(values[0].label) : '');
         const swatch = seriesColor ? seriesSwatch(seriesColor, asLine) : '';
 
         /*{# active_marker='fill' (default): background-only tint on the row that #}*/
@@ -2479,7 +2499,7 @@
         const label = (
             '<div style="grid-column:' + labelSpan + ';' + borderTop +
                 'margin-top:4px;padding:4px 8px 0 0;color:' + ts.label.font.color + ';font-weight:' + ts.value.font.weight + ';">' +
-                formatFieldName(entry.label) +
+                escapeHtml(entry.label) +
             '</div>'
         );
         /*{# The total tracks the weight of the numbers it sums: dim when a #}*/
@@ -2701,7 +2721,7 @@
         const draw = function (rowCap) {
             tooltipTemplate.innerHTML = (useXUnified
                 ? xUnifiedHtml(mark, entries, matches, ts, rowCap)
-                : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts)) + linkHint;
+                : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts, glyphSwatch(lone.mark))) + linkHint;
             syncChildren(state.tooltip, tooltipTemplate.content);
         };
         draw(matches.length);

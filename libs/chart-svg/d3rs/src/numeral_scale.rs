@@ -117,11 +117,16 @@ fn natural_tier(value: f64) -> Option<i32> {
     TIERS.iter().rev().copied().find(|&tier| value.abs() >= 10f64.powi(tier))
 }
 
-/// The SI tier most of `values` fall in: every non-zero value votes its natural tier, and a value below
-/// thousands votes `None`. Where tiers tie the higher one wins; a tie that includes `None` has no tier.
-fn majority_tier(values: &[f64]) -> Option<i32> {
+/// The tier of a run of labels: its natural tier, and 0 below thousands, where a label carries no letter.
+fn run_tier(value: f64) -> Option<i32> {
+    if value.abs() < 1e3 { Some(0) } else { natural_tier(value) }
+}
+
+/// The SI tier most of `values` fall in: every non-zero value votes its `tier`, and a `None` vote is no tier. Where
+/// tiers tie the higher one wins; a tie that includes `None` has no tier.
+fn majority_tier(values: &[f64], tier: fn(f64) -> Option<i32>) -> Option<i32> {
     let mut tally: Vec<(Option<i32>, usize)> = Vec::new();
-    for tier in values.iter().filter(|&&value| value != 0.0).map(|&value| natural_tier(value)) {
+    for tier in values.iter().filter(|&&value| value != 0.0).map(|&value| tier(value)) {
         match tally.iter_mut().find(|(seen, _)| *seen == tier) {
             Some((_, count)) => *count += 1,
             None => tally.push((tier, 1)),
@@ -139,7 +144,7 @@ fn majority_tier(values: &[f64]) -> Option<i32> {
 /// [`majority_tier`]), or `None` when the column does not compact. A column also has none when its extreme value
 /// is short of the compaction digits or has outgrown its tier (a repeating suffix).
 pub fn shared_scale_for_column(values: &[f64]) -> Option<SharedScale> {
-    let majority_tier = majority_tier(values)?;
+    let majority_tier = majority_tier(values, natural_tier)?;
     let extreme = values.iter().fold(0.0_f64, |acc, &value| acc.max(value.abs()));
     if integer_digit_count(extreme) < COMPACTION_DIGIT_THRESHOLD {
         return None;
@@ -452,53 +457,70 @@ pub fn render_align<'a>(
 /// thousands) and none would print below 0.1 in it; an even split does not.
 pub fn run_joins_axis(values: &[f64], axis_exponent: i32) -> bool {
     let nonzero: Vec<f64> = values.iter().filter(|value| **value != 0.0).map(|value| value.abs()).collect();
-    let in_axis_tier = nonzero.iter().filter(|value| (if **value < 1e3 { Some(0) } else { natural_tier(**value) }) == Some(axis_exponent)).count();
+    let in_axis_tier = nonzero.iter().filter(|value| run_tier(**value) == Some(axis_exponent)).count();
     in_axis_tier * 2 > nonzero.len() && nonzero.iter().all(|value| value / 10f64.powi(axis_exponent) >= 0.1)
 }
 
-/// `bare_run_decimals`: the decimal places a run joining its axis shares, a ceiling pinned to the smallest of
-/// its ordinary labels (the most common integer-digit count among those in the axis's magnitude), at the
-/// significant figures of `sig_figs` (6 when the spec has none).
-pub fn bare_run_decimals(values: &[f64], axis_exponent: i32, sig_figs: Option<usize>) -> Result<u32, String> {
-    let scaled: Vec<f64> = values.iter().filter(|value| **value != 0.0 && natural_tier(**value) == Some(axis_exponent)).map(|value| value.abs() / 10f64.powi(axis_exponent)).collect();
-    let ordinary = most_common(scaled.iter().map(|value| integer_digit_count(*value))).ok_or_else(|| format!("a run joining the 10^{axis_exponent} axis has no label in it"))?;
-    let pivot = scaled.iter().copied().filter(|value| integer_digit_count(*value) == ordinary).fold(f64::INFINITY, f64::min);
-    let exponent = pivot.log10().floor() as i64 + 1;
-    Ok((sig_figs.unwrap_or(6) as i64 - exponent).max(0) as u32)
+/// What bounds the decimals a set shares, before any all-zero place is dropped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ceiling {
+    /// Enough decimals for the figures (6 when `None`) at the smallest ordinary label of the set's magnitude.
+    Figures(Option<usize>),
+    /// Enough decimals for the figures at the integer-digit count most labels of 1 or more have, never more than any label
+    /// carries (`4.5` stays `4.5`, not `4.50`), and never more than `cap` where the format trims.
+    Fixed { figures: usize, cap: Option<u32> },
+    /// The percent spec's own precision (6 when `None`); no places at all when a nonzero label would print below 0.1.
+    Percent(Option<usize>),
 }
 
-/// The decimal places a set of unscaled labels shares: enough for `sig_figs` figures at the integer-digit count most
-/// labels of 1 or more have, and never more than any label carries (`4.5` stays `4.5`, not `4.50`). `None` when no
-/// label is 1 or more.
-pub fn fixed_run_decimals(values: &[f64], sig_figs: usize) -> Option<u32> {
-    let ordinary = most_common(values.iter().filter(|value| value.abs() >= 1.0).map(|value| integer_digit_count(*value)))?;
-    let carried = values.iter().map(|value| value.abs().to_string().split_once('.').map_or(0, |(_, places)| places.len() as u32)).max().unwrap_or(0);
-    Some((sig_figs as u32).saturating_sub(ordinary).min(carried))
+/// The places a set of labels shares in `10^exponent` units.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetPlaces {
+    pub decimals: u32,
+    /// The integer digits most of the set's labels have.
+    pub ordinary_digits: u32,
+    /// The decimals left once every trailing place that is zero in all ordinary labels is dropped (`25 40 62`; `2.0 1.4`,
+    /// not `2.00 1.40`); an ordinary label keeps the rest, zeros included (`39.8 40.0 40.1`).
+    pub pad: u32,
 }
 
-/// `percent_run_decimals`: the decimals a run under a percent axis prints in percent units, `None` when a
-/// nonzero label would print below 0.1 and the run keeps its `%`.
-pub fn percent_run_decimals(values: &[f64], precision: Option<usize>) -> Option<u32> {
-    (!values.iter().any(|value| *value != 0.0 && value.abs() * 100.0 < 0.1)).then_some(precision.map_or(6, |precision| precision as u32))
-}
-
-/// `bare_run_grid`: `(ordinary integer digits, pad places)` of a bare run. When every ordinary label would end
-/// in `.0` at `decimals` the run drops the place (`25 40 62`), else ordinary labels keep `decimals`, zeros
-/// included (`39.8 40.0 40.1`). `in_tier_only` limits the vote to labels whose magnitude is the axis's.
-pub fn bare_run_grid(values: &[f64], axis_exponent: i32, decimals: u32, in_tier_only: bool) -> (u32, u32) {
+/// `set_places`: the one law of the places a set of labels shares, in `10^exponent` units under `ceiling`. `in_tier_only`
+/// limits the vote to labels whose magnitude is `exponent`'s. `None` where the ceiling finds no labels to vote or a
+/// percent set cannot share (a nonzero label prints below 0.1).
+pub fn set_places(values: &[f64], exponent: i32, ceiling: Ceiling, in_tier_only: bool) -> Option<SetPlaces> {
+    let decimals = match ceiling {
+        Ceiling::Figures(figures) => {
+            let scaled: Vec<f64> = values.iter().filter(|value| **value != 0.0 && run_tier(**value) == Some(exponent)).map(|value| value.abs() / 10f64.powi(exponent)).collect();
+            let ordinary = most_common(scaled.iter().map(|value| integer_digit_count(*value)))?;
+            let pivot = scaled.iter().copied().filter(|value| integer_digit_count(*value) == ordinary).fold(f64::INFINITY, f64::min);
+            (figures.unwrap_or(6) as i64 - (pivot.log10().floor() as i64 + 1)).max(0) as u32
+        }
+        Ceiling::Fixed { figures, cap } => {
+            let ordinary = most_common(values.iter().filter(|value| value.abs() >= 1.0).map(|value| integer_digit_count(*value)))?;
+            let carried = values.iter().map(|value| carried_decimals(*value)).max().unwrap_or(0);
+            let needed = (figures as u32).saturating_sub(ordinary).min(carried);
+            cap.map_or(needed, |cap| needed.min(cap))
+        }
+        Ceiling::Percent(precision) => {
+            if values.iter().any(|value| *value != 0.0 && value.abs() * 100.0 < 0.1) {
+                return None;
+            }
+            precision.map_or(6, |precision| precision as u32)
+        }
+    };
     let scaled: Vec<f64> = values
         .iter()
-        .filter(|value| **value != 0.0 && (!in_tier_only || natural_tier(**value) == Some(axis_exponent)))
-        .map(|value| if axis_exponent < 0 { value.abs() * 10f64.powi(-axis_exponent) } else { value.abs() / 10f64.powi(axis_exponent) })
+        .filter(|value| **value != 0.0 && (!in_tier_only || run_tier(**value) == Some(exponent)))
+        .map(|value| if exponent < 0 { value.abs() * 10f64.powi(-exponent) } else { value.abs() / 10f64.powi(exponent) })
         .collect();
-    let digits = most_common(scaled.iter().filter(|value| **value >= 1.0).map(|value| integer_digit_count(*value))).unwrap_or(0);
-    let unit = 10f64.powi(decimals as i32);
-    let whole = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == digits).all(|value| (value * unit).round_ties_even() % unit == 0.0);
-    (digits, if whole { 0 } else { decimals })
+    let ordinary_digits = most_common(scaled.iter().filter(|value| **value >= 1.0).map(|value| integer_digit_count(*value))).unwrap_or(0);
+    let units: Vec<f64> = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == ordinary_digits).map(|value| (value * 10f64.powi(decimals as i32)).round_ties_even()).collect();
+    let pad = (0..decimals).find(|places| units.iter().all(|units| units % 10f64.powi((decimals - places) as i32) == 0.0)).unwrap_or(decimals);
+    Some(SetPlaces { decimals, ordinary_digits, pad })
 }
 
-/// The places a run of value labels shares when each label carries its own SI letter (the run does not join its
-/// value axis, or the chart has none): the decimals and ordinary integer digits of the magnitude most labels fall in.
+/// The places a run of value labels shares when each label carries its own SI letter, or none under a thousand (the
+/// run does not join its value axis, or the chart has none): the decimals and ordinary integer digits of the magnitude most labels fall in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuffixedRun {
     pub tier: i32,
@@ -511,21 +533,50 @@ pub struct SuffixedRun {
 /// `suffixed_run`: the shared places of a run whose labels each carry their own letter, at `sig_figs` significant
 /// figures, in their [`majority_tier`]. `None` when a nonzero label is below 1 or the run has no majority tier.
 pub fn suffixed_run(values: &[f64], sig_figs: usize) -> Option<SuffixedRun> {
+    let mut figures = sig_figs;
+    loop {
+        let run = suffixed_run_at(values, figures)?;
+        if figures >= sig_figs + MAX_CLOSE_FIGURES || !run.all_print_alike(values) {
+            return Some(run);
+        }
+        figures += 1;
+    }
+}
+
+/// The figures a set may add, one at a time, to tell close values apart.
+const MAX_CLOSE_FIGURES: usize = 3;
+
+fn suffixed_run_at(values: &[f64], sig_figs: usize) -> Option<SuffixedRun> {
     if values.iter().any(|value| *value != 0.0 && value.abs() < 1.0) {
         return None;
     }
-    let tier = majority_tier(values)?;
-    let decimals = bare_run_decimals(values, tier, Some(sig_figs)).ok()?;
-    let (ordinary_digits, pad) = bare_run_grid(values, tier, decimals, true);
+    let tier = majority_tier(values, run_tier)?;
+    let SetPlaces { decimals, ordinary_digits, pad } = set_places(values, tier, Ceiling::Figures(Some(sig_figs)), true)?;
     Some(SuffixedRun { tier, decimals, ordinary_digits, pad, sig_figs })
 }
 
 impl SuffixedRun {
+    /// Whether the set's different values all print as the same figures (`185.1m 184.6m 185.2m` at three figures, all `185m`):
+    /// close values, which the set tells apart with one more figure. One label that already differs, a `132m` beside
+    /// two `185m`, leaves the set as it is.
+    fn all_print_alike(&self, values: &[f64]) -> bool {
+        let printed = |value: f64| -> Option<(i64, i64)> {
+            let (precision, _) = self.precision(value)?;
+            let scaled = value / 10f64.powi(self.tier);
+            let places = precision as i32 - integer_digit_count(scaled.abs()) as i32;
+            Some(((scaled * 10f64.powi(places)).round() as i64, i64::from(places)))
+        };
+        let keys: Vec<(i64, i64)> = values.iter().filter_map(|&value| printed(value)).collect();
+        let (Some(&first), Some(key)) = (values.first(), keys.first()) else { return false };
+        keys.len() == values.len() && values.iter().any(|&value| value != first) && keys.iter().all(|other| other == key)
+    }
+
     /// The `s` spec's precision and whether it trims for `value`, `None` for a label outside the run's tier, or one
-    /// its figures round up out of it. An ordinary label prints the run's places, zeros included. Any other keeps its
-    /// own figures, zeros included, where they fit the run's places, else the run's places shorten it and its zeros trim.
+    /// its figures round up out of it. An ordinary label prints the run's places, zeros included where they are digits of
+    /// the raw number ([`real_places`]). Any other keeps its own figures, the same zeros included, where they fit the run's
+    /// places, else the run's places shorten it and its zeros trim.
     pub fn precision(&self, value: f64) -> Option<(usize, bool)> {
-        if natural_tier(value) != Some(self.tier) {
+        if run_tier(value) != Some(self.tier) {
             return None;
         }
         let scaled = value.abs() / 10f64.powi(self.tier);
@@ -535,10 +586,34 @@ impl SuffixedRun {
             return None;
         }
         if digits == self.ordinary_digits as usize {
-            return Some((digits + self.pad as usize, false));
+            return Some((digits + real_places(value, self.tier, self.pad) as usize, false));
         }
-        Some(if self.sig_figs.saturating_sub(digits) <= self.decimals as usize { (self.sig_figs, false) } else { (digits + self.decimals as usize, true) })
+        // A label never rounds its integer part: it keeps at least its integer digits.
+        Some(if self.sig_figs.saturating_sub(digits) <= self.decimals as usize {
+            let figures = whole_figures(value, self.sig_figs);
+            (figures.min(digits + real_places(value, self.tier, (figures - digits) as u32) as usize), false)
+        } else {
+            (digits + self.decimals as usize, true)
+        })
     }
+}
+
+/// The decimal places `value` carries as written (`20.5`: 1, `5100`: 0).
+fn carried_decimals(value: f64) -> u32 {
+    value.abs().to_string().split_once('.').map_or(0, |(_, places)| places.len() as u32)
+}
+
+/// The most of a run's `places` a label of `value` prints in `10^exponent` units: a padded zero only where it is a digit
+/// of the raw number (`5.10k`, `2.0m`), never past its own decimals (`10` beside `20.5`, not `10.0`).
+pub fn real_places(value: f64, exponent: i32, places: u32) -> u32 {
+    places.min((exponent + carried_decimals(value) as i32).max(0) as u32)
+}
+
+/// The significant figures `value` prints at under `sig_figs`: never fewer than its integer digits in its own SI tier, so
+/// 132,400 at two figures reads `132k`, not `130k`.
+pub fn whole_figures(value: f64, sig_figs: usize) -> usize {
+    let scaled = value.abs() / 10f64.powi(natural_tier(value).unwrap_or(0));
+    sig_figs.max(integer_digit_count(scaled) as usize)
 }
 
 /// The most frequent digit count, the larger on a tie, so a run prints the same whatever its row order.
@@ -561,8 +636,7 @@ mod run_tests {
     fn a_run_mostly_in_millions_joins_the_millions_axis_at_shared_decimals() {
         let run = [1_000_000.0, 1_250_000.0, 800_000.0];
         assert!(run_joins_axis(&run, 6));
-        assert_eq!(bare_run_decimals(&run, 6, Some(3)), Ok(2));
-        assert_eq!(bare_run_grid(&run, 6, 2, true), (1, 2));
+        assert_eq!(set_places(&run, 6, Ceiling::Figures(Some(3)), true), Some(SetPlaces { decimals: 2, ordinary_digits: 1, pad: 2 }));
     }
 
     #[test]
@@ -591,6 +665,12 @@ mod run_tests {
     }
 
     #[test]
+    fn a_suffixed_run_at_two_figures_never_rounds_a_labels_integer_part() {
+        let run = suffixed_run(&[132_400.0, 61_800.0, 46_700.0, 2_070.0], 2).unwrap();
+        assert_eq!([132_400.0, 61_800.0, 2_070.0].map(|value| run.precision(value)), [Some((3, false)), Some((2, false)), Some((1, true))]);
+    }
+
+    #[test]
     fn a_suffixed_run_shortens_a_stray_label_to_the_runs_places_and_trims_it() {
         let run = suffixed_run(&[412_000.0, 380_000.0, 455_000.0, 8040.0], 3).unwrap();
         assert_eq!(run, SuffixedRun { tier: 3, decimals: 0, ordinary_digits: 3, pad: 0, sig_figs: 3 });
@@ -599,13 +679,42 @@ mod run_tests {
     }
 
     #[test]
-    fn a_suffixed_run_leaves_other_tiers_sub_one_labels_and_unlettered_majorities_alone() {
+    fn a_suffixed_run_leaves_other_tiers_and_sub_one_labels_alone() {
         let mixed = [412_000.0, 398_000.0, 405_000.0, 1_100_000.0, 1_210_000.0];
         assert_eq!(suffixed_run(&mixed, 3).unwrap().precision(1_210_000.0), None);
         assert_eq!(suffixed_run(&[412_000.0, 0.5, 380_000.0], 3), None);
-        assert_eq!(suffixed_run(&[12.0, 25.0, 412_000.0], 3), None);
+        assert_eq!(suffixed_run(&[12.0, 25.0, 412_000.0], 3).unwrap().precision(412_000.0), None, "a lettered stray beside an unlettered run");
         let carried = [412_000.0, 380_000.0, 999_600.0];
         assert_eq!(suffixed_run(&carried, 3).unwrap().precision(999_600.0), None, "rounds up into millions, outside the run");
+    }
+
+    #[test]
+    fn a_run_under_a_thousand_shares_places_by_the_same_rule_and_never_rounds_an_integer() {
+        let run = suffixed_run(&[7.2, 13.1], 2).unwrap();
+        assert_eq!(run, SuffixedRun { tier: 0, decimals: 0, ordinary_digits: 2, pad: 0, sig_figs: 2 });
+        assert_eq!([7.2, 13.1].map(|value| run.precision(value)), [Some((1, true)), Some((2, false))], "7 and 13");
+        let run = suffixed_run(&[132.4, 61.8, 46.7], 2).unwrap();
+        assert_eq!(run.precision(132.4), Some((3, false)), "132, never 130");
+        assert_eq!(suffixed_run(&[800.0, 900.0, 1234.0], 2).unwrap().precision(1234.0), None, "1,234 keeps its letter (1.2k), never 1,200");
+    }
+
+    #[test]
+    fn a_run_drops_every_trailing_place_that_is_zero_in_all_its_ordinary_labels() {
+        assert_eq!(set_places(&[2_000_000.0, 1_400_000.0], 6, Ceiling::Figures(Some(3)), false), Some(SetPlaces { decimals: 2, ordinary_digits: 1, pad: 1 }), "2.0m and 1.4m, never 2.00m");
+        assert_eq!(set_places(&[4.0, 5.0, 6.0], 0, Ceiling::Figures(Some(2)), false), Some(SetPlaces { decimals: 1, ordinary_digits: 1, pad: 0 }), "4 5 6");
+        assert_eq!(set_places(&[4.1, 5.0, 6.2], 0, Ceiling::Figures(Some(2)), false), Some(SetPlaces { decimals: 1, ordinary_digits: 1, pad: 1 }), "5.0 beside 4.1 is a real digit");
+    }
+
+    #[test]
+    fn a_runs_padded_zero_prints_only_where_it_is_a_digit_of_the_raw_number() {
+        let run = suffixed_run(&[10.0, 20.5], 3).unwrap();
+        assert_eq!([10.0, 20.5].map(|value| run.precision(value)), [Some((2, false)), Some((3, false))], "10 and 20.5, never 10.0");
+        let run = suffixed_run(&[4920.0, 5100.0, 11_010.0], 3).unwrap();
+        assert_eq!([4920.0, 5100.0, 11_010.0].map(|value| run.precision(value)), [Some((3, false)); 3], "4.92k 5.10k 11.0k: the zeros are its hundreds and tens");
+        let run = suffixed_run(&[2_000_000.0, 1_400_000.0], 3).unwrap();
+        assert_eq!(run.precision(2_000_000.0), Some((2, false)), "2.0m beside 1.4m");
+        let run = suffixed_run(&[39.8, 40.0, 40.1], 3).unwrap();
+        assert_eq!([39.8, 40.0, 40.1].map(|value| run.precision(value)), [Some((3, false)), Some((2, false)), Some((3, false))], "39.8 40 40.1");
     }
 
     #[test]
@@ -616,10 +725,9 @@ mod run_tests {
 
     #[test]
     fn a_percent_run_drops_a_place_every_label_ends_in_zero_and_keeps_its_sign_below_a_tenth() {
-        assert_eq!(percent_run_decimals(&[0.4, 0.25, 0.62], Some(1)), Some(1));
-        assert_eq!(bare_run_grid(&[0.4, 0.25, 0.62], -2, 1, false), (2, 0));
-        assert_eq!(bare_run_grid(&[0.398, 0.4, 0.401], -2, 1, false), (2, 1));
-        assert_eq!(percent_run_decimals(&[0.4, 0.0004], Some(1)), None);
+        assert_eq!(set_places(&[0.4, 0.25, 0.62], -2, Ceiling::Percent(Some(1)), false), Some(SetPlaces { decimals: 1, ordinary_digits: 2, pad: 0 }));
+        assert_eq!(set_places(&[0.398, 0.4, 0.401], -2, Ceiling::Percent(Some(1)), false), Some(SetPlaces { decimals: 1, ordinary_digits: 2, pad: 1 }));
+        assert_eq!(set_places(&[0.4, 0.0004], -2, Ceiling::Percent(Some(1)), false), None);
     }
 
     #[test]
@@ -627,8 +735,7 @@ mod run_tests {
         let low_first = [9_400.0, 9_800.0, 10_200.0, 10_800.0];
         let high_first = [10_200.0, 10_800.0, 9_400.0, 9_800.0];
         for run in [low_first, high_first] {
-            assert_eq!(bare_run_decimals(&run, 3, Some(3)), Ok(1), "{run:?}");
-            assert_eq!(bare_run_grid(&run, 3, 1, true), (2, 1), "{run:?}");
+            assert_eq!(set_places(&run, 3, Ceiling::Figures(Some(3)), true), Some(SetPlaces { decimals: 1, ordinary_digits: 2, pad: 1 }), "{run:?}");
         }
     }
 }

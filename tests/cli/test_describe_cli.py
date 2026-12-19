@@ -106,6 +106,22 @@ class TestDftDescribeRichOutput:
         assert result.exit_code == 0
         assert "Sales Dashboard" in result.output
 
+    def test_outline_text_output_names_each_query_without_its_sql(
+        self, tmp_path: Path
+    ) -> None:
+        (tmp_path / "dbt_charts.yml").write_text("# project marker\n")
+        board = tmp_path / "sales.yml"
+        board.write_text(_BOARD_YAML)
+
+        result = runner.invoke(
+            app, ["describe", str(board), "--project-dir", str(tmp_path)]
+        )
+        assert result.exit_code == 0, result.output
+        assert "revenue" in result.output and "chars" in result.output
+        assert "used by trend" in result.output
+        assert "SELECT month" not in result.output
+        assert "describe_board again with query=" in result.output
+
     def test_text_output_prints_each_querys_sql(self, tmp_path: Path) -> None:
         (tmp_path / "dbt_charts.yml").write_text("# project marker\n")
         board = tmp_path / "sales.yml"
@@ -120,7 +136,15 @@ class TestDftDescribeRichOutput:
         )
 
         result = runner.invoke(
-            app, ["describe", str(board), "--project-dir", str(tmp_path)]
+            app,
+            [
+                "describe",
+                str(board),
+                "--query",
+                "revenue",
+                "--project-dir",
+                str(tmp_path),
+            ],
         )
         assert result.exit_code == 0, result.output
         lines = result.output.splitlines()
@@ -153,9 +177,9 @@ class TestDftDescribeRichOutput:
             in result.output.splitlines()
         )
 
-    @pytest.mark.parametrize("chart", [[], ["--chart", "trend"]])
+    @pytest.mark.parametrize("focus", [["--query", "revenue"], ["--chart", "trend"]])
     def test_board_title_resolves_to_its_file(
-        self, tmp_path: Path, chart: list[str]
+        self, tmp_path: Path, focus: list[str]
     ) -> None:
         (tmp_path / "dbt_charts.yml").write_text("# project marker\n")
         (tmp_path / "charts").mkdir()
@@ -163,7 +187,7 @@ class TestDftDescribeRichOutput:
 
         result = runner.invoke(
             app,
-            ["describe", "Sales Dashboard", *chart, "--project-dir", str(tmp_path)],
+            ["describe", "Sales Dashboard", *focus, "--project-dir", str(tmp_path)],
         )
         assert result.exit_code == 0, result.output + (result.stderr or "")
         assert "SELECT month, SUM(amount) AS total FROM orders GROUP BY 1" in (
@@ -241,22 +265,6 @@ class TestDftDescribeMissingBoard:
             assert parsed.message
 
 
-_BAD_BOARD = """
-queries:
-  revenue:
-    sql: SELECT month, SUM(revenue) FROM orders GROUP BY 1
-    source: analytics
-charts:
-  revenue_trend:
-    query: nonexistent_query
-    type: bar
-    x: month
-    y: revenue
-rows:
-  - revenue_trend
-"""
-
-
 class TestDftDescribeMultiPathArgv:
     """dct describe accepts multiple positional paths (shell-expanded globs)."""
 
@@ -301,7 +309,7 @@ class TestDftDescribeMultiPathArgv:
         good = tmp_path / "good.yml"
         good.write_text(_BOARD_YAML)
         bad = tmp_path / "bad.yml"
-        bad.write_text(_BAD_BOARD)
+        bad.write_text("title: broken\nq: [oops\n")
 
         result = runner.invoke(
             app,
@@ -320,7 +328,7 @@ class TestDftDescribeMultiPathArgv:
         good = tmp_path / "good.yml"
         good.write_text(_BOARD_YAML)
         bad = tmp_path / "bad.yml"
-        bad.write_text(_BAD_BOARD)
+        bad.write_text("title: broken\nq: [oops\n")
 
         result = runner.invoke(
             app,
@@ -420,6 +428,8 @@ class TestDftDescribeJsonMalformed:
             [
                 "describe",
                 "charts/board.yml",
+                "--chart",
+                "broken_chart",
                 "--project-dir",
                 str(tmp_path / "project"),
                 "--json",
@@ -454,7 +464,6 @@ def test_cli_describe_command_uses_project_session_with_block(tmp_path: Path) ->
             queries=[],
             charts=[],
             variables=[],
-            layout=None,
             notes=None,
         )
     ]

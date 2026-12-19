@@ -63,123 +63,28 @@ def _write_board(tmp_path: Path, content: str = _BOARD_YAML) -> Path:
 # ---------------------------------------------------------------------------
 
 
-class TestDescribeBoardDescribesQueriesChartsVariablesLayout:
-    """describe_board returns a populated DescribeBoardResult for a valid board."""
+class TestDescribeBoardChart:
+    """`chart=` keeps the compiled description: encoding and the queries it reads."""
 
-    def test_describes_queries_charts_variables_layout(
+    def test_describes_the_chart_with_its_encoding_and_queries(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         from dbt_charts.agent_api.describe import describe_board
 
-        result = describe_board(_write_board(tmp_path), project=local_project(tmp_path))
+        result = describe_board(
+            _write_board(tmp_path), project=local_project(tmp_path), chart="trend"
+        )
 
         assert result.success is True
-        assert result.title == "Sales Dashboard"
-        assert result.notes == "Monthly revenue breakdown"
-
-        # Queries
-        assert {q.name for q in result.queries} == {"revenue", "product_list"}
-        revenue = next(q for q in result.queries if q.name == "revenue")
-        assert revenue.type == "sql"
-        assert revenue.source == "analytics"
-        assert revenue.sql is not None
-        product_list = next(q for q in result.queries if q.name == "product_list")
-        assert product_list.type == "sql"
-        assert product_list.source == "files"
-
-        # Charts
-        assert {c.name for c in result.charts} == {"trend", "breakdown"}
-        trend = next(c for c in result.charts if c.name == "trend")
-        assert trend.query == "revenue"
-        assert trend.type == "line"
-        assert trend.title == "Revenue Trend"
-        assert trend.encoding.get("x") == "month"
-        assert trend.encoding.get("y") == "total"
-
-        # Variables
-        assert len(result.variables) == 1
-        region = result.variables[0]
-        assert region.name == "region"
-        assert region.options == ["North", "South", "East", "West"]
-
-        # Layout — chart names appear in declared order
-        assert result.layout is not None
-        assert result.layout.primitive == "rows"
-        assert result.layout.items == ["trend", "breakdown"]
-
-        # `label` is a KPI render hint, not an encoding channel; it must not
-        # leak into a bar/line chart's encoding even if the field defaults to ""
-        for c in result.charts:
-            assert "label" not in c.encoding
-
-
-class TestDescribeBoardKeepsWhatTheNormalizedBoardSaid:
-    """Describe's output predates the engine's board document: a donut is a pie, and a tabs
-    board lists the hidden select its layout generates."""
-
-    def test_a_donut_is_described_as_a_pie(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        from dbt_charts.agent_api.describe import describe_board
-
-        board = _write_board(
-            tmp_path,
-            """
-title: Share
-queries:
-  seats:
-    columns: [plan, n]
-    values:
-      - [free, 1]
-charts:
-  donut:
-    query: seats
-    type: donut
-    color: plan
-    theta: n
-rows:
-  - donut
-""",
+        (trend,) = result.charts
+        assert (trend.type, trend.title, trend.query) == (
+            "line",
+            "Revenue Trend",
+            "revenue",
         )
-        result = describe_board(board, project=local_project(tmp_path))
-
-        assert result.success is True, result.errors
-        assert [c.type for c in result.charts] == ["pie"]
-
-    def test_a_tabs_board_lists_its_hidden_tab_variable(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        from dbt_charts.agent_api.describe import describe_board
-
-        board = _write_board(
-            tmp_path,
-            """
-title: Tabbed
-tabs:
-  One:
-    rows:
-      - type: kpi
-        query:
-          columns: [v]
-          values:
-            - [1]
-        value: v
-  Two:
-    rows:
-      - type: kpi
-        query:
-          columns: [v]
-          values:
-            - [2]
-        value: v
-""",
-        )
-        result = describe_board(board, project=local_project(tmp_path))
-
-        assert result.success is True, result.errors
-        (tab,) = result.variables
-        assert tab.name.startswith("_tab_")
-        assert (tab.type, tab.default, tab.options) == ("select", "one", ["one", "two"])
+        assert trend.encoding == {"x": "month", "y": "total"}
+        assert [q.name for q in result.queries] == ["revenue"]
+        assert result.queries[0].sql is not None
 
 
 class TestDescribeBoardOnNonFilesystemProject:
@@ -226,7 +131,9 @@ rows:
   - combo
 """
         )
-        result = describe_board(board_path, project=local_project(tmp_path))
+        result = describe_board(
+            board_path, project=local_project(tmp_path), chart="combo"
+        )
         assert result.success is True
         combo = next(c for c in result.charts if c.name == "combo")
         assert combo.encoding["y"] == ["revenue", "profit"]
@@ -261,7 +168,7 @@ class TestDescribeBoardReturnsDiagnostics:
         bad.write_text(
             "charts:\n  c:\n    query: nonexistent\n    type: bar\n    x: x\n    y: y\nrows:\n  - c\n"
         )
-        result = describe_board(bad, project=local_project(tmp_path))
+        result = describe_board(bad, project=local_project(tmp_path), chart="c")
 
         assert result.success is False
         assert len(result.errors) > 0
@@ -666,7 +573,6 @@ class TestDescribeBoardChartScope:
         assert result.charts[0].title == "Revenue Trend"
         assert [q.name for q in result.queries] == ["revenue"]
         assert [v.name for v in result.variables] == ["region"]
-        assert result.layout is None
 
     def test_chart_scope_keeps_layer_queries(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
@@ -934,7 +840,7 @@ class TestDescribeTemplates:
 
         project = _template_project(tmp_path)
         (tmp_path / "b.yml").write_text(_CUSTOM_BOARD)
-        result = describe_board(Path("b.yml"), project=project)
+        result = describe_board(Path("b.yml"), project=project, chart="flow")
 
         assert result.success is True, result.errors
         chart = result.charts[0]
@@ -951,7 +857,9 @@ class TestDescribeTemplates:
             '    x: a\n    y: b\n    options:\n      palette: "#ff0000"\n', ""
         )
         (tmp_path / "b.yml").write_text(board)
-        result = describe_board(Path("b.yml"), project=FilesystemProject(tmp_path))
+        result = describe_board(
+            Path("b.yml"), project=FilesystemProject(tmp_path), chart="flow"
+        )
 
         assert result.success is True, result.errors
         assert result.charts[0].template is None

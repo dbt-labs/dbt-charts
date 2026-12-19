@@ -266,6 +266,14 @@ pub fn layer_point(layer: usize, ring: Option<(&str, f64)>, (px, py): (f64, f64)
     Ok(Node::circle(Role::Mark { layer, series: None, datum: None }, (0.0, 0.0), radius, attrs).translate(px, py))
 }
 
+/// A layer dot of `radius` at `at`, with the canvas ring of width `halo` it stands on (`marks.point.halo`) first: the scatter
+/// point's ring ([`crate::plot::points::canvas_ring`]), and like it none under [`crate::plot::points::RING_MIN_AREA`].
+pub fn haloed(dot: Node, at: (f64, f64), radius: f64, halo: Option<f64>, canvas: &str) -> Vec<Node> {
+    use crate::plot::points::{RING_MIN_AREA, canvas_ring, disc};
+    let ring = halo.filter(|halo| *halo > 0.0 && 4.0 * radius * radius >= RING_MIN_AREA).map(|halo| canvas_ring(&disc(radius), canvas, halo, at));
+    ring.into_iter().chain([dot]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

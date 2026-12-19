@@ -1,0 +1,3 @@
+kind: Fixes
+body: A line broken by a null value shows a ball and its value at each end of the break where its labels name the first and last points.
+time: 2026-12-17T13:29:29.503294-08:00

@@ -70,7 +70,7 @@ use board_model::board::Board;
 use board_model::chart::{ColorColumn, Columns, MultiplesScale, ScatterChart};
 use board_model::ids::ChartId;
 use board_model::primitives::SizeScaleType;
-use board_model::style::marks::{labels_drawn, LabelVisible, PointLabelsStyle};
+use board_model::style::marks::{labels_drawn, LabelVisible, MarkLabelsBase, PointLabelsStyle};
 use board_model::style::scatter::ScatterFrame;
 use d3rs::vega_symbol::VegaSymbol;
 use column_types::Dataset;
@@ -272,8 +272,7 @@ fn point_style(chart: &ScatterChart, colored: bool) -> Result<PointStyle, Diagno
 /// labels' own format over the measure axis'. A text y gives the labels' quantitative channel no position, so none is drawn.
 /// `colored` is whether the chart has a `color:` channel, whose series ink a label with no font color takes; the theme sets a gray
 /// one, so a label takes the series' ink only where `font.color: series` is authored.
-fn point_labels(chart: &ScatterChart, placed: &Placed<'_>, p: &Prelude<'_>, (locale, rows): (&crate::formats::locale::NumberLocale, &[serde_json::Map<String, serde_json::Value>]), (colored, y_nominal, y_right): (bool, bool, bool), (panels, axis_format): (&[Vec<Datum>], &ResolvedFormat)) -> Result<Option<bound::LineLabels>, Diagnostic> {
-    let labels = &chart.style.marks.point.point.labels;
+fn point_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &Prelude<'_>, (locale, rows): (&crate::formats::locale::NumberLocale, &[serde_json::Map<String, serde_json::Value>]), (colored, y_nominal, y_right): (bool, bool, bool), (panels, axis_format): (&[Vec<Datum>], &ResolvedFormat)) -> Result<Option<bound::LineLabels>, Diagnostic> {
     if !labels_drawn(&labels.base.visible) {
         return Ok(None);
     }
@@ -295,6 +294,20 @@ fn point_labels(chart: &ScatterChart, placed: &Placed<'_>, p: &Prelude<'_>, (loc
     }
     bound.series_ink = bound.color.is_none() && (colored || matches!(labels.font.as_ref().and_then(|font| font.color.as_ref()), Some(Engine::Rule(_))));
     Ok(Some(bound))
+}
+
+/// Whether each series of `plot` is one point, so its `color:` names the point: one plain point layer in one panel, sized and
+/// shaped alike, keyed by a category with two or more series.
+fn names_its_points(plot: &bound::Plane) -> bool {
+    let [layer] = plot.layers() else { return false };
+    let Mark::Points { shape: Shape::Symbol(_), size: None } = &layer.mark else { return false };
+    let [datums] = layer.panels.as_slice() else { return false };
+    let mut held = vec![0_usize; plot.series().len()];
+    for datum in datums {
+        held[datum.series] += 1;
+    }
+    plot.panels() == &bound::Panels::Single && plot.gradient().is_none() && !plot.magnitude_colored() && held.len() >= 2 && held.iter().all(|&count| count == 1)
+        && plot.series().iter().all(|series| !matches!(series.key, bound::SeriesKey::Measure(_)))
 }
 
 /// The point mark's authored `shape` (`point_glyph`): its Vega symbol, a circle when `auto`.
@@ -2014,14 +2027,16 @@ pub fn bind(
         .y
         .first()
         .is_some_and(|axis| axis.side == bound::Side::Right);
-    let value_labels = point_labels(
-        chart,
-        placed,
-        &p,
-        (locale, &dataset.rows),
-        (colored, y_nominal, y_right),
-        (&panels, &y_axis_format),
-    )?;
+    let own_labels = &chart.style.marks.point.point.labels;
+    let value_labels = point_labels(own_labels, placed, &p, (locale, &dataset.rows), (colored, y_nominal, y_right), (&panels, &y_axis_format))?;
+    // Each point named by its `color:` cell, which an attempt to name the points instead of keying them draws.
+    let name_labels = match color_field {
+        Some(field) if value_labels.is_none() && patches.is_empty() => {
+            let names = PointLabelsStyle { base: MarkLabelsBase { visible: Engine::Value(LabelVisible::All), field: Some(field.to_string()), ..own_labels.base.clone() }, ..own_labels.clone() };
+            point_labels(&names, placed, &p, (locale, &dataset.rows), (colored, y_nominal, y_right), (&panels, &y_axis_format))?
+        }
+        _ => None,
+    };
     // A label inked in its series follows the point's own color once a rule repaints it.
     if value_labels.as_ref().is_some_and(|labels| labels.series_ink) {
         for patch in patches.values_mut() {
@@ -2127,14 +2142,27 @@ pub fn bind(
         let (x_axis, y_axis) = (framed(&p.x_ladder, "axis_x", p.x_scale, authored_ends.0.as_ref()), framed(&p.y_ladder, "axis_y", p.y_scale, authored_ends.1.as_ref()));
         match super::scatter_frame::range_frame(context, placed.public_id, &plot, chart.style.marks.point.halo, chart.style.series_symbols.as_ref().map(|symbols| symbols.0.as_slice()), color_field.is_some_and(|field| crate::category_colors::category_scale_for(scales, field).is_some()), &x_axis, &y_axis) {
             Ok(range) => plot.with_frame(range),
-            // A frame this chart cannot draw is its card when the author set it; a theme's stays off.
-            Err(error) if error.code.starts_with("ERR-SCATTER-FRAME") && !placed.authored("frame") => plot,
+            // A frame this chart cannot draw is its card when the author set it; a theme's stays off, its y title still over the plot.
+            Err(error) if error.code.starts_with("ERR-SCATTER-FRAME") && !placed.authored("frame") => plot.with_flat_y_title(),
             // The engine raises the frame's own errors as the chart's card.
             Err(error) if error.code.starts_with("ERR-SCATTER-FRAME") => return Ok(failure_card(id, error.with_sink_param("chart_id", placed.public_id.into()))),
             Err(error) => return Err(error),
         }
     } else {
         plot
+    };
+    let plot = match name_labels {
+        Some(labels) if view.is_none() && derived.key_visible && placed.typed_asks()?.is_none() && names_its_points(&plot) => {
+            let attempt = match plot.frame() {
+                Some(frame) => frame.key.as_ref().map(|key| plot.clone().with_frame(bound::RangeFrame { names: Some(key.face.clone()), key: None, ..frame.clone() })),
+                None => Some(plot.clone().named_points(labels)),
+            };
+            match attempt {
+                Some(attempt) => plot.with_direct(bound::DirectPlacement::Auto, Some(Ok(attempt))),
+                None => plot,
+            }
+        }
+        _ => plot,
     };
     // A view that hides points is drawn over the plot as it draws with none, whose box it keeps.
     let plot = match view.filter(Variable::is_held) {

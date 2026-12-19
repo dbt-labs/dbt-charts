@@ -70,7 +70,7 @@ impl ResolvedFormat {
             let rounded = (mantissa + 0.5).floor() * 10f64.powi(power);
             (format!("{sign},.{}~f", -power), rounded.copysign(scaled))
         } else if scaled.abs().log10().floor() as i64 + 1 == i64::from(ordinary_digits) {
-            (format!("{sign},.{pad}f"), scaled)
+            (format!("{sign},.{}f", d3rs::numeral_scale::real_places(value, exponent, pad)), scaled)
         } else {
             (format!("{sign},.{decimals}~f"), scaled)
         };
@@ -97,15 +97,14 @@ impl ResolvedFormat {
         let joins = run && axis_shown;
         if let Some(values) = set.filter(|_| joins && percent) {
             let precision = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
-            if let Some(decimals) = d3rs::numeral_scale::percent_run_decimals(values, precision) {
-                let (ordinary_digits, pad) = d3rs::numeral_scale::bare_run_grid(values, -2, decimals, false);
+            if let Some(d3rs::numeral_scale::SetPlaces { decimals, ordinary_digits, pad }) = d3rs::numeral_scale::set_places(values, -2, d3rs::numeral_scale::Ceiling::Percent(precision), false) {
                 return Ok((self.bare_run(Some(BareRun { exponent: -2, decimals, ordinary_digits, pad }))?, None));
             }
             return Ok((self.clone(), None));
         }
         if self.is_house_si() {
-            return match set.filter(|_| run) {
-                Some(values) if axis_shown => Ok((self.clone(), Some(LabelRun { format: self.clone(), values: values.to_vec() }))),
+            return match set {
+                Some(values) if run && axis_shown => Ok((self.clone(), Some(LabelRun { format: self.clone(), values: values.to_vec() }))),
                 Some(values) => Ok((self.suffixed_run(values)?, None)),
                 None => Ok((self.clone(), None)),
             };
@@ -116,7 +115,19 @@ impl ResolvedFormat {
         }
     }
 
-    /// This percent or fixed-point format at the places `values` share (`bare_run_grid`: dropped where every ordinary
+    /// The format a line's end values print in, the set `values`: a house SI format reads at the `compact` format's
+    /// figures and the set shares its places (`suffixed_run`); any other is [`Self::label_fallback`]'s.
+    pub fn end_values(&self, values: &[f64], axis_shown: bool) -> Result<ResolvedFormat, Diagnostic> {
+        if !self.is_house_si() {
+            return Ok(self.label_fallback(Some(values), false, axis_shown)?.0);
+        }
+        let compact = d3rs::format::predefined_spec("compact").ok_or_else(|| Diagnostic::refused("no `compact` format".to_string()))?;
+        let figures = d3rs::format::parse_parts(compact.d3).map_err(Diagnostic::refused)?.precision.ok_or_else(|| Diagnostic::refused("`compact` has no figures".to_string()))?;
+        let spec = d3rs::format::with_precision(&self.spec, figures).map_err(Diagnostic::refused)?;
+        ResolvedFormat { spec, keeps_integers: true, ..self.clone() }.suffixed_run(values)
+    }
+
+    /// This percent or fixed-point format at the places `values` share (`set_places`: dropped where every ordinary
     /// label is whole there), zeros included. A fixed-point format's own places are a floor, or a ceiling where it trims
     /// them (`,.2~f`: up to two). A set a percent run cannot share keeps the trimmed house percent, and any other format
     /// is unchanged.
@@ -127,12 +138,15 @@ impl ResolvedFormat {
         }
         let parts = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?;
         let places = match parts.type_ {
-            '%' => d3rs::numeral_scale::percent_run_decimals(values, parts.precision).map(|decimals| d3rs::numeral_scale::bare_run_grid(values, -2, decimals, false).1),
-            'f' => parts.precision.zip(d3rs::numeral_scale::fixed_run_decimals(values, house_sig_figs()?)).map(|(own, needed)| {
-                let own = own as u32;
-                let shared = d3rs::numeral_scale::bare_run_grid(values, 0, if parts.trim { needed.min(own) } else { needed }, false).1;
-                if parts.trim { shared } else { shared.max(own) }
-            }),
+            '%' => d3rs::numeral_scale::set_places(values, -2, d3rs::numeral_scale::Ceiling::Percent(parts.precision), false).map(|shared| shared.pad),
+            'f' => match parts.precision {
+                Some(own) => {
+                    let own = own as u32;
+                    let ceiling = d3rs::numeral_scale::Ceiling::Fixed { figures: house_sig_figs()?, cap: parts.trim.then_some(own) };
+                    d3rs::numeral_scale::set_places(values, 0, ceiling, false).map(|shared| if parts.trim { shared.pad } else { shared.pad.max(own) })
+                }
+                None => None,
+            },
             _ => return Ok(self.clone()),
         };
         let Some(places) = places else {
@@ -148,11 +162,12 @@ impl ResolvedFormat {
     /// it (`run_joins_axis`), else each label with its own letter.
     pub fn si_run(&self, values: &[f64], exponent: i32) -> Result<ResolvedFormat, Diagnostic> {
         if !d3rs::numeral_scale::run_joins_axis(values, exponent) {
-            return Ok(ResolvedFormat { suffixed: self.suffixed_run(values)?.suffixed, ..self.bare_run(None)? });
+            let run = self.suffixed_run(values)?;
+            return Ok(ResolvedFormat { suffixed: run.suffixed, floors_under_one: run.floors_under_one, ..self.bare_run(None)? });
         }
         let sig_figs = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
-        let decimals = d3rs::numeral_scale::bare_run_decimals(values, exponent, sig_figs).map_err(Diagnostic::refused)?;
-        let (ordinary_digits, pad) = d3rs::numeral_scale::bare_run_grid(values, exponent, decimals, true);
+        let d3rs::numeral_scale::SetPlaces { decimals, ordinary_digits, pad } = d3rs::numeral_scale::set_places(values, exponent, d3rs::numeral_scale::Ceiling::Figures(sig_figs), true)
+            .ok_or_else(|| Diagnostic::refused(format!("a run joining the 10^{exponent} axis has no label in it")))?;
         self.bare_run(Some(BareRun { exponent, decimals, ordinary_digits, pad }))
     }
 
@@ -160,7 +175,12 @@ impl ResolvedFormat {
     /// (`suffixed_run`).
     pub fn suffixed_run(&self, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
         let sig_figs = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
-        Ok(ResolvedFormat { suffixed: sig_figs.and_then(|sig_figs| d3rs::numeral_scale::suffixed_run(values, sig_figs)), ..self.clone() })
+        // A value under 1 beside a set that is mostly larger prints as the bound `<1` and does not vote.
+        let floors = super::sub_unit_values_floor(values);
+        let voters: Vec<f64> = if floors { values.iter().copied().filter(|value| value.abs() >= 1.0).collect() } else { values.to_vec() };
+        // House money under a thousand prints whole units or cents (`cents_spec`), never a run's tenths.
+        let run = sig_figs.and_then(|sig_figs| d3rs::numeral_scale::suffixed_run(&voters, sig_figs)).filter(|run| run.tier != 0 || !self.is_house_money());
+        Ok(ResolvedFormat { suffixed: run, floors_under_one: self.floors_under_one || (floors && run.is_some()), ..self.clone() })
     }
 
     /// This format without the symbol or prefix its axis declares, painting `run`'s bare digits or,
@@ -185,6 +205,14 @@ impl ResolvedFormat {
 
     /// The value painted through the spec, prefix, suffix, notation and sign placement.
     pub fn paint(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        if self.places_shared && self.spec.ends_with('%') && !self.spec.contains('~') {
+            // A shared percent place prints only where the raw number carries it (`40%` beside `39.8%`, `40.0%` for 40.04).
+            let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
+            let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+            let places = self.spec[dot + 1..dot + 1 + digits].parse::<u32>().map_err(|e| Diagnostic::refused(format!("{:?}: {e}", self.spec)))?;
+            let own = format!("{}.{}{}", &self.spec[..dot], d3rs::numeral_scale::real_places(value, -2, places), &self.spec[dot + 1 + digits..]);
+            return self.paint_as(locale, &own, self.notation, value);
+        }
         if self.places_shared && value == 0.0 && !self.spec.contains('~') {
             let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
             let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
@@ -225,7 +253,13 @@ impl ResolvedFormat {
         if value.abs() < 1.0 {
             return self.paint_as(locale, &self.sub_unit_band(value)?, None, value);
         }
-        self.paint_as(locale, &self.spec, Some(self.notation.unwrap_or(Notation::Narrative)), value)
+        let spec = if self.keeps_integers {
+            let figures = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision.ok_or_else(|| Diagnostic::refused(format!("{:?} has no figures", self.spec)))?;
+            d3rs::format::with_precision(&self.spec, d3rs::numeral_scale::whole_figures(value, figures)).map_err(Diagnostic::refused)?
+        } else {
+            self.spec.clone()
+        };
+        self.paint_as(locale, &spec, Some(self.notation.unwrap_or(Notation::Narrative)), value)
     }
 
     /// The spec a house SI format prints `value` in (`sub_unit_guarded_format`): its own from 1 up,
@@ -565,6 +599,16 @@ mod suffixed_run_tests {
     fn a_suffixed_run_beside_an_axis_it_does_not_join_prints_the_same_places() {
         let format = house(".3~s").si_run(&DAILY30, 6).unwrap();
         assert_eq!(painted(&format, &DAILY30), ["4.92k", "5.10k", "5.70k", "10.8k", "11.0k", "9.99k"]);
+    }
+
+    #[test]
+    fn a_value_under_one_prints_as_the_bound_beside_an_axis_it_does_not_join_as_it_does_beside_none() {
+        let values = [412_000.0, 380_000.0, 455_000.0, 0.4];
+        let locale = NumberLocale::en_us();
+        let beside_axis = house(".3~s").si_run(&values, 6).unwrap();
+        let (beside_none, _) = house(".3~s").label_fallback(Some(&values), true, false).unwrap();
+        assert_eq!(beside_axis.paint_label(&locale, 0.4).unwrap(), "<1");
+        assert_eq!(beside_none.paint_label(&locale, 0.4).unwrap(), "<1");
     }
 
     #[test]

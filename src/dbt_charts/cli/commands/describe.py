@@ -33,9 +33,10 @@ def describe_command(
     project: FilesystemProject,
     all_charts: bool = False,
     chart: str | None = None,
+    query: str | None = None,
     json_output: bool = False,
 ) -> None:
-    """Describe the project (no paths), or the structure of board files or one chart."""
+    """Describe the project (no paths), or board files, or one chart or query of one."""
     from dbt_charts.agent_api import ProjectSession
     from dbt_charts.agent_api.describe import describe_project
 
@@ -48,7 +49,7 @@ def describe_command(
         return
 
     with ProjectSession.from_project(project) as project_session:
-        results = project_session.describe_paths(paths, chart)
+        results = project_session.describe_paths(paths, chart, query)
     _emit(results, json_output=json_output)
 
 
@@ -171,7 +172,9 @@ def _emit(results: list[DescribeBoardResult], *, json_output: bool) -> None:
             # Plain echo, as in _print_overview: SQL must not wrap or be read
             # as markup.
             for q in r.queries:
-                typer.echo(f"  {q.name}  {q.type}  {q.summary}")
+                size = f"  {q.sql_chars} chars" if q.sql_chars is not None else ""
+                readers = f"  used by {', '.join(q.used_by)}" if q.used_by else ""
+                typer.echo(f"  {q.name}  {q.type}  {q.summary}{size}{readers}")
                 if q.sql:
                     typer.echo(textwrap.indent(q.sql.rstrip(), "    "))
             console.print()
@@ -190,7 +193,7 @@ def _emit(results: list[DescribeBoardResult], *, json_output: bool) -> None:
                 enc = ", ".join(f"{k}={v}" for k, v in c.encoding.items())
                 name = "inline" if c.inline_template else c.template
                 template = ": ".join(filter(None, [name, c.template_description]))
-                t.add_row(c.name, c.type, c.query, enc, template)
+                t.add_row(c.name, c.type, c.query or "", enc, template)
             console.print(t)
             console.print()
 
@@ -209,10 +212,8 @@ def _emit(results: list[DescribeBoardResult], *, json_output: bool) -> None:
             console.print(t)
             console.print()
 
-        if r.layout:
-            console.print("[bold]Layout[/bold]")
-            console.print(f"  {r.layout.primitive}: {', '.join(r.layout.items)}")
-            console.print()
+        if r.hint:
+            typer.echo(r.hint)
 
     if has_errors:
         raise typer.Exit(1)

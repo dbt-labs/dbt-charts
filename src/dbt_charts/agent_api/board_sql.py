@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,8 +42,6 @@ from dbt_charts.core.validate import normalize_data_for_json
 
 # The reserved name the transient query runs under in the board's query set.
 ADHOC_QUERY = "_adhoc"
-# Every `{{ queries.NAME }}` and `{{ queries.NAME.cache }}` reference in authored SQL.
-_QUERY_REF_RE = re.compile(r"{{\s*queries\.([A-Za-z_]\w*)")
 
 
 def _inherited_source(sql: str, queries: Mapping[str, PlannedQuery]) -> str | None:
@@ -56,7 +53,7 @@ def _inherited_source(sql: str, queries: Mapping[str, PlannedQuery]) -> str | No
     """
     sources = {
         source
-        for name in set(_QUERY_REF_RE.findall(sql))
+        for name in embedded_queries(sql)
         if name in queries and (source := queries[name]["source"]) is not None
     }
     return sources.pop() if len(sources) == 1 else None

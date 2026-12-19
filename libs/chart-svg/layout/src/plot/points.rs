@@ -329,6 +329,11 @@ pub fn points(plot: &bound::Plane, (layer, panel): (usize, usize), marks: &MarkL
 /// The smallest point area that stands on a ring, 4.5 px across: under it the ring is most of what shows.
 pub(crate) const RING_MIN_AREA: f64 = 20.25;
 
+/// A disc of radius `r` centered on the origin.
+pub(crate) fn disc(r: f64) -> scene::PathData {
+    scene::PathData::new().move_to(r, 0.0).arc_to(r, true, -r, 0.0).arc_to(r, true, r, 0.0).close()
+}
+
 /// The canvas-colored ring of `halo` px a solid point of path `d` at `at` stands on, which cuts the points under it.
 pub(crate) fn canvas_ring(d: &scene::PathData, canvas: &str, halo: f64, at: (f64, f64)) -> Node {
     Node::path(Role::Chrome, d.clone(), Attrs::new().set("fill", canvas).set("stroke", canvas).num("stroke-width", 2.0 * halo).set("stroke-linejoin", "round").set("pointer-events", "none")).translate(at.0, at.1)
@@ -412,9 +417,12 @@ pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Siz
             let described = datum.tooltip.heads.is_empty() && matches!(plot.panels(), bind::bound::Panels::Grid(_)) && plot.orient() == bind::bound::Orient::Vertical && matches!(plot.x_scale(panel).kind, bind::bound::ScaleKind::Band(_));
             let label = (!datum.tooltip.heads.is_empty() || !datum.tooltip.entries.is_empty()).then(|| if described { Ok(datum.tooltip.text()) } else { hover_label(plot, panel, datum) }).transpose()?;
             let (ring, radius) = light_ring(plot, datum.series, (ring, radius), ground.0);
-            Ok(crate::contract::linked(datum.href.as_ref(), style.link_open, layer_point(layer, ring, dot_at(plot, y_scale, datum, size, pad, unclamped)?, radius, &series_ink(plot, datum.series)?, label.as_deref()).map_err(diag::err_internal)?))
+            let at = dot_at(plot, y_scale, datum, size, pad, unclamped)?;
+            let dot = crate::contract::linked(datum.href.as_ref(), style.link_open, layer_point(layer, ring, at, radius, &series_ink(plot, datum.series)?, label.as_deref()).map_err(diag::err_internal)?);
+            Ok(crate::contract::haloed(dot, at, radius, style.halo.filter(|_| ring.is_none()), ground.0))
         })
-        .collect::<Result<Vec<_>, Diagnostic>>()?;
+        .collect::<Result<Vec<_>, Diagnostic>>()?
+        .concat();
     let group = vec![mark_group("symbol", &format!("layer_{layer}_marks"), dots).map_err(diag::err_internal)?];
     let mut nodes = match clip {
         Some((scope, defined)) if style.clip => crate::knockout::plot_clipped(scope, (size.width, size.height), defined, group),
@@ -424,7 +432,7 @@ pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Siz
         let captions = dot_captions(plot, (layer, panel, panel), size, pad, book)?;
         let mut seats = crate::plot::layer_labels::seats_over(ground.1, &nodes, &[], ground.2);
         let under = crate::plot::annotation::DataMark::plot_marks(ground.1);
-        let (seated, repeats) = crate::plot::layer_labels::seat(labels, &captions, (size.width, size.height), &mut seats, (ground.0, &under), (false, radius, 0.0))?;
+        let (seated, repeats) = crate::plot::layer_labels::seat(labels, &captions, (size.width, size.height), &mut seats, (ground.0, &under), (false, radius + style.halo.unwrap_or(0.0), 0.0))?;
         let name = datums.first().and_then(|datum| crate::plot::line_labels::series_names(plot.series()).swap_remove(datum.series));
         crate::plot::layer_labels::warn_left_out(chart_id, (layer - 1, panel), labels, name, (&seated, &repeats));
         nodes.extend(crate::plot::layer_labels::nodes(labels, &captions, &seated, style.link_open, (ground.0, &under))?);

@@ -571,6 +571,15 @@ pub fn parse_parts(spec: &str) -> Result<SpecParts, String> {
     })
 }
 
+/// `spec` at `precision`: its `.N` replaced, or added before its trim flag and type.
+pub fn with_precision(spec: &str, precision: usize) -> Result<String, String> {
+    let parts = parse_parts(spec)?;
+    let tail = if parts.trim { 2 } else { 1 };
+    let head = &spec[..spec.len() - tail];
+    let head = head.rfind('.').filter(|dot| head[dot + 1..].bytes().all(|b| b.is_ascii_digit())).map_or(head, |dot| &head[..dot]);
+    Ok(format!("{head}.{precision}{}", &spec[spec.len() - tail..]))
+}
+
 /// Reinsert a currency symbol into a digit-only d3 spec (`with_symbol`). The symbol flag sits AFTER the sign in
 /// d3's spec grammar ([[fill]align][sign][symbol]…), so a signed spec keeps
 /// its sign char first — "+,.1~f" becomes "+$,.1~f", not the unparseable
@@ -1085,6 +1094,14 @@ fn pad(s: &Spec, locale: &Locale, prefix: &str, value: String, suffix: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_precision_sets_or_adds_a_specs_figures() {
+        assert_eq!(with_precision(".3~s", 2).unwrap(), ".2~s");
+        assert_eq!(with_precision("$.3~s", 2).unwrap(), "$.2~s");
+        assert_eq!(with_precision("~s", 2).unwrap(), ".2~s");
+        assert_eq!(with_precision(",.1f", 0).unwrap(), ",.0f");
+    }
 
     #[test]
     fn without_symbol_drops_only_the_currency_flag() {

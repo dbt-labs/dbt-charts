@@ -1435,7 +1435,7 @@
             const ink = isPatternUrl(fill) ? patternInk(el, fill, stroke)
                 : fill.toLowerCase() === light.canvas.toLowerCase() ? stroke : fill;
             if (!isColor(ink)) return;
-            next.set(el, { fill: light.canvas, stroke: ink, 'stroke-width': form.outline + 'px', 'stroke-dasharray': form.dash.join(','), 'shape-rendering': 'crispEdges' });
+            next.set(el, { fill: light.canvas, stroke: ink, 'stroke-width': form.outline + 'px', 'stroke-dasharray': form.dash.join(','), 'shape-rendering': 'auto' });
             return;
         }
         if (!isColor(stroke)) return;

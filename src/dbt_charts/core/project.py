@@ -16,7 +16,6 @@ from dbt_charts.core.utils import IMAGE_SUFFIXES, UniqueKeyLoader
 
 if TYPE_CHECKING:
     from dbt_charts.core.config import ProjectSourcesConfig
-    from dbt_charts.core.engine.compile import EngineIndex
     from dbt_charts.core.import_refs import ImportRefs
     from dbt_charts.core.models.config import ProjectCacheConfig
     from dbt_charts.core.parse.board_text import BoardText
@@ -179,6 +178,25 @@ def is_board_candidate(relpath: str) -> bool:
 def is_package_relpath(relpath: str) -> bool:
     """True iff relpath sits under ``dbt_packages/`` — read-only, dbt-managed."""
     return PurePosixPath(relpath).parts[:1] == (DBT_PACKAGES_SUBDIR,)
+
+
+def scan_prefix_is_skipped(under: str) -> bool:
+    """True iff a glob's literal prefix *under* enters a ``SKIP_SCAN_DIRS`` folder.
+
+    ``dbt_packages/<pkg>/charts`` is the one way in: a package's boards are
+    boards, so a scan that names that folder reads them. Every other path
+    under ``dbt_packages`` stays unscanned.
+    """
+    if under == ".":
+        return False
+    parts = under.split("/")
+    if (
+        parts[0] == DBT_PACKAGES_SUBDIR
+        and len(parts) >= 3
+        and parts[2] == CHARTS_SUBDIR
+    ):
+        parts = [parts[1], *parts[3:]]
+    return not SKIP_SCAN_DIRS.isdisjoint(parts)
 
 
 class BoardRoot(NamedTuple):
@@ -589,6 +607,16 @@ class GrepHit(NamedTuple):
     line: str
 
 
+class TermsHit(NamedTuple):
+    """One line yielded by ``ProjectFileQueries.grep_terms``, with every term it
+    holds (in the order the terms were given)."""
+
+    relpath: str
+    line_number: int
+    line: str
+    terms: tuple[str, ...]
+
+
 class BoardLabel(NamedTuple):
     """What a listing prints for one board file."""
 
@@ -617,7 +645,9 @@ class ProjectFileQueries(ABC):
       path translation (e.g. a monorepo ``git_subdirectory``) must be
       invisible here — in particular it is never subject to skip filtering.
     - A pattern whose literal prefix (``glob_literal_prefix``) enters a
-      ``SKIP_SCAN_DIRS`` directory yields nothing.
+      ``SKIP_SCAN_DIRS`` directory yields nothing (``scan_prefix_is_skipped``),
+      except under ``dbt_packages/<pkg>/charts``, a package's boards folder,
+      which is scanned. Directories met while walking are still pruned.
     - ``grep`` is a substring match per line, case-sensitive unless
       ``ignore_case`` (which folds ASCII letters only, ``ascii_lower``); files
       that cannot be read as text (binary, vanished, over a host size cap) are
@@ -625,10 +655,11 @@ class ProjectFileQueries(ABC):
     - Symlink and skip-dir enumeration policy is the host's ``iter_files``
       policy; implementations do not add private per-method rules.
 
-    Both methods are abstract by design: there is no lowest-common-denominator
-    default, so a host can never silently fall through to an unoptimized full
-    scan. Each host owns its own ``glob``/``grep`` implementation against its
-    own storage — there is no shared base class to opt into.
+    ``glob`` and ``grep`` are abstract by design: there is no
+    lowest-common-denominator default, so a host can never silently fall through
+    to an unoptimized full scan. Each host owns its own implementation against
+    its own storage. ``grep_terms`` is the one concrete method: ``grep`` per term,
+    correct everywhere, which a host that reads files itself overrides.
     """
 
     @abstractmethod
@@ -640,6 +671,27 @@ class ProjectFileQueries(ABC):
         self, term: str, glob: str = ALL_FILES_GLOB, ignore_case: bool = False
     ) -> Iterator[GrepHit]:
         """Yield lines containing *term*, in relpath order, scoped by *glob*."""
+
+    def grep_terms(
+        self,
+        terms: Sequence[str],
+        glob: str = ALL_FILES_GLOB,
+        ignore_case: bool = False,
+    ) -> Iterator[TermsHit]:
+        """Yield the lines containing any of *terms*, in relpath order, each tagged
+        with the terms it holds: ``grep`` for every term, merged by line.
+
+        Walks the tree once per term; a host that reads files itself overrides it
+        to read each file once.
+        """
+        merged: dict[tuple[str, int], tuple[str, list[str]]] = {}
+        for term in dict.fromkeys(terms):
+            for hit in self.grep(term, glob, ignore_case):
+                merged.setdefault((hit.relpath, hit.line_number), (hit.line, []))[
+                    1
+                ].append(term)
+        for (relpath, number), (line, held) in sorted(merged.items()):
+            yield TermsHit(relpath, number, line, tuple(held))
 
 
 class ProjectPath:
@@ -1078,7 +1130,7 @@ class Project(ABC):
         markdown boards included, an unparseable or unreadable board named from its file.
         """
         return [
-            read_board_text(path).label
+            read_board_label(path)
             for path in sorted(self.iter_boards(), key=lambda p: p.relpath)
             if not path.is_meta
         ]
@@ -1178,56 +1230,42 @@ class Project(ABC):
         return get_project_cache_root(self)
 
 
-class BoardRead(NamedTuple):
-    """One board file as read from its project."""
-
-    label: BoardLabel
-    text: BoardText
-    #: False when the file could not be read as text: it is named from its path,
-    #: with nothing in it, and that says nothing about what the file holds.
-    readable: bool
-    #: What the engine read of a board that folds; None for one it does not read.
-    engine_index: EngineIndex | None
-
-
-def read_board_text(path: ProjectPath) -> BoardRead:
-    """A board's label and facts: the engine's when the board folds, else the text-only
-    read in ``board_text`` (a markdown board, or one that does not fold, is still named)."""
+def read_board_content(path: ProjectPath) -> str:
+    """A board file's text; an unreadable file reads as empty."""
     from dbt_charts.core.diagnostics.execution import ExecutionError
-    from dbt_charts.core.engine.compile import engine_index as read_engine_index
-    from dbt_charts.core.parse.board_text import (
-        BoardText,
-        board_title,
-        parse_board_text,
+
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError, ExecutionError):
+        return ""
+
+
+def parse_board_content(path: ProjectPath, content: str) -> BoardText:
+    """*path*'s board text, *content* parsed."""
+    from dbt_charts.core.parse.board_text import parse_board_text
+
+    return parse_board_text(
+        board_slug(path.relpath), content, is_markdown=path.is_markdown
     )
 
-    slug = board_slug(path.relpath)
-    readable = True
-    try:
-        content = path.read_text()
-    except (OSError, UnicodeDecodeError, ExecutionError):
-        content = ""
-        readable = False
-    index = read_engine_index(path) if readable else None
-    if index is None:
-        text = parse_board_text(slug, content, is_markdown=path.is_markdown)
-    else:
-        text = BoardText(
-            title=board_title(slug, index["title"]),
-            notes=index["notes"]
-            or "",  # type-state: silent_fallback — no notes is empty text
-            tags=tuple(index["tags"]),
-            board={},
-            parsed_ok=True,
-        )
-    label = BoardLabel(
+
+def read_board_text(path: ProjectPath) -> BoardText:
+    return parse_board_content(path, read_board_content(path))
+
+
+def board_label(path: ProjectPath, text: BoardText) -> BoardLabel:
+    return BoardLabel(
         path.relpath,
-        f"{slug}{PurePosixPath(path.relpath).suffix}",
+        f"{board_slug(path.relpath)}{PurePosixPath(path.relpath).suffix}",
         text.title,
         text.notes,
         text.tags,
     )
-    return BoardRead(label, text, readable, index)
+
+
+def read_board_label(path: ProjectPath) -> BoardLabel:
+    """A board file's label from its text; an unreadable file is named from its path."""
+    return board_label(path, read_board_text(path))
 
 
 def iter_dir_from_relpaths(

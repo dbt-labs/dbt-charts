@@ -898,9 +898,11 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     nodes.extend(ribbon_labels);
     // The labels are placed against what the layers over the bars paint, so the layers are painted once ahead (their warnings are
     // the real painting's, which `over` repeats after the bars): the bars' labels place first, and the layers' labels keep off them.
+    let mut rings = Vec::new();
     let (under, outlines) = if plot.layers().len() > 1 {
         let mut ahead = Painted { marks: nodes.clone(), y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, early_ends: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() };
         diagnostic::collect(|| over(&mut ahead)).0?;
+        rings = canvas_rings(&ahead.marks[nodes.len()..], canvas);
         (DataMark::plot_marks(&ahead.marks), DataMark::outlines(&ahead.marks))
     } else {
         (DataMark::plot_marks(&nodes), DataMark::outlines(&nodes))
@@ -972,6 +974,26 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
             nodes.insert(marks_from, hover_rows(&rows, extent, style.link_open)?);
         } else {
             nodes.push(hover_band(&hovers, extent, at(0.0), !horizontal, style.link_open)?);
+        }
+    }
+    // A layer dot's canvas ring on a bar of dots stands in a moat a label's knockout pad wide: every dot of the tile within it is
+    // covered whole, in the tile's phase after any label's knockout moved it, so the dot reads as its own mark.
+    // A bar a label's knockout phased keeps that phase; any other takes the phase that centers its first dot's moat, as a label's.
+    let mut moats: Vec<(SceneBounds, crate::pattern::Tiling)> = decors.values().filter_map(|(_, mark, tiling)| Some((*mark, tiling.clone()?))).collect();
+    moats.sort_by(|a, b| (a.0.x1, a.0.y1).partial_cmp(&(b.0.x1, b.0.y1)).unwrap_or(std::cmp::Ordering::Equal));
+    for (mark, tiling) in moats {
+        for &((cx, cy), reach) in rings.iter().filter(|((cx, cy), _)| (mark.x1..mark.x2).contains(cx) && (mark.y1..mark.y2).contains(cy)) {
+            let ink = SceneBounds { x1: cx - reach, y1: cy - reach, x2: cx + reach, y2: cy + reach };
+            let pad = crate::plot::bar_labels::LABEL_FIT_PADDING;
+            let rect = SceneBounds { x1: ink.x1 - pad, y1: ink.y1 - pad, x2: ink.x2 + pad, y2: ink.y2 + pad };
+            let taken = rephased.iter().find(|rephase| rephase.mark == mark).map(|rephase| rephase.shift);
+            let (shift, dots) = tiling.lattice.seat(tiling.origin, &rect, &mark, &ink, taken);
+            if taken.is_none() {
+                let rephase = Rephase { mark, origin: tiling.origin, from: tiling.id.clone(), shift };
+                rephase_marks(&mut nodes, patterns, std::slice::from_ref(&rephase))?;
+                rephased.push(rephase);
+            }
+            nodes.extend(crate::plot::bar_labels::dot_covers(&dots, &mark, canvas));
         }
     }
     let foreground = if ghost.is_some() { vec![ghost_layer(ghosts).map_err(diag::err_internal)?] } else { Vec::new() };
@@ -1597,4 +1619,16 @@ pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, ahead
         painted.nested_rules.iter_mut().for_each(|nested| nested.at += undercoated);
     }
     Ok(())
+}
+
+/// The center and outer radius of each canvas ring a layer dot stands in ([`crate::contract::haloed`]) among `nodes`.
+fn canvas_rings(nodes: &[Node], canvas: &str) -> Vec<((f64, f64), f64)> {
+    scene::drawn(nodes, |role| matches!(role, Role::Chrome))
+        .into_iter()
+        .filter(|drawn| matches!(drawn.node.shape, scene::Shape::Path(_)) && drawn.paint("fill") == Some(canvas) && drawn.paint("stroke") == Some(canvas) && drawn.node.attrs.get("pointer-events") == Some("none"))
+        .filter_map(|drawn| {
+            let b = drawn.bounds;
+            Some((((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0), (b.x2 - b.x1) / 2.0 + drawn.paint_num("stroke-width")? / 2.0))
+        })
+        .collect()
 }

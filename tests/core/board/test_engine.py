@@ -14,7 +14,6 @@ from dbt_charts.core.diagnostics.diagnostic import RelatedLocation
 from dbt_charts.core.engine.compile import (
     _Files,
     engine_compile,
-    engine_index,
     locate_diagnostics,
 )
 from dbt_charts.core.query import sql_analysis
@@ -332,39 +331,6 @@ def test_a_dbt_projects_implicit_source_serves_a_query_naming_none(
     )
     board = engine_compile(FilesystemProject(tmp_path).path("charts/a.yml"))
     assert json.loads(board.index_json())["public_ids"] == {"c": "c"}
-
-
-def test_a_fragment_that_raises_on_read_reads_as_absent(tmp_path: Path) -> None:
-    from dbt_charts.core.diagnostics.execution import ExecutionError
-
-    class Oversized(FilesystemProject):
-        def read_text(self, relpath: str) -> str:
-            if relpath == "charts/_base.yml":
-                raise ExecutionError("too large")
-            return super().read_text(relpath)
-
-    project(tmp_path, {"charts/a.yml": "extends: ./_base.yml\nrows:\n  - text: hi\n"})
-    (tmp_path / "charts" / "_base.yml").write_text("title: Base\n")
-    # The board names a file that reads as absent: refused, not a panic.
-    assert engine_index(Oversized(tmp_path).path("charts/a.yml")) is None
-
-
-def test_a_board_whose_sql_will_not_parse_is_indexed_not_refused(
-    tmp_path: Path,
-) -> None:
-    proj = project(
-        tmp_path,
-        {
-            "charts/a.yml": "source: wh\nqueries:\n  q:\n    sql: drop table t\n"
-            "charts:\n  c:\n    type: table\n    query: q\nrows:\n  - c\n"
-        },
-    )
-    path = proj.path("charts/a.yml")
-    with pytest.raises(_engine.CompileError):
-        engine_compile(path)
-    index = engine_index(path)
-    assert index is not None
-    assert [q["name"] for q in index["queries"]] == ["q"]
 
 
 PLAYGROUND = DBT_CHARTS_DIR / "examples" / "playground"

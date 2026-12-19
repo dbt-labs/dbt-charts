@@ -66,6 +66,11 @@ pub struct Seats {
     pub categories: Vec<(f64, f64)>,
 }
 
+/// `b`'s extent across the direction the bars grow.
+fn across(b: &Bounds, horizontal: bool) -> (f64, f64) {
+    if horizontal { (b.y1, b.y2) } else { (b.x1, b.x2) }
+}
+
 impl Seats {
     /// The marks among a plot's `marks` and the `rules` drawn beside them (heavy gridlines, reference rules).
     pub fn of(marks: &[DataMark], rules: &[Obstacle]) -> Self {
@@ -101,20 +106,14 @@ impl Seats {
         self.outlines.iter().find(|(outlined, _)| near(outlined, fill)).map_or(0.0, |&(_, half)| half)
     }
 
-    /// Where the bars of `own`'s group (`own` and the bars of its category beside it across, touching it or one another within
-    /// [`FILL_GAP_PX`]) end, along the direction `dir` the bars grow: the farthest end of any of them. A bar with none beside it at
-    /// its own category has no group: a neighboring category's bar is never a sibling, however close it stands.
-    pub fn group_end(&self, own: &Bounds, horizontal: bool, dir: f64) -> Option<f64> {
-        let across = |b: &Bounds| if horizontal { (b.y1, b.y2) } else { (b.x1, b.x2) };
+    /// The bars of `own`'s group: those of its category beside it across, touching it or one another within [`FILL_GAP_PX`]. A bar
+    /// with none beside it at its own category has no group: a neighboring category's bar is never a sibling, however close it
+    /// stands.
+    pub fn group(&self, own: &Bounds, horizontal: bool) -> Vec<&Bounds> {
+        let across = |b: &Bounds| across(b, horizontal);
         let (own_lo, own_hi) = across(own);
         let middle = (own_lo + own_hi) / 2.0;
-        let &(cat_lo, cat_hi) = self.categories.iter().find(|&&(lo, hi)| lo - EPS <= middle && middle <= hi + EPS)?;
-        let end = |b: &Bounds| match (horizontal, dir > 0.0) {
-            (true, true) => b.x2,
-            (true, false) => b.x1,
-            (false, true) => b.y2,
-            (false, false) => b.y1,
-        };
+        let Some(&(cat_lo, cat_hi)) = self.categories.iter().find(|&&(lo, hi)| lo - EPS <= middle && middle <= hi + EPS) else { return Vec::new() };
         let (mut lo, mut hi) = across(own);
         let mut group: Vec<&Bounds> = Vec::new();
         loop {
@@ -132,7 +131,7 @@ impl Seats {
                 })
                 .collect();
             if joined.is_empty() {
-                break;
+                return group;
             }
             for fill in joined {
                 let (a, z) = across(fill);
@@ -140,7 +139,51 @@ impl Seats {
                 group.push(fill);
             }
         }
-        group.iter().map(|fill| end(fill)).reduce(|a, b| if dir > 0.0 { a.max(b) } else { a.min(b) })
+    }
+
+    /// The bars of `own`'s group standing edge to edge with it, within [`FILL_GAP_PX`]: one nested in or overlapping `own` (a layer's
+    /// bar inside its parent's) is no neighbor.
+    pub fn neighbors(&self, own: &Bounds, horizontal: bool) -> Vec<&Bounds> {
+        let (lo, hi) = across(own, horizontal);
+        self.group(own, horizontal)
+            .into_iter()
+            .filter(|b| {
+                let (a, z) = across(b, horizontal);
+                (a - hi).abs() < FILL_GAP_PX || (z - lo).abs() < FILL_GAP_PX
+            })
+            .collect()
+    }
+
+    /// Where the bars of `own`'s group ([`Seats::group`]) end, along the direction `dir` the bars grow: the farthest end of any
+    /// of them.
+    pub fn group_end(&self, own: &Bounds, horizontal: bool, dir: f64) -> Option<f64> {
+        let end = |b: &Bounds| match (horizontal, dir > 0.0) {
+            (true, true) => b.x2,
+            (true, false) => b.x1,
+            (false, true) => b.y2,
+            (false, false) => b.y1,
+        };
+        self.group(own, horizontal).into_iter().map(end).reduce(|a, b| if dir > 0.0 { a.max(b) } else { a.min(b) })
+    }
+
+    /// Where the bars under `ink` across end, along the direction `dir` the bars grow: the farthest end of any of them. A label
+    /// wider than its outermost bar that meets a taller neighbor rises just past it.
+    pub fn overhung_end(&self, ink: &Bounds, horizontal: bool, dir: f64) -> Option<f64> {
+        let end = |b: &Bounds| match (horizontal, dir > 0.0) {
+            (true, true) => b.x2,
+            (true, false) => b.x1,
+            (false, true) => b.y2,
+            (false, false) => b.y1,
+        };
+        let (lo, hi) = across(ink, horizontal);
+        self.fills
+            .iter()
+            .filter(|fill| {
+                let (a, z) = across(fill, horizontal);
+                a < hi && z > lo
+            })
+            .map(end)
+            .reduce(|a, b| if dir > 0.0 { a.max(b) } else { a.min(b) })
     }
 
     /// A label placed: every later one keeps clear of it.
@@ -205,9 +248,13 @@ impl Seats {
                 return false;
             }
         }
-        // A fill within the label's own mark (a stack's segment under its total, the dot's ring) is part of it.
+        // A fill within the label's own mark (a stack's segment under its total, the dot's ring) is part of it. A segment spans its bar
+        // across; a layer's dot on the bar does not, and is another mark.
         let same = |fill: &Bounds| match own {
-            Some(Own::Bar { bar, .. }) => near(fill, bar) || within(fill, bar),
+            Some(Own::Bar { bar, horizontal }) => {
+                let spans = if *horizontal { (fill.y1 - bar.y1).abs() < 1.0 && (fill.y2 - bar.y2).abs() < 1.0 } else { (fill.x1 - bar.x1).abs() < 1.0 && (fill.x2 - bar.x2).abs() < 1.0 };
+                near(fill, bar) || (within(fill, bar) && spans)
+            }
             Some(Own::Dot(dot)) => within(fill, &dot.expand(1.0)),
             None => false,
         };

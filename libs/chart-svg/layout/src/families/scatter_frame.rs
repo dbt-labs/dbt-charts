@@ -22,6 +22,7 @@ use crate::families::Decisions;
 use crate::family::{Constraints, Height, Layout};
 use crate::geom::Rect;
 use crate::plot::cartesian::{canvas_hex, plot_height};
+use crate::plot::placement::{grid_obstacle, obstacles, place_value_labels, CaptionSpot, Field, LabelReq, Obstacle, Priority};
 use crate::vega_bounds::Bounds;
 
 const FRAME_TICK: f64 = 4.0;
@@ -83,7 +84,7 @@ enum Glyph {
 /// inside it and wears no ring.
 fn point_nodes(glyph: Glyph, ink: &str, canvas: &str, halo: f64, at: (f64, f64), role: Role, extra: Attrs) -> (Option<Node>, Node) {
     let (d, filled, sw, ringed) = match glyph {
-        Glyph::Solid(r) => (solid(r), true, 0.0, 4.0 * r * r >= crate::plot::points::RING_MIN_AREA),
+        Glyph::Solid(r) => (crate::plot::points::disc(r), true, 0.0, 4.0 * r * r >= crate::plot::points::RING_MIN_AREA),
         Glyph::Open(symbol, r) => (series_path(symbol, r), false, series_stroke(symbol), false),
     };
     let ring = ringed.then(|| crate::plot::points::canvas_ring(&d, canvas, halo, at));
@@ -122,10 +123,6 @@ fn text_node(book: &FontBook, role: Role, at: (f64, f64), anchor: &str, face: &F
     let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", if face.italic { "italic" } else { "normal" }).set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str()).font_features(&face.features);
     let ink = crate::text::line_ink(at, width(book, face, body)?, face.size, anchor);
     Ok(Node::text(role, at, attrs, body, ink))
-}
-
-fn solid(r: f64) -> PathData {
-    PathData::new().move_to(r, 0.0).arc_to(r, true, -r, 0.0).arc_to(r, true, r, 0.0).close()
 }
 
 fn crisp(v: f64) -> f64 {
@@ -303,6 +300,48 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         let mark = linked(datum.href.as_ref(), point.link_open, mark);
         body.extend(ring);
         body.push(mark_group("symbol", "marks", vec![mark]).map_err(diag::err_internal)?);
+    }
+
+    // Each point's name where the frame names its points: the seats the value labels' law finds, clear of every point and name.
+    if let Some(face) = &spec.names {
+        let anchors: Vec<(f64, f64)> = layer.panels[0]
+            .iter()
+            .map(|datum| match datum.x {
+                bind::bound::Pos::Num(xv) => Ok((px(xv) - plot_left, py(datum.y1) - plot_top)),
+                _ => Err(diag::err_internal(format!("chart {} has a point with no number x under its range frame", card.id))),
+            })
+            .collect::<Result<_, Diagnostic>>()?;
+        let reach = radius + halo;
+        let names: Vec<&str> = layer.panels[0].iter().map(|datum| plane.series()[datum.series].display.as_str()).collect();
+        let reqs = anchors
+            .iter()
+            .zip(&names)
+            .enumerate()
+            .map(|(owner, (anchor, name))| {
+                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0 })
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        // The frame's lines, ticks, labels and gridlines drawn so far, in the plot's own coordinates, then the points.
+        let mut kept = obstacles(&[], &[(body.as_slice(), (-plot_left, -plot_top))], &canvas)?;
+        // The x-ray's scale, drawn at rest under the points, is the frame's gridlines: a name keeps off them where it can.
+        for line in scene::drawn(&body, |role| *role == Role::Xray).into_iter().filter(|drawn| matches!(drawn.node.shape, scene::Shape::Line { .. })) {
+            let b = &line.bounds;
+            let half = line.paint_num("stroke-width").unwrap_or(1.0) / 2.0;
+            kept.push(grid_obstacle(&line, Bounds::new(b.x1 - half - plot_left, b.y1 - half - plot_top, b.x2 + half - plot_left, b.y2 + half - plot_top), &canvas)?);
+        }
+        kept.extend(anchors.iter().map(|(ax, ay)| Obstacle::mark(Bounds::new(ax - reach, ay - reach, ax + reach, ay + reach))));
+        let mut field = Field { plot: (pw, ph), obstacles: kept, paths: anchors.iter().map(|anchor| vec![*anchor]).collect() };
+        let spots = place_value_labels(&reqs, &Priority::in_order(reqs.len()), face.size, &mut field);
+        let mut named = Vec::new();
+        for ((req, name), spot) in reqs.iter().zip(&names).zip(&spots) {
+            let Some(spot) = spot else { continue };
+            let anchor = match spot.align { "left" => "start", "right" => "end", _ => "middle" };
+            let at = (plot_left + req.anchor.0 + spot.dx, plot_top + req.anchor.1 + spot.dy + measure::baseline_shift(spot.baseline, face.size));
+            let mut node = text_node(book, Role::Chrome, at, anchor, face, name)?;
+            node.attrs = node.attrs.extend(aria_attrs(Some(name), ItemRole::TextMark).map_err(diag::err_internal)?);
+            named.push(node);
+        }
+        body.push(crate::contract::value_label_group("marks_names", named).map_err(diag::err_internal)?);
     }
 
     let data_box = Rect { x: plot_left, y: plot_top, width: pw, height: ph };

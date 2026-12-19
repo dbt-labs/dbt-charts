@@ -188,10 +188,10 @@ class TestDftSearchHelpLayout:
             )
 
 
-class TestDftSearchShowsMatchedCharts:
-    """Human output names each matching chart under its board."""
+class TestDftSearchShowsMatchingLines:
+    """Human output shows the matching lines of a board without SQL."""
 
-    def test_matched_chart_ids_print_under_board(self, tmp_path: Path) -> None:
+    def test_matching_lines_print_under_board(self, tmp_path: Path) -> None:
         charts = tmp_path / "charts"
         charts.mkdir()
         (tmp_path / "dbt_charts.yml").write_text("# project marker\n")
@@ -216,11 +216,11 @@ class TestDftSearchShowsMatchedCharts:
         )
         assert result.exit_code == 0, result.output
         lines = [line.strip() for line in result.output.splitlines()]
-        assert "chart k_revenue" in lines
+        assert "3:   k_revenue:" in lines
         assert "k_orders" not in result.output
 
 
-class TestSearchNamesEachChartsQuery:
+class TestSearchReturnsTheMatchingQuerysSql:
     @staticmethod
     def _project(root: Path) -> None:
         (root / "dbt_charts.yml").write_text(
@@ -252,20 +252,22 @@ class TestSearchNamesEachChartsQuery:
         )
         assert result.exit_code == 0, result.output
         assert result.output == (
-            "  [4.00] Sales  charts/sales.yml\n"
+            "  Sales  charts/sales.yml  (4 lines)\n"
             "           chart revenue_trend  query monthly\n"
-            "           chart revenue_note\n"
+            "             select 1 as x\n"
         )
 
-    def test_json_gains_the_field(self, tmp_path: Path) -> None:
+    def test_json_carries_the_card(self, tmp_path: Path) -> None:
         self._project(tmp_path)
         result = runner.invoke(
             app, ["search", "revenue", "--json", "--project-dir", str(tmp_path)]
         )
         assert result.exit_code == 0, result.output
         hit = json.loads(result.output)["results"][0]
-        assert hit["matched_charts"] == ["revenue_trend", "revenue_note"]
-        assert hit["charts"] == [
-            {"name": "revenue_trend", "query": "monthly"},
-            {"name": "revenue_note"},
-        ]
+        (card,) = hit["cards"]
+        assert (card["chart"], card["query"], card["sql"]) == (
+            "revenue_trend",
+            "monthly",
+            "select 1 as x",
+        )
+        assert "lines" not in hit

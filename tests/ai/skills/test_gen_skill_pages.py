@@ -42,9 +42,21 @@ def test_committed_pages_match_generator_output(gen: ModuleType) -> None:
 def test_every_allowlisted_name_exists_in_the_engine(gen: ModuleType) -> None:
     generator = gen.Generator(mark=False)
     for name, spec in generator.cfg["objects"].items():
-        model, _ = gen._resolve(spec["path"])
+        model, _, _ = gen._object_model(spec["path"], spec.get("nested"))
         for key in [*spec["keys"], *spec.get("detail", [])]:
             gen._field(model, key, f"objects.{name}")
+
+
+def test_board_keys_list_a_nested_boards_visible(gen: ModuleType) -> None:
+    """A tab or nested board hides with `visible`, a NestedBoard-only field."""
+    assert "\n- `visible` (nested only" in gen.Generator(mark=False).keys("board")
+
+
+def test_every_also_exist_key_says_what_it_does(gen: ModuleType) -> None:
+    generator = gen.Generator(mark=False)
+    for name in generator.cfg["objects"]:
+        out = generator.keys(name)
+        assert "Also exist: `" not in out, f"objects.{name}: {out}"
 
 
 def test_unknown_allowlist_key_fails_generation(gen: ModuleType) -> None:

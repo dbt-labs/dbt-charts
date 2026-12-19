@@ -26,7 +26,9 @@ Regenerate (after any model, CLI, registry or allowlist change):
 A field's line is `` `name` (type, default D): first sentence of its model
 description``. A first sentence over 12 words is cut at its first `;` or `:`,
 and generation fails if that is still too long: shorten the description in the
-model, where the schema and the docs read it too.
+model, where the schema and the docs read it too. Every other field of an object
+gets an "Also exist" line of `` `name`: first sentence`` under the same rule, with a
+32-word limit.
 
 ## Allowlist grammar
 
@@ -36,7 +38,9 @@ model, where the schema and the docs read it too.
     objects.<name>.keys    fields shown with a description line, in order; [] lists
                            every field by name only
     objects.<name>.detail  keys shown with their whole description
-    objects.<name>.also    false drops the "Also exist" line (for a subset view of
+    objects.<name>.nested  a second model (`NestedBoard`) whose own fields join the
+                           list, tagged `nested only`
+    objects.<name>.also    false drops the "Also exist" lines (for a subset view of
                            an object another page lists in full)
     rules.<name>           `model` (a model name) and `only` (substrings): the
                            cross-field rules the engine states for that model

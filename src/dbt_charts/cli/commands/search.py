@@ -22,7 +22,7 @@ def search_command(
     kind: str = "boards",
     path: str | None = None,
     json_output: bool = False,
-    limit: int = 10,
+    limit: int | None = None,
 ) -> None:
     """Search the project's boards, or its meta, model, and config files."""
     from pydantic import ValidationError
@@ -75,11 +75,17 @@ def _print_rich(result: SearchResult) -> None:
         if not isinstance(hit, BoardListing):
             typer.echo(f"  {hit.file_path}")
             continue
-        score = f"[{hit.match_score:.2f}] " if isinstance(hit, BoardMatch) else ""
-        typer.echo(f"  {score}{hit.title}  {hit.file_path}")
+        count = f"  ({hit.match_count} lines)" if isinstance(hit, BoardMatch) else ""
+        typer.echo(f"  {hit.title}  {hit.file_path}{count}")
         if hit.summary:
             typer.echo(f"           {hit.summary}")
         if isinstance(hit, BoardMatch):
-            for chart in hit.charts:
-                query = f"  query {chart.query}" if chart.query else ""
-                typer.echo(f"           chart {chart.name}{query}")
+            for card in hit.cards or []:
+                chart = f"chart {card.chart}  " if card.chart else ""
+                typer.echo(f"           {chart}query {card.query}")
+                for sql_line in card.sql.splitlines():
+                    typer.echo(f"             {sql_line}")
+            for line in hit.lines or []:
+                typer.echo(f"           {line.line}: {line.text}")
+    for model in result.models or []:
+        typer.echo(f"  {model.file_path}  ({', '.join(model.matched_words)})")

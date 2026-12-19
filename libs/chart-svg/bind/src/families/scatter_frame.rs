@@ -55,7 +55,7 @@ pub(super) fn range_frame(context: &Context, id: &str, plane: &Plane, halo: Opti
     };
     let (symbols, key) = series_ink(id, plane, symbols, planned)?;
     let key_max_width = plane.naming().authored.style.base.label.max_width;
-    Ok(RangeFrame { x: x_ends, y: y_ends, halo, symbols, key, key_max_width })
+    Ok(RangeFrame { x: x_ends, y: y_ends, halo, symbols, key, key_max_width, names: None })
 }
 
 /// The shapes the frame draws no ink for.

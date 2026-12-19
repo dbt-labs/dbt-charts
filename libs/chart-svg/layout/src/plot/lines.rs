@@ -139,7 +139,12 @@ fn series_dot(plot: &bound::Plane, slots: &[usize], metrics: Metrics, series: us
     if !metrics.labeled_only {
         return point;
     }
-    label_dot(point, slots.get(series).map_or(metrics.stroke, |slot| plot.line_palette()[*slot].width))
+    label_dot(point, slots.get(series).map_or(metrics.stroke, |slot| ink_width(&plot.line_palette()[*slot])))
+}
+
+/// The width a line reads at: a cased style's casing less its canvas inlay, else its stroke.
+fn ink_width(style: &board_model::palette::LineStyle) -> f64 {
+    style.width - style.inline.as_ref().map_or(0.0, |inline| inline.width)
 }
 
 /// The area of the point a datum draws: a rule's size, else the lone dot of a one-point series, else the density's point; 0 draws none.
@@ -1873,14 +1878,24 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             } else {
                 0.0
             };
+            // A label stands off the dot's canvas ring as it does off the dot.
+            let ring = labels.halo.filter(|_| dotted).unwrap_or(0.0);
             // A caption's own mark is its line's point, else the dot its printed value takes (the bars' early pass already drew it).
-            let (seated, repeats) = crate::plot::layer_labels::seat(labels, &captions, (size.width, size.height), &mut seats, (ground.0, &under), (true, point.map_or(dot, VegaSymbol::radius), dot))?;
+            let (seated, repeats) = crate::plot::layer_labels::seat(labels, &captions, (size.width, size.height), &mut seats, (ground.0, &under), (true, point.map_or(dot + ring, VegaSymbol::radius), dot + ring))?;
             crate::plot::layer_labels::warn_left_out(chart_id, (layer - 1, panel), labels, crate::plot::line_labels::series_names(plot.series()).swap_remove(series), (&seated, &repeats));
             // A value printed once for a flat run reads from the run, not from a point, so it takes no dot.
             if dotted {
                 let dot_color = style.point_color.as_deref().unwrap_or(color.as_str());
                 let lone: Vec<usize> = crate::plot::layer_labels::flat_runs(&captions).into_iter().filter(|run| run.len() == 1).map(|run| run.start).collect();
-                let dots = lone.iter().filter(|index| seated[**index].is_some()).map(|index| &captions[*index]).map(|caption| layer_point(layer, None, at(&datums[caption.datum])?, dot, dot_color, None).map_err(diag::err_internal)).collect::<Result<Vec<_>, Diagnostic>>()?;
+                let dots = lone
+                    .iter()
+                    .filter(|index| seated[**index].is_some())
+                    .map(|index| {
+                        let point = at(&datums[captions[*index].datum])?;
+                        Ok(crate::contract::haloed(layer_point(layer, None, point, dot, dot_color, None).map_err(diag::err_internal)?, point, dot, labels.halo, ground.0))
+                    })
+                    .collect::<Result<Vec<_>, Diagnostic>>()?
+                    .concat();
                 if !dots.is_empty() {
                     nodes.push(mark_group("symbol", "layer_2_marks", dots).map_err(diag::err_internal)?);
                 }
@@ -1938,7 +1953,18 @@ pub fn layer_pad_of(plot: &bound::Plane, metrics: Option<Metrics>) -> Result<Edg
 
 #[cfg(test)]
 mod tests {
-    use super::plateau_edges;
+    use super::{ink_width, label_dot, plateau_edges};
+    use board_model::palette::{LineCap, LineStyle, LineStyleInline};
+
+    /// A cased line's dot is sized by the ink the eye reads as the line, its casing less the inlay, so it stands no bigger than
+    /// a plain line's of the same ink.
+    #[test]
+    fn a_cased_lines_dot_is_sized_by_its_ink_not_its_casing() {
+        let plain = LineStyle { width: 2.1, dash: Vec::new(), cap: LineCap::Butt, inline: None };
+        let cased = LineStyle { width: 4.5, inline: Some(LineStyleInline { width: 2.4, dash: vec![0.1, 7.0], cap: LineCap::Round, offset: -4.0 }), ..plain.clone() };
+        assert_eq!(label_dot(9.0, ink_width(&cased)), label_dot(9.0, ink_width(&plain)));
+        assert!(label_dot(9.0, ink_width(&cased)) < label_dot(9.0, cased.width));
+    }
 
     /// Unpadded bands tile the plot: each datum stands on its band's two edges, the first on the plot's left edge and the
     /// last on its right.

@@ -24,7 +24,6 @@ from dbt_charts.agent_api.boards import (
 from dbt_charts.agent_api.describe import (
     ChartDescription,
     DescribeBoardResult,
-    LayoutDescription,
     QueryDescription,
     VariableDescription,
 )
@@ -120,19 +119,16 @@ FROZEN_RESULT_INSTANCES: list[tuple[BaseModel, str]] = [
         BoardMatch(
             title="t",
             summary="s",
-            match_score=1.0,
-            match_reasons=[],
             board_path="x",
             file_path="charts/x",
-            matched_charts=[],
-            charts=[],
+            matched_words=[],
+            match_count=0,
         ),
         "title",
     ),
     (QueryDescription(name="n", type="t", summary="s"), "name"),
     (ChartDescription(name="n", type="t", query="q"), "name"),
     (VariableDescription(name="n", type="t"), "name"),
-    (LayoutDescription(primitive="p"), "primitive"),
     (InspectTemplate(name="n"), "name"),
     (ChartTypeDisplay(label="l", icon="i"), "label"),
     (

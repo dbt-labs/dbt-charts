@@ -1804,6 +1804,9 @@ pub struct RangeFrame {
     pub key: Option<FrameKey>,
     /// The authored cap on a key name's width, which a wider name is refused for.
     pub key_max_width: Option<f64>,
+    /// The face the frame names each point beside it in, drawing no key: a chart whose series hold one point each, laid out
+    /// so only where every name finds a clear seat (`Plane::overlay_attempt`).
+    pub names: Option<Face>,
 }
 
 /// A range frame's key: one row of glyph and name, left aligned over the y title.
@@ -2359,6 +2362,21 @@ impl Plane {
         self.overlay_x.iter().find(|(name, _)| name == series).map(|(_, anchor)| anchor)
     }
 
+    /// The plane with its y title standing flat over the plot (`title.angle: 0`), where its theme's range frame would have set it.
+    pub fn with_flat_y_title(mut self) -> Self {
+        for title in self.axis_styles.y.iter_mut().filter_map(|axis| axis.title.as_mut()) {
+            title.angle = Engine::Value(0.0);
+        }
+        self
+    }
+
+    /// The plane naming each point instead of keying its series: its legend hidden and its points labeled `labels`.
+    pub fn named_points(self, labels: LineLabels) -> Self {
+        let naming = Naming { authored: AuthoredLegend { visible: false, ..self.naming.authored.clone() }, ..self.naming.clone() };
+        let points = self.mark_style.points.clone().map(|points| PointStyle { labels: Some(labels), ..points });
+        Plane { naming, mark_style: MarkStyle { points, ..self.mark_style.clone() }, ..self }
+    }
+
     pub fn overlay_attempt(&self) -> Option<&Result<Plane, Diagnostic>> {
         self.attempt.as_deref()
     }
@@ -2796,6 +2814,8 @@ pub struct LayerLabels {
     /// The area of the dot a printed value's point takes on a line that draws no points of its own over bars: a scatter
     /// point's (`charts.scatter.marks.point.size`, [`AUTO_POINT_MAX_AREA`] where that is `auto`).
     pub dot: f64,
+    /// The width of the canvas-colored ring that dot draws under itself (`charts.scatter.marks.point.halo`).
+    pub halo: Option<f64>,
 }
 
 /// One caption of a layer: the datum it sits on (its place among its panel's datums) and what it prints, which is blank
@@ -4216,6 +4236,8 @@ pub struct DotStyle {
     pub link_open: LinkOpen,
     /// The layer's own axis cuts the dots where they leave the plot: they stand where the scale puts them, under the plot clip.
     pub clip: bool,
+    /// `charts.scatter.marks.point.halo`: the width of the canvas-colored ring each dot draws under itself.
+    pub halo: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

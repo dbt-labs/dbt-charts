@@ -42,6 +42,7 @@ PAGES = ("chart", "styling", "chart-recipes")
 # Generated spans are wrapped in these so the byte share can be measured.
 _OPEN, _CLOSE = "\x02", "\x03"
 _SUMMARY_MAX_WORDS = 12
+_ALSO_MAX_WORDS = 32
 PROBLEMS: list[str] = []
 
 
@@ -207,6 +208,21 @@ def _resolve(path: str) -> tuple[_Model, str]:
     return model, ".".join(shown)
 
 
+def _object_model(path: str, nested: str | None) -> tuple[_Model, str, set[str]]:
+    """An allowlist object's model, its YAML path, and the fields only its `nested`
+    model adds (appended to the model's own)."""
+    model, shown = _resolve(path)
+    if nested is None:
+        return model, shown, set()
+    have = {f.name for f in model.fields}
+    extra = [f for f in _model(nested).fields if f.name not in have]
+    return (
+        model._replace(fields=[*model.fields, *extra]),
+        shown,
+        {f.name for f in extra},
+    )
+
+
 def _only_tag(model: _Model) -> str:
     """The one `type:` spelling a variant model is selected by."""
     values = _field(model, "type", model.name).enum_values
@@ -309,14 +325,18 @@ def _shape(field: _Field, depth: int) -> str | None:
     return "{" + ", ".join(inner) + "}"
 
 
-def _line(field: _Field, where: str, *, full: bool) -> str:
+def _line(field: _Field, where: str, *, full: bool, tag: str = "") -> str:
     typ = _type_label(field)
     if shape := _shape(field, 1):
         typ = typ.replace("mapping", shape, 1)
     default = _default(field)
     meta = ", ".join(
         x
-        for x in (typ if typ != "text" else "", f"default {default}" if default else "")
+        for x in (
+            tag,
+            typ if typ != "text" else "",
+            f"default {default}" if default else "",
+        )
         if x
     )
     text = (
@@ -542,28 +562,37 @@ class Generator:
     def keys(self, name: str) -> str:
         """Key list for one allowlisted object, then its unlisted keys by name."""
         spec = self.cfg["objects"][name]
-        model, shown = _resolve(spec["path"])
+        model, shown, nested_only = _object_model(spec["path"], spec.get("nested"))
         where = f"objects.{name}"
         detail = set(spec.get("detail", []))
+
+        def tag(f: _Field) -> str:
+            return "nested only" if f.name in nested_only else ""
+
         lines = [
-            _line(_field(model, k, where), where, full=k in detail)
+            _line(f, where, full=k in detail, tag=tag(f))
             for k in spec["keys"]
+            if (f := _field(model, k, where))
         ]
         rest = [
-            f.name
+            f
             for f in model.fields
             if f.name not in [*spec["keys"], *spec.get("hide", [])]
             and not f.name.startswith("_")
         ]
         label = f"`{spec.get('label', shown or model.name)}`"
-        names = ", ".join(f"`{k}`" for k in rest)
-        if spec.get("also", True) is False:
-            rest = []
         if not lines:
-            return self._wrap(f"{label}: {names}.")
+            return self._wrap(f"{label}: {_names([f.name for f in rest])}.")
         out = [f"{label}:", *lines]
-        if rest:
-            out.append(f"Also exist: {names}.")
+        if rest and spec.get("also", True) is not False:
+            out.append("Also exist:")
+            out.extend(
+                f"- `{f.name}`{f' ({tag(f)})' if tag(f) else ''}: "
+                + _summary(
+                    f.description, f"{where}.{f.name}", max_words=_ALSO_MAX_WORDS
+                )
+                for f in rest
+            )
         return self._wrap("\n".join(out))
 
     def rules(self, name: str) -> str:

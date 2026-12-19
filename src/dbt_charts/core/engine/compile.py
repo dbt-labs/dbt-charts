@@ -34,7 +34,6 @@ from dbt_charts.core.diagnostics import (
 from dbt_charts.core.diagnostics.diagnostic import RelatedLocation
 from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.engine.document import Document, parse_document
-from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.models.cache import CachePatch
 from dbt_charts.core.models.primitives import HtmlPolicy
 from dbt_charts.core.project import CHARTS_SUBDIR, BoardFile, Project, ProjectPath
@@ -582,41 +581,3 @@ class EngineIndex(TypedDict):
     charts: list[ChartFact]
     #: Every file the compile read, the board's own among them.
     files: list[str]
-
-
-_INDEX_VERSION = 1
-
-
-def engine_index(path: ProjectPath) -> EngineIndex | None:
-    """The board's index, or None when the engine does not read it: a markdown board
-    (the engine reads YAML), a board that does not fold, or a project whose
-    `dbt_charts.yml` sources do not load (listing and search report that file's
-    error themselves and still name every board).
-
-    The index stops before the SQL seam, the style and the lints, so a board whose SQL
-    does not parse is indexed; `engine_compile` is what refuses it.
-    """
-    if path.is_markdown:
-        return None
-    project = path.project
-    try:
-        declared = project.declared_sources
-    except CompilationError:
-        return None
-    try:
-        raw = _engine.index(
-            _Files(project, {}),
-            path.relpath,
-            boards_root=".",
-            today=date.today().isoformat(),
-            sources=list(declared.sources),
-            implicit_source=declared.implicit_source,
-        )
-    except _engine.CompileError:
-        return None
-    index: EngineIndex = json.loads(raw)
-    if index["version"] != _INDEX_VERSION:
-        raise ValueError(
-            f"engine index version {index['version']} is not {_INDEX_VERSION}"
-        )
-    return index

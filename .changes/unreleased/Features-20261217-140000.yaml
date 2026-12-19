@@ -1,0 +1,5 @@
+kind: Features
+body: A scatter whose every series holds one point names each point beside it and draws no key, where every name finds a clear seat.
+time: 2026-12-17T14:00:00.000000-08:00
+custom:
+    Feature: scatter_named_points

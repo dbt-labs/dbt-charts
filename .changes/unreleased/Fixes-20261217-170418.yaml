@@ -1,0 +1,3 @@
+kind: Fixes
+body: A time axis's last gridline stops a pixel inside the plot, meeting the value gridlines at the corner instead of standing past the edge.
+time: 2026-12-17T17:04:18.892751-08:00

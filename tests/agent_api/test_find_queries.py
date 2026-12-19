@@ -159,7 +159,6 @@ def test_a_board_lists_its_variables_and_every_query(
 
     assert (board.file_path, board.title) == ("charts/rev.yml", "Revenue by region")
     assert board.notes == "Quarterly revenue across regions."
-    assert board.match_reasons
     [region] = board.variables
     assert (region.name, region.type, region.default) == ("region", "select", "US")
     assert region.options == ["US", "EU", "APAC"]

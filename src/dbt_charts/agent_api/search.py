@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Collection, Iterator
-from typing import TYPE_CHECKING, Literal
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Final, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from dbt_charts.agent_api.board_index import (
-    BoardEntry,
-    BoardIndex,
-    open_board_index,
+from dbt_charts.agent_api.board_units import (
+    MAX_LINES,
+    BoardReads,
+    Card,
+    CardKey,
+    LineHit,
+    board_units,
+    build_cards,
+    card_keys,
+    has_query_sql,
     read_board,
 )
 from dbt_charts.agent_api.paging import (
@@ -21,6 +28,8 @@ from dbt_charts.agent_api.paging import (
     paginate,
 )
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.codes import ERR_TOOL_ARGUMENTS_INVALID
 from dbt_charts.core.errors import CompilationError
 
 if TYPE_CHECKING:
@@ -33,15 +42,60 @@ from dbt_charts.core.project import (
     BoardLabel,
     Project,
     assert_relpath,
+    board_label,
     board_roots,
     board_slug,
     glob_to_regex,
-    is_package_relpath,
+    parse_board_content,
+    read_board_content,
+    read_board_text,
 )
 
-# A keyword search reads and parses at most this many board files per project,
-# however many boards mention the query.
-MAX_PARSED_CANDIDATES = 60
+# A keyword board search returns this many hits unless `limit` says otherwise,
+# and never more than the maximum: each hit carries SQL.
+DEFAULT_KEYWORD_HITS = 3
+MAX_KEYWORD_HITS = 8
+
+# Boards whose text is parsed, to learn whether they have a SQL card and which.
+MAX_PARSED_BOARDS = 25
+MAX_CARDS_PER_HIT = 2
+
+# dbt model files a keyword board search also returns, and lines each carries.
+MAX_MODEL_HITS = 5
+MAX_MODEL_LINES = 3
+
+# Query words too common to tell boards apart: "by" is in every GROUP BY. A query
+# made only of these keeps them, so it still searches.
+_STOPWORDS: Final = frozenset(
+    [
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "by",
+        "for",
+        "from",
+        "how",
+        "in",
+        "is",
+        "many",
+        "me",
+        "much",
+        "of",
+        "on",
+        "or",
+        "per",
+        "show",
+        "the",
+        "to",
+        "vs",
+        "what",
+        "which",
+        "with",
+    ]
+)
 
 # Longest notes a hit carries. A hit is for picking a board, not reading one.
 MAX_SUMMARY_CHARS = 140
@@ -81,7 +135,7 @@ def brief(notes: str) -> str:
 
 
 class SearchFilesArgs(BaseModel):
-    """Search the project's files: its boards by default, or its folder defaults (`meta.yml`), dbt models, and config. `kind` picks what is searched: `boards` (the default; YAML and markdown boards), `meta` (every `meta.yml`, the folder defaults and themes), `models` (the dbt project's `.sql` and `.yml` model files, where a table's columns are described), `config` (`dbt_charts.yml` and `dbt_project.yml`), or `all` (every file). For `boards`, `text` is a keyword query and omitting it lists every board you can access; a keyword search returns ranked hits with a match score, the reasons it matched, `matched_charts`, the ids of the charts whose id or title matched, and `charts`, those same charts with the query each reads, and a listing is unscored, in path order. Each board hit is compact: title, notes, and two path forms named for the coordinate system they resolve in: board_path (relative to charts/; a package board's carries a `<pkg>/` namespace prefix) for render_board(path=board_path, chart=<chart id>, ...) and describe_board, and file_path (relative to the project root) for read_file. Reuse the matching field's value unchanged; do not convert between the two. A board hit carries no full chart list or SQL: call describe_board on the board for those. For every other kind, `text` is a case-insensitive substring and the result is the matching lines (`file_path`, `line`, `text`); omit it to list the files. `path` is a glob over project-relative paths (`*` within a folder, `**` across folders) that narrows any kind. All results page with `cursor`/`next`. Use to find existing boards and reuse validated query patterns before creating new ones, and to read a project's conventions with read_file."""
+    """Search the project's files: its boards by default, or its folder defaults (`meta.yml`), dbt models, and config. `kind` picks what is searched: `boards` (the default; YAML and markdown boards), `meta` (every `meta.yml`, the folder defaults and themes), `models` (the dbt project's `.sql` and `.yml` model files, where a table's columns are described), `config` (`dbt_charts.yml` and `dbt_project.yml`), or `all` (every file). For `boards`, `text` is a keyword query and omitting it lists every board you can access in path order. A keyword search is a grep over the boards' text and paths: nothing is compiled or stored. It returns 3 hits by default and never more than 8, whatever `limit` asks. Each board that mentions a query word (stopwords like "by" are dropped) is one hit with `matched_words` and `match_count`; boards with SQL for the words come first. A hit's `cards` are the queries whose SQL the words matched, each with its chart `title` and `notes`, the `query` name, its `sql` as written, `builds_on` (the queries it references through `{{ queries.<name> }}`, each with its `name` and `sql`) and the matching `lines`. When a card's SQL is cut it has `sql_chars`, the full length, and describe_board(query=<name>) returns it whole. A board with no SQL has no cards, only matching `lines`, and `imports_queries: true` when it takes its queries from another file. A board whose cards repeat a better hit's is left out, and its `board_path` goes in that hit's `also_in`. The result also carries `models`: the dbt model files (`models/**/*.sql`, `.yml`) that mention the words, best first, each with `file_path`, `matched_words` and matching `lines`. A board hit has title, notes, and two path forms named for the coordinate system they resolve in: board_path (relative to charts/; a package board's carries a `<pkg>/` namespace prefix) for render_board(path=board_path, chart=<chart id>, ...) and describe_board, and file_path (relative to the project root) for read_file. Reuse the matching field's value unchanged; do not convert between the two. For every other kind, `text` is a case-insensitive substring and the result is the matching lines (`file_path`, `line`, `text`); omit it to list the files. `path` is a glob over project-relative paths (`*` within a folder, `**` across folders) that narrows any kind. All results page with `cursor`/`next`. Use to find existing boards and reuse validated query patterns before creating new ones, and to read a project's conventions with read_file."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -103,7 +157,7 @@ class SearchFilesArgs(BaseModel):
     text: str | None = Field(
         default=None,
         description=(
-            "boards: keywords to match against board metadata. Other kinds: a "
+            "boards: keywords to find in the board files. Other kinds: a "
             "case-insensitive substring to find in file contents. Omit (or pass "
             "an empty string) to list instead of searching."
         ),
@@ -116,7 +170,8 @@ class SearchFilesArgs(BaseModel):
         default=None,
         description=(
             f"Maximum results to return (default {DEFAULT_PAGE_LIMIT}, "
-            f"max {MAX_PAGE_LIMIT})"
+            f"max {MAX_PAGE_LIMIT}); a keyword board search defaults to "
+            f"{DEFAULT_KEYWORD_HITS} and stops at {MAX_KEYWORD_HITS}"
         ),
     )
     cursor: str | None = Field(
@@ -171,32 +226,30 @@ class BoardListing(BaseModel):
     )
 
 
-class ChartMatch(BaseModel):
-    """A chart a keyword matched, and the query behind it."""
-
-    model_config = ConfigDict(frozen=True)
-
-    name: str
-    query: str | None = Field(
-        default=None,
-        description="The board query this chart reads; absent when the chart "
-        "reads none or its own text does not name one.",
-    )
-
-
 class BoardMatch(BoardListing):
-    """A keyword hit: a listing entry plus why it ranked."""
+    """A keyword hit: a listing entry plus the SQL cards or lines that matched."""
 
-    match_score: float
-    match_reasons: list[str]
-    matched_charts: list[str] = Field(
-        description=(
-            "Ids of the charts whose id or title matched the query, in board "
-            "order. Empty when the board matched on other fields."
-        )
+    matched_words: list[str] = Field(
+        description="The query words the board's text or path mentions, in query order."
     )
-    charts: list[ChartMatch] = Field(
-        description="The charts in `matched_charts`, each with the query it reads."
+    match_count: int = Field(
+        description="How many lines mention a query word; 0 when only the path does."
+    )
+    cards: list[Card] | None = Field(
+        default=None,
+        description=f"Up to {MAX_CARDS_PER_HIT} queries with SQL that the words hit.",
+    )
+    lines: list[LineHit] | None = Field(
+        default=None,
+        description=f"The first {MAX_LINES} matching lines of a hit without cards.",
+    )
+    also_in: list[str] | None = Field(
+        default=None,
+        description="`board_path` of the boards with the same cards, left out.",
+    )
+    imports_queries: bool | None = Field(
+        default=None,
+        description="Set on a hit without cards that takes queries from another file.",
     )
 
 
@@ -255,6 +308,16 @@ def source_entries(config: ProjectSourcesConfig) -> list[SourceEntry]:
     return entries
 
 
+class ModelHit(BaseModel):
+    """A dbt model file that mentions query words."""
+
+    model_config = ConfigDict(frozen=True)
+
+    file_path: str
+    matched_words: list[str]
+    lines: list[LineHit]
+
+
 class SearchResult(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -270,6 +333,36 @@ class SearchResult(BaseModel):
         default=None,
         description="Cursor for the next page; absent on the last page.",
     )
+    models: list[ModelHit] | None = Field(
+        default=None,
+        description="A keyword board search: dbt model files that mention the words.",
+    )
+
+
+def is_keyword_board_search(kind: str, text: str | None) -> bool:
+    return kind == "boards" and bool(text and text.strip())
+
+
+def unsearchable_text_errors(kind: str, text: str | None) -> list[Diagnostic]:
+    """The diagnostic for a keyword board search whose text has no searchable word."""
+    if not is_keyword_board_search(kind, text) or query_words(text or ""):
+        return []
+    return [
+        DbtChartsError.from_code(
+            ERR_TOOL_ARGUMENTS_INVALID,
+            message="search_files: text has no searchable words (letters a-z or digits)",
+        ).to_diagnostic()
+    ]
+
+
+def search_limit(kind: str, text: str | None, limit: int | None) -> int:
+    """Hits one page of this search holds: ``limit`` clamped to what the search
+    allows. A keyword board search is capped at ``MAX_KEYWORD_HITS`` and defaults
+    to ``DEFAULT_KEYWORD_HITS``; every other search pages normally."""
+    if is_keyword_board_search(kind, text):
+        wanted = DEFAULT_KEYWORD_HITS if limit is None else limit
+        return max(0, min(wanted, MAX_KEYWORD_HITS))
+    return max(0, min(DEFAULT_PAGE_LIMIT if limit is None else limit, MAX_PAGE_LIMIT))
 
 
 def search_files(
@@ -279,20 +372,19 @@ def search_files(
     path: str | None = None,
     text: str | None = None,
     tags: list[str] | None = None,
-    limit: int = DEFAULT_PAGE_LIMIT,
+    limit: int | None = None,
     cursor: str | None = None,
     with_sources: bool = True,
 ) -> SearchResult:
     """Search a project's boards, or its meta/model/config/other files.
 
     See ``SearchFilesArgs`` for what each ``kind`` searches. Pages of ``limit``
-    (default ``DEFAULT_PAGE_LIMIT``, max ``MAX_PAGE_LIMIT``) resume at
-    ``cursor``. Hosts with a per-principal access model (Cloud) must not
-    truncate before filtering — see ``search_file_hits``. ``with_sources``
-    False leaves ``sources`` null for a caller that prints none.
+    (see ``search_limit``) resume at ``cursor``. Hosts with a per-principal access
+    model must not truncate before filtering — see ``search_file_hits``.
+    ``with_sources`` False leaves ``sources`` null for a caller that prints none.
     """
-    limit = max(0, min(limit, MAX_PAGE_LIMIT))
-    errors: list[Diagnostic] = []
+    limit = search_limit(kind, text, limit)
+    errors = unsearchable_text_errors(kind, text)
     sources: list[SourceEntry] | None = None
     if with_sources:
         try:
@@ -303,10 +395,26 @@ def search_files(
             errors.append(e.to_diagnostic(file=PROJECT_CONFIG_NAME))
     if limit == 0:
         return SearchResult(success=True, errors=errors, results=[], sources=sources)
-    hits = search_file_hits(project, kind=kind, path=path, text=text, tags=tags)
+    hits = search_file_hits(
+        project,
+        kind=kind,
+        path=path,
+        text=text,
+        tags=tags,
+        cards_for=cursor_offset(cursor) + limit,
+    )
     page, next_cursor = paginate(hits, limit=limit, cursor=cursor)
     return SearchResult(
-        success=True, errors=errors, results=page, next=next_cursor, sources=sources
+        success=True,
+        errors=errors,
+        results=page,
+        next=next_cursor,
+        sources=sources,
+        models=(
+            search_models_hits(text or "", project)
+            if is_keyword_board_search(kind, text)
+            else None
+        ),
     )
 
 
@@ -318,12 +426,14 @@ def search_file_hits(
     text: str | None = None,
     tags: list[str] | None = None,
     visible: PathVisibility | None = None,
+    cards_for: int = MAX_PARSED_BOARDS,
 ) -> list[BoardMatch | BoardListing | FileHit | FileEntry]:
     """Every hit for the search, in result order, unlimited.
 
     ``visible`` is the host's access model, applied to the candidate files
-    BEFORE any cap or candidate cut, so a caller who cannot see the top hits
-    still gets the next ones rather than a false empty result.
+    before any cut, so a caller who cannot see the top hits still gets the next
+    ones rather than a false empty result. ``cards_for`` is how many leading board
+    hits get their cards built: the caller's page end.
     """
     if path is not None:
         in_scope = glob_to_regex(path)
@@ -336,7 +446,11 @@ def search_file_hits(
         visible = visible_in_scope
 
     if kind == "boards":
-        return list(search_boards_hits(text or "", project, tags=tags, visible=visible))
+        return list(
+            search_boards_hits(
+                text or "", project, tags=tags, visible=visible, cards_for=cards_for
+            )
+        )
     if kind not in _KIND_GLOBS:
         raise ValueError(
             f"unknown kind {kind!r}: one of boards, {', '.join(_KIND_GLOBS)}"
@@ -364,45 +478,109 @@ def _clip(line: str) -> str:
     return line[: MAX_HIT_TEXT_CHARS - 1].rstrip() + "…"
 
 
+def tokenize(text: str) -> list[str]:
+    """The distinct lowercase words of *text*, in the order they first appear."""
+    return list(dict.fromkeys(re.findall(r"[a-z0-9]+", text.lower())))
+
+
+def query_words(query: str) -> list[str]:
+    """The words a keyword search greps for: the query's distinct tokens without
+    stopwords (all of them when it is only stopwords)."""
+    tokens = tokenize(query)
+    return [w for w in tokens if w not in _STOPWORDS] or tokens
+
+
+def phrase_patterns(query: str) -> list[re.Pattern[str]]:
+    """One pattern per adjacent pair of words in *query* as typed, neither a
+    stopword: the pair joined by a space, underscore or hyphen."""
+    tokens = re.findall(r"[a-z0-9]+", query.lower())
+    return [
+        re.compile(f"{re.escape(a)}[ _-]{re.escape(b)}")
+        for a, b in zip(tokens, tokens[1:], strict=False)
+        if a not in _STOPWORDS and b not in _STOPWORDS
+    ]
+
+
+def search_models_hits(
+    query: str, project: Project, visible: PathVisibility | None = None
+) -> list[ModelHit]:
+    """The dbt model files mentioning the query words, best first (distinct words,
+    then matching lines): one multi-term grep over the models tree."""
+    words = query_words(query)
+    lines_of: dict[str, dict[int, str]] = {}
+    words_of: dict[str, set[str]] = {}
+    for g in _KIND_GLOBS["models"]:
+        for hit in project.files.grep_terms(words, glob=g, ignore_case=True):
+            lines_of.setdefault(hit.relpath, {})[hit.line_number] = hit.line
+            words_of.setdefault(hit.relpath, set()).update(hit.terms)
+    kept = _keep_visible(sorted(lines_of), visible)
+    ranked = sorted(kept, key=lambda f: (-len(words_of[f]), -len(lines_of[f]), f))
+    return [
+        ModelHit(
+            file_path=relpath,
+            matched_words=[w for w in words if w in words_of[relpath]],
+            lines=[
+                LineHit(line=n, text=_clip(t))
+                for n, t in sorted(lines_of[relpath].items())[:MAX_MODEL_LINES]
+            ],
+        )
+        for relpath in ranked[:MAX_MODEL_HITS]
+    ]
+
+
+def _keep_visible(paths: list[str], visible: PathVisibility | None) -> set[str]:
+    return set(paths) if visible is None else set(visible(paths))
+
+
+def board_rank(
+    title: str, file_path: str, matched: int, match_count: int, words: list[str]
+) -> tuple[int, int, int]:
+    """Sort key of a hit, best first, from what the grep and the labels hold:
+    distinct query words mentioned (*matched*), then words in its title or slug,
+    then matching lines. Callers put what else they know ahead of it."""
+    named = set(tokenize(f"{title} {board_slug(file_path)}"))
+    return (-matched, -sum(word in named for word in words), -match_count)
+
+
+@dataclass
+class _Found:
+    """What the grep and the path test found in one board file."""
+
+    #: Line number -> the line and the query words it holds.
+    lines: dict[int, tuple[str, set[str]]] = field(default_factory=dict)
+    mentioned: set[str] = field(default_factory=set)
+
+
+class _Board(NamedTuple):
+    """A board the grep matched, before any of its text is parsed."""
+
+    label: BoardLabel
+    found: _Found
+    phrased: frozenset[int]
+
+
 def search_boards_hits(
     query: str,
     project: Project,
     *,
     tags: list[str] | None = None,
     visible: PathVisibility | None = None,
+    cards_for: int = MAX_PARSED_BOARDS,
 ) -> list[BoardMatch | BoardListing]:
-    """Every board matching ``query``, best-first, unlimited.
+    """Every board matching ``query``, best first, unlimited; an empty ``query`` lists
+    every board in path order. Cards are built for the first ``cards_for`` hits only.
 
-    An empty ``query`` is a listing, not a search: every board, unscored, in
-    path order, titled from ``Project.board_labels`` so a host that stores
-    titles and tags pays for no per-board read.
-
-    A keyword search never reads the whole project. Candidates are the board
-    files whose text (``project.files.grep``, case-insensitive, one pass per
-    query word) or path mentions a word; only the ``MAX_PARSED_CANDIDATES``
-    best (boards named for a query word first, then by words mentioned) are
-    read, parsed and scored. A query broad enough to name more boards than
-    that ranks only that slice. A ``tags`` filter narrows the candidates before
-    that cut, reading each board's tags from ``board_labels``. A filesystem
-    project answers both labels and parses from its ``BoardIndex``, reparsing
-    only the boards edited since the last search.
-
-    This layer has no principal concept (agent_api thin-wrapper rule), so it
-    cannot itself decide which hits a caller may see. A host with access
-    control (Cloud) calls this directly and passes ``visible``, which narrows
-    the board files BEFORE the candidate cap applies, then truncates to the
-    caller's ``limit`` — filtering an already-capped result would under-fill:
-    a viewer who cannot see the top hits but can see the next few would get a
-    false empty result.
+    A host with an access model passes ``visible``, which narrows the boards before
+    any hit is built, so truncating to a page afterward never under-fills it.
     """
     query_stripped = query.strip()
-    query_tokens = sorted(_tokenize(query_stripped))
-    if query_stripped and not query_tokens:
+    words = query_words(query_stripped)
+    if query_stripped and not words:
         return []
     required_tags = {t.lower() for t in tags or []}
+    labels = project.board_labels()
 
     if not query_stripped:
-        labels = _board_labels(project, open_board_index(project))
         kept = _keep_visible([label.file_path for label in labels], visible)
         return [
             BoardListing(
@@ -415,173 +593,127 @@ def search_boards_hits(
             if label.file_path in kept and required_tags.issubset(label.tags)
         ]
 
-    scored: list[tuple[float, BoardMatch]] = []
-    for entry in _parse_candidates(project, query_tokens, required_tags, visible):
-        if not required_tags.issubset(entry["tags"]):
-            continue
-        score, reasons, matched_charts = _score_entry(entry, query_tokens)
-        if score > 0:
-            scored.append(
-                (
-                    score,
-                    BoardMatch(
-                        title=entry["title"],
-                        summary=brief(entry["notes"]),
-                        board_path=entry["board_path"],
-                        file_path=entry["file_path"],
-                        match_score=round(score, 2),
-                        match_reasons=reasons,
-                        matched_charts=matched_charts,
-                        charts=[
-                            ChartMatch(name=chart["id"], query=chart["query"])
-                            for chart in entry["charts"]
-                            if chart["id"] in matched_charts
-                        ],
-                    ),
+    board_files = _keep_visible(
+        [pf.relpath for pf in project.iter_boards() if not pf.is_meta], visible
+    )
+    found: dict[str, _Found] = {}
+    for root in board_roots(project):
+        for hit in project.files.grep_terms(
+            words, glob=f"{root.relpath}/**/*", ignore_case=True
+        ):
+            if hit.relpath in board_files:
+                board_found = found.setdefault(hit.relpath, _Found())
+                board_found.lines[hit.line_number] = (hit.line, set(hit.terms))
+                board_found.mentioned.update(hit.terms)
+    for word in words:
+        for relpath in board_files:
+            if word in board_slug(relpath).lower():
+                found.setdefault(relpath, _Found()).mentioned.add(word)
+
+    # A host that stores labels may hold only some boards' (those under `charts/`);
+    # a matched board it lacks is labeled from its text.
+    label_of = {label.file_path: label for label in labels}
+    phrases = phrase_patterns(query_stripped)
+    matched: dict[str, _Board] = {}
+    for relpath, board_found in found.items():
+        label = label_of.get(relpath)
+        if label is None:
+            board_file = project.path(relpath)
+            label = board_label(board_file, read_board_text(board_file))
+        if required_tags.issubset(label.tags):
+            phrased = frozenset(
+                n
+                for n, (line, _held) in board_found.lines.items()
+                if any(p.search(line.lower()) for p in phrases)
+            )
+            matched[relpath] = _Board(label, board_found, phrased)
+
+    def rank(relpath: str) -> tuple[int, int, int, int, str]:
+        board = matched[relpath]
+        return (
+            -len(board.phrased),
+            *board_rank(
+                board.label.title,
+                relpath,
+                len(board.found.mentioned),
+                len(board.found.lines),
+                words,
+            ),
+            relpath,
+        )
+
+    def board_hit(
+        relpath: str,
+        *,
+        cards: list[Card] | None = None,
+        lines: list[LineHit] | None = None,
+        also_in: list[str] | None = None,
+        imports_queries: bool | None = None,
+    ) -> BoardMatch:
+        board = matched[relpath]
+        return BoardMatch(
+            title=board.label.title,
+            summary=brief(board.label.notes),
+            board_path=board.label.board_path,
+            file_path=relpath,
+            matched_words=[w for w in words if w in board.found.mentioned],
+            match_count=len(board.found.lines),
+            cards=cards,
+            lines=lines,
+            also_in=also_in,
+            imports_queries=imports_queries,
+        )
+
+    def first_lines(relpath: str) -> list[LineHit]:
+        shown = sorted(matched[relpath].found.lines.items())[:MAX_LINES]
+        return [LineHit(line=n, text=_clip(line)) for n, (line, _held) in shown]
+
+    ordered = sorted(matched, key=rank)
+    # The boards with a SQL card, best first, each with its card keys and reads and
+    # the boards whose cards repeat its own; then the parsed boards without one.
+    with_cards: list[tuple[str, list[CardKey], BoardReads, list[str]]] = []
+    without_cards: list[BoardMatch] = []
+    seen: dict[frozenset[tuple[str, str]], int] = {}
+    for relpath in ordered[:MAX_PARSED_BOARDS]:
+        board_file = project.path(relpath)
+        content = read_board_content(board_file)
+        reads = read_board(parse_board_content(board_file, content).board)
+        keys = (
+            card_keys(
+                reads,
+                board_units(reads, content),
+                matched[relpath].found.lines,
+                matched[relpath].phrased,
+                max_cards=MAX_CARDS_PER_HIT,
+            )
+            if has_query_sql(reads) and not board_file.is_markdown
+            else []
+        )
+        if not keys:
+            without_cards.append(
+                board_hit(
+                    relpath,
+                    lines=first_lines(relpath),
+                    imports_queries=reads.imports or None,
                 )
             )
+            continue
+        signature = frozenset((k.query, k.sql) for k in keys)
+        if signature in seen:
+            with_cards[seen[signature]][3].append(matched[relpath].label.board_path)
+        else:
+            seen[signature] = len(with_cards)
+            with_cards.append((relpath, keys, reads, []))
 
-    scored.sort(key=lambda pair: (-pair[0], pair[1].file_path))
-    return [hit for _score, hit in scored]
-
-
-def _keep_visible(paths: list[str], visible: PathVisibility | None) -> set[str]:
-    return set(paths) if visible is None else set(visible(paths))
-
-
-def _board_labels(project: Project, index: BoardIndex | None) -> list[BoardLabel]:
-    return project.board_labels() if index is None else index.labels
-
-
-def _parse_candidates(
-    project: Project,
-    query_tokens: list[str],
-    required_tags: set[str],
-    visible: PathVisibility | None,
-) -> Iterator[BoardEntry]:
-    """Index entries for the best-matching board files.
-
-    The best ``MAX_PARSED_CANDIDATES`` by (words in the title or slug, words
-    mentioned, lines mentioning them) are parsed. Tags narrow the files first,
-    from ``board_labels``, which holds them without a read.
-    """
-    board_files = sorted(
-        _keep_visible(
-            [pf.relpath for pf in project.iter_boards() if not pf.is_meta], visible
-        )
-    )
-    roots = board_roots(project)
-    index = open_board_index(project)
-    labels = {label.file_path: label for label in _board_labels(project, index)}
-
-    # word -> {board file -> lines mentioning it}; a file named for a word is
-    # present with zero lines.
-    mentions: dict[str, dict[str, int]] = {}
-    for word in query_tokens:
-        lines_by_file = dict.fromkeys(board_files, 0)
-        for root in roots:
-            for hit in project.files.grep(
-                word, glob=f"{root.relpath}/**/*", ignore_case=True
-            ):
-                if hit.relpath in lines_by_file:
-                    lines_by_file[hit.relpath] += 1
-        mentions[word] = {
-            relpath: lines
-            for relpath, lines in lines_by_file.items()
-            if lines or word in relpath.lower()
-        }
-
-    # The text pass never enters dbt_packages, so an installed package's boards
-    # cannot be narrowed by it: they are always candidates (a project installs
-    # few), and scoring decides.
-    package_boards = [f for f in board_files if is_package_relpath(f)]
-    eligible = {
-        relpath
-        for relpath in board_files
-        if not is_package_relpath(relpath)
-        and relpath in labels
-        and required_tags.issubset(labels[relpath].tags)
-        and any(relpath in mentions[word] for word in query_tokens)
-    }
-
-    def named_words(relpath: str) -> int:
-        named = _tokenize(f"{labels[relpath].title} {board_slug(relpath)}")
-        return sum(word in named for word in query_tokens)
-
-    candidates = sorted(
-        eligible,
-        key=lambda relpath: (
-            -named_words(relpath),
-            -sum(relpath in mentions[word] for word in query_tokens),
-            -sum(mentions[word].get(relpath, 0) for word in query_tokens),
+    carded = [
+        board_hit(
             relpath,
-        ),
-    )[:MAX_PARSED_CANDIDATES]
-
-    for relpath in [*candidates, *package_boards]:
-        entry = (
-            read_board(project.path(relpath))[1]
-            if index is None
-            else index.entries.get(relpath)
+            cards=build_cards(reads, keys),
+            also_in=also_in or None,
         )
-        if entry is not None:
-            yield entry
-
-
-def _tokenize(text: str) -> set[str]:
-    return set(re.findall(r"[a-z0-9]+", text.lower()))
-
-
-def _score_entry(
-    entry: BoardEntry, query_tokens: list[str]
-) -> tuple[float, list[str], list[str]]:
-    """Return (score, match reasons, ids of the charts that matched)."""
-    score = 0.0
-    reasons: list[str] = []
-    matched: set[str] = set()
-
-    title_tokens = _tokenize(entry["title"])
-    notes_tokens = _tokenize(_agent_safe_summary(entry["notes"]))
-    tag_set = entry["tags"]
-    query_name_tokens = _tokenize(" ".join(entry["query_names"]))
-    sql_tokens = _tokenize(" ".join(entry["sql_snippets"]))
-    chart_tokens = [
-        (chart["id"], _tokenize(chart["title"]) | _tokenize(chart["id"]))
-        for chart in entry["charts"]
+        if index < cards_for
+        else board_hit(relpath, lines=first_lines(relpath))
+        for index, (relpath, keys, reads, also_in) in enumerate(with_cards)
     ]
-
-    for qt in query_tokens:
-        if qt in title_tokens:
-            score += 3.0
-            if "title_match" not in reasons:
-                reasons.append("title_match")
-
-        if qt in tag_set:
-            score += 2.5
-            if "tag_match" not in reasons:
-                reasons.append("tag_match")
-
-        if qt in notes_tokens:
-            score += 1.5
-            if "notes_match" not in reasons:
-                reasons.append("notes_match")
-
-        for chart_id, tokens in chart_tokens:
-            if qt in tokens:
-                score += 2.0
-                matched.add(chart_id)
-                if "chart_match" not in reasons:
-                    reasons.append("chart_match")
-
-        if qt in query_name_tokens:
-            score += 1.0
-            if "metric_overlap" not in reasons:
-                reasons.append("metric_overlap")
-
-        if qt in sql_tokens:
-            score += 0.5
-            if "sql_match" not in reasons:
-                reasons.append("sql_match")
-
-    matched_charts = [chart_id for chart_id, _ in chart_tokens if chart_id in matched]
-    return score, reasons, matched_charts
+    unparsed = [board_hit(r, lines=first_lines(r)) for r in ordered[MAX_PARSED_BOARDS:]]
+    return [*carded, *without_cards, *unparsed]

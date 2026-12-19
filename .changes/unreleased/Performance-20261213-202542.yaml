@@ -1,0 +1,3 @@
+kind: Performance
+body: dct search and the search_files tool grep boards instead of compiling them, return the matching queries' SQL, and dct describe outlines a board or reads one query without compiling; dct search returns up to 100 results by default for non-keyword searches, as the MCP tool does.
+time: 2026-12-13T20:25:42.741061-08:00

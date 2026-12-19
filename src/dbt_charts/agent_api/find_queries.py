@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal
 
@@ -13,7 +14,6 @@ from dbt_charts.agent_api.describe import VariableDescription, describe_variable
 from dbt_charts.agent_api.query import BoardFailure, load_board
 from dbt_charts.agent_api.search import (
     BoardListing,
-    BoardMatch,
     brief as _brief,
     search_boards_hits,
 )
@@ -118,7 +118,6 @@ class BoardAnswer(BaseModel):
     file_path: str
     title: str
     notes: str
-    match_reasons: list[str]
     variables: list[VariableDescription]
     queries: list[QueryAnswer]
     errors: list[str] = Field(
@@ -255,28 +254,28 @@ def _read_call(
 
 
 def _board_answer(
-    hit: BoardMatch | BoardListing,
+    hit: BoardListing,
     project: Project,
     env: ExecEnv,
     cache: BrowsableResultCache | None,
     entries: list[CacheEntry],
     budget: _InlineBudget,
 ) -> BoardAnswer:
-    shown = {
-        "board_path": hit.board_path,
-        "file_path": hit.file_path,
-        "title": hit.title,
-        "notes": hit.summary,
-        "match_reasons": hit.match_reasons if isinstance(hit, BoardMatch) else [],
-    }
+    answer = partial(
+        BoardAnswer,
+        board_path=hit.board_path,
+        file_path=hit.file_path,
+        title=hit.title,
+        notes=hit.summary,
+    )
     loaded = load_board(Path(hit.board_path), project)
     if isinstance(loaded, BoardFailure):
-        return BoardAnswer(**shown, variables=[], queries=[], errors=loaded.errors)
+        return answer(variables=[], queries=[], errors=loaded.errors)
     now = datetime.now(UTC)
     try:
         board_plan = loaded.plan({})
     except ExecutionError as exc:
-        return BoardAnswer(**shown, variables=[], queries=[], errors=[str(exc)])
+        return answer(variables=[], queries=[], errors=[str(exc)])
     defaults = plan_variables(board_plan.plan)
     slug = board_identity(hit.file_path)
     # Synthetic queries (`_inline_query_*`, `_var_options_*`) and another file's
@@ -300,9 +299,8 @@ def _board_answer(
                 )
             }
         except ExecutionError as exc:
-            return BoardAnswer(**shown, variables=[], queries=[], errors=[str(exc)])
-    return BoardAnswer(
-        **shown,
+            return answer(variables=[], queries=[], errors=[str(exc)])
+    return answer(
         variables=describe_variables(loaded.variables),
         queries=[
             _query_answer(
@@ -335,7 +333,7 @@ def find_queries(
     Ranking is the board search's. A cache that cannot be listed by board and
     query (or no cache) leaves every ``cached`` empty, and ``cache`` says so.
     """
-    hits = search_boards_hits(text, project)[
+    hits = search_boards_hits(text, project, cards_for=0)[
         : DEFAULT_BOARD_LIMIT if limit is None else limit
     ]
     browsable = cache if isinstance(cache, BrowsableResultCache) else None

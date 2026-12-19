@@ -392,9 +392,11 @@ class ProjectSession:
         ]
 
     def describe_paths(
-        self, paths: list[Path], chart: str | None = None
+        self, paths: list[Path], chart: str | None = None, query: str | None = None
     ) -> list[_describe.DescribeBoardResult]:
-        return _describe.describe_paths(paths, project=self.project, chart=chart)
+        return _describe.describe_paths(
+            paths, project=self.project, chart=chart, query=query
+        )
 
     def lookup_board_query_sql(
         self,

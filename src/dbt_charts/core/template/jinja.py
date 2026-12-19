@@ -38,11 +38,11 @@ from dbt_charts.core.errors import (
     CompilationError,
     JinjaError,
 )
+from dbt_charts.core.query.refs import QUERY_EMBED_RE
 from dbt_charts.core.template.listings import LISTING_FUNCTIONS
 
-# {{ queries.X }} inline ref and {{ queries.X.cache }} cache-read ref patterns.
-# Shared by dependency detection and inline substitution so the two stay in sync.
-_QUERY_REF_RE = re.compile(r"\{\{\s*queries\.(\w+)\s*\}\}")
+# {{ queries.X.cache }} cache-read ref pattern; the inline `{{ queries.X }}` one is
+# `QUERY_EMBED_RE`, shared by dependency detection and inline substitution.
 _CACHE_REF_RE = re.compile(r"\{\{\s*queries\.(\w+)\s*\.\s*cache\s*\}\}")
 # A referenced query name becomes a SQL table alias (`(<sql>) AS <name>`), so it
 # must be a usable identifier on every engine. Reject names that collide with a
@@ -287,7 +287,7 @@ def detect_query_dependencies(queries: dict[str, Any]) -> dict[str, list[str]]:
 
         if sql:
             # Find {{ queries.NAME }} inline refs
-            matches = _QUERY_REF_RE.findall(sql)
+            matches = QUERY_EMBED_RE.findall(sql)
             deps.extend(matches)
             # Find {{ queries.NAME.cache }} cache-read refs — same dependency
             # semantics: NAME must exist and must be executed before the composer.
@@ -399,7 +399,7 @@ def _substitute_query_refs(sql: str, resolved: dict[str, str]) -> str:
             return f"({resolved[name]}) AS {name}"
         return m.group(0)  # leave unresolved if not in map
 
-    return _QUERY_REF_RE.sub(_replacer, sql)
+    return QUERY_EMBED_RE.sub(_replacer, sql)
 
 
 def expand_query_refs(query_name: str, queries: dict[str, Any]) -> str:

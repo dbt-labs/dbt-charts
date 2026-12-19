@@ -7,7 +7,7 @@ from difflib import SequenceMatcher
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from dbt_charts import _engine
 from dbt_charts.agent_api.project_sources import DeclaredSource, read_project_sources
@@ -16,11 +16,13 @@ from dbt_charts.core.diagnostics import (
     ERR_NO_BOARD_FILES,
     Diagnostic,
 )
-from dbt_charts.core.diagnostics.codes import ERR_CUSTOM_TEMPLATE
+from dbt_charts.core.diagnostics.codes import (
+    ERR_CUSTOM_TEMPLATE,
+    ERR_TOOL_ARGUMENTS_INVALID,
+)
 from dbt_charts.core.engine.compile import engine_compile
 from dbt_charts.core.engine.document import (
     DocumentChart,
-    DocumentLayout,
     DocumentQuery,
     DocumentVariable,
     parse_document,
@@ -50,6 +52,12 @@ class QueryDescription(BaseModel):
     summary: str
     source: str | None = None
     sql: str | None = None
+    sql_chars: int | None = Field(
+        default=None, description="Outline only: the length of the query's SQL."
+    )
+    used_by: list[str] | None = Field(
+        default=None, description="Outline only: the charts that read the query."
+    )
 
 
 class ChartDescription(BaseModel):
@@ -57,7 +65,10 @@ class ChartDescription(BaseModel):
 
     name: str
     type: str
-    query: str
+    query: str | None = Field(
+        description="The query it reads; absent in an outline when the chart has "
+        "no `query:`."
+    )
     title: str | None = None
     encoding: dict[str, Any] = Field(
         default_factory=dict, description="Encoding channels keyed by role."
@@ -82,7 +93,7 @@ class VariableDescription(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     name: str
-    type: str
+    type: str | None = None
     default: Any | None = None
     options: list[str] | None = None
 
@@ -98,16 +109,6 @@ def describe_variables(variables: list[DocumentVariable]) -> list[VariableDescri
         )
         for v in variables
     ]
-
-
-class LayoutDescription(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    primitive: str
-    items: list[str] = Field(
-        default_factory=list,
-        description="Layout item identifiers (chart IDs, text keys).",
-    )
 
 
 class TemplateChannelDescription(BaseModel):
@@ -146,18 +147,32 @@ class TemplateDescription(BaseModel):
 
 
 class DescribeBoardArgs(BaseModel):
-    """Describe the structure of a board file: queries (with type and source), charts (with query bindings and encoding), variables, and layout. Use this for orientation when picking up an unfamiliar dashboard — it reads the YAML and returns a curated narrative summary without executing any queries."""
+    """Describe a board file without executing any query. With no `chart` or `query`, an outline read from the board's text, nothing compiled: title, notes, variables with their defaults as written, a row per query (name, `sql_chars`, `used_by`, the charts that read it) and a row per chart (id, title, query). A chart whose `query:` is SQL written in place has a query of its own, named `_inline_query_<chart id>`. `query=<name>` returns that query's SQL as written, its source, the queries it builds on (transitively, each once, as written) and the charts that read it. `chart=<id>` returns that chart's compiled description: encoding, the queries it reads and its variables. A query a board takes from another file (`extends:`, a meta file, a ref) is not in its text, so the outline and `query=` do not cover it."""
 
     model_config = ConfigDict(extra="forbid")
 
-    path: Path = Field(description="Path to the dashboard YAML file to describe")
+    path: Path = Field(description="Path to the board YAML file to describe")
     chart: str | None = Field(
         None,
         description=(
             "Chart id on that board. Narrows the result to that chart, the "
-            "queries it reads, and the variables it depends on; layout is omitted."
+            "queries it reads, and the variables it depends on. Compiled."
         ),
     )
+    query: str | None = Field(
+        None,
+        description=(
+            "Query name on that board. Returns that query's SQL as written, its "
+            "source, the queries it builds on, and the charts that read it. "
+            "Not with `chart`."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _one_focus(self) -> DescribeBoardArgs:
+        if self.chart is not None and self.query is not None:
+            raise ValueError("describe_board takes `chart` or `query`, not both")
+        return self
 
 
 class DescribeBoardResult(BaseModel):
@@ -183,7 +198,6 @@ class DescribeBoardResult(BaseModel):
     variables: list[VariableDescription] = Field(
         default_factory=list, description="Variables defined in the board."
     )
-    layout: LayoutDescription | None = None
     template: TemplateDescription | None = Field(
         default=None,
         description=(
@@ -192,6 +206,9 @@ class DescribeBoardResult(BaseModel):
         ),
     )
     errors: list[Diagnostic] = Field(default_factory=list)
+    hint: str | None = Field(
+        default=None, description="Outline only: how to narrow the next call."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -269,12 +286,17 @@ def _template_description(
 
 
 def describe_board(
-    path: Path, *, project: Project, chart: str | None = None
+    path: Path,
+    *,
+    project: Project,
+    chart: str | None = None,
+    query: str | None = None,
 ) -> DescribeBoardResult:
-    """Describe the structure of a board: queries, charts, variables, layout.
+    """Describe the structure of a board: queries, charts and variables.
 
-    With ``chart``, describe only that chart and the board context it needs.
-    *path* is never read as a title: a host gates access on the path it passes
+    With ``chart``, describe only that chart and the board context it needs,
+    compiled. With ``query``, or with neither, read the board's text and compile
+    nothing (``describe_text``). *path* is never read as a title: a host gates access on the path it passes
     here, so this must reach that board or none.
     """
     from dbt_charts.agent_api._paths import (
@@ -295,7 +317,7 @@ def describe_board(
             errors=[resolution_error_diagnostic(exc)],
         )
 
-    return _describe_resolved(resolved, chart)
+    return _describe_resolved(resolved, chart, query)
 
 
 def _query_description(query: DocumentQuery) -> QueryDescription:
@@ -319,20 +341,6 @@ def _query_description(query: DocumentQuery) -> QueryDescription:
             )
 
 
-def _layout_items(layout: DocumentLayout, prefix: str = "") -> list[str]:
-    """Walk a layout, returning chart ids in display order.
-
-    Nested boards recurse with a prefix so the caller can tell layers apart.
-    """
-    out: list[str] = []
-    for item in layout["items"]:
-        if item["kind"] == "chart":
-            out.append(f"{prefix}{item['id']}" if prefix else item["id"])
-        else:
-            out.extend(_layout_items(item["layout"], f"{item['id']}."))
-    return out
-
-
 def _chart_description(chart: DocumentChart) -> ChartDescription:
     template = chart["template"]
     named = template is not None and template["name"] is not None
@@ -351,17 +359,8 @@ def _chart_description(chart: DocumentChart) -> ChartDescription:
     )
 
 
-def _compile_scoped(resolved: ProjectPath, chart: str | None) -> _engine.CompiledBoard:
-    """*resolved* compiled narrowed to *chart*."""
-    return engine_compile(
-        resolved,
-        True,
-        focus=None if chart is None else _engine.Focus.Chart(chart),
-    )
-
-
 def _describe_resolved(
-    resolved: ProjectPath, chart: str | None = None
+    resolved: ProjectPath, chart: str | None = None, query: str | None = None
 ) -> DescribeBoardResult:
     """Describe an already-resolved board or template path — no re-resolution."""
     from dbt_charts.core.diagnostics.base import DbtChartsError
@@ -380,11 +379,33 @@ def _describe_resolved(
             ],
         )
 
+    if chart is not None and query is not None:
+        raise ValueError("describe_board takes `chart` or `query`, not both")
+
     if resolved.relpath.endswith(TEMPLATE_FILE_SUFFIX):
-        return _describe_template(resolved)
+        if chart is None and query is None:
+            return _describe_template(resolved)
+        return DescribeBoardResult(
+            success=False,
+            path=resolved.relpath,
+            errors=[
+                DbtChartsError.from_code(
+                    ERR_TOOL_ARGUMENTS_INVALID,
+                    message=(
+                        "describe_board: `chart` and `query` describe a board, "
+                        "not a template file"
+                    ),
+                ).to_diagnostic()
+            ],
+        )
+
+    if chart is None:
+        from dbt_charts.agent_api.describe_text import describe_from_text
+
+        return describe_from_text(resolved, query)
 
     try:
-        compiled = _compile_scoped(resolved, chart)
+        compiled = engine_compile(resolved, True, focus=_engine.Focus.Chart(chart))
     except _engine.CompileError as refusal:
         return DescribeBoardResult(
             success=False,
@@ -399,29 +420,20 @@ def _describe_resolved(
         )
 
     document = parse_document(compiled.document_json())
-    charts = document["charts"]
-    queries = document["queries"]
-    variables = document["variables"]
-    layout_desc: LayoutDescription | None = None
-    if chart is None:
-        queries = [q for q in queries if q["origin"] == "board"]
-        layout_desc = LayoutDescription(
-            primitive=document["layout"]["primitive"],
-            items=_layout_items(document["layout"]),
-        )
-    else:
-        charts = [c for c in charts if c["id"] == chart]
-        scoped = plan_board(
-            compiled,
-            None,
-            builtins=None,
-            now=datetime.now(UTC),
-            strict=False,
-            active_tab_only=False,
-            only_charts=[chart],
-        )
-        queries = [q for q in queries if q["key"] in scoped["queries"]]
-        variables = [v for v in variables if v["name"] in scoped["variables"]["render"]]
+    charts = [c for c in document["charts"] if c["id"] == chart]
+    scoped = plan_board(
+        compiled,
+        None,
+        builtins=None,
+        now=datetime.now(UTC),
+        strict=False,
+        active_tab_only=False,
+        only_charts=[chart],
+    )
+    queries = [q for q in document["queries"] if q["key"] in scoped["queries"]]
+    variables = [
+        v for v in document["variables"] if v["name"] in scoped["variables"]["render"]
+    ]
 
     return DescribeBoardResult(
         success=True,
@@ -431,7 +443,6 @@ def _describe_resolved(
         queries=[_query_description(q) for q in queries],
         charts=[_chart_description(c) for c in charts],
         variables=describe_variables(variables),
-        layout=layout_desc,
     )
 
 
@@ -440,8 +451,9 @@ def describe_paths(
     *,
     project: Project,
     chart: str | None = None,
+    query: str | None = None,
 ) -> list[DescribeBoardResult]:
-    """Describe N board files / directories, each board narrowed to *chart* if given.
+    """Describe N board files / directories, each narrowed to *chart* or *query* if given.
 
     Each argv path expands like the single-path verb: a file describes directly,
     a directory walks recursively (skipping ``_*.yml`` partials and ejected
@@ -451,7 +463,7 @@ def describe_paths(
     """
     out: list[DescribeBoardResult] = []
     for p in paths:
-        results = _describe_one_path(p, project, chart)
+        results = _describe_one_path(p, project, chart, query)
         if len(results) == 1 and not results[0].success:
             _hint_closest_boards(results[0], p, project)
         out.extend(results)
@@ -476,6 +488,7 @@ def _describe_one_path(
     path: Path,
     project: Project,
     chart: str | None,
+    query: str | None,
 ) -> list[DescribeBoardResult]:
     """Per-argv expansion: file → [one], dir → walk."""
     from dbt_charts.agent_api._paths import (
@@ -500,7 +513,7 @@ def _describe_one_path(
         ]
 
     if resolved.is_yaml or resolved.relpath.endswith(TEMPLATE_FILE_SUFFIX):
-        return [_describe_resolved(resolved, chart)]
+        return [_describe_resolved(resolved, chart, query)]
 
     boards = iter_expanded_board_files(project, resolved.relpath)
     # Templates are described only under `templates/` itself: a board walk,
@@ -530,7 +543,7 @@ def _describe_one_path(
                 ],
             )
         ]
-    return [_describe_resolved(pf, chart) for pf in [*boards, *templates]]
+    return [_describe_resolved(pf, chart, query) for pf in [*boards, *templates]]
 
 
 def _resolve_path_or_title(path: Path, project: Project) -> ProjectPath:

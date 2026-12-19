@@ -1,0 +1,3 @@
+kind: Fixes
+body: A bar chart with bars on both sides of zero draws its zero rule even where the grid is hidden.
+time: 2026-12-17T13:29:27.040845-08:00

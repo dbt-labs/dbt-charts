@@ -625,8 +625,10 @@
     single-panel line chart or a stacked area chart, and {reason}. Set `key.direct.position: auto`
     or `end` on this chart.'
   doc: 'Fired when a chart names its series with direct labels under `key.direct.position: overlay`
-    where in-plot names are not drawn: an unstacked area chart, a layered chart, a connected line, or
-    a chart with `multiples`. `auto` keeps the names beside the plot on these charts instead.'
+    where in-plot names are not drawn: an unstacked area chart, a layered chart whose key names its
+    layers, a connected line, or a chart with `multiples`. A layer that declines its key adds no name
+    of its own, so the names still ride the lines. `auto` keeps the names beside the plot on these
+    charts instead.'
   summary: 'Fired when `key.direct.position: overlay` is set on a chart that cannot draw in-plot
     series names.'
   docs_topic: charts

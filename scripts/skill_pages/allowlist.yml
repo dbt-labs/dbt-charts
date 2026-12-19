@@ -7,12 +7,14 @@
 # objects.<name>.keys   shown in full, in order; every other field is named in an
 #                       "Also exist" line
 # objects.<name>.detail keys whose whole description is shown, not the first sentence
+# objects.<name>.nested a second model whose own fields join the list, tagged `nested only`
 
 objects:
   board:
     path: Board
+    nested: NestedBoard
     label: board (root or nested)
-    keys: [title, text, source, variables, queries, charts, rows, cols, grid, tabs, width, style, extends]
+    keys: [title, text, source, variables, queries, charts, rows, cols, grid, tabs, visible, width, style, extends]
     hide: [theme]
     detail: [text]
   query:

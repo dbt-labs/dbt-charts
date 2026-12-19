@@ -25,11 +25,13 @@ from dbt_charts.core.project import (
     PROJECT_CONFIG_NAME,
     PROJECT_ROOT_FILES,
     SKIP_SCAN_DIRS,
+    BoardLabel,
     GrepHit,
     Project,
     ProjectDirectory,
     ProjectFileQueries,
     ProjectPath,
+    TermsHit,
     ascii_lower,
     assert_relpath,
     canonical_in_listing,
@@ -40,11 +42,13 @@ from dbt_charts.core.project import (
     is_package_relpath,
     package_board_roots,
     posix_relpath,
+    read_board_label,
+    scan_prefix_is_skipped,
     stored_relpath,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Iterator, Sequence
 
     from dbt_charts.core.config import ProjectSourcesConfig
 
@@ -70,7 +74,7 @@ def symlinked_package_path(root: Path, path: Path) -> Path | None:
     return None
 
 
-# What dct keeps in a checkout, such as the board index. It exists only on disk, so
+# What dct keeps in a checkout, such as the query cache. It exists only on disk, so
 # walking past it is this class's concern, not ``SKIP_SCAN_DIRS``'s.
 LOCAL_STATE_DIR = ".dct"
 
@@ -92,7 +96,7 @@ class FilesystemFileQueries(ProjectFileQueries):
     def glob(self, pattern: str) -> Iterator[ProjectPath]:
         assert_relpath(pattern)
         under = glob_literal_prefix(pattern)
-        if under != "." and SKIP_SCAN_DIRS.intersection(under.split("/")):
+        if scan_prefix_is_skipped(under):
             return
         regex = glob_to_regex(pattern)
         for relpath in self._project.iter_files(under, recursive=True):
@@ -121,6 +125,38 @@ class FilesystemFileQueries(ProjectFileQueries):
                 if term in (ascii_lower(line) if ignore_case else line):
                     yield GrepHit(pf.relpath, i, line)
 
+    def grep_terms(
+        self,
+        terms: Sequence[str],
+        glob: str = ALL_FILES_GLOB,
+        ignore_case: bool = False,
+    ) -> Iterator[TermsHit]:
+        needles = [
+            (term, ascii_lower(term) if ignore_case else term)
+            for term in dict.fromkeys(terms)
+        ]
+        for pf in self.glob(glob):
+            try:
+                data = self._project.read_bytes(pf.relpath)
+            except OSError:
+                continue
+            haystack = data.lower() if ignore_case else data
+            present = [(t, f) for t, f in needles if f.encode("utf-8") in haystack]
+            if not present:
+                continue
+            try:
+                lines = data.decode("utf-8").splitlines()
+                # ASCII folding keeps line breaks, so the folded text splits alike.
+                folded = haystack.decode("utf-8").splitlines() if ignore_case else lines
+            except UnicodeDecodeError:
+                continue
+            for i, (line, folded_line) in enumerate(
+                zip(lines, folded, strict=True), start=1
+            ):
+                held = tuple(t for t, f in present if f in folded_line)
+                if held:
+                    yield TermsHit(pf.relpath, i, line, held)
+
 
 class FilesystemProject(Project):
     """Local-filesystem ``Project`` — dct core's historical concrete implementation.
@@ -136,6 +172,25 @@ class FilesystemProject(Project):
     def __init__(self, root: Path, dbt_root: Path | None = None) -> None:
         self._root_input = root
         self._dbt_root_input = dbt_root
+        # relpath -> (file_version, label): a long-lived server answers many
+        # searches, and each labels every board it can match.
+        self._labels: dict[str, tuple[str, BoardLabel]] = {}
+
+    def board_labels(self) -> list[BoardLabel]:
+        kept: dict[str, tuple[str, BoardLabel]] = {}
+        for path in sorted(self.iter_boards(), key=lambda p: p.relpath):
+            if path.is_meta:
+                continue
+            try:
+                version = self.file_version(path.relpath)
+            except FileNotFoundError:
+                continue  # deleted since it was listed
+            cached = self._labels.get(path.relpath)
+            if cached is None or cached[0] != version:
+                cached = (version, read_board_label(path))
+            kept[path.relpath] = cached
+        self._labels = kept
+        return [label for _version, label in kept.values()]
 
     @cached_property
     def root(self) -> Path:

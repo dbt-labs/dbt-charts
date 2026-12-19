@@ -1,11 +1,9 @@
 """A board file's title and notes, read from its raw text.
 
 The text-only reading of "what is this board called": it never validates, so a board
-that does not compile is still named. `glob_boards` listings use it for every board:
-their dependency closure is the listed files, which a folded title would outgrow.
-Search and `dct search` listings name a board the engine compiles from the engine's
-index instead (`read_board_text`) and use this reading for the rest: markdown boards
-and boards that fail to compile. Such a board is listed with its title, notes and tags
+that does not compile is still named. Every listing, tag filter, search hit and
+`describe` by title uses it, so what a board is called is the same everywhere. A
+markdown board, or one that does not compile, is listed with its title, notes and tags
 and with no queries or charts.
 """
 

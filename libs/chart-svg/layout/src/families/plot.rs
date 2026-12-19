@@ -118,13 +118,13 @@ impl PlotCard<'_> {
 
     /// The layout, and the series its plot's in-plot names left to a key (none where the plot draws no names).
     pub(crate) fn laid(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
+        if let Some(named) = crate::plot::named_layout::named(self, c, book, strip_hidden)? {
+            return Ok((named, Vec::new()));
+        }
         if let Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) = &self.chart.family {
             if let Some(spec) = plane.frame() {
                 return crate::families::scatter_frame::lay_out(self, plane, spec, c, book).map(|laid| (laid, Vec::new()));
             }
-        }
-        if let Some(named) = crate::plot::named_layout::named(self, c, book, strip_hidden)? {
-            return Ok((named, Vec::new()));
         }
         let band = c.band.unwrap_or_default();
         let (Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))), Some(frame)) = (&self.chart.family, &self.chart.frame) else {

@@ -2,7 +2,7 @@
 
 Covers:
 - Typed Pydantic return shape (SearchResult / BoardSearchHit).
-- Result contract (fields, scoring, sort, limits).
+- Result contract (fields, ranking, sort, limits).
 - Edge cases (empty/whitespace queries, unknown tags, bad limits, missing dirs).
 - Relevance against a small fixture corpus (golden-query ranking + cache).
 """
@@ -13,9 +13,11 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from dbt_charts.agent_api.board_units import MAX_LINES, BoardReads, Card, CardKey
 from dbt_charts.agent_api.paging import DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT
 from dbt_charts.agent_api.search import (
-    MAX_PARSED_CANDIDATES,
+    DEFAULT_KEYWORD_HITS,
+    MAX_PARSED_BOARDS,
     MAX_SUMMARY_CHARS,
     BoardListing,
     BoardMatch,
@@ -23,14 +25,15 @@ from dbt_charts.agent_api.search import (
     FileHit,
     SearchFilesArgs,
     SearchResult,
+    board_rank,
     search_boards_hits,
     search_files,
+    tokenize,
 )
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics import Diagnostic
-from dbt_charts.core.engine.compile import engine_compile_board
-from dbt_charts.core.execute.plan_names import document_keys
-from dbt_charts.core.project import Project
+from dbt_charts.core.parse.board_text import BoardText
+from dbt_charts.core.project import Project, ProjectPath
 
 SOURCES = """\
 sources:
@@ -202,6 +205,12 @@ def board_search(
     return BoardSearch.model_validate(page.model_dump())
 
 
+def _lines(hit: BoardMatch) -> list[str]:
+    """The matching lines a hit shows: its own, or those inside its cards."""
+    shown = hit.lines or [line for card in hit.cards or [] for line in card.lines]
+    return [line.text for line in shown]
+
+
 def _matches(
     hits: Sequence[BoardMatch | BoardListing | FileHit | FileEntry],
 ) -> list[BoardMatch]:
@@ -323,10 +332,8 @@ class TestSearchDashboardsContract:
             assert isinstance(hit.summary, str)
             assert isinstance(hit.board_path, str) and hit.board_path
             assert isinstance(hit.file_path, str) and hit.file_path
-            assert isinstance(hit.match_score, float) and hit.match_score > 0
-            assert hit.match_reasons
-            assert all(isinstance(reason, str) for reason in hit.match_reasons)
-            assert all(isinstance(chart_id, str) for chart_id in hit.matched_charts)
+            assert hit.matched_words == ["revenue"]
+            assert hit.match_count >= len(_lines(hit)) > 0
 
     def test_empty_query_returns_typed_model(self, corpus_dir: Project) -> None:
         """An empty query is a listing: the same typed result, every board."""
@@ -344,10 +351,12 @@ class TestSearchDashboardsContract:
             frozenset({"title", "summary", "board_path", "file_path"})
         }
 
-    def test_keyword_hit_wire_shape_adds_score_reasons_and_matched_charts(
+    def test_keyword_hit_wire_shape_adds_the_matching_lines(
         self, corpus_dir: Project
     ) -> None:
-        wire = board_search(query="revenue", project=corpus_dir).model_dump()
+        wire = board_search(query="revenue", project=corpus_dir).model_dump(
+            exclude_none=True
+        )
 
         assert wire["results"]
         assert {frozenset(hit) for hit in wire["results"]} == {
@@ -357,12 +366,12 @@ class TestSearchDashboardsContract:
                     "summary",
                     "board_path",
                     "file_path",
-                    "match_score",
-                    "match_reasons",
-                    "matched_charts",
-                    "charts",
+                    "matched_words",
+                    "match_count",
                 }
+                | ({"cards"} if hit.get("cards") else {"lines"})
             )
+            for hit in wire["results"]
         }
 
     def test_custom_limit(self, corpus_dir: Project) -> None:
@@ -386,13 +395,6 @@ class TestSearchDashboardsContract:
 
         assert len(result.results) == MAX_PAGE_LIMIT
         assert result.next == str(MAX_PAGE_LIMIT)
-
-    def test_results_sorted_by_score_descending(self, corpus_dir: Project) -> None:
-        """Results are sorted by match_score descending."""
-
-        result = board_search(query="revenue", project=corpus_dir)
-        scores = [h.match_score for h in _matches(result.results)]
-        assert scores == sorted(scores, reverse=True)
 
     def test_search_is_case_insensitive_per_query_word(
         self, corpus_dir: Project
@@ -419,29 +421,21 @@ class TestSearchDashboardsContract:
         assert hit.summary.endswith("…")
 
 
-class TestSearchFindsEveryFieldItScores:
-    """Candidates come from a text pass, so a field is findable only if its
-    text reaches the pass: tags, chart ids, query names and SQL all do."""
+class TestSearchFindsEveryFieldItGreps:
+    """A word is findable wherever the board's text holds it: tags, chart ids,
+    query names and SQL alike."""
 
     @pytest.mark.parametrize(
-        ("query", "reason"),
-        [
-            ("zebratag", "tag_match"),
-            ("giraffe_chart", "chart_match"),
-            ("okapi_query", "metric_overlap"),
-            ("warthog_table", "sql_match"),
-        ],
+        "query", ["zebratag", "giraffe_chart", "okapi_query", "warthog_table"]
     )
     def test_a_board_is_found_by_a_word_only_that_field_holds(
         self,
         tmp_path: Path,
         local_project: Callable[..., FilesystemProject],
         query: str,
-        reason: str,
     ) -> None:
         boards = tmp_path / "charts"
         boards.mkdir()
-        declare_sources(tmp_path)
         (boards / "plain.yml").write_text(
             "title: Plain\n"
             "tags: [zebratag]\n"
@@ -462,7 +456,8 @@ class TestSearchFindsEveryFieldItScores:
         (hit,) = _matches(search_boards_hits(query, local_project(tmp_path)))
 
         assert hit.title == "Plain"
-        assert reason in hit.match_reasons
+        assert hit.matched_words == tokenize(query)
+        assert any(query in line for line in _lines(hit))
 
     def test_a_board_is_found_by_a_word_only_its_filename_holds(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
@@ -473,44 +468,172 @@ class TestSearchFindsEveryFieldItScores:
 
         hits = search_boards_hits("pipeline", local_project(tmp_path))
 
-        # Found as a candidate; an untitled board's title is its slug, which
-        # is what scores.
-        assert [h.file_path for h in hits] == ["charts/quarterly_pipeline.yml"]
+        (hit,) = _matches(hits)
+        assert hit.file_path == "charts/quarterly_pipeline.yml"
+        assert (hit.matched_words, hit.match_count, hit.lines) == (["pipeline"], 0, [])
 
 
-class TestSearchParsesOnlyCandidates:
-    def test_a_query_names_no_more_boards_than_the_candidate_cap(
+class TestSearchIsTheGrepPass:
+    def test_every_matching_board_is_a_hit_however_many(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         boards = tmp_path / "charts"
         boards.mkdir()
-        for i in range(MAX_PARSED_CANDIDATES + 5):
+        for i in range(MAX_PAGE_LIMIT + 5):
             (boards / f"revenue_{i:03d}.yml").write_text(
                 f"title: Revenue {i}\nnotes: revenue metrics\nrows: []\n"
             )
 
         hits = search_boards_hits("revenue", local_project(tmp_path))
 
-        assert len(hits) == MAX_PARSED_CANDIDATES
+        assert len(hits) == MAX_PAGE_LIMIT + 5
 
-    def test_boards_that_mention_more_query_words_are_kept_over_the_cap(
+    def test_a_hit_names_the_words_it_mentions_in_query_order_and_counts_lines(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         boards = tmp_path / "charts"
         boards.mkdir()
-        for i in range(MAX_PARSED_CANDIDATES + 5):
-            (boards / f"a_{i:03d}.yml").write_text(
-                f"title: Alpha {i}\nnotes: alpha only\nrows: []\n"
-            )
-        (boards / "z_both.yml").write_text(
-            "title: Alpha Beta\nnotes: alpha beta\nrows: []\n"
+        (boards / "b.yml").write_text(
+            "title: Board\n"
+            "notes: beta then alpha\n"
+            "tags: [alpha]\n"
+            "other: nothing here\n"
+            "rows: []\n"
         )
 
-        hits = search_boards_hits("alpha beta", local_project(tmp_path))
+        (hit,) = _matches(
+            search_boards_hits("beta gamma alpha", local_project(tmp_path))
+        )
 
-        assert "charts/z_both.yml" in [h.file_path for h in hits]
+        assert hit.matched_words == ["beta", "alpha"]
+        assert hit.match_count == 2
+        assert [(line.line, line.text) for line in (hit.lines or [])] == [
+            (2, "notes: beta then alpha"),
+            (3, "tags: [alpha]"),
+        ]
 
-    def test_a_board_that_cannot_be_read_as_text_is_skipped(
+    def test_a_hit_carries_the_first_lines_only_but_counts_them_all(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        boards = tmp_path / "charts"
+        boards.mkdir()
+        total = MAX_LINES + 3
+        (boards / "b.yml").write_text(
+            "title: Board\nnotes: |\n"
+            + "".join(f"  revenue line {i}\n" for i in range(total))
+        )
+
+        (hit,) = _matches(search_boards_hits("revenue", local_project(tmp_path)))
+
+        assert hit.match_count == total
+        assert [line.line for line in (hit.lines or [])] == list(
+            range(3, 3 + MAX_LINES)
+        )
+
+    def test_a_long_matching_line_is_clipped(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        boards = tmp_path / "charts"
+        boards.mkdir()
+        (boards / "b.yml").write_text(f"title: Board\nnotes: revenue {'x' * 500}\n")
+
+        (hit,) = _matches(search_boards_hits("revenue", local_project(tmp_path)))
+
+        assert len((hit.lines or [])[0].text) < 500
+        assert (hit.lines or [])[0].text.endswith("…")
+
+    def test_a_word_naming_a_boards_folder_is_not_a_path_match(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        boards = tmp_path / "charts"
+        boards.mkdir()
+        (boards / "plain.yml").write_text("title: Plain\nrows: []\n")
+        pkg_charts = tmp_path / "dbt_packages" / "pkg_a" / "charts"
+        pkg_charts.mkdir(parents=True)
+        (pkg_charts / "other.yml").write_text("title: Other\nrows: []\n")
+        project = local_project(tmp_path)
+
+        assert search_boards_hits("dbt_packages", project) == []
+        assert search_boards_hits("charts", project) == []
+
+    def test_a_package_board_is_found_by_a_word_only_its_body_holds(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        (tmp_path / "charts").mkdir()
+        pkg_charts = tmp_path / "dbt_packages" / "pkg_a" / "charts"
+        pkg_charts.mkdir(parents=True)
+        (pkg_charts / "overview.yml").write_text(
+            "title: Overview\nnotes: ticket volume\nrows: []\n"
+        )
+        (tmp_path / "dbt_packages" / "pkg_a" / "README.md").write_text("ticket\n")
+
+        hits = search_boards_hits("ticket", local_project(tmp_path))
+
+        assert [h.file_path for h in hits] == ["dbt_packages/pkg_a/charts/overview.yml"]
+
+    def test_a_keyword_search_compiles_nothing_and_writes_nothing(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from dbt_charts import _engine
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError("a keyword search compiles no board")
+
+        monkeypatch.setattr(_engine, "index", refuse)
+        monkeypatch.setattr(_engine, "compile", refuse)
+        boards = tmp_path / "charts"
+        boards.mkdir()
+        (boards / "b.yml").write_text("title: Revenue\nrows: []\n")
+        before = set(tmp_path.rglob("*"))
+
+        assert len(search_boards_hits("revenue", local_project(tmp_path))) == 1
+        assert set(tmp_path.rglob("*")) == before
+
+
+class TestBoardRank:
+    @staticmethod
+    def _hit(path: str, title: str, words: list[str], count: int) -> BoardMatch:
+        return BoardMatch(
+            title=title,
+            summary="",
+            board_path=path,
+            file_path=f"charts/{path}",
+            matched_words=words,
+            match_count=count,
+        )
+
+    def test_words_mentioned_then_title_or_slug_words_then_lines(self) -> None:
+        in_slug = self._hit("churn.yml", "Plain", ["churn"], 3)
+        in_title = self._hit("a.yml", "Churn Watch", ["churn"], 1)
+        two_words = self._hit("b.yml", "Other", ["churn", "plan"], 1)
+        more_lines = self._hit("c.yml", "Other", ["churn"], 9)
+        fewer_lines = self._hit("d.yml", "Other", ["churn"], 2)
+        named_both = self._hit("churn_plan.yml", "Other", ["churn", "plan"], 1)
+
+        ranked = sorted(
+            [fewer_lines, more_lines, two_words, in_title, in_slug, named_both],
+            key=lambda h: board_rank(
+                h.title,
+                h.file_path,
+                len(h.matched_words),
+                h.match_count,
+                ["churn", "plan"],
+            ),
+        )
+
+        assert ranked == [
+            named_both,
+            two_words,
+            in_slug,
+            in_title,
+            more_lines,
+            fewer_lines,
+        ]
+
+    def test_a_board_that_cannot_be_read_as_text_is_a_hit_for_its_file_name_only(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         boards = tmp_path / "charts"
@@ -518,18 +641,19 @@ class TestSearchParsesOnlyCandidates:
         (boards / "binary_revenue.yml").write_bytes(b"\xff\xfe\x00 revenue")
         (boards / "good.yml").write_text("title: Revenue\nnotes: revenue\nrows: []\n")
 
-        hits = search_boards_hits("revenue", local_project(tmp_path))
+        hits = _matches(search_boards_hits("revenue", local_project(tmp_path)))
 
-        assert [h.title for h in hits] == ["Revenue"]
+        assert [(h.title, h.match_count) for h in hits] == [
+            ("Revenue", 2),
+            ("Binary Revenue", 0),
+        ]
 
-    def test_visibility_narrows_candidates_before_the_cap(
+    def test_visibility_narrows_the_hits(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """A caller who may see only a few boards still finds them when
-        hidden boards would otherwise fill the candidate cap."""
         boards = tmp_path / "charts"
         boards.mkdir()
-        for i in range(MAX_PARSED_CANDIDATES + 5):
+        for i in range(MAX_PAGE_LIMIT + 5):
             (boards / f"hidden_{i:03d}.yml").write_text(
                 f"title: Revenue Revenue {i}\nnotes: revenue revenue\nrows: []\n"
             )
@@ -551,13 +675,13 @@ class TestSearchParsesOnlyCandidates:
         assert [h.file_path for h in hits] == ["charts/hr/headcount.yml"]
 
 
-class TestCandidateCapKeepsWhatMatters:
-    def test_a_titled_board_outranks_boards_that_only_repeat_the_word_in_sql(
+class TestRankingAndFilters:
+    def test_a_board_with_a_sql_card_outranks_a_titled_board_without_one(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         boards = tmp_path / "charts"
         boards.mkdir()
-        for i in range(MAX_PARSED_CANDIDATES + 10):
+        for i in range(MAX_PAGE_LIMIT + 10):
             (boards / f"sales_{i:03d}.yml").write_text(
                 f"title: Sales {i}\n"
                 "queries:\n"
@@ -572,15 +696,21 @@ class TestCandidateCapKeepsWhatMatters:
 
         hits = search_boards_hits("revenue", local_project(tmp_path))
 
-        assert hits[0].file_path == "charts/z_overview.yml"
+        # The parsed sales boards all hold the same SQL: one card, the rest folded.
+        assert [h.file_path for h in hits[:2]] == [
+            "charts/sales_000.yml",
+            "charts/z_overview.yml",
+        ]
+        first, second = _matches(hits[:2])
+        assert first.cards and second.cards is None
+        assert len(first.also_in or []) == MAX_PARSED_BOARDS - 2
 
-    def test_tags_narrow_keyword_candidates_before_the_cap(
+    def test_tags_narrow_keyword_hits(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """Untagged boards that outrank the tagged one must not fill the cap."""
         boards = tmp_path / "charts"
         boards.mkdir()
-        for i in range(MAX_PARSED_CANDIDATES + 10):
+        for i in range(MAX_PAGE_LIMIT + 10):
             (boards / f"a_{i:03d}.yml").write_text(
                 f"title: Revenue {i}\nnotes: revenue\nrows: []\n"
             )
@@ -597,7 +727,7 @@ class TestCandidateCapKeepsWhatMatters:
     ) -> None:
         boards = tmp_path / "charts"
         boards.mkdir()
-        count = MAX_PARSED_CANDIDATES + 11
+        count = 71
         for i in range(count):
             (boards / f"b_{i:03d}.yml").write_text(
                 f"title: Board {i}\ntags: [finance]\nrows: []\n"
@@ -664,7 +794,7 @@ class TestMarkdownBoardsAreSearchable:
 
         assert (listed.title, listed.board_path) == ("Weekly Review", "weekly.md")
         assert found.file_path == "charts/weekly.md"
-        assert "notes_match" in found.match_reasons
+        assert found.matched_words == ["pipeline"]
         assert [h.file_path for h in search_boards_hits("", project, tags=["ops"])] == [
             "charts/weekly.md"
         ]
@@ -779,19 +909,16 @@ class TestSearchPaging:
 
 
 # ---------------------------------------------------------------------------
-# Chart-grain tests — per-chart entries, title/id ranking boosts
+# What a hit carries
 # ---------------------------------------------------------------------------
 
 
-class TestChartGrainSearch:
-    """Hits name the charts that matched, by id, from the same YAML dict."""
-
+class TestBoardHitContents:
     def test_inline_chart_query_does_not_crash_search(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
         """Charts routinely define their query inline (`query: {sql: ...}` —
-        the documented quick-start shape). Search reads raw YAML and must not
-        crash on it."""
+        the documented quick-start shape)."""
         boards = tmp_path / "charts"
         boards.mkdir()
         (boards / "quick.yml").write_text(
@@ -812,65 +939,17 @@ class TestChartGrainSearch:
         assert result.success
         assert [h.title for h in result.results] == ["Quick Board"]
 
-    def test_matched_charts_lists_every_matching_chart_uncapped(
+    def test_hit_carries_cards_and_no_lines(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """Every matching chart is named, in board order, under one reason."""
-        boards = tmp_path / "charts"
-        boards.mkdir()
-        ids = [f"revenue_{c}" for c in "fedcba"]
-        chart_lines = "".join(
-            f"  {i}:\n    title: Revenue {i}\n    type: bar\n" for i in ids
-        )
-        row_lines = "".join(f"  - {i}\n" for i in ids)
-        (boards / "many.yml").write_text(
-            "title: Many Charts\n"
-            "notes: revenue everywhere\n"
-            "charts:\n" + chart_lines + "  costs:\n    type: bar\n"
-            "rows:\n" + row_lines + "  - costs\n"
-        )
-
-        result = board_search(query="revenue", project=local_project(tmp_path))
-
-        hit = result.results[0]
-        assert isinstance(hit, BoardMatch)
-        assert hit.matched_charts == ids
-        assert hit.match_reasons.count("chart_match") == 1
-
-    def test_board_matched_without_chart_match_has_no_matched_charts(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        boards = tmp_path / "charts"
-        boards.mkdir()
-        (boards / "notes_only.yml").write_text(
-            "title: Finance\n"
-            "notes: quarterly revenue review\n"
-            "charts:\n"
-            "  costs:\n"
-            "    type: bar\n"
-            "rows:\n"
-            "  - costs\n"
-        )
-
-        result = board_search(query="revenue", project=local_project(tmp_path))
-
-        hit = result.results[0]
-        assert isinstance(hit, BoardMatch)
-        assert hit.matched_charts == []
-        assert "chart_match" not in hit.match_reasons
-
-    def test_hit_carries_no_full_chart_list_or_sql(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        """A hit is for picking a board; the detail is describe_board's."""
+        """A hit with a SQL card shows the card, not the lines it came from."""
         boards = tmp_path / "charts"
         boards.mkdir()
         (boards / "styled.yml").write_text(
             "title: Styled Board\n"
-            "notes: A board with a chart\n"
             "queries:\n"
             "  q:\n"
-            "    sql: SELECT 1\n"
+            "    sql: SELECT 1 AS styled\n"
             "charts:\n"
             "  fancy:\n"
             "    query: q\n"
@@ -881,36 +960,26 @@ class TestChartGrainSearch:
 
         result = board_search(query="styled", project=local_project(tmp_path))
 
-        assert set(result.model_dump()["results"][0]) == {
+        assert set(result.model_dump(exclude_none=True)["results"][0]) == {
             "title",
             "summary",
             "board_path",
             "file_path",
-            "match_score",
-            "match_reasons",
-            "matched_charts",
-            "charts",
+            "matched_words",
+            "match_count",
+            "cards",
         }
 
-    def test_chart_title_match_boosts_score_and_reason(
+    def test_a_board_naming_the_query_in_its_file_ranks_first(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        """A chart-title match ranks its dashboard above a notes-only match
-        and names the answering chart in matched_charts."""
         boards = tmp_path / "charts"
         boards.mkdir()
-        declare_sources(tmp_path)
         (boards / "revenue_chart.yml").write_text(
             "title: Analytics Board\n"
-            "notes: General analytics\n"
-            "source: wh\n"
-            "queries:\n"
-            "  q:\n"
-            "    sql: SELECT 1\n"
             "charts:\n"
             "  monthly_revenue:\n"
             "    title: Monthly Revenue\n"
-            "    query: q\n"
             "    type: line\n"
             "rows:\n"
             "  - monthly_revenue\n"
@@ -918,55 +987,12 @@ class TestChartGrainSearch:
         (boards / "desc_only.yml").write_text(
             "title: Other Board\n"
             "notes: Mentions monthly figures but revenue only once\n"
-            "source: wh\n"
-            "queries:\n"
-            "  q:\n"
-            "    sql: SELECT 1\n"
-            "charts:\n"
-            "  unrelated:\n"
-            "    query: q\n"
-            "    type: table\n"
-            "rows:\n"
-            "  - unrelated\n"
+            "rows: []\n"
         )
 
         result = board_search(query="monthly revenue", project=local_project(tmp_path))
-        titles = [h.title for h in result.results]
-        assert titles[0] == "Analytics Board"
 
-        top_hit = result.results[0]
-        assert isinstance(top_hit, BoardMatch)
-        assert top_hit.matched_charts == ["monthly_revenue"]
-        assert "chart_match" in top_hit.match_reasons
-
-    def test_untitled_chart_matches_on_its_id(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        """With no title, the chart id itself is what matches."""
-        boards = tmp_path / "charts"
-        boards.mkdir()
-        declare_sources(tmp_path)
-        (boards / "topline.yml").write_text(
-            "title: Overview\n"
-            "notes: General metrics\n"
-            "source: wh\n"
-            "queries:\n"
-            "  q:\n"
-            "    sql: SELECT 1\n"
-            "charts:\n"
-            "  topline_kpi:\n"
-            "    query: q\n"
-            "    type: kpi\n"
-            "    value: v\n"
-            "rows:\n"
-            "  - topline_kpi\n"
-        )
-
-        result = board_search(query="topline", project=local_project(tmp_path))
-        assert len(result.results) == 1
-        hit = result.results[0]
-        assert isinstance(hit, BoardMatch)
-        assert hit.matched_charts == ["topline_kpi"]
+        assert [h.title for h in result.results] == ["Analytics Board", "Other Board"]
 
 
 # ---------------------------------------------------------------------------
@@ -1003,7 +1029,7 @@ class TestSearchDashboardsEdgeCases:
     def test_no_matching_dashboards(self, corpus_dir: Project) -> None:
         """Query that matches nothing returns empty results."""
 
-        result = board_search(query="xyzzyplugh_no_match", project=corpus_dir)
+        result = board_search(query="xyzzyplugh", project=corpus_dir)
         assert result.results == []
 
 
@@ -1069,24 +1095,6 @@ class TestSearchDashboardsRelevance:
         assert len(result.results) == 2
         paths = [str(h.file_path) for h in result.results]
         assert paths == sorted(paths), f"Expected lexicographic order, got {paths}"
-
-    def test_title_match_reason_present(self, corpus_dir: Project) -> None:
-        """Exact title term match should produce a 'title_match' reason."""
-
-        result = board_search(query="Sales", project=corpus_dir)
-        sales_hit = next(
-            h for h in _matches(result.results) if h.title == "Sales Performance"
-        )
-        assert "title_match" in sales_hit.match_reasons
-
-    def test_tag_match_reason_present(self, corpus_dir: Project) -> None:
-        """Exact tag match should produce a 'tag_match' reason."""
-
-        result = board_search(query="inventory", project=corpus_dir)
-        inv_hit = next(
-            h for h in _matches(result.results) if h.title == "Inventory Status"
-        )
-        assert "tag_match" in inv_hit.match_reasons
 
 
 class TestSearchSummarySanitization:
@@ -1344,154 +1352,90 @@ class TestSearchFilesArgsWireSchema:
             SearchFilesArgs.model_validate({"text": "x", "directory": "some/path"})
 
 
-def test_a_maintainer_reference_in_notes_never_scores(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    boards = tmp_path / "charts"
-    boards.mkdir()
-    (boards / "b.yml").write_text(
-        "title: Sales\nnotes: Totals; see ai_notes/internal_plan.md\nrows: []\n"
-    )
-    assert search_boards_hits("internal_plan", local_project(tmp_path)) == []
+class TestStopwords:
+    def test_a_stopword_matches_nothing(self, tmp_path: Path) -> None:
+        charts = tmp_path / "charts"
+        charts.mkdir()
+        (charts / "a.yml").write_text("title: Totals by region\n")
+        (charts / "b.yml").write_text("title: Churn\n")
+        hits = search_boards_hits("churn by", FilesystemProject(tmp_path))
+        assert [hit.file_path for hit in hits] == ["charts/b.yml"]
+
+    def test_a_query_of_only_stopwords_still_searches(self, tmp_path: Path) -> None:
+        charts = tmp_path / "charts"
+        charts.mkdir()
+        (charts / "a.yml").write_text("title: Totals by region\n")
+        hits = search_boards_hits("by", FilesystemProject(tmp_path))
+        assert [hit.file_path for hit in hits] == ["charts/a.yml"]
 
 
-class TestHitNamesTheQueryOfEachMatchedChart:
-    @staticmethod
-    def _hit(root: Path, project: FilesystemProject, board: str) -> BoardMatch:
-        (root / "charts").mkdir()
-        declare_sources(root)
-        (root / "charts" / "b.yml").write_text(board)
-        hit = search_boards_hits("revenue", project)[0]
-        assert isinstance(hit, BoardMatch)
-        return hit
+class TestOnlyTheFirstHitsAreParsed:
+    def _many_boards(self, tmp_path: Path, count: int) -> None:
+        boards = tmp_path / "charts"
+        boards.mkdir()
+        for i in range(count):
+            (boards / f"b{i:03d}.yml").write_text(
+                f"title: Board {i}\nqueries:\n  q:\n    sql: select churn from t{i}\n"
+                f"notes: churn {'x' * i}\n"
+            )
 
-    def test_a_named_query(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        hit = self._hit(
-            tmp_path,
-            local_project(tmp_path),
-            """
-title: Sales
-source: wh
-queries:
-  monthly:
-    sql: select 1 as x
-charts:
-  revenue_trend:
-    query: monthly
-    type: bar
-  unrelated:
-    query: monthly
-    type: bar
-rows:
-  - revenue_trend
-""",
-        )
-        assert [chart.model_dump() for chart in hit.charts] == [
-            {"name": "revenue_trend", "query": "monthly"}
-        ]
-        assert hit.matched_charts == ["revenue_trend"]
-
-    def test_an_inline_query_gets_the_name_dct_query_takes(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
-    ) -> None:
-        project = local_project(tmp_path)
-        hit = self._hit(
-            tmp_path,
-            project,
-            """
-title: Sales
-charts:
-  revenue_trend:
-    query:
-      columns: [x, y]
-      values:
-        - [a, 1]
-    type: bar
-    x: x
-    y: y
-rows:
-  - revenue_trend
-""",
-        )
-        query = hit.charts[0].query
-        compiled = engine_compile_board(
-            project.path("charts/b.yml").read_board(), project
-        )
-        assert query in document_keys(compiled)
-
-    @pytest.mark.parametrize(
-        ("authored", "expected"),
-        [
-            ("queries.monthly", "monthly"),
-            ("select 1 as x", "_inline_query_revenue_trend"),
-        ],
-    )
-    def test_each_query_spelling_gives_the_name_dct_query_takes(
+    def test_parses_are_capped_however_many_boards_match(
         self,
         tmp_path: Path,
         local_project: Callable[..., FilesystemProject],
-        authored: str,
-        expected: str,
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
+        import dbt_charts.agent_api.search as search_module
+
+        self._many_boards(tmp_path, 60)
         project = local_project(tmp_path)
-        hit = self._hit(
-            tmp_path,
-            project,
-            f"""
-title: Sales
-source: db
-queries:
-  monthly:
-    sql: select 1 as x
-charts:
-  revenue_trend:
-    query: {authored}
-    type: bar
-    x: x
-    y: x
-rows:
-  - revenue_trend
-""",
-        )
-        assert [chart.query for chart in hit.charts] == [expected]
+        project.board_labels()
+        parses: list[str] = []
+        real = search_module.parse_board_content
 
-    def test_a_chart_with_no_query_names_none(
+        def counting(path: ProjectPath, content: str) -> BoardText:
+            parses.append(path.relpath)
+            return real(path, content)
+
+        monkeypatch.setattr(search_module, "parse_board_content", counting)
+
+        hits = _matches(search_boards_hits("churn", project))
+
+        assert len(hits) == 60
+        assert len(parses) == MAX_PARSED_BOARDS
+
+    def test_hits_past_the_cap_come_back_with_lines_only(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
     ) -> None:
-        hit = self._hit(
-            tmp_path,
-            local_project(tmp_path),
-            """
-title: Sales
-charts:
-  revenue_note:
-    type: callout
-    message: hello
-rows:
-  - revenue_note
-""",
-        )
-        assert [chart.query for chart in hit.charts] == [None]
+        self._many_boards(tmp_path, 40)
 
-    def test_a_board_that_matched_elsewhere_lists_no_charts(
-        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+        hits = _matches(search_boards_hits("churn", local_project(tmp_path)))
+
+        parsed, unparsed = hits[:MAX_PARSED_BOARDS], hits[MAX_PARSED_BOARDS:]
+        assert all(h.cards and h.lines is None for h in parsed)
+        assert all(h.cards is None and h.lines for h in unparsed)
+        assert all(len(h.lines or []) == MAX_LINES for h in unparsed)
+        assert all(h.match_count and h.matched_words == ["churn"] for h in unparsed)
+
+    def test_cards_are_built_only_for_the_hits_a_page_returns(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        hit = self._hit(
-            tmp_path,
-            local_project(tmp_path),
-            """
-title: Revenue
-queries:
-  monthly:
-    sql: select 1 as x
-charts:
-  trend:
-    query: monthly
-    type: bar
-rows:
-  - trend
-""",
-        )
-        assert hit.charts == []
+        import dbt_charts.agent_api.search as search_module
+
+        self._many_boards(tmp_path, 10)
+        built: list[int] = []
+        real = search_module.build_cards
+
+        def counting(reads: BoardReads, keys: list[CardKey]) -> list[Card]:
+            built.append(len(keys))
+            return real(reads, keys)
+
+        monkeypatch.setattr(search_module, "build_cards", counting)
+
+        result = search_files(local_project(tmp_path), text="churn", with_sources=False)
+
+        assert len(result.results) == DEFAULT_KEYWORD_HITS
+        assert len(built) == DEFAULT_KEYWORD_HITS

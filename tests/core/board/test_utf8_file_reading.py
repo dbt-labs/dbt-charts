@@ -12,18 +12,17 @@ from pathlib import Path
 import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.engine.compile import engine_index
 
 
 @pytest.mark.windows
 def test_a_board_file_with_a_non_ascii_title_is_read_as_utf8(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:
-    (tmp_path / "test.yml").write_text(
+    (tmp_path / "charts").mkdir()
+    (tmp_path / "charts" / "test.yml").write_text(
         "title: Revenue — Q1\nrows: []\n", encoding="utf-8"
     )
 
-    index = engine_index(local_project(tmp_path).path("test.yml"))
+    (label,) = local_project(tmp_path).board_labels()
 
-    assert index is not None
-    assert index["title"] == "Revenue — Q1"
+    assert label.title == "Revenue — Q1"

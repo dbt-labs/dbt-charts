@@ -141,6 +141,8 @@ pub struct Late {
     family: String,
     features: Vec<String>,
     font_size: f64,
+    /// How far a `middle` label drops so its capitals center on its point, as a bar's do; none where `dy` is authored.
+    optical: f64,
     weight: String,
     slant: Option<&'static str>,
     color: Option<String>,
@@ -157,6 +159,8 @@ pub struct Late {
     after: Option<usize>,
     /// The points of the turns the label budget leaves out: an anchor-only dot is drawn for its label, so they take none.
     unbudgeted: Vec<(f64, f64)>,
+    /// How far past the plot's right edge a value read first in a right axis' gutter may reach: the card's free space.
+    spill: f64,
 }
 
 /// The plot width each label past a series' first two takes in its budget at rest: two plus one per this many pixels.
@@ -240,6 +244,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         family: labels.family.clone(),
         features: labels.features.clone(),
         font_size: labels.size,
+        optical: if labels.dy.is_some() { 0.0 } else { measure::optical_middle_drop(book.cap_height_em(&labels.family).map_err(diag::err_internal)?, labels.size) },
         weight,
         slant: labels.slant.map(|slant| slant.as_str()),
         color: labels.color.clone(),
@@ -250,6 +255,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         over: None,
         after: None,
         unbudgeted,
+        spill: 0.0,
     })
 }
 
@@ -288,6 +294,11 @@ impl Late {
             }
         }
         Ok(self)
+    }
+
+    /// How far past the plot's right edge the card leaves free: a value read first in a right axis' gutter may reach that far.
+    pub fn spilling(self, spill: f64) -> Late {
+        Late { spill, ..self }
     }
 
     /// The labels read over the fills of an area on `canvas`.
@@ -353,13 +364,22 @@ impl Late {
         // An end point beside the value axis may read in that axis' label gutter when the plot has no room for it.
         let channel = axis_channel(axis).filter(|_| self.auto && line);
         let gutter_at = |site: &Site| {
-            let (lx, align, widest) = channel?;
+            // With no value axis beside the plot, a last value still reads first right of its dot, in the card's free space.
+            let Some((lx, align, widest)) = channel else {
+                let free = self.auto && line && site.last && axis.is_empty();
+                return free.then_some(Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 0.0, dy: 0.0 }, x: (site.anchor.0, plot_w + self.spill), first: true });
+            };
             let beside = if self.right { site.last && plot_w - site.anchor.0 <= AXIS_GUTTER_REACH } else { site.first && self.several_starts && site.anchor.0 <= AXIS_GUTTER_REACH };
             // A value is set smaller than the ticks, so it starts flush at the gutter's plot side.
             let x = if align == "left" { (lx, lx + widest) } else { (lx - widest, lx) };
             // Beside a right axis the value starts at the gutter's plot side whatever the ticks' alignment; beside a left one it ends at the ticks' edge.
             let (align, at) = if self.right { ("left", x.0) } else { (align, lx) };
-            beside.then_some(Gutter { spot: CaptionSpot { edge: None, align, baseline: "middle", dx: at - site.anchor.0, dy: 0.0 }, x })
+            let spot = CaptionSpot { edge: None, align, baseline: "middle", dx: at - site.anchor.0, dy: 0.0 };
+            let level = self.ink(site.anchor, site.width, &spot);
+            let first = self.right && ticks.iter().all(|(y1, y2, _)| level.y2 <= *y1 || level.y1 >= *y2);
+            // A value that reads first there may spill past the ticks into the card's free space.
+            let x = if first { (x.0, x.1.max(plot_w + self.spill)) } else { x };
+            beside.then_some(Gutter { spot, x, first })
         };
         let ink_of = |site: &Site| {
             let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
@@ -445,7 +465,8 @@ impl Late {
         for ((site, req), spot) in kept.iter().zip(&reqs).zip(&spots) {
             let Some(spot) = spot else { continue };
             let ink = self.ink(req.anchor, req.width, spot);
-            let at = LabelSpot { x: req.anchor.0 + spot.dx, y: req.anchor.1 + spot.dy, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
+            let drop = if spot.baseline == "middle" { self.optical } else { 0.0 };
+            let at = LabelSpot { x: req.anchor.0 + spot.dx, y: req.anchor.1 + spot.dy + drop, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
             // No authored color: the label takes its series' ink beside several, the neutral ink alone.
             let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
             let painted = LabelFace { weight: site.patch.as_ref().and_then(|(_, weight)| weight.as_deref()).unwrap_or(face.weight), ..face };
@@ -506,6 +527,7 @@ mod tests {
             family: "Inter".into(),
             features: Vec::new(),
             font_size: 11.0,
+            optical: 0.0,
             weight: "400".into(),
             slant: None,
             color: None,
@@ -516,6 +538,7 @@ mod tests {
             over: None,
             after: None,
             unbudgeted: Vec::new(),
+            spill: 0.0,
         }
     }
 

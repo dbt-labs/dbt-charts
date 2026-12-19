@@ -297,6 +297,13 @@ pub struct Placement {
     pub mirror: Vec<PlacedRung>,
 }
 
+impl Placement {
+    /// How far a title standing flat over the plot reaches above it: a top legend stands over it, never on it.
+    pub fn flat_title_top(&self) -> f64 {
+        self.title.as_ref().filter(|title| title.turn.is_none()).map_or(0.0, |title| -title.ink.y1)
+    }
+}
+
 /// A mirror axis as placed: its labels stand `align`ed on `x` in plot coordinates, on `baseline`, which a
 /// turned label's Vega-Lite anchor sets for the ghost's own edge (`ghost_anchor_at`, `histogram/layout.rs`).
 #[derive(Debug, Clone, PartialEq)]

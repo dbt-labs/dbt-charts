@@ -107,13 +107,13 @@ def test_a_one_day_band_on_the_last_day_of_a_daily_line_shows_its_left_half_to_t
     band = re.search(r'<path d="(M[^"]*)" fill="[^"]*" opacity', svg)
     assert band is not None
     band_xs = [x for x, _ in path_vertices(band.group(1))]
-    # The band starts half a day before the last mark and runs to the plot's right edge, where its
-    # horizontal gridlines end, past their half-pixel snap: on the edge or short of it, as the end seats.
+    # The band starts half a day before the last mark and runs to the plot's right edge. The
+    # horizontal gridlines end on the plot's last pixel column, half a pixel short of that edge.
     gridline_ends = re.findall(
         r'<line x1="0\.5" y1="([\d.]+)" x2="([\d.]+)" y2="\1"', svg
     )
     assert gridline_ends
-    plot_right = max(float(x2) for _, x2 in gridline_ends) - 0.5
+    plot_right = max(float(x2) for _, x2 in gridline_ends) + 0.5
     assert min(band_xs) == pytest.approx(xs[-1] - step / 2, abs=0.05)
     assert max(band_xs) == pytest.approx(plot_right, abs=0.05)
 

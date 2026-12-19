@@ -1436,3 +1436,45 @@ def test_unshadowed_boards_drops_a_package_board_a_host_board_claims() -> None:
         "charts/home.yml",
         "dbt_packages/zendesk/charts/sla.yml",
     ]
+
+
+class TestBoardLabelsAreTextOnly:
+    def test_a_board_is_labeled_from_its_text_and_no_compile_runs(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        from dbt_charts import _engine
+
+        def refuse(*args: object, **kwargs: object) -> None:
+            raise AssertionError("a listing compiles no board")
+
+        monkeypatch.setattr(_engine, "index", refuse)
+        monkeypatch.setattr(_engine, "compile", refuse)
+        (tmp_path / "charts").mkdir()
+        (tmp_path / "charts" / "a.yml").write_text(
+            "title: Alpha\nnotes: first\ntags: [Ops]\nrows: []\n"
+        )
+
+        (label,) = local_project(tmp_path).board_labels()
+
+        assert (label.title, label.notes, label.tags) == ("Alpha", "first", ("ops",))
+        assert label.board_path == "a.yml"
+
+    def test_an_unreadable_or_unparseable_board_is_named_from_its_file(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        (tmp_path / "charts").mkdir()
+        (tmp_path / "charts" / "broken_one.yml").write_text("title: [unclosed\n")
+        (tmp_path / "charts" / "binary_one.yml").write_bytes(b"\xff\xfe\x00")
+
+        labels = {
+            label.file_path: label.title
+            for label in local_project(tmp_path).board_labels()
+        }
+
+        assert labels == {
+            "charts/binary_one.yml": "Binary One",
+            "charts/broken_one.yml": "Broken One",
+        }

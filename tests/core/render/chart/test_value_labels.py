@@ -352,15 +352,18 @@ class TestLineLabelRun:
 
 
 class TestTrailingZeroRule:
-    """Value labels print a trailing zero only when the run's other labels need it."""
+    """Value labels print a trailing zero only when the run's other labels need it and it is a digit of the raw
+    number."""
 
     def test_a_percent_run_of_whole_values_drops_the_place(self) -> None:
         run, ticks = _run_label_texts([0.25, 0.4, 0.62], axis_format="percent")
         assert run == ["25", "40", "62"], (run, ticks)
 
-    def test_ordinary_labels_keep_the_runs_decimals_zeros_included(self) -> None:
+    def test_ordinary_labels_keep_the_runs_decimals_but_never_pad_past_the_data(
+        self,
+    ) -> None:
         run, _ = _run_label_texts([0.398, 0.4, 0.401], axis_format="percent")
-        assert run == ["39.8", "40.0", "40.1"], run
+        assert run == ["39.8", "40", "40.1"], run
 
     def test_a_run_keeping_its_percent_still_pads_ordinary_labels(self) -> None:
         run, ticks = _run_label_texts(
@@ -374,7 +377,7 @@ class TestTrailingZeroRule:
             axis_format="percent",
             labels={"position": "top"},
         )
-        assert run == ["39.8", "40.0", "40.1", "5"], run
+        assert run == ["39.8", "40", "40.1", "5"], run
 
     def test_a_bare_si_run_keeps_the_places_its_labels_share(self) -> None:
         run, _ = _run_label_texts([3_980_000, 4_000_000, 4_120_000, 41_200_000])

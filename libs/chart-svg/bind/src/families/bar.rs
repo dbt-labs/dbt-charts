@@ -3522,7 +3522,9 @@ pub fn bars(
     // A ranged bar has no zero baseline unless its axis reaches zero anyway (`baseline.py`: `should_fire`).
     let zero_rule = (span.is_none() || matches!(y_zero, bound::Zero::Anchored | bound::Zero::Pinned(true))) && !layers::baseline_outside_domain(&y_axis.domain);
     // (a domain pinned away from zero leaves the rule no position: `domain_holds_zero`)
-    let baselines = Baselines { zero: !independent && !source.rows.is_empty() && threshold_rules(&p.y_ladder)? && zero_rule, unity, x_threshold: false, x_unity: false };
+    // Bars on both sides of zero draw the rule with the grid hidden too, while the threshold rules show: it parts the two sides.
+    let crosses_zero = drawn.iter().any(|y| *y > 0.0) && drawn.iter().any(|y| *y < 0.0) && p.y_ladder.threshold_visible() == Some(true);
+    let baselines = Baselines { zero: !independent && !source.rows.is_empty() && (threshold_rules(&p.y_ladder)? || crosses_zero) && zero_rule, unity, x_threshold: false, x_unity: false };
     let colors_split = colors.is_some();
     let pattern = match pattern {
         // A number x draws through the continuous arm, which never reads the pattern (`bar/continuous.rs`): its bars take the plain fill.

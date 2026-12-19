@@ -254,7 +254,10 @@ fn glyphs_by_mark(plot: &Plane, legend: &Legend) -> Result<Vec<Option<Glyph>>, D
                     _ if mixed => Glyph::Square,
                     _ => Glyph::FilledSquare,
                 }))
-            } else if paints(|mark| matches!(mark, Mark::Bars | Mark::BarLayer(_) | Mark::Dots(_))) {
+            } else if paints(|mark| matches!(mark, Mark::Dots(_))) && !paints(|mark| matches!(mark, Mark::Bars | Mark::BarLayer(_))) {
+                // A dot layer's entry is its dot.
+                Ok(Some(Glyph::Circle(1.0)))
+            } else if paints(|mark| matches!(mark, Mark::Bars | Mark::BarLayer(_))) {
                 Ok(mixed.then_some(Glyph::Square))
             } else if let Some(opacity) = layers.iter().skip(1).find_map(|layer| match &layer.mark {
                 Mark::Areas(area) if layer.panels.iter().flatten().any(|datum| datum.series == entry.series) => Some(area.opacity),
@@ -272,7 +275,8 @@ fn glyphs_by_mark(plot: &Plane, legend: &Legend) -> Result<Vec<Option<Glyph>>, D
                 // A layer none of whose rows place draws nothing, yet its entries (its name, or the colors its rows carry) keep the glyph its mark would have drawn.
                 match idle.mark {
                     Mark::Lines(_) => Ok(Some(Glyph::Line)),
-                    Mark::BarLayer(_) | Mark::Dots(_) => Ok(mixed.then_some(Glyph::Square)),
+                    Mark::BarLayer(_) => Ok(mixed.then_some(Glyph::Square)),
+                    Mark::Dots(_) => Ok(Some(Glyph::Circle(1.0))),
                     _ => Err(diag::err_internal(format!("the legend entry {:?} is painted by no mark layer", entry.label))),
                 }
             } else {

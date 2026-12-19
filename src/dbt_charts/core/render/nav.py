@@ -155,7 +155,7 @@ def _sidebar(
                 e.label,
                 SidebarRow(
                     kind="board",
-                    label=read_board_text(handle).label.title,
+                    label=read_board_text(handle).title,
                     url=e.url,
                     current=e.label == current_board,
                 ),

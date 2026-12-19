@@ -718,7 +718,7 @@ class TestMCPInputSchemaShape:
                 None,
             ),
             ("search_files", {"kind", "path", "text", "tags", "limit", "cursor"}, None),
-            ("describe_board", {"path", "chart"}, "path"),
+            ("describe_board", {"path", "chart", "query"}, "path"),
         ],
         ids=[
             "render_board",

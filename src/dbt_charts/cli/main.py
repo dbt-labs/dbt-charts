@@ -742,6 +742,17 @@ def describe(
             ),
         ),
     ] = None,
+    query: Annotated[
+        str | None,
+        typer.Option(
+            "--query",
+            help=(
+                "Describe one query on the board: its SQL as written, the queries "
+                "it builds on, and the charts that read it. Takes exactly one board "
+                "file or title."
+            ),
+        ),
+    ] = None,
     all_charts: Annotated[
         bool,
         typer.Option(
@@ -755,18 +766,20 @@ def describe(
     project_dir: ProjectDirOption = None,
     dbt_project_dir: DbtProjectDirOption = None,
 ) -> None:
-    """Describe the project, or a board's queries, charts, variables, and layout.
+    """Describe the project, or a board's queries, charts, and variables.
 
     With no path, prints the project overview: config file, sources (and the
     `source:` value for each data file), boards with their serve URLs, and
     the warehouse tables the boards read. Add --all to list every board's charts.
 
-    With a path, compiles the board YAML and returns a structured summary, each query's
-    SQL included, without executing any queries. Use this for orientation when picking
-    up an unfamiliar dashboard. A board's title names it too when no file has that path
-    and no other board shares the title.
+    With a path, reads the board's text and returns an outline without compiling it or
+    executing any query: title, notes, variables, each query's name, SQL length and the
+    charts that read it, and each chart's title and query. Use this for orientation when
+    picking up an unfamiliar board. A board's title names it too when no file has
+    that path and no other board shares the title.
     Accepts multiple paths; each may be a file or a directory (walked recursively).
-    With --chart, describes a single chart on one board.
+    With --query, returns one query's SQL as written with the queries it builds on.
+    With --chart, describes a single chart on one board, compiled.
 
     \b
     Examples:
@@ -776,25 +789,33 @@ def describe(
       dct describe charts/
       dct describe charts/*.yml --json | jq '.[] | select(.charts | length > 5)'
       dct describe charts/sales.yml --chart revenue_kpi
+      dct describe charts/sales.yml --query revenue_by_month
       dct describe
       dct describe --all --json
     """
     if paths is None:
-        if chart is not None:
-            raise typer.BadParameter("--chart needs a board file", param_hint="--chart")
+        if chart is not None or query is not None:
+            raise typer.BadParameter(
+                "--chart and --query need a board file", param_hint="--chart"
+            )
         paths = []
     elif all_charts:
         raise typer.BadParameter(
             "--all is for the project overview; omit the path", param_hint="--all"
         )
-    elif chart is not None and len(paths) != 1:
+    elif (chart is not None or query is not None) and len(paths) != 1:
         raise typer.BadParameter(
-            "--chart takes exactly one board file", param_hint="--chart"
+            "--chart and --query take exactly one board file", param_hint="--chart"
+        )
+    elif chart is not None and query is not None:
+        raise typer.BadParameter(
+            "--chart and --query are exclusive", param_hint="--query"
         )
     describe_cmd.describe_command(
         paths,
         all_charts=all_charts,
         chart=chart,
+        query=query,
         json_output=json_output,
         project_dir=project_dir,
         dbt_project_dir=dbt_project_dir,
@@ -1135,7 +1156,7 @@ def search(
         typer.Argument(
             metavar="[TEXT]...",
             help=(
-                "Boards: keywords to match against board metadata. Other kinds: "
+                "Boards: keywords to find in the board files. Other kinds: "
                 "a substring to find in file contents. Several words are one "
                 "query, quoted or not. Omit to list."
             ),
@@ -1157,17 +1178,25 @@ def search(
         typer.Option("--json", help="Output as JSON"),
     ] = False,
     limit: Annotated[
-        int,
-        typer.Option("--limit", help="Maximum results to return (default 10, max 200)"),
-    ] = 10,
+        int | None,
+        typer.Option(
+            "--limit",
+            help=(
+                "Maximum results to return (default 100, max 200). A keyword "
+                "board search returns 3 by default and at most 8."
+            ),
+        ),
+    ] = None,
     project_dir: ProjectDirOption = None,
     dbt_project_dir: DbtProjectDirOption = None,
 ) -> None:
     """Search the project's boards, or its meta, model, and config files.
 
-    Boards come back ranked by relevance with the title, summary, match score,
-    source path, and matched chart names. Other kinds return the matching
-    lines, or the file paths when no text is given.
+    A keyword board search is a grep over the boards' text: nothing is compiled
+    or stored. Boards come back best first with the title, summary, source path,
+    and the SQL of the queries that matched, plus the dbt model files that
+    match. Other kinds return the matching lines, or the file paths when no
+    text is given.
 
     \b
     Examples:

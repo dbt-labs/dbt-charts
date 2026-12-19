@@ -874,7 +874,7 @@ pub fn scatter_dots(placed: &Placed<'_>, layer: &ScatterLayer, family: &str) -> 
         Engine::Rule(_) => None,
         Engine::Value(color) => Some(color.as_str().to_string()),
     };
-    Ok(ScatterDots { style: DotStyle { size, ring, link_open: board_model::primitives::LinkOpen::Page, clip: false }, own, labels: labels_drawn(&point.labels.base.visible).then(|| point.labels.clone()) })
+    Ok(ScatterDots { style: DotStyle { size, ring, link_open: board_model::primitives::LinkOpen::Page, clip: false, halo: marks.point.halo }, own, labels: labels_drawn(&point.labels.base.visible).then(|| point.labels.clone()) })
 }
 
 /// Whether the bars' zero baseline lies outside the domain resolve baked: the authored pair, else the baked edges, which

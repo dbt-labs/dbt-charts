@@ -527,7 +527,8 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
     let base = &labels.base;
     // Labels on every mark printing the measure are a run.
     let run = base.visible == Engine::Value(LabelVisible::All) && base.field.is_none();
-    let (format, run) = label_format(context, base.format.as_ref(), axis_format, p, painted, run)?;
+    // Labels on the last points alone are a line's end values: one set.
+    let reads_ends = base.field.is_none() && base.format.is_none() && matches!(&base.visible, Engine::Value(LabelVisible::Anchors(anchors)) if anchors.as_slice() == [LabelAnchor::Last]);
     let field_is_text = base.field.as_ref().is_some_and(|field| crate::value_labels::field_is_text(rows, field));
     let mut sites = Vec::new();
     // A color or a list `y:` labels every datum in row order, each series' marks interleaved as its rows are; one series
@@ -573,6 +574,21 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         turn_rank.extend(picks.turn_rank.into_iter().map(|((series, at), rank)| ((panel, series, at), rank)));
         ends.extend(crate::value_labels::anchored_points(&[LabelAnchor::Last], &points, crate::value_labels::Reading::Line).picked.into_iter().map(|(series, at)| (panel, series, at)));
     }
+    // A null row breaks its line, which stops and starts there: `last` names the point before each break and `first` the
+    // point after, as they name the series' own ends. `datums` hold each series in x order.
+    let (firsts, lasts) = (anchors.contains(&LabelAnchor::First), anchors.contains(&LabelAnchor::Last));
+    for (at, gap) in datums.iter().enumerate().filter(|(_, datum)| !datum.defined) {
+        let same = |datum: &&Datum| datum.series == gap.series && panel_of(datum) == panel_of(gap);
+        let before = datums[..at].iter().rev().take_while(same).find(|datum| datum.defined).filter(|_| lasts);
+        let after = datums[at + 1..].iter().take_while(same).find(|datum| datum.defined).filter(|_| firsts);
+        anchored.extend(before.into_iter().chain(after).map(picked));
+    }
+    let (format, run) = if reads_ends {
+        let end_values: Vec<f64> = datums.iter().filter(|datum| datum.defined && ends.contains(&picked(datum))).map(value).collect();
+        (axis_format.end_values(&end_values, p.y_ladder.labels_visible() != Some(&Engine::Value(false)))?, None)
+    } else {
+        label_format(context, base.format.as_ref(), axis_format, p, painted, run)?
+    };
     for (index, datum) in in_row_order {
         // A rail prints each series' last value, so its label is not drawn twice.
         if !anchors.is_empty() && (!anchored.contains(&picked(datum)) || (railed && ends.contains(&picked(datum)))) {
@@ -806,6 +822,7 @@ pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &P
             Engine::Value(size) => size,
             Engine::Rule(_) => bound::AUTO_POINT_MAX_AREA,
         },
+        halo: placed.style.charts.scatter.marks.point.halo,
     }))
 }
 
@@ -831,7 +848,7 @@ pub(crate) fn drawn_labels<'a>(line: &'a PointLabelsStyle, point: &'a PointLabel
 }
 
 /// Where a line's or area's direct names go (`direct_placement`): `names_on_chart` is whether the chart names its series on
-/// the chart at all (an endpoint rail, here), `blocker` why its plot cannot hold them (a layer, `multiples:` or a connect, or an
+/// the chart at all (an endpoint rail, here), `blocker` why its plot cannot hold them (`multiples:` or a connect, or an
 /// unstacked area). Beside the plot unless the author put them inside it or left `auto` where the plot can hold them. An authored
 /// `overlay` a blocker refuses is the engine's `ERR-DIRECT-OVERLAY-UNSUPPORTED`, naming the blocker.
 pub(crate) fn direct_placement(chart_id: &str, position: &Engine<DirectPosition, Auto>, names_on_chart: bool, blocker: Option<&str>) -> Result<bound::DirectPlacement, Diagnostic> {
@@ -1080,7 +1097,7 @@ pub fn lines(
     scales: &[CategoryColorScale],
 ) -> Result<Option<Lines>, Diagnostic> {
     let rules = drawn_rules(&chart.style.conditional);
-    match plotted(Kind::Line, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), Mark::Lines(LineStyle { fill_between: fill_between(chart.style.fill_between.as_ref()), ..line_style(&chart.style.marks, chart.connect.is_some())? }), &chart.style.cartesian.support_table, None, None, drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), chart.connect.as_deref(), &chart.tooltip.tooltip, &rules, board, run, placed, scales, joined_of(&chart.style.marks), false, true)? {
+    match plotted(Kind::Line, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), Mark::Lines(LineStyle { fill_between: fill_between(chart.style.fill_between.as_ref()), ..line_style(&chart.style.marks, chart.connect.is_some())? }), &chart.style.cartesian.support_table, None, None, { let labels = drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels); (labels, labels) }, chart.connect.as_deref(), &chart.tooltip.tooltip, &rules, board, run, placed, scales, joined_of(&chart.style.marks), false, true)? {
         Plotted::Drawn(lines) => Ok(Some(*lines)),
         Plotted::NoData => Ok(None),
         Plotted::Failed(error) => Err(error),
@@ -1107,7 +1124,9 @@ pub(crate) fn plotted(
     support_style: &SupportTableStyle,
     pile: Option<Pile>,
     pattern_field: Option<&str>,
-    labels: Option<&PointLabelsStyle>,
+    // The labels the base prints, and the chart's own, which dots of its measure inherit: the in-plot attempt's last values
+    // stand beside the names and are the base's alone.
+    (labels, own_labels): (Option<&PointLabelsStyle>, Option<&PointLabelsStyle>),
     connect: Option<&str>,
     tooltip: &[TooltipField],
     rules: &IndexMap<String, Vec<DrawnRule>>,
@@ -1679,6 +1698,9 @@ pub(crate) fn plotted(
             .collect::<Result<_, _>>()?
     } else if fold.is_some() {
         by_last.clone()
+    } else if pile_order.is_some() && listed_options.is_none() {
+        // A pile's series take their seats baseline first, as its palette slots and a column's stack do, so its fills climb the ladder from the base.
+        (0..seats).filter(|&seat| of_row.is_empty() || !rows_of_seat[seat].is_empty()).collect()
     } else {
         let mut seated: Vec<usize> = Vec::new();
         for &seat in &of_row {
@@ -2397,7 +2419,7 @@ pub(crate) fn plotted(
                     // Dots of the chart's own measure are more of its marks: unasked, they print the chart's labels.
                     let asked = scatter.style.as_ref().is_some_and(|style| style.marks.point.labels.base.visible.is_some());
                     if !asked && scatter.base.y.as_deref().is_some_and(|y| y_fields.contains(&y)) {
-                        dots.labels = labels.cloned();
+                        dots.labels = own_labels.cloned();
                     }
                     Ok(Drawn::Dots(Box::new(dots)))
                 }
@@ -3458,8 +3480,8 @@ pub(crate) fn bind_plotted(
     // series' last value labeled where the author set no labels.
     let held_view = std::cell::RefCell::new(None::<(bound::HeldView, bool)>);
     let bound_plane = |rail_off: bool, attempt: bool, viewing: bool| -> Result<Result<(bound::Plane, bound::Frame), bound::Chart>, Diagnostic> {
-        let labels = if attempt { attempt_labels.as_ref().or(labels) } else { labels };
-        let lines = match plotted(kind, id, fields, authored, layers, layer.clone(), support_style, pile, pattern_field, labels, connect, tooltip, rules, board, run, placed, scales, joined, rail_off, viewing) {
+        let drawn = if attempt { attempt_labels.as_ref().or(labels) } else { labels };
+        let lines = match plotted(kind, id, fields, authored, layers, layer.clone(), support_style, pile, pattern_field, (drawn, labels), connect, tooltip, rules, board, run, placed, scales, joined, rail_off, viewing) {
             Err(error) if [kind.y_not_numeric_code(), codes::ERR_LINE_CONNECT_ALONE.id, codes::ERR_LINE_CONNECT_COLUMN_NOT_FOUND.id, codes::ERR_LINE_CONNECT_NEEDS_NUMERIC_X.id, codes::ERR_LINE_CONNECT_NULL.id, codes::ERR_ANNOTATION_INVALID.id, codes::ERR_LINK_CHANNEL_NOT_ENCODED.id, codes::ERR_SUPPORT_TABLE_FORMAT_NOT_NUMERIC.id, codes::ERR_COLOR_NULL_SERIES.id, codes::ERR_WIDE_MEASURE_NAME_CONTAINS_SEPARATOR.id, codes::ERR_FIELD_LABELS_WIDE_COLLISION.id, codes::ERR_MULTI_Y_COLOR_CONFLICT.id, codes::ERR_LEGEND_ALIGN_UNSUPPORTED.id].contains(&error.code) || crate::pattern::is_raised(&error) || crate::tooltip::is_chart_error(&error) => {
                 // An exception the engine's resolve raises is stamped with its chart, as the board's own card arm stamps it.
                 let error = if error.is_raised_by_resolve() { error.with_sink_param("chart_id", placed.public_id.into()) } else { error };
@@ -3480,7 +3502,7 @@ pub(crate) fn bind_plotted(
         let rail = match lines.layered_rail.take() {
             Some(rail) => Some(rail),
             None if rail_off || (layered && !lines.declined_rail) || fields.multiples.is_some() => None,
-            None => rail_of(&lines, placed, run, series_color(fields, pattern_field), labels.is_some_and(|labels| labels_unplaced(labels) && !matches!(labels.base.visible, Engine::Value(LabelVisible::Anchors(_)))))?,
+            None => rail_of(&lines, placed, run, series_color(fields, pattern_field), drawn.is_some_and(|labels| labels_unplaced(labels) && !matches!(labels.base.visible, Engine::Value(LabelVisible::Anchors(_)))))?,
         };
         let railed = rail.is_some();
         let frame = lines.derived.frame.clone();
@@ -3619,10 +3641,11 @@ pub(crate) fn bind_plotted(
     };
     // `key.direct.position` (`direct_placement`): a chart that names its series on the chart takes its names beside the plot
     // unless the author put them inside it, or left `auto` where the plot can hold them, in which case the engine lays the plot out
-    // with them inside and keeps that layout where every name finds a clear spot. A layered, faceted or connected line (an area
-    // also unstacked) has no in-plot names.
-    let blocker = if !layers.is_empty() {
-        Some("a layered chart has no in-plot names")
+    // with them inside and keeps that layout where every name finds a clear spot. A layer that adds no name of its own (one that
+    // declines its key over a colored base) is a mark the names keep off; a layer the rail names, a faceted or a connected line
+    // (an area also unstacked) has no in-plot names.
+    let blocker = if !layers.is_empty() && plot.naming().rail.as_ref().is_some_and(|rail| !rail.keyed) {
+        Some("a layered chart's rail names its layers, which have no line of the base's to ride")
     } else if fields.multiples.is_some() {
         Some("a faceted chart has no single plot")
     } else if connect.is_some() {
@@ -3848,9 +3871,9 @@ mod direct_placement_tests {
         assert_eq!(placement(&overlay, true, None).unwrap(), Overlay);
         assert_eq!(placement(&Engine::Value(DirectPosition::End), true, None).unwrap(), End);
         assert_eq!(placement(&auto, false, None).unwrap(), End, "nothing named on the chart");
-        assert_eq!(placement(&auto, true, Some("a layered chart has no in-plot names")).unwrap(), End, "layers, multiples, connect or an unstacked area");
-        assert_eq!(placement(&overlay, false, Some("a layered chart has no in-plot names")).unwrap(), End);
-        let raised = placement(&overlay, true, Some("a layered chart has no in-plot names")).unwrap_err();
+        assert_eq!(placement(&auto, true, Some("a faceted chart has no single plot")).unwrap(), End, "multiples, connect or an unstacked area");
+        assert_eq!(placement(&overlay, false, Some("a faceted chart has no single plot")).unwrap(), End);
+        let raised = placement(&overlay, true, Some("a faceted chart has no single plot")).unwrap_err();
         assert_eq!(raised.code, diagnostic::codes::ERR_DIRECT_OVERLAY_UNSUPPORTED.id);
     }
 }

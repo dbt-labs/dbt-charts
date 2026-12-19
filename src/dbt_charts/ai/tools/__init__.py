@@ -169,7 +169,7 @@ def _handle_search(args: dict[str, Any], ctx: DbtChartsAIContext) -> dict[str, A
         path=parsed.path,
         text=parsed.text,
         tags=parsed.tags,
-        limit=_paging.DEFAULT_PAGE_LIMIT if parsed.limit is None else parsed.limit,
+        limit=parsed.limit,
         cursor=parsed.cursor,
     ).model_dump(mode="json", exclude_none=True)
 
@@ -181,9 +181,9 @@ def _handle_describe_board(
 
     parsed = DescribeBoardArgs.model_validate(args)
     project = ctx.project_session.project
-    return describe_board(parsed.path, project=project, chart=parsed.chart).model_dump(
-        mode="json", exclude_none=True
-    )
+    return describe_board(
+        parsed.path, project=project, chart=parsed.chart, query=parsed.query
+    ).model_dump(mode="json", exclude_none=True)
 
 
 def _handle_describe_semantics(

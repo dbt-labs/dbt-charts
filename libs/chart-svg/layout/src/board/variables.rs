@@ -108,7 +108,7 @@ fn inline_widths(inner: f64, one_line_width: f64, vars: &VariablesStyle) -> (f64
 pub struct Inline {
     /// The title column's width.
     pub title_width: f64,
-    /// How far the title moves down so its first baseline is the controls' label baseline.
+    /// How far the title moves down so its first baseline is the baseline of the controls' first row of fields.
     pub title_dy: f64,
     /// The strip's offset from the title column's left edge.
     pub strip_dx: f64,
@@ -159,7 +159,7 @@ pub fn inline(
             return Ok(None);
         }
         let (strip, height, warnings) = band(controls, strip_width, Align::End, path, style, book)?;
-        (strip, height, warnings, row_baseline(layout.band + vars.container_height, style, book)?)
+        (strip, height, warnings, layout.band + row_baseline(vars.container_height, style, book)?)
     } else {
         // An export's one line of read-out shares the title's line only when every filter fits beside it.
         let (strip, height, whole) = folded::export_bar(controls, strip_width, Align::End, style, book)?;

@@ -324,6 +324,9 @@ pub struct ResolvedFormat {
     pub bare: Option<BareRun>,
     /// Set by resolve on a run of value labels that each carry their own SI letter ([`Self::paint_house`]). Never authored.
     pub suffixed: Option<d3rs::numeral_scale::SuffixedRun>,
+    /// Set by resolve on a line's end values ([`Self::end_values`]): a label outside the run still keeps its integer digits.
+    /// Never authored.
+    pub keeps_integers: bool,
     /// Set by resolve on value labels whose places their set shares (`shared_places`): a zero among them trims its places
     /// (`0%`, not `0.0%`). Never authored.
     pub places_shared: bool,
@@ -333,7 +336,8 @@ pub struct ResolvedFormat {
 }
 
 /// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol and no letter. The
-/// run's ordinary labels (those with `ordinary_digits` integer digits) print at `pad` places, zeros included; any other
+/// run's ordinary labels (those with `ordinary_digits` integer digits) print at `pad` places, zeros included where they
+/// are digits of the raw number (`real_places`); any other
 /// label trims its zeros, up to the `decimals` ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BareRun {
@@ -500,6 +504,7 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         raw,
         bare: None,
         suffixed: None,
+        keeps_integers: false,
         places_shared: false,
         floors_under_one: false,
     })
@@ -517,6 +522,13 @@ fn is_money_format(format: &ResolvedFormat) -> bool {
                 || MONEY_CODES.contains(&stripped.to_uppercase().as_str()))
     };
     format.spec.contains('$') || affix_is_money(&format.prefix) || affix_is_money(&format.suffix)
+}
+
+/// The sub-unit vote: whether values inside the band below 1 are fewer than half the nonzero ones, so a set keeps its
+/// compact form and its value labels bound them (`<1`, `<$1`); else it prints them all.
+pub(crate) fn sub_unit_values_floor(values: &[f64]) -> bool {
+    let under = values.iter().filter(|value| in_sub_unit_band(**value)).count();
+    under > 0 && under * 2 < values.iter().filter(|value| **value != 0.0).count()
 }
 
 fn in_sub_unit_band(value: f64) -> bool {
@@ -570,7 +582,7 @@ fn vote_sub_unit(format: &mut ResolvedFormat, formats: Formats<'_>, values: &[f6
     if let Some(raw) = raw.as_deref().filter(|raw| d3rs::format::sub_unit_fallback(raw).is_some()) {
         let under = values.iter().filter(|value| in_sub_unit_band(**value)).count();
         if is_money_format(format) && under > 0 {
-            if under * 2 < values.iter().filter(|value| **value != 0.0).count() {
+            if sub_unit_values_floor(values) {
                 format.floors_under_one = true;
             } else {
                 format.spec = sub_unit_spec(raw, formats)?;
@@ -702,6 +714,7 @@ fn merge_tiers(
         repeat: resolved.iter().find_map(|f| f.repeat),
         bare: None,
         suffixed: None,
+        keeps_integers: false,
         places_shared: false,
         floors_under_one: false,
     })

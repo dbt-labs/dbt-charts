@@ -17,7 +17,7 @@ use super::constants::LABEL_FIT_LINE_HEIGHT_MULTIPLIER;
 use crate::chrome::font::weight_css;
 use crate::geom::{Insets, Size};
 use crate::labels_expr::colors::Color;
-use crate::pattern::{LabelOn, Tiling, STACK_EDGE_W};
+use crate::pattern::{Dot, LabelOn, Tiling, STACK_EDGE_W};
 use crate::plot::annotation::{intersection, rule_gray, DataMark};
 use crate::plot::seat::{Own, Seats, CLEAR_PX};
 use bind::value_labels::LeftOut;
@@ -168,22 +168,34 @@ pub fn knockout_nodes(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64, t
     let mut nodes = vec![ground_fill(&rect, fill)];
     let Some(tiling) = tiling else { return (nodes, None) };
     let (shift, dots) = tiling.lattice.seat(tiling.origin, &rect, mark, ink, taken);
+    nodes.extend(dot_covers(&dots, mark, fill));
+    (nodes, Some(Rephase { mark: *mark, origin: tiling.origin, from: tiling.id.clone(), shift }))
+}
+
+/// A `fill` cover over each of `dots`, whole, kept inside the outline of the `mark` they are drawn in.
+pub fn dot_covers<'a>(dots: &'a [Dot], mark: &'a Bounds, fill: &'a str) -> impl Iterator<Item = Node> + 'a {
     let half = STACK_EDGE_W / 2.0;
-    nodes.extend(dots.iter().map(|dot| {
+    dots.iter().map(move |dot| {
         let reach = dot.half() + DOT_MARGIN;
         let x1 = (dot.center.0 - reach).max(mark.x1 + half);
         let y1 = (dot.center.1 - reach).max(mark.y1 + half);
         let x2 = (dot.center.0 + reach).min(mark.x2 - half);
         let y2 = (dot.center.1 + reach).min(mark.y2 - half);
         Node::rect(Role::Chrome, (x1, y1, x2 - x1, y2 - y1), Attrs::new().set("fill", fill).set("pointer-events", "none"))
-    }));
-    (nodes, Some(Rephase { mark: *mark, origin: tiling.origin, from: tiling.id.clone(), shift }))
+    })
 }
 
 /// The room a label needs inside its bar along the measure axis: its [`label_box`] on that axis.
 pub fn label_need(horizontal: bool, width: f64, font_size: f64) -> f64 {
     let (box_w, box_h) = label_box(width, font_size);
     if horizontal { box_w } else { box_h }
+}
+
+/// Whether a label of `width` fits across a bar `thickness` wide: a column holds its width, a horizontal bar its line. One that
+/// does not has no room inside, however long the bar.
+fn fits_across(horizontal: bool, width: f64, font_size: f64, thickness: f64) -> bool {
+    let (box_w, box_h) = label_box(width, font_size);
+    (if horizontal { box_h } else { box_w }) <= thickness
 }
 
 /// A funnel's `middle` stage label (`funnel_place`) stays on its bar where the bar's drawn `length` holds the label's `width`
@@ -682,6 +694,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
             }
             (_, LabelKind::Zero, _) if zero_label_blank(at, range, label.value) => (anchor, None, true, None),
             _ => {
+                let need = if fits_across(horizontal, width, layer.size, site.bar_width) { need } else { f64::INFINITY };
                 let (extent, side) = plain_label_place(position, label.value, anchor, at, range, need, label.value, horizontal);
                 // A centered bar is not drawn from zero, so its label has no end to move from.
                 let ends = label.anchor.is_none().then(|| (at(0.0).clamp(lo, hi), at(label.value).clamp(lo, hi)));
@@ -845,7 +858,10 @@ fn nearby(start: Ink, anchor: (f64, f64), own: Ink, horizontal: bool, dir: f64, 
         (false, true) => b.y1,
         (false, false) => b.y2,
     };
-    let group = seats.group_end(&own, horizontal, dir);
+    // An outermost bar's label, which shifts outward, may also rise just past the bars it overhangs; any other never rises past
+    // another category.
+    let outermost = seats.outward(&own, horizontal).is_some();
+    let group = seats.group_end(&own, horizontal, dir).or_else(|| seats.overhung_end(&start, horizontal, dir).filter(|_| outermost));
     let rises = group.into_iter().flat_map(|end| (1..).map(move |px| (end, step((dir * px as f64, 0.0)))));
     let rises = rises.take_while(move |&(end, d)| (near(&moved(d)) - end) * dir <= CLEAR_PX).map(|(_, d)| d);
     // Each move stops where it would sweep across a placed label; that stops neither the other move nor the seats after it.
@@ -941,8 +957,18 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
                     None if matches!(position, "bottom" | "middle") && !labels.stacked && labels.kind != LabelKind::Total => if horizontal { (extent, site.center) } else { (site.center, extent) },
                     _ => anchor,
                 };
-                let mut seated = seats.clear(&home, home_anchor, own_mark.as_ref()).then_some((spot, home, over_bar, side));
-                if let (None, Some(ends), Some(own_bar)) = (&seated, movable, own_bar) {
+                // In a group a value too wide for its column keeps only its seat past its own end, and only in open canvas: a neighbor
+                // of the group standing within a label's height of it would claim it. Anywhere else it would read as another bar's, so
+                // it is left out. Only bars standing edge to edge are neighbors: one nested in or overlapping another (a layer's inside its
+                // parent's) is not.
+                let group: Vec<Ink> = own_bar.map_or_else(Vec::new, |own| seats.neighbors(&own, horizontal).into_iter().copied().collect());
+                let wide = movable.is_some() && !group.is_empty() && !fits_across(horizontal, home.x2 - home.x1, labels.size, site.bar_width);
+                let open = || {
+                    let reach = Ink::new(home.x1 - labels.size, home.y1 - labels.size, home.x2 + labels.size, home.y2 + labels.size);
+                    !group.iter().any(|b| b.x1 < reach.x2 && reach.x1 < b.x2 && b.y1 < reach.y2 && reach.y1 < b.y2)
+                };
+                let mut seated = (seats.clear(&home, home_anchor, own_mark.as_ref()) && (!wide || open())).then_some((spot, home, over_bar, side));
+                if let (None, Some(ends), Some(own_bar), false) = (&seated, movable, own_bar, wide) {
                     // A slide never steps past another label to reach its seat.
                     let swept = |b: &Ink| Ink::new(b.x1.min(home.x1), b.y1.min(home.y1), b.x2.max(home.x2), b.y2.max(home.y2));
                     let (slides, past): (Vec<_>, Vec<_>) = seat_in_order(&outside, site.center, ends, own_bar, home.x2 - home.x1, horizontal).partition(|(_, _, over, _)| *over);
@@ -954,7 +980,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
                         .map(|(spot, b, over, side)| (spot, b, over, Some(side)));
                 }
                 // Past its bar's end a label with no seat tries the nearby ones before it is left out.
-                if let (None, Some(own_bar), None, false) = (&seated, own_bar, site.label.span, inner_segment) {
+                if let (None, Some(own_bar), None, false, false) = (&seated, own_bar, site.label.span, inner_segment, wide) {
                     let dir = own_ends.map_or(0.0, |(base, tip)| (tip - base).signum());
                     let past = movable.map(|_| {
                         let past = label_spot(outside.offset, outside.position, outside.horizontal_offset, site.center, tip, None, Some(LabelSide::Out(dir)));

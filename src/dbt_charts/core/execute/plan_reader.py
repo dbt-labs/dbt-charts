@@ -26,6 +26,7 @@ from dbt_charts.core.execute.query_plan import (
     QueryPlan,
 )
 from dbt_charts.core.execute.query_result import RowFetchLimit
+from dbt_charts.core.query.refs import QUERY_EMBED_RE
 from dbt_charts.core.sources.models import ResolvedSourceConfig
 from dbt_charts.core.template.daterange import BoardClock
 from dbt_charts.core.template.jinja import (
@@ -38,8 +39,6 @@ from dbt_charts.core.template.variables import (
 )
 from dbt_charts.core.text.time_zones import TimeZoneName
 
-# `{{ queries.X }}`: the embeds whose setup_sql a query inherits.
-_EMBED = re.compile(r"\{\{\s*queries\.(\w+)\s*\}\}")
 # Every `{{ queries.X }}` and `{{ queries.X.cache }}`: what a query embeds.
 _REF = re.compile(r"\{\{\s*queries\.([A-Za-z_]\w*)")
 _CACHE_REF = re.compile(r"\{\{\s*queries\.(\w+)\s*\.\s*cache\s*\}\}")
@@ -227,7 +226,7 @@ def setup_sql_chain(registry: Mapping[str, PlannedQuery], name: str) -> str | No
         if current in seen or entry is None or entry["type"] != "sql":
             return
         seen.add(current)
-        for embedded in _EMBED.findall(entry["sql"]):
+        for embedded in QUERY_EMBED_RE.findall(entry["sql"]):
             walk(embedded)
         if entry["setup_sql"] and entry["setup_sql"] not in ordered:
             ordered.append(entry["setup_sql"])

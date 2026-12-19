@@ -39,10 +39,24 @@ These are every tool a board needs.
 - `cols` (list of mapping|text|map of mapping): Horizontal arrangement of charts and nested boards
 - `grid` ({columns, items}): CSS-grid style layout with explicit row/column placement
 - `tabs` (map of mapping): Each tab's label, in display order, to the board it shows
+- `visible` (nested only, {query, column}|bool|text): Whether this board is drawn
 - `width` (number|text): The board's own exact width in pixels, even past `style.frame.max_width`
 - `style` (mapping): Appearance overrides for this board (background, border, and more)
 - `extends` (text|list of text): Themes or board files to inherit; the last one wins
-Also exist: `tags`, `aliases`, `chart_focus`, `links`, `regional`, `notes`, `html_policy`, `cache`, `incremental`, `card_gap`, `details`, `id`.
+Also exist:
+- `tags`: Keywords for grouping and searching boards
+- `aliases`: Additional URLs that redirect (302) to this board's canonical file-path URL; each entry starts with `/`
+- `chart_focus`: Render only this named chart with its dependent variables
+- `links`: Link behavior for the whole board: links.auto adds detail-page links to table charts, links.open sets how links open
+- `regional`: Locale and currency for every number on the board
+- `notes`: What search finds: what the board is for and which tables it reads
+- `html_policy`: HTML rendering policy for the board's body text
+- `cache`: Cache policy for every query in this dashboard, e.g. cache: 1h: queries inherit it and may refine it; cache: false opts the whole dashboard out
+- `incremental`: Default watermark column for incremental refresh: queries in this board fetch only new rows since the last run and merge them with the cached result, keyed on this column
+- `card_gap`: When true, adds gap between cards
+- `details`: Collapsible section metadata
+- `id`: Explicit id for this board
+- `height` (nested only): Height when nested: pixels, or a share of the parent
 - Only one of `rows`, `cols`, `grid`, `tabs` may be set.
 - Board must have at least one layout type, text, title, or chart.
 - Quote text that holds `: `, is all digits, or is `yes`/`no`/`on`/`off`/`1:30` (YAML 1.1), keys too: `title: "Mix: 2006 vs 2015"`, `label: "2009"`, `"no": category[4]`.
@@ -56,7 +70,12 @@ Also exist: `tags`, `aliases`, `chart_focus`, `links`, `regional`, `notes`, `htm
 - `notes`: What this query returns; handed to tooling with its results, never drawn
 - `formats` (map of name|text): A column's format, set once on its query, only where the default would misread (currency, percent, a unit); counts and plain numbers need none. Every chart showing the column follows it; a chart sets its own only to differ. A d3 spec needs a `style.formats` name. No entry leaves the column on the default for its kind
 - `setup_sql`: Statements run before `sql` on the same connection: `CREATE TEMP TABLE`, `VIEW` or `FUNCTION`, or a DuckDB `CREATE MACRO`. Port procedural or multi-statement SQL by building each step as a temp table here and selecting from the last one in `sql`. Variables in it are values, never SQL text
-Also exist: `ignore`, `cache`, `incremental`, `dialect`, `type`.
+Also exist:
+- `ignore`: Diagnostic codes to suppress for this query (e.g., ['WARN-MISSING-JOIN-PREDICATE', 'WARN-REAGGREGATION'])
+- `cache`: Cache policy override for this query, e.g. cache: 5m: refines the policy inherited from the source and project scopes; cache: false opts out of result caching entirely
+- `incremental`: Column used as the monotonic watermark for incremental refresh: the executor fetches only rows after the prior watermark and merges them with the cached result
+- `dialect`: Warehouse dialect the SQL is written in, translated to the source's
+- `type`: One of: sql
 Other query types: `values` (inline data: rows as mappings, or `columns` plus positional `values`), `schema` (dbt source schema query).
 
 Jinja helpers in query SQL:
@@ -82,7 +101,20 @@ Jinja helpers in query SQL:
 - `width` (int|number): Chart width in pixels
 - `height` (int|number): Explicit chart height in pixels
 - `style` (mapping): Appearance overrides for this chart alone
-Also exist: `tooltip`, `id`, `notes`, `alt`, `link`, `visible`, `warnings_ignore`, `support_table`, `pattern`, `y_start`, `group`, `annotations`, `type`.
+Also exist:
+- `tooltip`: Query columns to add to the hover card, after the chart's own rows
+- `id`: Identifier for this chart
+- `notes`: Human-readable notes used by AI search
+- `alt`: What a screen reader says for this chart, in place of the description generated from its data: write the finding a sighted reader takes from it, not what it looks like
+- `link`: Click-through link for drill-down, or just its URL
+- `visible`: Whether the chart is drawn where the layout places it: a bool, a variable name, a Jinja expression, or a `{query, column}` probe
+- `warnings_ignore`: Codes of render warnings to suppress for this chart
+- `support_table`: Optional mini data-grid attached below/above the chart
+- `pattern`: Column whose values pick each mark's fill pattern (hatching, dots, dashes), alone or beside hue
+- `y_start`: Column each bar starts from instead of zero (waterfall, range, Gantt, lollipop)
+- `group`: Column that places bars side by side within each x value, one bar per value; each bar is a stack of the color series
+- `annotations`: Rules, bands, notes and trends drawn on the chart
+- `type`: One of: bar, funnel, histogram
 
 Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with `field_labels`. Bar, line and area draw an axis title only from `x_label` or `y_label`; `style.axis_y.title.visible`: `false` hides a drawn one.
 
@@ -127,7 +159,10 @@ For a shape no built-in type draws, read the custom-chart-build skill.
 - `label`: Name for this layer's measure wherever the layer is identified
 - `color`: Column whose values split this layer into colored series
 - `style` ({color: {categorical: {}}, marks: {}}): `marks` overrides the bar marks (a bar layer's color is `marks: {bar: {fill: {color: '#hex'}}}`); `color.categorical.palette` is the palette its series paint from
-Also exist: `axis_y`, `key`, `y_start`.
+Also exist:
+- `axis_y`: This layer's own y axis: which side it sits on, its title, scale, ticks, grid
+- `key`: Name this layer in the chart key; false drops it
+- `y_start`: Column each bar starts from instead of zero (waterfall, range, Gantt, lollipop)
 Layer types: `bar`, `line`, `area`, `scatter`.
 Several measures with the same mark on one axis are one `y:` list (`y: [a, b]`), each a series of the base chart. A layer is an overlay, named in the legend: use one for a different mark, another query, a reference such as a target, or a second axis.
 
@@ -146,11 +181,23 @@ To tell lines apart without color, `style.charts.dashes` on the board gives each
 - `text`: Text drawn with the annotation
 - `series` (each|total): Which series a computed anchor or trend is computed for
 - `style` ({marks: {text: {}, line: {}, circle: {}, rect: {}}}): Appearance overrides for this annotation's marks
-Also exist: `plane`, `y_column`, `connector`, `enclose`, `type`.
+Also exist:
+- `plane`: Draw below the data marks, or above them
+- `y_column`: The y column the annotation refers to: it picks the y axis that plots the column, and the rows a computed y anchor or trend reads
+- `connector`: Draws a line, or a line ending in an arrowhead, from the anchor to text moved away with dx/dy
+- `enclose`: Shape drawn around the anchor
+- `type`: One of: note
 
 `annotations[type=note].style.marks.text`:
 - `position` ({edge, align, overlay}): Which side of the anchor the text sits on, and where along it
-Also exist: `font`, `halo`, `halo_opacity`, `box`, `dx`, `dy`, `max_width`.
+Also exist:
+- `font`: Text font style
+- `halo`: Width of the canvas-colored outline behind the text, in pixels; 0 draws none
+- `halo_opacity`: Opacity of the halo as a whole, 0 to 1; overlapping letter outlines do not darken
+- `box`: Box drawn behind the text
+- `dx`: Horizontal nudge after placement, in pixels
+- `dy`: Vertical nudge after placement, in pixels
+- `max_width`: Width in pixels a note with no anchor wraps its text to; `auto` is a readable measure of about 28 characters, kept inside the plot
 
 `bullet`, `waterfall`, `lollipop`, `dumbbell`, `slope`, `bump`, `gantt`, targets and pacers are recipes, never a `type:`: read them on the recipes page (`get_skill('chart-recipes')`) first.
 
@@ -173,13 +220,21 @@ A date range is one variable, not two `input: date` variables with hard-coded de
 - `step` (int|number): Step size for number and slider inputs
 - `data_type` (string|number|date|boolean|array): The type of the values a select, radio or multiselect sends back
 - `input` (auto|select|multiselect|input|text|number|textarea|slider|date|datepicker|daterange|checkbox|radio, default auto): Control type. `auto` (the default) picks one from `options` and `data_type`: omit it except for `daterange`
-Also exist: `notes`, `presets`, `placeholder`, `visible`, `enabled`, `query`, `operator`.
+Also exist:
+- `notes`: Help text for this input, carried to the host rather than drawn on the board
+- `presets`: daterange only: the picker's preset menu, in order, replacing `style.variables.presets`
+- `placeholder`: Hint text shown inside the input while it is empty
+- `visible`: When False, the variable is not rendered in the UI but can still be set via URL params
+- `enabled`: Enable this control
+- `query`: Query name for populating options
+- `operator`: SQL operator used when generating filter expressions (e.g., '=', 'IN', 'LIKE')
 
 `options`:
 - `static` (list of text|list of int|number): Option values that are not in the data, written out
 - `query`: Query name or SQL text whose result rows provide option values
 - `column`: Column in the query result to use as option values
-Also exist: `count_column`.
+Also exist:
+- `count_column`: Query column holding each option's count, shown beside the option and used to sort the menu by count
 
 ## Layout
 

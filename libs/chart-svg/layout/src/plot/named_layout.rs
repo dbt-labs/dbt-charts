@@ -1,5 +1,5 @@
 //! `auto` names a line's series inside its plot where every name finds a clear spot, and beside the
-//! plot otherwise:
+//! plot otherwise; a scatter whose series are one point each names every point where every name finds one, and keys them otherwise:
 //! the chart is laid out with its names inside the plot, and that layout is kept only when it
 //! is `Ok`; the plane with its rail is laid out when it is not.
 
@@ -23,6 +23,9 @@ const KEY_PASSES: usize = 3;
 pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<Option<Layout<Decisions>>, Diagnostic> {
     let Ok(BoundFamily::Cartesian(Cartesian::Plane(plane))) = &card.chart.family else { return Ok(None) };
     let placement = plane.direct_placement();
+    if matches!(plane.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. })) {
+        return named_points(card, plane, c, book, strip_hidden);
+    }
     if placement == DirectPlacement::End || !matches!(plane.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_)) | Some(Mark::Areas(bound::AreaStyle { stacked: true, .. }))) {
         return Ok(None);
     }
@@ -85,4 +88,19 @@ pub(crate) fn named(card: &PlotCard, c: &Constraints<Decisions>, book: &FontBook
         DirectPlacement::Overlay => Err(diag::err_internal(format!("line: the series {key:?} left unnamed by the plot did not settle in a key"))),
         _ => Ok(None),
     }
+}
+
+/// The layout of a scatter that names its points instead of keying its series (`bind`'s attempt), kept only where every point
+/// draws its name; `None` keys the series as the plane does. A tiny card keys them.
+fn named_points(card: &PlotCard, plane: &bound::Plane, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<Option<Layout<Decisions>>, Diagnostic> {
+    let Some(attempt) = plane.overlay_attempt().filter(|_| WidthTier::of(c.width) != WidthTier::Tiny) else { return Ok(None) };
+    let attempt = match attempt {
+        Ok(attempt) => attempt,
+        Err(error) => return Err(error.clone()),
+    };
+    let chart = bound::Chart { title: card.chart.title.clone(), subtitle: card.chart.subtitle.clone(), frame: card.chart.frame.clone(), family: Ok(BoundFamily::Cartesian(Cartesian::Plane(Box::new(attempt.clone())))) };
+    let (laid, _) = PlotCard { chart: &chart, draws: None, ..*card }.laid(c, book, strip_hidden)?;
+    let points = attempt.layers().first().map_or(0, |layer| layer.panels.iter().map(Vec::len).sum());
+    let named = scene::walk(&laid.nodes).filter(|(node, _)| node.attrs.get("aria-roledescription") == Some("text mark")).count();
+    Ok((named == points).then_some(laid))
 }

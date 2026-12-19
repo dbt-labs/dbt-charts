@@ -232,17 +232,7 @@ pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Ob
             let (b, half) = (&d.bounds, d.paint_num("stroke-width").unwrap_or(1.0) * d.map.a.hypot(d.map.b) / 2.0);
             let shifted = |pad: f64| Bounds::new(b.x1 - pad + dx, b.y1 - pad + dy, b.x2 + pad + dx, b.y2 + pad + dy);
             match (&d.node.role, &d.node.shape) {
-                (Role::Grid, Shape::Line { .. }) => {
-                    let heavy = match d.paint("stroke") {
-                        Some(stroke) => {
-                            let opacity = d.paint_num("opacity").unwrap_or(1.0) * d.paint_num("stroke-opacity").unwrap_or(1.0);
-                            let painted = painted_on(stroke, opacity, canvas).map_err(diag::err_internal)?;
-                            dbt_charts_color::wcag_contrast(&painted, canvas).map_err(diag::err_internal)? >= HEAVY_GRID_CONTRAST
-                        }
-                        None => false,
-                    };
-                    out.push(Obstacle::grid(shifted(half), heavy));
-                }
+                (Role::Grid, Shape::Line { .. }) => out.push(grid_obstacle(&d, shifted(half), canvas)?),
                 (Role::Rule, Shape::Line { .. }) => out.push(Obstacle::rule(shifted(half))),
                 (Role::Axis, Shape::Line { .. }) => out.push(Obstacle::mark(shifted(half))),
                 // An annotation's hover target is an invisible wide line: only its drawn rule is in the way.
@@ -253,6 +243,19 @@ pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Ob
         }
     }
     Ok(out)
+}
+
+/// The gridline `d`, its box `b`: heavy where its paint reaches [`HEAVY_GRID_CONTRAST`] against `canvas`.
+pub fn grid_obstacle(d: &scene::Drawn<'_>, b: Bounds, canvas: &str) -> Result<Obstacle, Diagnostic> {
+    let heavy = match d.paint("stroke") {
+        Some(stroke) => {
+            let opacity = d.paint_num("opacity").unwrap_or(1.0) * d.paint_num("stroke-opacity").unwrap_or(1.0);
+            let painted = painted_on(stroke, opacity, canvas).map_err(diag::err_internal)?;
+            dbt_charts_color::wcag_contrast(&painted, canvas).map_err(diag::err_internal)? >= HEAVY_GRID_CONTRAST
+        }
+        None => false,
+    };
+    Ok(Obstacle::grid(b, heavy))
 }
 
 /// The opaque color a line of `stroke` at `opacity` paints on the opaque `canvas`. A stroke
@@ -378,12 +381,21 @@ fn slide(r: &LabelReq, s: &CaptionSpot, size: f64, room: &Bounds) -> f64 {
     }
 }
 
+/// A gutter's spot for a label whose marker is `radius`: in a right axis' gutter the ordinary offset from its marker, which
+/// the gutter's edge may stand nearer than.
+fn gutter_spot(g: &Gutter, radius: f64) -> CaptionSpot {
+    if g.spot.align == "left" { CaptionSpot { dx: g.spot.dx.max(out_by(4.0, push_of(radius))), ..g.spot } } else { g.spot }
+}
+
 /// A spot in the value axis' label gutter, level with the datum.
 #[derive(Clone, Copy)]
 pub struct Gutter {
     pub spot: CaptionSpot,
     /// The gutter's horizontal extent; a label wider than it is never set there.
     pub x: (f64, f64),
+    /// The value, level with its datum, touches no scale label: the gutter, where the value reads at its point's own
+    /// height, is taken before any seat in the plot.
+    pub first: bool,
 }
 
 /// What a chart's value labels are placed against.
@@ -696,7 +708,6 @@ pub fn pushed(spot: CaptionSpot, radius: f64) -> CaptionSpot {
 
 fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
     let push = push_of(r.own_radius);
-    let out = |d: f64| out_by(d, push);
     let spot = |align, baseline, dx: f64, dy: f64| pushed(CaptionSpot { edge: None, align, baseline, dx, dy }, r.own_radius);
     let preferred = spot(r.preferred.align, r.preferred.baseline, r.preferred.dx, r.preferred.dy);
     let anchors = ["top", "bottom", "right", "left"].map(|position| {
@@ -830,14 +841,24 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
             })
             .collect()
     };
+    // A value in its gutter reads level with its point or not there at all. Only what overlaps that seat takes it: a
+    // neighbor's dot beside this one, or a label's padding, leaves it free.
+    let in_gutter = || {
+        let g = r.gutter?;
+        let spot = gutter_spot(&g, r.own_radius);
+        let b = ink(&spot);
+        let free = field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).all(|o| o.gap(&b) > 0.0);
+        (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && free).then(|| (spot, slid(&spot)))
+    };
+    if r.gutter.is_some_and(|g| g.first) {
+        if let Some(placed) = in_gutter() {
+            return Some(placed);
+        }
+    }
     if let Some(s) = on_its_side().or_else(|| rank(&spots)).or_else(|| if extreme { rank(&sideways(&spots)) } else { None }).or_else(|| if extreme || turn.is_some() { rank(&level()) } else { None }) {
         return Some((s, slid(&s)));
     }
-    let g = r.gutter?;
-    // A label in a right axis' gutter keeps the ordinary offset from its marker: the gutter's edge may stand nearer than that.
-    let spot = if g.spot.align == "left" { CaptionSpot { dx: g.spot.dx.max(out(4.0)), ..g.spot } } else { g.spot };
-    let b = ink(&spot);
-    (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && slack_of(&b) >= -EPS).then(|| (spot, slid(&spot)))
+    in_gutter()
 }
 
 #[cfg(test)]
@@ -1143,7 +1164,7 @@ mod tests {
 
     /// The right axis' gutter beside a datum at `(195, 100)`, `room` wide from the plot side.
     fn gutter(room: f64) -> Gutter {
-        Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 10.0, dy: 0.0 }, x: (205.0, 205.0 + room) }
+        Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 10.0, dy: 0.0 }, x: (205.0, 205.0 + room), first: false }
     }
 
     fn at_edge(g: Gutter) -> LabelReq {
@@ -1183,9 +1204,16 @@ mod tests {
     }
 
     #[test]
+    fn a_value_clear_of_every_scale_label_reads_in_the_gutter_before_any_seat_in_the_plot() {
+        let g = Gutter { first: true, ..gutter(40.0) };
+        let placed = place(at_edge(g), &mut field(Vec::new(), vec![vec![(195.0, 100.0)]])).expect("placed");
+        assert_eq!((placed.dx, placed.dy, placed.align), (g.spot.dx, 0.0, "left"), "the value reads level with its point, in the scale column");
+    }
+
+    #[test]
     fn a_gutter_label_keeps_the_usual_offset_from_its_marker_when_the_gutter_stands_nearer() {
         // The gutter's plot side is 2 from the datum, nearer than the 4 a right label stands at; the wall ends at the datum.
-        let near = Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 2.0, dy: 0.0 }, x: (197.0, 257.0) };
+        let near = Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 2.0, dy: 0.0 }, x: (197.0, 257.0), first: false };
         let wall = Obstacle::mark(Bounds::new(140.0, 50.0, 195.0, 150.0));
         let placed = place(at_edge(near), &mut field(vec![wall], vec![vec![(195.0, 100.0)]])).expect("placed in the gutter");
         assert_eq!((placed.align, placed.dx), ("left", 4.0));

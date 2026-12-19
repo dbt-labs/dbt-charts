@@ -175,9 +175,7 @@ def test_validate_reports_a_malformed_templated_source(dbt_project: Path) -> Non
     assert "bogus_field" in result.output
 
 
-@pytest.mark.parametrize(
-    "verb", [["describe", "charts/orders.yml"], ["describe"], ["search", "--json"]]
-)
+@pytest.mark.parametrize("verb", [["describe"], ["search", "--json"]])
 def test_an_unset_target_path_is_reported_without_a_traceback(
     verb: list[str], dbt_project: Path
 ) -> None:

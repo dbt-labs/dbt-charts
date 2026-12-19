@@ -322,6 +322,8 @@ pub(crate) struct PlannedTime {
     stubs: Option<Ticks>,
     /// The x of each tick under a label a thinned bar's or scatter's axis paints, where its stubs stand alone (`TimeAxis::ticks_under_labels`).
     stub_xs: Option<Vec<f64>>,
+    /// A tick sat past the plot's right edge and was snapped inward: the value gridlines end there too.
+    edge_in: bool,
     /// How far the axis line hangs below the plot (`ticks.offset`).
     offset: f64,
     pub(crate) labels: Ink,
@@ -1658,7 +1660,7 @@ fn reach(plot: &bound::Plane, (marks, labeled): (Option<Metrics>, Option<Metrics
     let beside = legend_axes(plot, if left_strip { marks.or(labeled) } else { marks }, y, size, left_strip)?;
     // A side legend stands beyond the annotation text too (`legendParams`' `xBounds` takes `text_x2`).
     let beside = Insets { right: beside.right.max(bars::across_reach(plot, size)?.1).max(text_right), ..beside };
-    legend.widen(context, axes, size, beside, bars::top_reach(plot, size, cell)?.max(legend_own.top).max(x.top).max(text_top), x_bottom, book)
+    legend.widen(context, axes, size, beside, bars::top_reach(plot, size, cell)?.max(legend_own.top).max(x.top).max(text_top).max(y_placed.flat_title_top()), x_bottom, book)
 }
 
 /// The tear of a ranged bar's value axis over a plot of `at`, which rests on the edge on whichever axis the value runs.
@@ -2647,8 +2649,14 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             // always draws them.
             let under = !placement.interval && axis.ticks_under_labels();
             let stubs = x_parts.ticks.clone().or_else(|| (placement.interval || under).then(|| x_parts.tick_look.clone()));
-            let stub_xs = under.then(|| placement.ticks.iter().filter(|tick| placement.labels.iter().any(|label| label.visible && (label.day - **tick).abs() <= 1.0)).map(|day| axis.x_of(*day, at.width)).collect());
-            let ticks = placement.ticks.iter().map(|day| axis.x_of(*day, at.width)).collect();
+            // The crisp snap rounds a tick at the plot's right edge a pixel past it, beside the line or area whose last datum
+            // stands on that edge: the tick, its stub and its gridline all snap inward, under the mark, and the value gridlines
+            // end on it.
+            let last = (at.width - 1.0).floor();
+            let stub_xs = under.then(|| placement.ticks.iter().filter(|tick| placement.labels.iter().any(|label| label.visible && (label.day - **tick).abs() <= 1.0)).map(|day| axis.x_of(*day, at.width).min(last)).collect());
+            let raw_ticks: Vec<f64> = placement.ticks.iter().map(|day| axis.x_of(*day, at.width)).collect();
+            let edge_in = raw_ticks.iter().any(|x| *x > last);
+            let ticks = raw_ticks.into_iter().map(|x| x.min(last)).collect();
             // A label names the period from its own start: an interval label's span, an on-tick label's day. Labels coarser than
             // the data's buckets name every row up to the next label's start.
             let coarse = match (axis.cadence(), domain.unit) {
@@ -2671,7 +2679,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
                         .map(|fill| fill.flatten().map(str::to_string))
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
-            XPlanned::Time(PlannedTime { grid: along.grid.clone(), stubs, stub_xs, offset: x_parts.offset, labels: x_parts.labels.clone(), fills, placement, ticks, caption: time_caption(context, domain, x_parts.title_text.as_deref(), env.x_inset.filter(|_| points || matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. }))).map(|inset| (inset.left, at.width)), (spans_buckets, matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_)))))?, title: x_parts.title.clone(), title_cut: x_parts.title_cut.clone(), title_field: if horizontal { "y_label" } else { "x_label" }, above: x_parts.edge == Edge::Top, rows_down: matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_))), unpainted: x_parts.labels_hidden || x_parts.labels_unpainted })
+            XPlanned::Time(PlannedTime { grid: along.grid.clone(), stubs, stub_xs, edge_in, offset: x_parts.offset, labels: x_parts.labels.clone(), fills, placement, ticks, caption: time_caption(context, domain, x_parts.title_text.as_deref(), env.x_inset.filter(|_| points || matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. }))).map(|inset| (inset.left, at.width)), (spans_buckets, matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_)))))?, title: x_parts.title.clone(), title_cut: x_parts.title_cut.clone(), title_field: if horizontal { "y_label" } else { "x_label" }, above: x_parts.edge == Edge::Top, rows_down: matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_))), unpainted: x_parts.labels_hidden || x_parts.labels_unpainted })
         }
     };
     let y_clear = y_clearance(plot, &y_axis, &bars::value_label_inks(plot, panel.map_or(0, |panel| panel.index), at, cell, env.book)?, at.height)?;
@@ -2737,7 +2745,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let beside = Insets { right: beside.right.max(text_right).max(strip_right).max(bars::across_reach(plot, at)?.1), ..beside };
     let legend = legend
         .map(|legend| {
-            let marks_top = bars::top_reach(plot, at, cell)?.max(layer_ink(plot, at, line_metrics.map_or(at.width, |metrics| metrics.basis), true)?.top).max(x_axis.gutter(context, at, x_parts.offset, 0.0)?.top).max(text_top);
+            let marks_top = bars::top_reach(plot, at, cell)?.max(layer_ink(plot, at, line_metrics.map_or(at.width, |metrics| metrics.basis), true)?.top).max(x_axis.gutter(context, at, x_parts.offset, 0.0)?.top).max(text_top).max(y.placement.flat_title_top());
             let x_bottom = x_below.clone()?;
             let legend = legend.at_plot(context, at, beside, (marks_top, x_bottom), env.book)?;
             let origin = legend.origin(env.chart_id, at, beside, marks_top, x_bottom)?;
@@ -3308,10 +3316,12 @@ pub(crate) fn plot_body(
             (false, _) => kept.map(|rung| rung.y).collect(),
         }
     };
+    let last = (at.width - 1.0).floor();
     let x_grid = match &plan.x {
         XPlanned::Value(planned) => planned.grid.as_ref().map(|line| (line, gridded(planned, true))),
         XPlanned::Time(planned) => planned.grid.as_ref().map(|line| (line, planned.ticks.clone())),
     };
+    let edge_in = matches!(&plan.x, XPlanned::Time(planned) if planned.grid.is_some() && planned.edge_in);
     if let Some((line, positions)) = x_grid {
         inner.push(grid(line, true, at.height, positions.into_iter(), torn.as_ref())?);
     }
@@ -3322,7 +3332,8 @@ pub(crate) fn plot_body(
         let mut rules = Vec::new();
         for rung in plan.y.placement.rungs.iter().filter(|rung| torn_break != Some(rung.value) && !bar_torn.as_ref().is_some_and(|tear| tear.replaces(rung.value, rung.y)) && !torn.as_ref().is_some_and(|tear| tear.replaces(rung.value, rung.y))) {
             let reach = if rung.visible && !rung.text.is_empty() { out } else { (0.0, 0.0) };
-            rules.extend(gridlines(line, false, at.width, std::iter::once(rung.y), x_torn.as_ref(), true, reach)?);
+            let length = if edge_in && reach.1 == 0.0 { last } else { at.width };
+            rules.extend(gridlines(line, false, length, std::iter::once(rung.y), x_torn.as_ref(), true, reach)?);
         }
         inner.push(grid_group(rules));
     }
@@ -3466,12 +3477,13 @@ pub(crate) fn plot_body(
         // The annotations drawn over the marks are laid out already: a label keeps off their rules and text too, and off the x
         // axis' tick marks and labels.
         let under: Vec<Node> = inner.iter().chain(&marks[..at]).chain(&foreground).chain(&x_axis).cloned().collect();
-        let crate::plot::line_labels::Placed { nodes: placed, told, gone } = late.place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
+        let crate::plot::line_labels::Placed { nodes: placed, told, gone } = late.spilling(if plan.faceted || plan.legend_side() == Some(board_model::style::legend::LegendEdge::Right) { 0.0 } else { plan.size.width - plan.plot.x - plan.plot.width }).place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
         marks.splice(at..at, placed);
-        // A clear hover target at the same spot keeps announcing its datum.
+        // A clear hover target at the same spot keeps announcing its datum, and a layer's own point there stays drawn.
         let is_gone_dot = |node: &Node| {
             matches!(node.shape, Shape::Circle { .. } | Shape::Path(_))
                 && node.attrs.get("opacity") != Some("0")
+                && node.attrs.get("data-dct-role") != Some("point")
                 && matches!(node.transform.as_slice(), [scene::Transform::Translate { x, y }] if gone.iter().any(|(gx, gy)| (gx - x).abs() < 0.01 && (gy - y).abs() < 0.01))
         };
         scene::prune(&mut marks, &is_gone_dot);

@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'A line''s end values (labels on `[last]`) print as one set at two figures, and value labels under a thousand share places like any other set, never rounding a whole number''s integer part or padding a zero the data does not carry (`40` beside `39.8`, `2.0m` beside `1.4m`).'
+time: 2026-12-17T17:04:09.815386-08:00

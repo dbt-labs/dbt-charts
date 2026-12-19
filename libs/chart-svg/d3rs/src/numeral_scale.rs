@@ -118,7 +118,7 @@ fn natural_tier(value: f64) -> Option<i32> {
 }
 
 /// The tier of a run of labels: its natural tier, and 0 below thousands, where a label carries no letter.
-fn run_tier(value: f64) -> Option<i32> {
+pub fn run_tier(value: f64) -> Option<i32> {
     if value.abs() < 1e3 { Some(0) } else { natural_tier(value) }
 }
 
@@ -192,25 +192,12 @@ pub fn digit_spec_str(sign: char, precision: usize) -> String {
     format!("{sign_str},.{precision}~f")
 }
 
-/// `_precision_for_step`: decimal places `step`
-/// needs written out in full, `None` (`_fixed_point_reaches` false) when `step` is finer than the
-/// finest grid a fixed-point spec can express.
-pub const MAX_STEP_PRECISION: i32 = 10;
+/// The finest grid, in decimal places, a fixed-point spec writes a ladder's step to.
+const MAX_STEP_PRECISION: i32 = 10;
 
-pub fn precision_for_step(step: f64) -> Option<usize> {
-    if step.abs() < 10f64.powi(-MAX_STEP_PRECISION) {
-        return None;
-    }
-    let rounded = (step * 10f64.powi(MAX_STEP_PRECISION)).round() / 10f64.powi(MAX_STEP_PRECISION);
-    let text = format!("{rounded:.*}", MAX_STEP_PRECISION as usize);
-    let trimmed = text.trim_end_matches('0');
-    Some(trimmed.split_once('.').map_or(0, |(_, frac)| frac.len()))
-}
-
-/// `non_compacting_tick_format`: the spec a ladder that
-/// does NOT compact paints with, `(currency prefix, digit-only spec,
-/// precision)`. Precision comes from the step (a non-compacting ladder writes
-/// its raw values, so a half-step must not round away); a `%` step is read in
+/// `non_compacting_tick_format`: the spec the ladder `ticks` paints with when it
+/// does NOT compact, `(currency prefix, digit-only spec,
+/// precision)`. Precision is [`Ceiling::Step`]'s; a `%` step is read in
 /// displayed percent points. An SI source is rebuilt as the trimmed,
 /// comma-grouped fixed-point digit spec; a fixed-point source keeps its own
 /// type, sign and grouping and is not trimmed, so every rung carries the
@@ -219,25 +206,22 @@ pub fn precision_for_step(step: f64) -> Option<usize> {
 /// decimal position to pad.
 pub fn non_compacting_tick_format(
     format_spec: &str,
-    step: f64,
+    ticks: &[f64],
 ) -> Result<(String, String, Option<usize>), String> {
     let parts =
         crate::format::parse_parts(format_spec).map_err(|e| format!("{format_spec}: {e}"))?;
-    let display_step = if parts.type_ == '%' {
-        step * 100.0
-    } else {
-        step
-    };
+    let exponent = if parts.type_ == '%' { -2 } else { 0 };
     let prefix = if parts.symbol { "$" } else { "" }.to_string();
     let sign = if parts.sign == '-' {
         String::new()
     } else {
         parts.sign.to_string()
     };
-    let Some(precision) = precision_for_step(display_step) else {
+    let Some(SetPlaces { decimals, .. }) = set_places(ticks, exponent, Ceiling::Step, false) else {
         let digits = parts.precision.map_or(String::new(), |p| format!(".{p}"));
         return Ok((prefix, format!("{sign}{digits}~e"), None));
     };
+    let precision = decimals as usize;
     if parts.type_ == 's' {
         return Ok((
             prefix,
@@ -369,6 +353,7 @@ pub fn decide_ruler(inputs: &LabelInputs, ticks: &[f64]) -> Result<Option<RulerC
         exponent: raw_scale.exponent,
         mode,
         currency: parts.symbol,
+        // One trimmed place, not the step's: a ruler also prints rungs off its ladder (a legend view's lone `−0.5M`).
         digit_spec: digit_spec_str(parts.sign, 1),
         register: register.to_string(),
         reserve: inputs.column_forming,
@@ -400,7 +385,7 @@ pub fn decide_tick_label(inputs: &LabelInputs, ticks: &[f64], drawn_ticks: &[f64
     let (Some(step_format), true, true) = (step_format, two_distinct_rungs, inputs.format_is_house && !inputs.label_expr_authored) else {
         return Ok(None);
     };
-    let (prefix, digit_spec, precision) = non_compacting_tick_format(step_format, (*at(ticks, 1) - *at(ticks, 0)).abs())?;
+    let (prefix, digit_spec, precision) = non_compacting_tick_format(step_format, ticks)?;
     let anchored = match inputs.repeat {
         None => inputs.column_forming,
         Some(repeat) => repeat == "anchor",
@@ -471,6 +456,9 @@ pub enum Ceiling {
     Fixed { figures: usize, cap: Option<u32> },
     /// The percent spec's own precision (6 when `None`); no places at all when a nonzero label would print below 0.1.
     Percent(Option<usize>),
+    /// A ladder's rungs (an axis's ticks, a scale): the places its step (the first two values) needs, so a half-step never
+    /// rounds away; `set_places` is `None` for a step finer than the fixed-point grid.
+    Step,
 }
 
 /// The places a set of labels shares in `10^exponent` units.
@@ -507,6 +495,16 @@ pub fn set_places(values: &[f64], exponent: i32, ceiling: Ceiling, in_tier_only:
             }
             precision.map_or(6, |precision| precision as u32)
         }
+        Ceiling::Step => {
+            let [first, second, ..] = values else { return None };
+            let step = (second - first).abs();
+            let step = if exponent < 0 { step * 10f64.powi(-exponent) } else { step / 10f64.powi(exponent) };
+            if step < 10f64.powi(-MAX_STEP_PRECISION) {
+                return None;
+            }
+            let written = format!("{:.*}", MAX_STEP_PRECISION as usize, (step * 10f64.powi(MAX_STEP_PRECISION)).round() / 10f64.powi(MAX_STEP_PRECISION));
+            written.trim_end_matches('0').split_once('.').map_or(0, |(_, places)| places.len() as u32)
+        }
     };
     let scaled: Vec<f64> = values
         .iter()
@@ -517,6 +515,13 @@ pub fn set_places(values: &[f64], exponent: i32, ceiling: Ceiling, in_tier_only:
     let units: Vec<f64> = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == ordinary_digits).map(|value| (value * 10f64.powi(decimals as i32)).round_ties_even()).collect();
     let pad = (0..decimals).find(|places| units.iter().all(|units| units % 10f64.powi((decimals - places) as i32) == 0.0)).unwrap_or(decimals);
     Some(SetPlaces { decimals, ordinary_digits, pad })
+}
+
+/// The magnitude a scale's rung `value` prints in with its own letter (none under a thousand), and the places the
+/// ladder `rungs`' step needs there: `10.25k` beside `10.5k`, never `10.3k`.
+pub fn rung_places(rungs: &[f64], value: f64) -> Option<(i32, u32)> {
+    let tier = run_tier(value)?;
+    Some((tier, set_places(rungs, tier, Ceiling::Step, false)?.decimals))
 }
 
 /// The places a run of value labels shares when each label carries its own SI letter, or none under a thousand (the
@@ -746,17 +751,17 @@ mod tests {
 
     #[test]
     fn a_step_finer_than_the_fixed_point_grid_takes_the_scientific_register() {
-        let format = |step| non_compacting_tick_format(".3~s", step).unwrap();
+        let format = |step: f64| non_compacting_tick_format(".3~s", &[0.0, step]).unwrap();
         assert_eq!(format(1e-10), (String::new(), ",.10~f".to_string(), Some(10)));
         assert_eq!(format(5e-11), (String::new(), ".3~e".to_string(), None));
         assert_eq!(format(1e-11), (String::new(), ".3~e".to_string(), None));
-        let (prefix, spec, precision) = non_compacting_tick_format("$,.2~s", 1e-12).unwrap();
+        let (prefix, spec, precision) = non_compacting_tick_format("$,.2~s", &[0.0, 1e-12]).unwrap();
         assert_eq!((prefix.as_str(), spec.as_str(), precision), ("$", ".2~e", None));
     }
 
     #[test]
     fn the_scientific_floor_is_the_fixed_point_boundary() {
-        let precision = |step| non_compacting_tick_format(".3~s", step).unwrap().2;
+        let precision = |step: f64| non_compacting_tick_format(".3~s", &[0.0, step]).unwrap().2;
         assert!(precision(crate::format::SUB_UNIT_SCIENTIFIC_FLOOR * 10.0).is_some());
         assert!(precision(crate::format::SUB_UNIT_SCIENTIFIC_FLOOR / 10.0).is_none());
     }
@@ -891,12 +896,13 @@ mod ladder_tests {
     /// spec and a percent step is read in percent points.
     #[test]
     fn a_ladder_that_does_not_compact_prints_the_precision_its_step_needs() {
-        assert_eq!(precision_for_step(500.0), Some(0));
-        assert_eq!(precision_for_step(20_000.0), Some(0));
-        assert_eq!(precision_for_step(0.5), Some(1));
-        assert_eq!(precision_for_step(1.5), Some(1));
-        assert_eq!(precision_for_step(1e-11), None);
-        let format = |spec: &str, step: f64| non_compacting_tick_format(spec, step).unwrap();
+        let places = |step: f64| set_places(&[0.0, step], 0, Ceiling::Step, false).map(|shared| shared.decimals);
+        assert_eq!(places(500.0), Some(0));
+        assert_eq!(places(20_000.0), Some(0));
+        assert_eq!(places(0.5), Some(1));
+        assert_eq!(places(1.5), Some(1));
+        assert_eq!(places(1e-11), None);
+        let format = |spec: &str, step: f64| non_compacting_tick_format(spec, &[0.0, step]).unwrap();
         assert_eq!(format(".3~s", 20_000.0), (String::new(), ",.0~f".into(), Some(0)));
         assert_eq!(format(".3~s", 0.001), (String::new(), ",.3~f".into(), Some(3)));
         assert_eq!(format(".3~s", 0.5), (String::new(), ",.1~f".into(), Some(1)));

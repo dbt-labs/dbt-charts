@@ -71,6 +71,8 @@ pub struct Rendered {
     pub y_rungs: BTreeMap<String, Vec<f64>>,
     /// What each chart's layout noted that its picture does not say, by chart id: joined to its [`drawn`] record.
     pub notes: BTreeMap<String, serde_json::Map<String, serde_json::Value>>,
+    /// What each chart's value axes decided, by chart id: the scale law's record, read by tests alone.
+    pub axes: BTreeMap<String, Vec<layout::plot::value_axis::AxisRecord>>,
     /// The painted scene `svg` prints, which only a text document reads again ([`drawn::records`]).
     pub nodes: Vec<scene::Node>,
 }
@@ -193,6 +195,7 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
         },
         y_rungs: seen.y_rungs,
         notes: seen.notes,
+        axes: seen.axes,
         nodes,
     })
 }

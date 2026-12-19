@@ -754,7 +754,7 @@ impl ContinuousXShape {
 /// domain.
 fn continuous_x(chart: &BarChart, p: &Prelude<'_>, orient: Orient, wide: bool, dataset: &Dataset) -> Result<bool, Diagnostic> {
     let (lo, hi) = drawn_x_extent(p, dataset);
-    // Resolve bakes tick values unless the ladder is the plot's to pick: an independent panel's or a log axis's (`domain::linear`).
+    // Resolve bakes tick values unless the ladder is the plot's to pick: an independent panel's or a log axis's (`domain::scale_for`).
     let independent = chart.cartesian.multiples.as_ref().is_some_and(|multiples| multiples.scale == MultiplesScale::Independent);
     let y_baked = !independent && !p.y_scale.is_log() && (p.y_ladder.values()?.is_some() || cartesian::count(&p.y_ladder)?.is_some());
     let shape = ContinuousXShape {
@@ -2726,7 +2726,7 @@ pub fn bars(
         if let (Some(true), None) = (off_chart, p.y_ladder.domain()) {
             let layer_floor = crate::annotation::y_values(&annotations.iter().flatten().cloned().collect::<Vec<_>>(), bar_data).into_iter().chain(layer_rows.iter().flatten().filter_map(|row| row.y).filter(|_| !pinned)).fold(whole_floor, f64::min);
             let break_value = torn_outlier::off_chart_break(&whole_extents, (p.y_ladder.headroom(), median_multiplier), None, layer_top).expect("an automatic break was just found");
-            p.y_ladder.bake_domain((if layer_floor < 0.0 { torn_outlier::apply_negative(layer_floor, p.y_ladder.headroom()) } else { 0.0 }, break_value));
+            p.y_ladder.bake_domain((if layer_floor < 0.0 { d3rs::measure_axis::apply_negative_headroom(layer_floor, p.y_ladder.headroom()) } else { 0.0 }, break_value));
         }
         None
     };

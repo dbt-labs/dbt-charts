@@ -258,7 +258,7 @@ pub fn shared_scale_mismatch(chart_id: &str, base: Option<(&Dataset, &str)>, lay
         }
     }
     let (authored, pins, zero_baked) = (domain.authored.map(|authored| (authored.extent.lo(), authored.extent.hi())), (domain.min.map(|pin| pin.value), domain.max.map(|pin| pin.value)), domain.zero == Zero::Pinned(true));
-    crushed_series(chart_id, &series, |extent| effective_domain(authored, pins, zero_baked, None, Some(extent)))
+    crushed_series(chart_id, &series, |extent| effective_domain(authored, pins, zero_baked, Some(extent)))
 }
 
 /// A cell Python's `numeric_column_values` reads as a number: a finite number, or a numeric string.

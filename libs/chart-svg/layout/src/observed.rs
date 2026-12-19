@@ -13,6 +13,8 @@ pub struct Seen {
     pub y_rungs: BTreeMap<String, Vec<f64>>,
     /// Each chart's noted facts, by key, for the text document's record of what it drew.
     pub notes: BTreeMap<String, Map<String, Value>>,
+    /// What each chart's value axes decided, by chart id.
+    pub axes: BTreeMap<String, Vec<crate::plot::value_axis::AxisRecord>>,
 }
 
 thread_local! {
@@ -51,6 +53,15 @@ pub(crate) fn y_rungs(chart: &str, rungs: Vec<f64>) {
     SEEN.with(|seen| {
         if let Some(seen) = seen.borrow_mut().as_mut() {
             seen.y_rungs.insert(chart.to_string(), rungs);
+        }
+    });
+}
+
+/// What `chart`'s value axes decided.
+pub(crate) fn axes(chart: &str, records: Vec<crate::plot::value_axis::AxisRecord>) {
+    SEEN.with(|seen| {
+        if let Some(seen) = seen.borrow_mut().as_mut() {
+            seen.axes.insert(chart.to_string(), records);
         }
     });
 }

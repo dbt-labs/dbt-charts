@@ -112,10 +112,7 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
             // what tells resolve which positive rungs exist.
             domain_max = Some(tick_max);
             if raw_min < 0.0 {
-                mixed_sign_floor = Some(match h {
-                    Some(h) if h != 0.0 => raw_min * (1.0 + h),
-                    _ => raw_min,
-                });
+                mixed_sign_floor = Some(apply_negative_headroom(raw_min, h));
             }
         } else {
             // The `else` arm bakes the mirror-of-positive

@@ -154,7 +154,7 @@ fn extent(values: &[f64]) -> Option<(f64, f64)> {
 mod tests {
     use super::*;
     use crate::bound::Ladder;
-    use crate::plot::domain::{linear, Axis, Count, Mark};
+    use crate::plot::domain::{scale_for, Axis, Count, Mark, Spread};
 
     const LINE: Family = Family::Line;
 
@@ -246,7 +246,7 @@ mod tests {
         assert_eq!(verdict(bar, Some(Setting::Auto), &spans), Zero::Anchored);
         let ladder = |zero| {
             let axis = Axis { scale: crate::bound::ValueScale::Linear, zero, headroom: 0.08, percent: false, count: Some(Count::Auto), values: None, domain: None, include: Vec::new(), min_step: None, independent: false, nice: None, authored_nice: None, floor: None, empty_base: false, mark: Mark::Bar };
-            let domain = linear(&axis, &spans, &|v: &[f64], _: &[f64], _: bool| v.iter().map(|v| crate::bound::Spelling::plain(v.to_string())).collect()).unwrap().unwrap();
+            let domain = scale_for(&axis, Spread::Values(&spans), &|v: &[f64], _: &[f64], _: bool| v.iter().map(|v| crate::bound::Spelling::plain(v.to_string())).collect()).unwrap().unwrap();
             match domain.ladder {
                 Ladder::Fixed(fixed) => fixed.rungs().iter().map(|r| r.value).collect::<Vec<_>>(),
                 other => panic!("{other:?}"),

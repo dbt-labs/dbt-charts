@@ -1,3 +1,3 @@
 kind: Fixes
-body: Value labels print one set of places on every surface, thinned labels and percent sets included. A percent never pads a place its number lacks, close values gain a digit, and a value under 1 beside larger ones prints as <1.
+body: Value labels print one set of places on every surface, thinned labels and percent sets included. A percent never pads a place its number lacks, close values gain a digit, and a value under 1 beside larger ones prints as <1. A bar chart's numeric x axis prints the places its step needs (`0.05`, never `50m`; `10.25k`, never `10.3k`). A screen reader hears an axis's ends in the places its labels print (`0.8 to 3.2`, never `800m to 3.2`), and hover text carries one place past the label's format.
 time: 2026-12-18T12:00:00.000000-08:00

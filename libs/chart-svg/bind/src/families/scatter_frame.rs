@@ -10,6 +10,7 @@ use crate::context::Context;
 use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 
+use crate::plot::domain::{Decided, End, StepBy};
 use crate::bound::{Ladder, SeriesKey, Face, FrameEnds, FrameKey, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, ValueScale};
 use crate::formats::ResolvedFormat;
 use crate::plot::zero::Setting;
@@ -137,8 +138,8 @@ fn takes_ruler(axis: &Framed<'_>, kind: &ScaleKind) -> Result<bool, Diagnostic> 
 }
 
 /// The domain of a framed axis over the values `(lo, hi)`: d3's `nice` at count 10 over them, joined to zero unless the axis turns
-/// zero off. An authored pair must contain the values and already end on ticks.
-fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<(f64, f64), Diagnostic> {
+/// zero off, and the rule behind each end. An authored pair must contain the values and already end on ticks.
+fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<((f64, f64), Decided), Diagnostic> {
     let ladder = axis.ladder;
     let needs = |why: &str| Err(diag::err_scatter_frame_scale(id, axis.name, why));
     if ladder.padding().is_some_and(|padding| padding != 0.0) {
@@ -155,20 +156,23 @@ fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<(f64, f64
         if !(pair.0 <= lo && hi <= pair.1) {
             return needs("`scale.continuous.domain` does not contain the data");
         }
-        return if d3rs::ticks::d3_nice(pair.0, pair.1, 10) == pair { Ok(pair) } else { needs("`scale.continuous.domain` does not end on ticks") };
+        let authored = Decided { low: End::Authored, high: End::Authored, step: StepBy::Unticked };
+        return if crate::plot::domain::nice_ends(pair.0, pair.1) == pair { Ok((pair, authored)) } else { needs("`scale.continuous.domain` does not end on ticks") };
     }
-    let (lo, hi) = if matches!(ladder.zero_setting(), Some(Setting::Value(false))) { (lo, hi) } else { (lo.min(0.0), hi.max(0.0)) };
-    Ok(d3rs::ticks::d3_nice(lo, hi, 10))
+    let zero = !matches!(ladder.zero_setting(), Some(Setting::Value(false)));
+    let (lo, hi) = crate::plot::domain::nice_ends(if zero { lo.min(0.0) } else { lo }, if zero { hi.max(0.0) } else { hi });
+    let end = |value: f64| if zero && value == 0.0 { End::Zero } else { End::Niced };
+    Ok(((lo, hi), Decided { low: end(lo), high: end(hi), step: StepBy::Unticked }))
 }
 
 /// What a framed axis over `values` stands on and says at its two ends.
 fn ends(context: &Context, id: &str, axis: &Framed<'_>, values: &[f64]) -> Result<FrameEnds, Diagnostic> {
     let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    let domain = domain(id, axis, extent)?;
+    let (domain, decided) = domain(id, axis, extent)?;
     if domain.0 == domain.1 {
         return Err(diag::err_scatter_frame_one_value(id, axis.name));
     }
-    Ok(FrameEnds { domain, extent, labels: end_labels(context, axis, extent)? })
+    Ok(FrameEnds { domain, extent, labels: end_labels(context, axis, extent)?, decided })
 }
 
 /// An axis's two end labels: each end in the authored format, else by the range-end rule.

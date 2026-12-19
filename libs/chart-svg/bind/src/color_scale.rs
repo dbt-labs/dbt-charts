@@ -392,7 +392,7 @@ pub fn gradient_ladder<'a>(
 /// A diverging heatmap's ladder over its scale's `[lo, hi]`: the ticks a collapsed ladder (its two ends)
 /// or a nice one lays out, with the `pivot` labeled beside them.
 pub fn pivot_ticks(ticks: &[f64], (lo, hi): (f64, f64), pivot: f64) -> Vec<f64> {
-    let mut ticks = if ticks.len() == 2 { vec![lo, hi] } else { d3rs::ticks::d3_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT) };
+    let mut ticks = if ticks.len() == 2 { vec![lo, hi] } else { d3rs::ticks::legend_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT).0 };
     if !ticks.contains(&pivot) {
         ticks.push(pivot);
         ticks.sort_by(f64::total_cmp);
@@ -431,12 +431,12 @@ pub fn heatmap_ladder<'a>(
 /// one). Vega labels a diverging `pivot` that is no tick at the ladder's tick precision, whatever the
 /// format; `pivot` is `(pivot, lo, hi)` of a pivoted scale.
 pub fn legend_labels(context: &Context, ticks: &[f64], spec: Option<&str>, pivot: Option<(f64, f64, f64)>) -> Result<Vec<String>, String> {
+    let ladder = pivot.map(|(at, lo, hi)| (at, d3rs::ticks::legend_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT)));
     ticks
         .iter()
-        .map(|&v| match pivot {
-            Some((at, lo, hi)) if at == v && !d3rs::ticks::d3_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT).contains(&v) => {
-                let step = d3rs::ticks::d3_tick_step(lo, hi, GRADIENT_NICE_TICK_COUNT);
-                crate::formats::locale::d3_format(&context.number_locale, &crate::formats::locale::vega_tick_spec(step), v)
+        .map(|&v| match &ladder {
+            Some((at, (ladder, step))) if *at == v && !ladder.contains(&v) => {
+                crate::formats::locale::d3_format(&context.number_locale, &crate::formats::locale::vega_tick_spec(*step), v)
             }
             _ => format_legend_value(context, v, spec),
         })

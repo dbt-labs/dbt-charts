@@ -922,8 +922,8 @@ pub fn number(n: f64) -> Value {
 /// A pinned layer's own value domain (`ScaledLayer::axis`): the zero-anchored extent of its marks niced at d3's own
 /// count of 10, never the axis's tick count, and the d3 ticks inside it at `count`, no finer than `min_step`.
 pub fn own_ticks(extent: (f64, f64), count: usize, min_step: Option<f64>) -> ((f64, f64), Vec<f64>) {
-    let bounds = d3rs::ticks::d3_nice(extent.0.min(0.0), extent.1.max(0.0), 10);
-    (bounds, d3rs::ticks::d3_ticks(bounds.0, bounds.1, d3rs::ticks::vega_tick_count(bounds.0, bounds.1, count, min_step)))
+    let bounds = crate::plot::domain::nice_ends(extent.0.min(0.0), extent.1.max(0.0));
+    (bounds, d3rs::ticks::vega_ticks(bounds.0, bounds.1, count, min_step))
 }
 
 /// The value scale over `bounds` a pinned layer draws on, its rungs `ticks` printed as `texts`.

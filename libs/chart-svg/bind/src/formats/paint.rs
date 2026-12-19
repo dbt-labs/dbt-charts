@@ -226,12 +226,41 @@ impl ResolvedFormat {
     /// axis or a value label and never pads a value past the digits it carries (`80`, not `80.0`). A spec with no
     /// precision, a currency spec (money reads to its cents) or a native one paints as [`Self::paint`].
     pub fn paint_hover(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
-        self.paint_as(locale, &hover_spec(&self.spec), self.notation, value)
+        self.paint_as(locale, &self.hover_spec(value)?, self.notation, value)
+    }
+
+    /// A scale's rungs each spelled whole at the places the ladder's step needs (`set_places`): a house SI rung with its
+    /// own letter at `notation` (`10.25k`, never `10.3k`), a house fixed-point or percent rung at the step's places (`40%`,
+    /// never `40.0%`). Zero, a ladder with no step and any other format print as [`Self::paint_house`].
+    pub fn paint_rungs(&self, locale: &NumberLocale, rungs: &[f64], notation: Option<Notation>) -> Result<Vec<String>, Diagnostic> {
+        let parts = (self.is_house() && !d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&self.spec.as_str())).then(|| d3rs::format::parse_parts(&self.spec)).transpose().map_err(Diagnostic::refused)?;
+        if rungs.len() > 1 && parts.as_ref().is_some_and(|parts| matches!(parts.type_, 'f' | '%') && parts.precision.is_some_and(|precision| precision > 0)) {
+            let (prefix, digit_spec, _) = d3rs::numeral_scale::non_compacting_tick_format(&self.spec, rungs).map_err(Diagnostic::refused)?;
+            let spec = if prefix.is_empty() { digit_spec } else { d3rs::format::with_symbol(&digit_spec, &prefix) };
+            return rungs.iter().map(|&value| self.paint_as(locale, &spec, self.notation, value)).collect();
+        }
+        let Some(parts) = parts.filter(|parts| parts.type_ == 's') else {
+            return rungs.iter().map(|&value| self.paint_house(locale, value)).collect();
+        };
+        let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
+        let lead = format!("{sign}{}{}", if parts.symbol { "$" } else { "" }, if parts.comma { "," } else { "" });
+        rungs
+            .iter()
+            .map(|&value| match d3rs::numeral_scale::rung_places(rungs, value) {
+                Some((tier, places)) if value.abs() >= 1.0 => {
+                    let figures = d3rs::numeral_scale::integer_digit_count(value / 10f64.powi(tier)) + places;
+                    self.paint_as(locale, &d3rs::format::with_precision(&self.spec, figures as usize).map_err(Diagnostic::refused)?, notation, value)
+                }
+                // Under 1, the places as significant digits (`r`), so house money still prints its cents.
+                Some((_, places)) if value != 0.0 => self.paint_as(locale, &format!("{lead}.{}~r", (places as i32 + value.abs().log10().floor() as i32 + 1).max(1)), None, value),
+                _ => self.paint_house(locale, value),
+            })
+            .collect()
     }
 
     /// [`Self::paint_house`] at a hover's digits ([`Self::paint_hover`]'s spec).
     pub fn paint_house_hover(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
-        ResolvedFormat { spec: hover_spec(&self.spec), ..self.clone() }.paint_house(locale, value)
+        ResolvedFormat { spec: self.hover_spec(value)?, ..self.clone() }.paint_house(locale, value)
     }
 
     /// `format_mark_label` with the house register: a predefined SI format paints a sub-1 value through its plain
@@ -295,7 +324,7 @@ impl ResolvedFormat {
         if rises_only {
             return self.paint_hover(locale, magnitude);
         }
-        let digits = self.digits(locale, &hover_spec(&self.spec), self.notation, magnitude)?;
+        let digits = self.digits(locale, &self.hover_spec(magnitude)?, self.notation, magnitude)?;
         Ok(self.wear(self.placement(), if end >= start { "+" } else { "\u{2212}" }, &digits))
     }
 
@@ -361,24 +390,16 @@ impl ResolvedFormat {
         labeling: &AxisLabeling,
         top_baked: bool,
     ) -> Result<Vec<Rung>, Diagnostic> {
-        let count = d3rs::ticks::vega_tick_count(start, stop, target, min_step);
-        let ticks = d3rs::ticks::d3_ticks(start, stop, count);
+        let ticks = d3rs::ticks::vega_ticks(start, stop, target, min_step);
         self.label_unbaked(context, locale, ticks, labeling, top_baked)
     }
 
-    /// The rungs of a numeric x whose domain depends on the plot's width, `ticks` (d3's at Vega's count for its target), each
-    /// painted alone (`format_only_label`). The engine bakes such an axis a `tick_label` when its house format is
-    /// ladderless and no `labels.expr` is authored, and Vega then paints the bare spec per tick (`2k`, not a shared
+    /// The rungs of a numeric x whose domain depends on the plot's width, `ticks` (d3's at Vega's count for its target). A
+    /// house SI axis with no `labels.expr` spells each rung with its own letter ([`Self::paint_rungs`]: `2k`, not a shared
     /// tier); any other axis paints [`Self::paint_tick`].
     pub fn counted_rungs(&self, locale: &NumberLocale, ticks: Vec<f64>, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
-        let bare = self.is_house_si() && !labeling.label_expr;
-        ticks
-            .into_iter()
-            .map(|value| {
-                let text = if bare { crate::formats::locale::d3_format(locale, &self.spec, value).map_err(diagnostic::diag::err_internal)? } else { self.paint_tick(locale, value)? };
-                Ok(Rung::spelled(value, Spelling::plain(text)))
-            })
-            .collect()
+        let texts = if self.is_house_si() && !labeling.label_expr { self.paint_rungs(locale, &ticks, self.notation)? } else { ticks.iter().map(|&value| self.paint_tick(locale, value)).collect::<Result<_, _>>()? };
+        Ok(ticks.into_iter().zip(texts).map(|(value, text)| Rung::spelled(value, Spelling::plain(text))).collect())
     }
 
     /// `ticks` labeled as Vega's axis labels a ladder the engine does not bake: a house SI ladder
@@ -554,18 +575,31 @@ pub fn hover_share(locale: &NumberLocale, share: f64) -> Result<String, Diagnost
     ResolvedFormat { spec: ".0%".into(), ..ResolvedFormat::default() }.paint_hover(locale, share)
 }
 
-/// `spec` at one more digit of precision, trimmed (`,.1f` -> `,.2~f`): [`ResolvedFormat::paint_hover`]'s spec. A spec with no
-/// precision, a currency spec or a native one is its own; one d3 cannot read fails where it paints.
-fn hover_spec(spec: &str) -> String {
-    if matches!(spec, "bytes" | "duration") || spec.contains('$') {
-        return spec.to_string();
+impl ResolvedFormat {
+    /// The spec at one place past its precision for `value` alone, trailing zeros trimmed (`,.1f` -> `,.2~f`;
+    /// `.3~s` -> `.4~s`): [`Self::paint_hover`]'s spec. A house SI value takes its places from `set_places` and prints
+    /// `.4~f` under a thousand, where a label carries no SI letter; an authored SI spec keeps its letter. A spec with no
+    /// precision, a currency spec or a native one is its own; one d3 cannot read fails where it paints.
+    fn hover_spec(&self, value: f64) -> Result<String, Diagnostic> {
+        use d3rs::numeral_scale::{run_tier, set_places, Ceiling};
+        let spec = self.spec.as_str();
+        if matches!(spec, "bytes" | "duration") || spec.contains('$') {
+            return Ok(spec.to_string());
+        }
+        // The precision is the spec's last `.` with digits after it: a `.` fill sits ahead of the precision and has none.
+        let Some(dot) = spec.rfind('.') else { return Ok(spec.to_string()) };
+        let digits = spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(precision) = spec[dot + 1..dot + 1 + digits].parse::<usize>() else { return Ok(spec.to_string()) };
+        let head = &spec[..dot];
+        let tail = spec[dot + 1 + digits..].trim_start_matches('~');
+        // One place past the format is rule 10 itself: a lone value has no set to vote, so only a house SI hover takes its places (and its letter) from `set_places`.
+        let Some(tier) = run_tier(value).filter(|_| value.is_finite() && tail == "s" && self.is_house_si()) else {
+            return Ok(format!("{head}.{}~{tail}", precision + 1));
+        };
+        // Zero votes for nothing and prints `0` at any precision.
+        let Some(places) = set_places(&[value], tier, Ceiling::Figures(Some(precision + 1)), true) else { return Ok(spec.to_string()) };
+        Ok(if tier == 0 { format!("{head}.{}~f", places.decimals) } else { format!("{head}.{}~s", places.ordinary_digits + places.decimals) })
     }
-    // The precision is the spec's last `.` with digits after it: a `.` fill sits ahead of the precision and has none.
-    let Some(dot) = spec.rfind('.') else { return spec.to_string() };
-    let digits = spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
-    let Ok(precision) = spec[dot + 1..dot + 1 + digits].parse::<usize>() else { return spec.to_string() };
-    let tail = spec[dot + 1 + digits..].trim_start_matches('~');
-    format!("{}.{}~{tail}", &spec[..dot], precision + 1)
 }
 
 /// The significant figures a house value label carries: the house `number` format's.

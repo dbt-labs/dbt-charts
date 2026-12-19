@@ -1825,6 +1825,8 @@ pub struct FrameEnds {
     pub domain: (f64, f64),
     pub extent: (f64, f64),
     pub labels: [String; 2],
+    /// The rules behind the domain's ends; the frame draws no ladder.
+    pub decided: crate::plot::domain::Decided,
 }
 
 /// Where a line's or area's direct names go (`direct_placement`): beside the plot, inside it, or inside it only where every
@@ -4584,7 +4586,7 @@ impl PaddedAxis {
                 let rounds = lo < hi;
                 match &self.rounding {
                     PaddedRounding::Rounded if rounds => {
-                        let (lo, hi) = d3rs::ticks::d3_nice(lo, hi, 10);
+                        let (lo, hi) = crate::plot::domain::nice_ends(lo, hi);
                         (lo, hi, BoundsReason::Niced)
                     }
                     PaddedRounding::Cleared if rounds => {

@@ -402,17 +402,54 @@ pub(crate) fn default_tick_count(length: f64) -> usize {
 /// bounds: the ladder a ruler is decided over. `None` for a ladder of dates, or none.
 pub fn ladder_ticks(domain: &ValueDomain, length: f64) -> Option<Vec<f64>> {
     let (start, stop) = direction(domain);
-    let ticks = |(start, stop): (f64, f64), target: usize, min_step: Option<f64>| d3rs::ticks::d3_ticks(start, stop, d3rs::ticks::vega_tick_count(start, stop, target, min_step));
     let values = |rungs: &[Rung]| rungs.iter().map(|rung| rung.value).collect();
-    Some(match &domain.ladder {
-        Ladder::Authored(rungs) | Ladder::Log { rungs, .. } => values(rungs),
-        Ladder::Fixed(fixed) => values(fixed.rungs()),
-        Ladder::BySize { min_step, count } => ticks((start, stop), count.unwrap_or_else(|| default_tick_count(length)), *min_step),
-        Ladder::Picked { min_step, count, over } => ticks((over.lo(), over.hi()), *count, *min_step),
-        Ladder::Counts => ticks((start, stop), default_tick_count(length).min(domain.bounds.extent.hi().floor() as usize).max(1), None),
-        Ladder::Counted(target) => ticks((start, stop), *target, None),
+    let (start, stop, count, min_step) = match &domain.ladder {
+        Ladder::Authored(rungs) | Ladder::Log { rungs, .. } => return Some(values(rungs)),
+        Ladder::Fixed(fixed) => return Some(values(fixed.rungs())),
+        Ladder::BySize { min_step, count } => (start, stop, count.unwrap_or_else(|| default_tick_count(length)), *min_step),
+        Ladder::Picked { min_step, count, over } => (over.lo(), over.hi(), *count, *min_step),
+        Ladder::Counts => (start, stop, default_tick_count(length).min(domain.bounds.extent.hi().floor() as usize).max(1), None),
+        Ladder::Counted(target) => (start, stop, *target, None),
         Ladder::Dates { .. } | Ladder::None => return None,
-    })
+    };
+    Some(d3rs::ticks::vega_ticks(start, stop, count, min_step))
+}
+
+/// Which value axis of a plot a [`AxisRecord`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxisRole {
+    X,
+    Y,
+    /// The layer axis at this place among the plot's own-scale layers.
+    Layer(usize),
+}
+
+/// What a render decided of one value axis: its scale's ends, the step and rungs it ticks, and the rule behind each
+/// ([`bind::plot::domain::decided`]). Nothing reads it to draw; a test holds it to the scale law.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AxisRecord {
+    pub role: AxisRole,
+    pub length: f64,
+    pub low: f64,
+    pub high: f64,
+    /// The ladder's spacing; `None` for a log axis, or a ladder of fewer than two rungs.
+    pub step: Option<f64>,
+    /// The rungs placed inside the scale.
+    pub rungs: Vec<f64>,
+    pub decided: bind::plot::domain::Decided,
+}
+
+impl ValueAxis<'_> {
+    /// The record of this axis laid along `length` px with `placed` rungs.
+    pub fn record(&self, role: AxisRole, length: f64, placed: &Placement) -> AxisRecord {
+        let domain = self.domain;
+        let length = self.rung_length.unwrap_or(length);
+        let step = match domain.ladder {
+            Ladder::Log { .. } | Ladder::Dates { .. } => None,
+            _ => ladder_ticks(domain, length).and_then(|ticks| ticks.windows(2).map(|pair| (pair[1] - pair[0]).abs()).reduce(f64::min)),
+        };
+        AxisRecord { role, length, low: domain.bounds.extent.lo(), high: domain.bounds.extent.hi(), step, rungs: placed.rungs.iter().map(|rung| rung.value).collect(), decided: bind::plot::domain::decided(domain) }
+    }
 }
 
 /// The format a run of value labels beside `axis` prints in once the axis draws its ladder along `length` px

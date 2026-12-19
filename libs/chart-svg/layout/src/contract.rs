@@ -3,7 +3,6 @@
 //! attributes of a mark's items ([`ItemRole`], [`aria_attrs`]).
 //! `chart_interactivity.js` reads both off a rendered chart. See `docs/laws-shared.md#front-end-contract`.
 
-use d3rs::format::{format, parse_parts, vega_tick_format, Locale};
 use display_text::language::tr;
 use bind::legend_view::Press;
 use board_model::primitives::LinkOpen;
@@ -324,16 +323,6 @@ pub fn axis_description(channel: &str, title: Option<&str>, kind: &str, domain: 
 /// A continuous domain's description: its two ends, already printed.
 pub fn span_description(from: &str, to: &str) -> String {
     format!("values from {from} to {to}")
-}
-
-/// A value of a linear scale over `domain` as its description prints it: a spec with a precision
-/// prints as written; otherwise the precision follows the step of five ticks, as vega-format's
-/// `formatSpan` derives it.
-pub fn linear_value_text(locale: &Locale, spec: Option<&str>, domain: (f64, f64), value: f64) -> Result<String, String> {
-    if let Some(spec) = spec.filter(|spec| parse_parts(spec).is_ok_and(|parts| parts.precision.is_some())) {
-        return format(locale, spec, value);
-    }
-    vega_tick_format(locale, spec, domain.0, domain.1, 5, value)
 }
 
 /// Vega's symbol-legend group (`role-legend`): the thumbnail strips it and

@@ -279,6 +279,7 @@ impl PlotCard<'_> {
         // The plan seated the ends a drawn line stands on, and the marks stand where its axes do.
         let line = line.zip(planned.x_pad).map(|(metrics, pad)| Metrics { pad, spill: planned.x_spill, ..metrics });
         c.height.resolve(self.id, natural, min_height)?;
+        crate::observed::axes(self.id, planned.axes.clone());
         crate::observed::y_rungs(self.id, planned.y.placement.rungs.iter().filter(|rung| rung.visible).map(|rung| rung.value).collect());
         // A single bar plot with no length along the measure draws nothing (`collapsed_bars`).
         if layer.mark == Mark::Bars && line.is_none() && plane.panels() == &Panels::Single {

@@ -34,7 +34,7 @@ pub fn min_gap(xs: impl IntoIterator<Item = f64>) -> f64 {
 pub fn padded_domain((lo, hi): (f64, f64), pad: f64, width: f64) -> (f64, f64) {
     let denom = width - 2.0 * pad;
     let widen = if denom > 0.0 { (hi - lo) * pad / denom } else { 0.0 };
-    d3rs::ticks::d3_nice(lo - widen, hi + widen, 10)
+    super::domain::nice_ends(lo - widen, hi + widen)
 }
 
 /// The width of a numeric x's bar on a plot `plot` px across whose domain is `(lo, hi)`: the law over the pixels

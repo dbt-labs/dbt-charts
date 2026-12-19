@@ -358,7 +358,7 @@ pub(crate) fn value_axis(context: &Context,
         ValueScale::Log { base } => {
             let mut spec = log_spec(base, ladder, baked, nice, &format)?;
             if let Some(open) = ladder.open_end().filter(|_| baked == Baked::Y) {
-                spec.authored = spec.authored.or(cartesian::close_open_ends(&ladder.chart, open, values, (false, true, 0.0, false))?);
+                spec.authored = spec.authored.or(domain::close_open_ends(&ladder.chart, open, values, (false, true, 0.0, false))?);
             }
             cartesian::log_domain(context, spec.base, spec.count, spec.authored, cartesian::LogLaw { nice: spec.nice, rungs: spec.rungs.clone(), pad: None }, values, &spec.format, what)?
         }

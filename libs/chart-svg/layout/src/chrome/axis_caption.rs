@@ -8,51 +8,17 @@ use ::bind::context::Context;
 use ::bind::formats::ResolvedFormat;
 use ::bind::table_dates::{strftime, Moment};
 use d3rs::calendar::MS_PER_DAY;
-use d3rs::format::{format, format_float};
+use d3rs::format::format;
 use scene::Node;
 
 use crate::chrome::axis_style::{AxisStyle, AxisTitleStyle};
 use crate::chrome::axis_title::axis_title_band;
-use crate::contract::{axis_description, axis_frame, linear_value_text, span_description, AxisChannel};
+use crate::contract::{axis_description, axis_frame, span_description, AxisChannel};
 
 
 /// How many values a discrete domain lists before it elides the middle
 /// (`domainCaption`'s `maxlen`, 7).
 const MAX_LISTED_VALUES: usize = 7;
-
-/// Vega-Lite's numeric scale types with a continuous domain.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NumericScale {
-    Linear,
-    Log,
-    Pow,
-    Sqrt,
-    Symlog,
-}
-
-impl NumericScale {
-    fn name(self) -> &'static str {
-        match self {
-            NumericScale::Linear => "linear",
-            NumericScale::Log => "log",
-            NumericScale::Pow => "pow",
-            NumericScale::Sqrt => "sqrt",
-            NumericScale::Symlog => "symlog",
-        }
-    }
-
-    /// The scale an axis's `scale.continuous.type` names; absent is linear.
-    pub fn of_axis(axis: &AxisStyle) -> Result<NumericScale, String> {
-        match axis.scale.get("continuous").and_then(|c| c.get("type")).and_then(|t| t.as_str()) {
-            None | Some("linear") => Ok(NumericScale::Linear),
-            Some("log") => Ok(NumericScale::Log),
-            Some("pow") => Ok(NumericScale::Pow),
-            Some("sqrt") => Ok(NumericScale::Sqrt),
-            Some("symlog") => Ok(NumericScale::Symlog),
-            Some(other) => Err(format!("axis aria: no numeric Vega scale named {other:?}")),
-        }
-    }
-}
 
 /// What the scale behind an axis is, as `domainCaption` reads it.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,7 +27,6 @@ pub enum CaptionScale {
     /// `format` is the axis's d3 number `format`, which Vega applies to the
     /// value read as a number.
     Discrete { values: Vec<String>, format: Option<String> },
-    Numeric { kind: NumericScale, domain: (f64, f64), format: Option<String> },
     /// A `time` (local) or `utc` scale over millisecond instants. `format` is
     /// the axis's strftime `format`.
     /// `aware`: the instants print their wall clock in the board zone.
@@ -102,16 +67,6 @@ impl AxisCaption {
         AxisCaption { title: None, scale: self.scale.clone(), bare: self.bare }
     }
 
-    /// The mirror ghost's axis: the primary's scale under the ghost's own
-    /// `format` where it has one, and no title.
-    pub fn ghost(&self, format: Option<&ResolvedFormat>) -> Result<AxisCaption, String> {
-        let mut ghost = self.untitled();
-        if let (Some(slot), CaptionScale::Numeric { format: shown, .. }) = (format, &mut ghost.scale) {
-            *shown = slot_format(slot, false, true)?;
-        }
-        Ok(ghost)
-    }
-
     /// Vega's caption for the axis on `channel`.
     pub fn describe(&self, context: &bind::context::Context, channel: AxisChannel) -> Result<String, String> {
         let xy = match channel {
@@ -120,29 +75,12 @@ impl AxisCaption {
         };
         let (kind, domain) = match &self.scale {
             CaptionScale::Discrete { values, format } => ("discrete", discrete_caption(context, values, format.as_deref())?),
-            CaptionScale::Numeric { kind, domain, format } => {
-                (kind.name(), span_caption(domain, |v| numeric_text(context, *kind, *domain, format.as_deref(), v))?)
-            }
             CaptionScale::Time { utc, aware, domain, format } => {
                 (if *utc { "utc" } else { "time" }, span_caption(domain, |v| time_text(context, *utc, *aware, format.as_deref(), v))?)
             }
         };
         Ok(axis_description(xy, self.title.as_deref(), kind, &domain))
     }
-}
-
-/// The caption of a quantitative axis over its final `domain`. A normalized
-/// stack pins its axis to `.0%` (`pin_normalize_axis_format`).
-pub fn value_axis_caption(
-    text: &str,
-    title: &AxisTitleStyle,
-    axis: &AxisStyle,
-    domain: (f64, f64),
-    normalize: bool,
-) -> Result<AxisCaption, String> {
-    let format = if normalize { Some(".0%".to_string()) } else { vega_axis_format(axis, true)? };
-    let scale = CaptionScale::Numeric { kind: NumericScale::of_axis(axis)?, domain, format };
-    Ok(AxisCaption::new(text, title, scale).bare_if_undrawn(axis))
 }
 
 /// The caption of a `time` axis over a `domain` in day numbers.
@@ -201,14 +139,6 @@ fn discrete_caption(context: &bind::context::Context, values: &[String], format:
 fn format_js_number(context: &bind::context::Context, spec: &str, value: &str) -> Result<String, String> {
     let number = value.trim().parse::<f64>().unwrap_or(f64::NAN);
     format(&context.number_locale.locale, spec, number)
-}
-
-fn numeric_text(context: &bind::context::Context, kind: NumericScale, domain: (f64, f64), spec: Option<&str>, value: &f64) -> Result<String, String> {
-    let locale = &context.number_locale.locale;
-    if kind == NumericScale::Log {
-        return format_float(locale, spec, *value);
-    }
-    linear_value_text(locale, spec, domain, *value)
 }
 
 fn time_text(context: &bind::context::Context, utc: bool, aware: bool, spec: Option<&str>, value: &f64) -> Result<String, String> {
@@ -275,7 +205,7 @@ pub fn slot_format(slot: &ResolvedFormat, composed: bool, quantitative: bool) ->
 /// translate: the frame origin is the real axis origin and no item moves.
 ///
 /// A bare axis (Vega-Lite drops it) is `children` alone.
-pub fn axis_group(context: &bind::context::Context, 
+pub fn axis_group(context: &bind::context::Context,
     channel: AxisChannel,
     caption: &AxisCaption,
     origin: (f64, f64),
@@ -301,81 +231,12 @@ mod tests {
         caption.describe(&Context::default(), AxisChannel::X).unwrap()
     }
 
-    fn numeric(kind: NumericScale, lo: f64, hi: f64, format: Option<&str>) -> CaptionScale {
-        CaptionScale::Numeric { kind, domain: (lo, hi), format: format.map(String::from) }
-    }
-
     fn words(values: &[&str]) -> CaptionScale {
         CaptionScale::Discrete { values: values.iter().map(|v| v.to_string()).collect(), format: None }
     }
 
     // Expected strings come from `vega-scale`'s own `domainCaption` and
     // `vega-scenegraph`'s `axisCaption` (vega 6.2).
-
-    #[test]
-    fn linear_with_an_si_format_prints_the_authored_precision() {
-        assert_eq!(
-            describe(numeric(NumericScale::Linear, 0.0, 4_430_000.0, Some(".3~s")), None),
-            "X-axis for a linear scale with values from 0 to 4.43M"
-        );
-    }
-
-    #[test]
-    fn linear_with_a_currency_format_and_a_title() {
-        assert_eq!(
-            describe(numeric(NumericScale::Linear, 406_240.0, 605_760.0, Some("$,.0f")), Some("Revenue")),
-            "X-axis titled 'Revenue' for a linear scale with values from $406,240 to $605,760"
-        );
-    }
-
-    #[test]
-    fn linear_without_a_format_takes_its_precision_from_the_tick_step() {
-        assert_eq!(
-            describe(numeric(NumericScale::Linear, 0.0, 1500.0, None), None),
-            "X-axis for a linear scale with values from 0 to 1,500"
-        );
-        assert_eq!(
-            describe(numeric(NumericScale::Linear, 0.0, 0.5, Some(".0%")), None),
-            "X-axis for a linear scale with values from 0% to 50%"
-        );
-    }
-
-    /// An all-zero measure collapses the domain to `(0, 0)`, where Vega's bundled d3-format reads
-    /// `exponent(0)` as 0 (vl-convert's own captions).
-    #[test]
-    fn an_all_zero_domain_prints_whole_numbers_as_vega_does() {
-        for (format, zero) in [(None, "0"), (Some("s"), "0"), (Some("~s"), "0"), (Some("$s"), "$0"), (Some(".0%"), "0%")] {
-            assert_eq!(
-                describe(numeric(NumericScale::Linear, 0.0, 0.0, format), None),
-                format!("X-axis for a linear scale with values from {zero} to {zero}"),
-                "format {format:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_bare_si_format_fixes_one_prefix_for_the_whole_span() {
-        assert_eq!(
-            describe(numeric(NumericScale::Linear, 0.0, 81_800.0, Some("s")), None),
-            "X-axis for a linear scale with values from 0k to 82k"
-        );
-    }
-
-    #[test]
-    fn log_prints_twelve_significant_digits_trimmed() {
-        assert_eq!(
-            describe(numeric(NumericScale::Log, 1e8, 1e10, Some(".3~s")), None),
-            "X-axis for a log scale with values from 100M to 10G"
-        );
-        assert_eq!(
-            describe(numeric(NumericScale::Log, 10_000.0, 100_000.0, Some("$,.0f")), None),
-            "X-axis for a log scale with values from $10,000 to $100,000"
-        );
-        assert_eq!(
-            describe(numeric(NumericScale::Log, 0.5, 2.5, None), None),
-            "X-axis for a log scale with values from 0.5 to 2.5"
-        );
-    }
 
     #[test]
     fn utc_names_its_domain_through_the_axis_format() {
@@ -437,20 +298,6 @@ mod tests {
         });
         axis.as_object_mut().expect("an axis object").extend(patch.as_object().expect("a patch object").clone());
         serde_json::from_value(axis).expect("axis_y")
-    }
-
-    #[test]
-    fn pow_sqrt_and_symlog_scales_name_themselves() {
-        for (name, kind) in [
-            ("pow", NumericScale::Pow),
-            ("sqrt", NumericScale::Sqrt),
-            ("symlog", NumericScale::Symlog),
-            ("log", NumericScale::Log),
-        ] {
-            let axis = axis(serde_json::json!({"scale": {"continuous": {"type": name}}}));
-            assert_eq!(NumericScale::of_axis(&axis).unwrap(), kind);
-            assert!(describe(numeric(kind, 1.0, 100.0, None), None).contains(&format!("for a {name} scale")));
-        }
     }
 
     #[test]

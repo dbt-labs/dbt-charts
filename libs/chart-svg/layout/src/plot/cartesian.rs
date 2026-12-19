@@ -22,7 +22,7 @@ use board_model::facet::FontWeightValue;
 use board_model::style::axis::TextAlign;
 use board_model::style::board::ChartTitleStyle;
 use board_model::style::style::Style;
-use d3rs::format::format_float;
+use d3rs::format::{format_float, vega_tick_format};
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use measure::LINE_SEP;
@@ -33,7 +33,7 @@ use scene::{Attrs, Extent, Node, Role, Shape, Transform};
 use crate::chrome::axis_style::AxisTitleStyle;
 use crate::chrome::axis_ticks::{join_rule_to_edges, value_stubs};
 use crate::chrome::axis_caption::{AxisCaption, CaptionScale};
-use crate::contract::{axis_description, axis_frame, axis_title_attrs, grid_group, hidden_mark_group, linear_value_text, span_description, AxisChannel};
+use crate::contract::{axis_description, axis_frame, axis_title_attrs, grid_group, hidden_mark_group, span_description, AxisChannel};
 use crate::geom::{Insets, EdgePad, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::time_labels::{build_all_temporal_labels, fold_steep, band_interval_axis, LabelPeriods, ordinal_date_labels, rewrite_with_expr, TemporalLabel, resolve_vertical_temporal_labels, ExprBands, LabelOverlap, LabelUnit, VerticalTemporalLabels};
@@ -409,6 +409,8 @@ pub struct PlotPlan {
     pub(crate) y: Planned,
     /// The value axes of the layers on a scale of their own, in layer order, each on its own side.
     layer_ys: Vec<Planned>,
+    /// What each value axis decided.
+    pub(crate) axes: Vec<crate::plot::value_axis::AxisRecord>,
     /// The y axis's tick marks and the edge it stands on, and how far a facet panel's axis stands off its plot (`None`
     /// for a single plot, whose stub at a horizontal rule's value continues that rule). Only a line or an area plot draws them.
     y_ticks: Option<(Ticks, Edge, Option<f64>)>,
@@ -568,7 +570,7 @@ pub(crate) fn discrete_description(count: usize, values: &[String]) -> String {
 /// Vega's description of a value axis: its ends in the axis's own `format`, or in Vega's default
 /// where the axis `format` is left unset (`ValueAxis::vega_format`).
 ///
-/// `ghost`: the `format` of a mirror's relabeling, which replaces the axis's own on the mirror's caption (`AxisCaption::ghost`).
+/// `ghost`: the `format` of a mirror's relabeling, which replaces the axis's own on the mirror's caption and paints through its `label_fallback`.
 /// `parts`: the axis's faces, whose `labels.format` a discrete axis's caption lists its categories
 /// through (the
 /// labels paint raw under it, and are listed raw under a `labels.expr`); a dated band lists its
@@ -607,17 +609,28 @@ pub(crate) fn caption(context: &bind::context::Context, channel: &str, title: Op
         let channel = if channel == "X" { AxisChannel::X } else { AxisChannel::Y };
         return AxisCaption { title: title.map(str::to_string), scale, bare: false }.describe(context, channel).map_err(diag::err_internal);
     }
-    // A log axis's ends print as d3's `format` of the spec; every other scale's as the linear law's.
-    let text = |value: f64| match axis.domain.scale {
-        ValueScale::Log { .. } => format_float(&locale.locale, format_spec, value),
-        _ => linear_value_text(&locale.locale, format_spec, (start, stop), value),
-    }
-    .map_err(diag::err_internal);
     // Vega's scale over no value spans `[Infinity, -Infinity]`.
     if axis.is_unfed() {
         return Ok(axis_description(channel, title, axis.domain.scale.name(), &span_description("Infinity", "\u{2212}Infinity")));
     }
-    Ok(axis_description(channel, title, axis.domain.scale.name(), &span_description(&text(start)?, &text(stop)?)))
+    // A log axis's ends print as d3's `format` of the spec; every other scale's as the linear law's.
+    let ends = match axis.domain.scale {
+        ValueScale::Log { .. } => span_description(&format_float(&locale.locale, format_spec, start).map_err(diag::err_internal)?, &format_float(&locale.locale, format_spec, stop).map_err(diag::err_internal)?),
+        _ => {
+            let (from, to) = match format_spec {
+                Some(_) => {
+                    let (shared, _) = ghost.unwrap_or(&axis.format).label_fallback(Some(&[start, stop]), false, false)?;
+                    (shared.paint_label(locale, start)?, shared.paint_label(locale, stop)?)
+                }
+                None => {
+                    let default = |value| vega_tick_format(&locale.locale, None, start, stop, 5, value).map_err(diag::err_internal);
+                    (default(start)?, default(stop)?)
+                }
+            };
+            span_description(&from, &to)
+        }
+    };
+    Ok(axis_description(channel, title, axis.domain.scale.name(), &ends))
 }
 
 /// Whether `scale` is a band or point scale.
@@ -2707,6 +2720,19 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     // Labels above their gridlines paint no tick marks, though the tick length stays reserved in the gutter.
     let y_ticks = y.ticks.take().filter(|_| !y_parts.labels_above).map(|ticks| (ticks, y_parts.edge, stand_off));
     let mut layer_ys = layer_axes.iter().zip(&layer_parts).zip(plot.y()[own..].iter().zip(&styles.y[own..])).map(|((axis, parts), (scale, style))| planned(axis.place(context, at)?, parts, scale, style, "Y", parts.angle)).collect::<Result<Vec<_>, _>>()?;
+    let axes = {
+        use crate::plot::value_axis::AxisRole;
+        let x_record = match (&x_axis, &x) {
+            (XAxis::Value(axis), XPlanned::Value(planned)) => Some(axis.record(AxisRole::X, at.width, &planned.placement)),
+            _ => None,
+        };
+        let y_record = match &y_axis {
+            YAxis::Value(axis) => Some(axis.record(AxisRole::Y, at.height, &y.placement)),
+            YAxis::Band(_) => None,
+        };
+        let layers = layer_axes.iter().zip(&layer_ys).enumerate().map(|(at_layer, (axis, planned))| axis.record(AxisRole::Layer(at_layer), at.height, &planned.placement));
+        x_record.into_iter().chain(y_record).chain(layers).collect()
+    };
     let layer_ticks = layer_ys.iter_mut().zip(&layer_parts).map(|(layer, parts)| layer.ticks.take().filter(|_| !parts.labels_above).map(|ticks| (ticks, parts.edge))).collect();
     let y_origins = std::iter::once(y_parts.edge).chain(layer_parts.iter().map(|parts| parts.edge)).map(|edge| y_baseline(edge, at.width, stand_off.unwrap_or(0.0))).collect::<Result<Vec<_>, _>>()?;
     let gutter = layer_ys.iter().fold(y.placement.gutter, |gutter, layer| widest(gutter, layer.placement.gutter));
@@ -2873,9 +2899,12 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     });
     let xray_rungs = match numbers {
         None => None,
-        Some((format, rungs)) => Some(rungs.into_iter().map(|rung| Ok(crate::plot::value_axis::PlacedRung { text: format.paint_house(&context.number_locale, rung.value)?, ..rung })).collect::<Result<Vec<_>, Diagnostic>>()?),
+        Some((format, rungs)) => {
+            let texts = format.paint_rungs(&context.number_locale, &rungs.iter().map(|rung| rung.value).collect::<Vec<_>>(), Some(format.notation.unwrap_or(bind::formats::Notation::Narrative)))?;
+            Some(rungs.into_iter().zip(texts).map(|(rung, text)| crate::plot::value_axis::PlacedRung { text, ..rung }).collect())
+        }
     };
-    Ok(PlotPlan { size, xray_rungs, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
+    Ok(PlotPlan { size, xray_rungs, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, axes, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
 }
 
 /// The chart's canvas color as a hex string: the paint a bar's outline knocks out of the grid.

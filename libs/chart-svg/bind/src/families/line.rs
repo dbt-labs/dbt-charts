@@ -2029,7 +2029,7 @@ pub(crate) fn plotted(
         (ValueScale::Log { base }, _) => {
             domain::refuse_log(placed.public_id, log_use, cartesian::count(&p.y_ladder)?)?;
             let closed_log = match p.y_ladder.open_end() {
-                Some(open) => cartesian::close_open_ends(placed.public_id, open, &shared, (false, true, 0.0, false))?,
+                Some(open) => domain::close_open_ends(placed.public_id, open, &shared, (false, true, 0.0, false))?,
                 None => None,
             };
             let authored = match (kind, p.y_ladder.domain().or(closed_log)) {
@@ -2151,7 +2151,7 @@ pub(crate) fn plotted(
                     y_axis.domain.bounds = Bounds { extent, reason: BoundsReason::Authored };
                 }
             } else {
-                let (lo, hi) = d3rs::ticks::d3_nice(value.min(0.0), value.max(0.0), 10);
+                let (lo, hi) = crate::plot::domain::nice_ends(value.min(0.0), value.max(0.0));
                 y_axis.domain.bounds = Bounds { extent: Extent::new(lo, hi).map_err(bound::Invalid::within("a plotted chart"))?, reason: BoundsReason::Niced };
                 implicit_zero = true;
             }

@@ -221,6 +221,8 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
 
     let (plot_left, plot_top) = chart.origin(&m);
     let (pw, ph) = (m.plot_w, m.plot_h);
+    let record = |role, ends: &bind::bound::FrameEnds, length| crate::plot::value_axis::AxisRecord { role, length, low: ends.domain.0, high: ends.domain.1, step: None, rungs: Vec::new(), decided: ends.decided };
+    crate::observed::axes(card.id, vec![record(crate::plot::value_axis::AxisRole::X, &spec.x, pw), record(crate::plot::value_axis::AxisRole::Y, &spec.y, ph)]);
     let px = |v: f64| plot_left + x.frac(v) * pw;
     let py = |v: f64| plot_top + (1.0 - y.frac(v)) * ph;
     let content_left = chart.pad.0;

@@ -355,6 +355,7 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
         let labels = values.iter().map(|&day| bind::temporal::date_label(context, day, scale.is_aware(), true)).collect::<Result<_, _>>().map_err(diag::err_internal)?;
         return Ok((values, labels));
     }
+    let (ladder, step) = d3rs::ticks::legend_ticks(lo, hi, count);
     let values = match ends {
         Some(pinned) => {
             let mut values: Vec<f64> = Vec::new();
@@ -366,15 +367,14 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
             values
         }
         None => {
-            let ticks = d3rs::ticks::d3_ticks(lo, hi, count);
-            match (ticks.len() < 3, lo == hi || (lo.is_nan() && hi.is_nan())) {
-                (false, _) => ticks,
+            match (ladder.len() < 3, lo == hi || (lo.is_nan() && hi.is_nan())) {
+                (false, _) => ladder,
                 (true, true) => vec![lo],
                 (true, false) => vec![lo, hi],
             }
         }
     };
-    let spec = bind::formats::locale::vega_tick_spec(d3rs::ticks::d3_tick_step(lo, hi, count));
+    let spec = bind::formats::locale::vega_tick_spec(step);
     let labels = values
         .iter()
         .map(|&value| match format {
@@ -394,7 +394,7 @@ fn stops(context: &Context, scale: &ContinuousColor) -> Result<Vec<(f64, String)
     if lo == hi || lo.is_nan() || hi.is_nan() {
         return Ok((0..=20).map(|step| (f64::from(step) / 20.0, scale.fill_at(f64::from(step) / 20.0))).collect());
     }
-    let ticks = if scale.is_dated() { time_ticks(context, scale, STOP_TICKS)? } else { d3rs::ticks::d3_ticks(lo, hi, STOP_TICKS) };
+    let ticks = if scale.is_dated() { time_ticks(context, scale, STOP_TICKS)? } else { d3rs::ticks::legend_ticks(lo, hi, STOP_TICKS).0 };
     let lead = ticks.first().is_none_or(|&t| t != lo).then_some(lo);
     let tail = ticks.last().is_none_or(|&t| t != hi).then_some(hi);
     Ok(lead.into_iter().chain(ticks.iter().copied()).chain(tail).map(|value| ((value - lo) / (hi - lo), scale.fill(value))).collect())

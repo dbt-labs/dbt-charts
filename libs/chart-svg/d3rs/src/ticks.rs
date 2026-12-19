@@ -131,6 +131,12 @@ pub fn vega_tick_count(start: f64, stop: f64, count: usize, min_step: Option<f64
     (count as f64).min(quotient.floor() + 1.0).max(0.0) as usize
 }
 
+/// The ticks Vega draws on a linear axis asked for `count` of them: d3's [`d3_ticks`] at [`vega_tick_count`]'s count, so no
+/// finer than `min_step`.
+pub fn vega_ticks(start: f64, stop: f64, count: usize, min_step: Option<f64>) -> Vec<f64> {
+    d3_ticks(start, stop, vega_tick_count(start, stop, count, min_step))
+}
+
 /// d3-array `tickSpec`: the tick indices `i1..=i2` and the increment, encoded
 /// d3-style — positive = the step itself; negative = −1/step for sub-unit steps
 /// (so the index arithmetic stays integral). `Math.pow` is V8's, whose last-bit
@@ -194,6 +200,11 @@ pub fn d3_tick_step(start: f64, stop: f64, count: usize) -> f64 {
         tick_increment(start, stop, count as f64)
     };
     (if reverse { -1.0 } else { 1.0 }) * if inc < 0.0 { 1.0 / -inc } else { inc }
+}
+
+/// d3's ticks over `(start, stop)` at `count` and the step they stand at: what a legend lays out and spells its labels by.
+pub fn legend_ticks(start: f64, stop: f64, count: usize) -> (Vec<f64>, f64) {
+    (d3_ticks(start, stop, count), d3_tick_step(start, stop, count))
 }
 
 /// d3-array `nice(start, stop, count)` — the domain extension Vega's linear

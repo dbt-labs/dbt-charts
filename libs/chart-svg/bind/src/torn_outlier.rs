@@ -73,17 +73,12 @@ pub fn resolve(chart_id: &str, shape: &Shape, extents: &[f64], floor: f64, (head
         Some((low, high)) => ((highest(extents).unwrap_or(0.0) > high).then_some(high), Some(low)),
         None => {
             let floor = layer_values.iter().copied().fold(floor, f64::min);
-            (pick_break(extents, headroom, median_multiplier, highest(layer_values)), (floor < 0.0).then(|| apply_negative(floor, headroom)))
+            (pick_break(extents, headroom, median_multiplier, highest(layer_values)), (floor < 0.0).then(|| d3rs::measure_axis::apply_negative_headroom(floor, headroom)))
         }
     };
     let Some(break_value) = break_value else { return Ok(None) };
     refuse_values_past(chart_id, break_value, layer_values, "a layer value")?;
     Ok(Some(Plan { break_value, domain_min }))
-}
-
-/// A negative floor under an authored headroom.
-pub fn apply_negative(floor: f64, headroom: Option<f64>) -> f64 {
-    d3rs::measure_axis::apply_negative_headroom(floor, headroom)
 }
 
 /// `pick_torn_break`: the value the measure axis ends at, or `None` when no bar needs tearing. A bar tears when it

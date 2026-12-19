@@ -282,7 +282,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         }
         None => ScaleKind::NoNumbers,
     };
-    let top = d3rs::ticks::d3_nice(0.0, tallest as f64, 10).1;
+    let top = crate::plot::domain::nice_ends(0.0, tallest as f64).1;
     let y_extent = Extent::new(0.0, tallest as f64).map_err(bound::Invalid::within("histogram y extent"))?;
     let y_domain = ValueDomain {
         scale: ValueScale::Linear,

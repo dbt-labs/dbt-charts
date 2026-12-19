@@ -40,8 +40,7 @@ use crate::bound::{self, AxisLabeling, AxisStyles, Extent, GradientKey, GutterEs
 use crate::variables::LEGEND_VIEW_PREFIX;
 use crate::x_errors::{AxisGates, XFacts, YField};
 use crate::plot::caps::caps_bottom;
-use crate::plot::domain::{self, Count};
-use crate::plot::stack as plot_stack;
+use crate::plot::domain::{self, Count, Spread};
 use crate::style::axis_color::{bake_axis_color, base_axis_ink};
 use crate::run::RunResult;
 use crate::stack::Stack;
@@ -882,28 +881,7 @@ pub fn linear_domain(
     labeling: &AxisLabeling,
     what: &str,
 ) -> Result<ValueDomain, Diagnostic> {
-    printed(|ticks, drawn, top_baked| rung_text(context, format, labeling, ticks, drawn, top_baked), |text| domain::linear(axis, values, text), what)
-}
-
-/// The ends a one-sided `axis_y.scale.continuous.domain` closes to (`close_open_y_domain`): the pinned end stays exact and the open one is the
-/// fit the axis would have without a domain: anchored, the headroom-expanded floor under zero and the headroomed top over it; zoomed, the
-/// data extreme moved out by `headroom` of the span (a percent axis over [0, 1] stops at those bounds); log, the data extreme.
-pub fn close_open_ends(chart: &str, (pin, low_open): (f64, bool), values: &[f64], (anchored, log, headroom, percent): (bool, bool, f64, bool)) -> Result<Option<(f64, f64)>, Diagnostic> {
-    let (Some(low), Some(high)) = (values.iter().copied().reduce(f64::min), values.iter().copied().reduce(f64::max)) else { return Ok(None) };
-    let headroom = (!log).then_some(headroom);
-    let capped = percent && low >= 0.0 && high <= 1.0;
-    let (free_low, free_high) = if anchored && !log {
-        (0f64.min(d3rs::measure_axis::apply_negative_headroom(low, headroom)), 0f64.max(d3rs::measure_axis::headroom_top(high, headroom, percent, (low, high))))
-    } else {
-        let reach = headroom.filter(|h| *h != 0.0).map_or(0.0, |h| h * (high - low));
-        let (lo, hi) = (low - reach, high + reach);
-        if capped { (lo.max(0.0), hi.min(1.0)) } else { (lo, hi) }
-    };
-    let fitted = if low_open { free_low } else { free_high };
-    if !(if low_open { fitted < pin } else { fitted > pin }) {
-        return Err(diag::err_domain_open_end_inverted(chart, if low_open { "upper" } else { "lower" }, pin, fitted, if low_open { "below" } else { "above" }));
-    }
-    Ok(Some(if low_open { (fitted, pin) } else { (pin, fitted) }))
+    printed(|ticks, drawn, top_baked| rung_text(context, format, labeling, ticks, drawn, top_baked), |text| domain::scale_for(axis, Spread::Values(values), text), what)
 }
 
 /// `axis` with a one-sided domain closed over the `values` drawn against it; an independent scale refuses it (one shared closed domain
@@ -915,7 +893,7 @@ pub fn close_open_domain(ladder: &AxisLadder<'_>, axis: domain::Axis, values: &[
     }
     let anchored = matches!(axis.zero, Zero::Anchored | Zero::Pinned(true));
     let values: Vec<f64> = values.iter().chain(&axis.include).copied().collect();
-    let closed = close_open_ends(&ladder.chart, open, &values, (anchored, axis.scale.is_log(), axis.headroom, axis.percent))?;
+    let closed = domain::close_open_ends(&ladder.chart, open, &values, (anchored, axis.scale.is_log(), axis.headroom, axis.percent))?;
     Ok(domain::Axis { domain: closed, ..axis })
 }
 
@@ -1038,15 +1016,11 @@ pub fn stacked_axis(context: &Context,
     let stacked = printed(
         |ticks, drawn, top_baked| rung_text(context, &format, &labeling, ticks, drawn, top_baked),
         |text| match (stack.mode(), area) {
-            (StackMode::Normalize, true) => plot_stack::area_normalized(ladder.domain().filter(|_| !rail), counted).map(Some),
-            (StackMode::Normalize, false) => plot_stack::bar_normalized(text).map(Some),
-            _ => plot_stack::linear(
+            (StackMode::Normalize, true) => domain::scale_for(&axis, Spread::NormalizedArea { authored: ladder.domain().filter(|_| !rail), counted }, text),
+            (StackMode::Normalize, false) => domain::scale_for(&axis, Spread::NormalizedBar, text),
+            _ => domain::scale_for(
                 &axis,
-                stack.drawn(),
-                stack.floor(),
-                beyond,
-                Some(stack.tallest()),
-                !area || area_zero,
+                Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: beyond, panel_max: Some(stack.tallest()), flush_top: !area || area_zero },
                 text,
             )
             // An area's baked top is a headroom pin like a line's: the rungs past it draw no label and size no gutter.
@@ -1085,7 +1059,7 @@ pub fn torn_axis(context: &Context, ladder: &AxisLadder<'_>, torn: &crate::torn_
     let domain = match stack {
         Some(stack) => printed(
             |ticks, drawn, top_baked| rung_text(context, &format, &labeling, ticks, drawn, top_baked),
-            |text| plot_stack::linear(&axis, stack.drawn(), stack.floor(), &[], Some(stack.tallest()), false, text),
+            |text| domain::scale_for(&axis, Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: &[], panel_max: Some(stack.tallest()), flush_top: false }, text),
             "y domain",
         )?,
         None => linear_domain(context, &axis, values, &format, &labeling, "y domain")?,
@@ -1214,7 +1188,7 @@ pub fn held_measure_axis(context: &Context, ladder: &AxisLadder<'_>, zero: Zero,
     let text = |ticks: &[f64], drawn: &[f64], top_baked: bool| {
         if ticks.len() < 2 && !baked.is_empty() { rung_text_decided(context, &format, &labeling, (&baked, &baked), ticks, drawn, top_baked) } else { rung_text(context, &format, &labeling, ticks, drawn, top_baked) }
     };
-    let domain = printed(text, |text| domain::linear(&axis, values, text), "y domain")?;
+    let domain = printed(text, |text| domain::scale_for(&axis, Spread::Values(values), text), "y domain")?;
     value_axis(domain, format, labeling, true)
 }
 
@@ -1273,7 +1247,7 @@ pub fn reaches_unity(domain: &ValueDomain, zero_baked: bool) -> bool {
     let authored = domain.authored.map(|authored| (authored.extent.lo(), authored.extent.hi()));
     let pins = (domain.min.map(|pin| pin.value), domain.max.map(|pin| pin.value));
     let data = Some((domain.extent.lo(), domain.extent.hi()));
-    crate::plot::domain::effective_domain(authored, pins, zero_baked, None, data).is_some_and(|(lo, hi)| lo <= 1.0 && 1.0 <= hi)
+    crate::plot::domain::effective_domain(authored, pins, zero_baked, data).is_some_and(|(lo, hi)| lo <= 1.0 && 1.0 <= hi)
 }
 
 /// Whether the data reaches zero from both sides or touches it.
@@ -1554,7 +1528,7 @@ mod tests {
             empty_base: false,
             mark: domain::Mark::Plotted,
         };
-        domain::linear(&axis, values, &|ticks, _, _| vec![Spelling::default(); ticks.len()]).unwrap().unwrap()
+        domain::scale_for(&axis, Spread::Values(values), &|ticks, _, _| vec![Spelling::default(); ticks.len()]).unwrap().unwrap()
     }
 
     /// Only the baked top counts, never the nice ladder: headroom stops at 100% for a ratio axis whose
@@ -1584,7 +1558,7 @@ mod tests {
     }
 
     fn close(pin: (f64, bool), values: &[f64], shape: (bool, bool, f64, bool)) -> Result<Option<(f64, f64)>, Diagnostic> {
-        close_open_ends("c", pin, values, shape)
+        domain::close_open_ends("c", pin, values, shape)
     }
 
     /// The pinned end stays exact; the open one is the fit the axis would have without a domain.

@@ -47,7 +47,7 @@ def test_a_column_that_cannot_compact_follows_its_compacting_sibling(
     assert not [t for t in texts if "," in t], (
         f"exact-digit cells beside compact ones: {texts}"
     )
-    assert low[0].startswith("1.27"), f"low should print in thousands: {low}"
+    assert low[0] == "1.266", f"low should print in thousands: {low}"
 
 
 def test_plain_digit_siblings_do_not_pull_a_declined_column_off_exact_digits(
@@ -98,8 +98,8 @@ def test_a_column_straddling_a_thousand_prints_in_one_unit_beside_a_compact_sibl
 ) -> None:
     board = _BOARD.replace("1266.5", "858.5")
     low = _full_cells(tmp_path, board)[0]
-    # Every cell of a shared-scale column is in its unit, and says so.
-    assert low == ["0.86K", "0.77K", "1.9K", "1.39K"], low
+    # Every cell of a shared-scale column is in its unit, and says so, at the column's deepest places.
+    assert low == ["0.859K", "0.770K", "1.899K", "1.385K"], low
 
 
 def test_sibling_columns_print_the_unit_on_every_cell(tmp_path: Path) -> None:
@@ -115,24 +115,24 @@ def _board_with(rows: list[tuple[float, float]]) -> str:
     return f"{head}    values:\n{values}\ncharts:{tail.partition('charts:')[2]}"
 
 
-# The shared maximum is what the sibling columns' own data need, so it varies
-# with the table; each value still prints only the places it has.
-def test_sibling_columns_take_their_precision_from_the_majority_tier(
+# A column is one set: its cells share its own deepest value's places in the shared
+# unit, and no sibling lends it places (RJ 2026-12-19).
+def test_sibling_columns_each_share_their_own_deepest_places(
     tmp_path: Path,
 ) -> None:
     board = _board_with([(858.5, 1437.5), (1137.5, 1300.5), (1170.5, 1400.5)])
     low, high, _ = _full_cells(tmp_path, board)
-    # Two places from the rows at or above 1K; 0.859 prints on that grid.
-    assert low == ["0.86K", "1.14K", "1.17K"], low
-    assert high == ["1.44K", "1.3K", "1.4K"], high
+    assert low == ["0.859K", "1.137K", "1.171K"], low
+    assert high == ["1.44K", "1.30K", "1.40K"], high
 
 
-def test_sibling_columns_share_a_maximum_precision_of_two(tmp_path: Path) -> None:
+def test_a_sibling_needing_places_lends_none(tmp_path: Path) -> None:
     board = _board_with([(1500.5, 150000.5), (2314.0, 160250.0), (130000.5, 170000.5)])
     low, high, _ = _full_cells(tmp_path, board)
-    # `high` alone needs none (160); `low`'s 1.5 needs two.
-    assert low == ["1.5K", "2.31K", "130K"], low
-    assert high == ["150K", "160.25K", "170K"], high
+    # `low` shares 1.50's places, 130,000's tens and ones real digits; `high` keeps its
+    # own (160, never 160.25).
+    assert low == ["1.50K", "2.31K", "130.00K"], low
+    assert high == ["150K", "160K", "170K"], high
 
 
 def test_a_shared_maximum_precision_of_zero_prints_whole_numbers(

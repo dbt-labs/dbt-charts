@@ -16,7 +16,7 @@ use board_model::chart::AreaChart;
 use board_model::ids::ChartId;
 use board_model::primitives::{LineCap, LineJoin, LinkOpen};
 use board_model::style::area::AreaChartMarksStyle;
-use board_model::style::marks::PointLabelsStyle;
+use board_model::style::marks::{MarkLabelsBase, PointLabelPosition, PointLabelsStyle};
 use board_model::style::bar::StackMode;
 use board_model::style::marks::labels_drawn;
 use diagnostic::{codes, diag, refuse, Diagnostic};
@@ -107,6 +107,14 @@ pub fn bind(id: &ChartId, chart: &AreaChart, board: &Board, run: &RunResult, pla
         other => other?,
     };
     let pile = (chart.style.stack != StackMode::None).then_some(Pile { mode: chart.style.stack, order: chart.style.series_order });
+    // Where a theme prints an area's totals, a lone area's values stand as they do, over its top: never ink on its solid fill.
+    let lone = pile.is_none() && series_color(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str())).is_none() && !wide_series(&chart.cartesian.y) && chart.layers.is_empty();
+    let labels = drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels);
+    let over_top = labels.filter(|labels| lone && labels_unplaced(labels) && labels_drawn(&chart.style.marks.area.total_label.visible)).map(|labels| PointLabelsStyle {
+        position: Engine::Value(PointLabelPosition::Top),
+        base: MarkLabelsBase { dy: chart.style.marks.area.total_label.dy.clone(), ..labels.base.clone() },
+        ..labels.clone()
+    });
     // An area's band step hardcodes `connect=True`.
-    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels), None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
+    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), over_top.as_ref().or(labels), None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
 }

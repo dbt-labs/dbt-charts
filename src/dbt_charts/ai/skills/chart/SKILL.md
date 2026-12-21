@@ -94,6 +94,8 @@ Jinja helpers in query SQL:
 - `filter_date_range(column: str, date_range: Any, is_naive_utc: bool = False)`: Date range filter `{{ filter_date_range('col', range_var) }}`. The column may be a date or a timestamp and compares by its calendar date, so pass it bare (no DATE(), CAST or wrapping subquery). The range may be a preset name literal such as 'last_30_days'. Pass `is_naive_utc=true` only for a naive timestamp column that stores UTC, to compare by its date in the board's `regional.time_zone`. `date_range`: `[start, end]` dates, or a preset name
 - `identifier(variable)`: Write a variable's value as a quoted SQL name, only if it is one of its options. `variable`: The board variable, passed by name. It must be a select or radio over text options (a static list, or an `options.query` with no `data_type`), so only a name its own options list reaches SQL.
 
+A source with `metricflow:` carries a semantic bundle: its queries use `AGG()` for declared calculations, `relationship.attribute` paths, and constellations as tables. Read the semantic-query skill before writing one.
+
 ## Charts
 
 `charts.<name>`:

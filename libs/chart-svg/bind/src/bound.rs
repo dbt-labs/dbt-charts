@@ -1580,9 +1580,18 @@ pub struct Callout {
     /// The title; an empty title is `None`.
     pub title: Option<String>,
     pub message: String,
+    /// The sign the chart's own `tone` asks for: a theme's tone draws none.
+    pub sign: Option<CalloutSign>,
     /// The markdown as authored, before its templates filled: a project image path the template builds is the engine's error
     /// (`check_images_written_out`), which only layout's markdown parse can decide.
     pub authored: AuthoredText,
+}
+
+/// The tone a callout's author marked it with that draws a sign before its first text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CalloutSign {
+    Warning,
+    Info,
 }
 
 /// A callout's text before its templates filled.
@@ -3902,6 +3911,9 @@ pub struct BarLabels {
     /// place in the theme's anchor list of the first anchor that picks it. Labels that still collide drop from the last rank up.
     /// `None` keeps every label where it is.
     pub kept: Option<Vec<(RowRef, usize)>>,
+    /// On a hover page, an ordered axis (time, a sequence, numbers on a band) rests on the `kept` labels alone, fitting or not;
+    /// named categories keep every label.
+    pub anchors_only: bool,
     /// A labeled line layer is drawn over these stack totals: a total whose end it crosses only repeats the line's value.
     pub restated: bool,
     /// The author asked for the labels (`Placed::asks_labels`), so one left out is told.

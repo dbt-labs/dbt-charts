@@ -412,7 +412,13 @@ pub fn over_bars(plot: &bound::Plane, panel: usize, size: Size, reach: Reach, ch
     let occupied = [DataMark::plot_marks(&painted.marks[under..]), labels.clone()].concat();
     let inked = [DataMark::outlined(&painted.marks[under..]), labels].concat();
     let planes = background(context, &maps, plot.annotations(panel), occupied, inked)?;
+    let added = planes.len();
     painted.marks.splice(under..under, planes);
+    // What was placed among the marks keeps its place among them.
+    if painted.rules_at >= under {
+        painted.rules_at += added;
+    }
+    painted.nested_rules.iter_mut().filter(|nested| nested.at >= under).for_each(|nested| nested.at += added);
     // The value labels are ink the text clears, in the plot's own frame.
     let mut occupied = DataMark::plot_marks(&painted.marks);
     occupied.extend(DataMark::labels_in(&painted.labels, (0.0, 0.0)));
@@ -461,6 +467,7 @@ pub fn over_points(plot: &bound::Plane, panel: usize, size: Size, reach: Reach, 
     let Some(maps) = point_maps(plot, panel, size, reach, chart)? else { return Ok(()) };
     let planes = background(context, &maps, plot.annotations(panel), DataMark::plot_marks(&painted.marks), DataMark::outlined(&painted.marks))?;
     painted.rules_at += planes.len();
+    painted.nested_rules.iter_mut().for_each(|nested| nested.at += planes.len());
     painted.marks.splice(0..0, planes);
     painted.foreground.extend(foreground(context, &maps, plot.annotations(panel), DataMark::plot_marks(&painted.marks))?);
     Ok(())

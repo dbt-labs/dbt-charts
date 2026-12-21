@@ -68,7 +68,7 @@ def test_render_inspect_dashboard_with_no_configured_source_surfaces_error(
         env=registry,
     )
     # The tile wraps its message across lines: compare the words, not the markup.
-    assert "No source profiles are configured" in " ".join(
+    assert "this project has no sources yet" in " ".join(
         re.findall(r"(?<=>)([^<]+)(?=<)", html)
     )
 

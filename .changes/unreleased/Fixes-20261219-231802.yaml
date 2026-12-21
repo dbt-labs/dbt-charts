@@ -1,0 +1,3 @@
+kind: Fixes
+body: MetricFlow bundles compile for Snowflake, and filtered metrics and constellation totals execute on Redshift.
+time: 2026-12-19T23:18:02.897373-08:00

@@ -235,7 +235,7 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
         Headline::Number(value) => {
             let compact = &kpi.value.compact;
             let compacted = if value.abs() >= compact.threshold { compact.spec.as_str() } else { "" };
-            let format = column_format(Kind::Number, tiers, formats, Some(compacted), Some(Notation::Narrative), &[value])?;
+            let format = column_format(Kind::Number, tiers, formats, Some(compacted), Some(Notation::Narrative), &[value])?.shared_percent(&[value])?.at_value(value)?;
             // `kpi_format_native`: a literal d3 spec a layer wrote, with no notation of its own, prints d3's
             // raw magnitude letter.
             let unnotated = column_format(Kind::Number, tiers, formats, Some(compacted), None, &[value])?;
@@ -401,7 +401,7 @@ fn bind_support(context: &Context, id: &ChartId, support: &KpiSupportConfig, pat
             let number = n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?;
             let sub_unit_specs = board_sub_unit_specs(formats)?;
             let options = PartsOptions { keep_affix_gaps: true, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
-            let lanes = format_kpi_parts(&context.number_locale, number, &resolved.clone().unwrap_or_default().parts(), &options)?;
+            let lanes = format_kpi_parts(&context.number_locale, number, &resolved.clone().unwrap_or_default().shared_percent(&[number])?.at_value(number)?.parts(), &options)?;
             format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix)
         }
         // `str(value)` of a boolean; any other cell shape is not a column kind a KPI reads.

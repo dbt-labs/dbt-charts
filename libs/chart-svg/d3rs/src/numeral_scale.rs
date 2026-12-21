@@ -166,17 +166,6 @@ pub fn forced_shared_scale(values: &[f64]) -> Option<SharedScale> {
     }
 }
 
-/// `column_digit_format`: the fixed-point spec a shared-scale column's scaled values print through. Its
-/// decimals bring the smallest value at or above the unit (`majority_scaled`) to the source spec's
-/// significant figures (6 when it has none), never fewer than `min_precision`, the most a sibling column on
-/// the same scale needs.
-pub fn column_digit_spec(sign: char, sig_figs: Option<usize>, majority_scaled: f64, min_precision: usize) -> String {
-    // The digits before the decimal point, negative below 1.
-    let exponent = if majority_scaled == 0.0 { 1 } else { majority_scaled.abs().log10().floor() as i64 + 1 };
-    let precision = (sig_figs.unwrap_or(6) as i64 - exponent).max(min_precision as i64).max(0);
-    digit_spec_str(sign, precision as usize)
-}
-
 /// The `ruler_digit_format` and `non_compacting_tick_format`
 /// shared tail: `dataclasses.replace(parsed, type="f", precision=…,
 /// trim=True, comma=True, symbol="", width=None, zero=False)` serialized —
@@ -467,8 +456,9 @@ pub struct SetPlaces {
     pub decimals: u32,
     /// The integer digits most of the set's labels have.
     pub ordinary_digits: u32,
-    /// The decimals left once every trailing place that is zero in all ordinary labels is dropped (`25 40 62`; `2.0 1.4`,
-    /// not `2.00 1.40`); an ordinary label keeps the rest, zeros included (`39.8 40.0 40.1`).
+    /// The decimals left once every trailing place is dropped that loses no information: every ordinary label's raw value
+    /// is exact without it (`2.0m 1.4m`, not `2.00m 1.40m`; `40.0%` for 40.04, never a trim that rounds). An ordinary
+    /// label keeps the rest, zeros included where they are digits of the raw number (`39.8 40 40.1`, `5.10k`).
     pub pad: u32,
 }
 
@@ -512,8 +502,7 @@ pub fn set_places(values: &[f64], exponent: i32, ceiling: Ceiling, in_tier_only:
         .map(|value| if exponent < 0 { value.abs() * 10f64.powi(-exponent) } else { value.abs() / 10f64.powi(exponent) })
         .collect();
     let ordinary_digits = most_common(scaled.iter().filter(|value| **value >= 1.0).map(|value| integer_digit_count(*value))).unwrap_or(0);
-    let units: Vec<f64> = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == ordinary_digits).map(|value| (value * 10f64.powi(decimals as i32)).round_ties_even()).collect();
-    let pad = (0..decimals).find(|places| units.iter().all(|units| units % 10f64.powi((decimals - places) as i32) == 0.0)).unwrap_or(decimals);
+    let pad = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == ordinary_digits).map(|value| lossless_places(*value, decimals)).max().unwrap_or(0);
     Some(SetPlaces { decimals, ordinary_digits, pad })
 }
 
@@ -593,13 +582,25 @@ impl SuffixedRun {
         if digits == self.ordinary_digits as usize {
             return Some((digits + real_places(value, self.tier, self.pad) as usize, false));
         }
-        // A label never rounds its integer part: it keeps at least its integer digits.
+        // A label never rounds its integer part: it keeps at least its integer digits, and a compact stray shortened to the
+        // run's places keeps its own figures instead where the shortening would change them (`7.6k`, never `8k`; `8.04k` is
+        // `8k`). A set with no letter shortens it (`24` beside `127`).
+        let shortened = (scaled * 10f64.powi(self.decimals as i32)).round() / 10f64.powi(self.decimals as i32);
         Some(if self.sig_figs.saturating_sub(digits) <= self.decimals as usize {
             let figures = whole_figures(value, self.sig_figs);
             (figures.min(digits + real_places(value, self.tier, (figures - digits) as u32) as usize), false)
+        } else if self.tier > 0 && shortened.trunc() != scaled.trunc() {
+            (whole_figures(value, self.sig_figs), true)
         } else {
             (digits + self.decimals as usize, true)
         })
+    }
+
+    /// The decimals `value` prints at `precision` without its letter, `None` where the letter saves digits: figures that
+    /// reach the ones digit print the full number (`40,001`, never `40.001k`; `1,000.2`, never `1.0002k`).
+    pub fn unsuffixed_places(&self, value: f64, precision: usize) -> Option<usize> {
+        let digits = integer_digit_count(value.abs()) as usize;
+        (self.tier > 0 && precision >= digits).then(|| precision - digits)
     }
 }
 
@@ -612,6 +613,31 @@ fn carried_decimals(value: f64) -> u32 {
 /// of the raw number (`5.10k`, `2.0m`), never past its own decimals (`10` beside `20.5`, not `10.0`).
 pub fn real_places(value: f64, exponent: i32, places: u32) -> u32 {
     places.min((exponent + carried_decimals(value) as i32).max(0) as u32)
+}
+
+/// The fewest of `places` at which `value` prints exactly, within arithmetic noise (`14.000000000000002` is 14): the
+/// trailing places it drops lose no information (`97` for 97, `97.0` for 97.04 at one place).
+pub fn lossless_places(value: f64, places: u32) -> u32 {
+    let value = value.abs();
+    (0..places).find(|&p| ((value * 10f64.powi(p as i32)).round() / 10f64.powi(p as i32) - value).abs() <= value * 1e-11).unwrap_or(places)
+}
+
+/// The places one value prints at `sig_figs` significant figures on its own, never rounding an integer digit (`132,400`)
+/// and trimmed where that loses nothing (`lossless_places`): `64.6`, `9.51`, `102`, `97` for an exact 97.
+pub fn value_places(value: f64, sig_figs: usize) -> u32 {
+    if value == 0.0 {
+        return 0;
+    }
+    let digits = value.abs().log10().floor() as i32 + 1;
+    lossless_places(value, (sig_figs as i32 - digits).max(0) as u32)
+}
+
+/// The places a set that shares one unit prints at: its deepest voter's own (`value_places`), so no value prints fewer
+/// figures than the data supports (`9.51` makes `10.19`) and a stray never deepens the set ([`voters`]). Each value prints
+/// them where its raw number carries them (`lossless_places`): an exact `40` beside `40.97` is `40`, `41.0`.
+pub fn set_value_places(values: &[f64], sig_figs: usize) -> u32 {
+    let deepest = |set: &[f64]| set.iter().filter(|value| value.is_finite()).map(|value| value_places(*value, sig_figs)).max().unwrap_or(0);
+    deepest(&voters(values, 0, deepest))
 }
 
 /// The significant figures `value` prints at under `sig_figs`: never fewer than its integer digits in its own SI tier, so
@@ -633,9 +659,78 @@ fn most_common(items: impl Iterator<Item = u32>) -> Option<u32> {
     counts.into_iter().max_by_key(|&(item, count)| (count, item)).map(|(item, _)| item)
 }
 
+/// The stray vote, the one law of a value too small for its set: nonzero values under one unit (of the set's tier) are
+/// stray candidates when they are fewer than half the nonzero values; a set mostly under one unit prints them all.
+pub fn has_strays(values: &[f64]) -> bool {
+    let under = values.iter().filter(|value| is_sub_unit(**value)).count();
+    under > 0 && under * 2 < values.iter().filter(|value| **value != 0.0).count()
+}
+
+/// A nonzero value under one unit.
+fn is_sub_unit(value: f64) -> bool {
+    value != 0.0 && value.abs() < 1.0
+}
+
+/// The values of a set in `10^exponent` units that vote its places, `places` deciding a set's places from its voters: all
+/// of them, less its strays. A stray is a candidate ([`has_strays`]) that would read as zero at the places the rest of the
+/// set takes: it never deepens the set and prints as the bound of the set's smallest step ([`stray_step`]: `<1`, `<0.01`,
+/// `<$1`, `<0.1%`), so the set keeps its places and no nonzero value reads as zero. A candidate the rest's places show
+/// (`0.982` beside `1.074`) votes like any other value.
+pub fn voters(values: &[f64], exponent: i32, places: impl Fn(&[f64]) -> u32) -> Vec<f64> {
+    let unit = 10f64.powi(exponent);
+    if !has_strays(&values.iter().map(|value| value / unit).collect::<Vec<f64>>()) {
+        return values.to_vec();
+    }
+    let rest: Vec<f64> = values.iter().copied().filter(|value| !is_sub_unit(value / unit)).collect();
+    let floor = places(&rest);
+    values.iter().copied().filter(|value| stray_step(*value, exponent, floor).is_none()).collect()
+}
+
+/// The smallest step a set printing `places` decimals in `10^exponent` units shows, in raw units and with `value`'s sign,
+/// when nonzero `value` is smaller than it: the value prints as that step's bound ([`bound`]).
+pub fn stray_step(value: f64, exponent: i32, places: u32) -> Option<f64> {
+    let step = 10f64.powi(exponent - places as i32);
+    (value != 0.0 && value.abs() < step).then(|| step.copysign(value))
+}
+
+/// `step`, painted with `value`'s sign, as the bound `value` lies inside: `<1`, `>−$1`.
+pub fn bound(value: f64, step: &str) -> String {
+    format!("{}{step}", if value > 0.0 { '<' } else { '>' })
+}
+
+/// `value` through `paint`, never a bare zero: a nonzero value too small for the format's digits (every digit it paints
+/// is the zero digit, in any locale's numerals) prints the smallest step the format shows as its [`bound`] (`<$1`, `>−0.01`).
+pub fn bounded<E: From<String>>(value: f64, paint: impl Fn(f64) -> Result<String, E>) -> Result<String, E> {
+    let magnitude = paint(value)?;
+    if value == 0.0 {
+        return Ok(magnitude);
+    }
+    let zero = paint(0.0)?;
+    let reads_as_zero = |text: &str| text.chars().filter(|c| c.is_numeric()).all(|c| zero.contains(c));
+    if !reads_as_zero(&magnitude) {
+        return Ok(magnitude);
+    }
+    let first = value.abs().log10().ceil() as i32;
+    for k in first..first + 40 {
+        let step = paint(10_f64.powi(k).copysign(value))?;
+        if !reads_as_zero(&step) {
+            return Ok(bound(value, &step));
+        }
+    }
+    Err(E::from(format!("no step of the label format paints a nonzero digit for {value}")))
+}
+
 #[cfg(test)]
 mod run_tests {
     use super::*;
+
+    /// A zero painted bare beside cells at the set's places (`0` and `0.00`) is still a zero: the value prints as its bound.
+    #[test]
+    fn a_value_painting_only_zero_digits_prints_as_its_bound_whatever_the_zero_looks_like() {
+        let paint = |v: f64| -> Result<String, String> { Ok(if v == 0.0 { "0".to_string() } else { format!("{v:.2}") }) };
+        assert_eq!(bounded(0.001, paint).unwrap(), "<0.01");
+        assert_eq!(bounded(0.5, paint).unwrap(), "0.50");
+    }
 
     #[test]
     fn a_run_mostly_in_millions_joins_the_millions_axis_at_shared_decimals() {
@@ -704,10 +799,13 @@ mod run_tests {
     }
 
     #[test]
-    fn a_run_drops_every_trailing_place_that_is_zero_in_all_its_ordinary_labels() {
-        assert_eq!(set_places(&[2_000_000.0, 1_400_000.0], 6, Ceiling::Figures(Some(3)), false), Some(SetPlaces { decimals: 2, ordinary_digits: 1, pad: 1 }), "2.0m and 1.4m, never 2.00m");
-        assert_eq!(set_places(&[4.0, 5.0, 6.0], 0, Ceiling::Figures(Some(2)), false), Some(SetPlaces { decimals: 1, ordinary_digits: 1, pad: 0 }), "4 5 6");
-        assert_eq!(set_places(&[4.1, 5.0, 6.2], 0, Ceiling::Figures(Some(2)), false), Some(SetPlaces { decimals: 1, ordinary_digits: 1, pad: 1 }), "5.0 beside 4.1 is a real digit");
+    fn a_run_drops_a_trailing_place_only_where_no_label_loses_information() {
+        assert_eq!(set_places(&[2_000_000.0, 1_400_000.0], 6, Ceiling::Figures(Some(3)), false).map(|run| run.pad), Some(1), "2.0m and 1.4m, never 2.00m");
+        assert_eq!(set_places(&[1200.0, 2400.0, 4000.0], 3, Ceiling::Figures(Some(3)), false).map(|run| run.pad), Some(1), "1.2k 2.4k 4.0k");
+        assert_eq!(set_places(&[4.0, 5.0, 6.0], 0, Ceiling::Figures(Some(2)), false).map(|run| run.pad), Some(0), "4 5 6");
+        assert_eq!(set_places(&[4.1, 5.0, 6.2], 0, Ceiling::Figures(Some(2)), false).map(|run| run.pad), Some(1), "5.0 beside 4.1 is a real digit");
+        assert_eq!(set_places(&[0.4004, 0.3998, 0.4002], -2, Ceiling::Percent(Some(1)), false).map(|run| run.pad), Some(1), "40.0%: the trim would round 40.04");
+        assert_eq!(set_places(&[5100.0, 4920.0], 3, Ceiling::Figures(Some(3)), false).map(|run| run.pad), Some(2), "5.10k beside 4.92k");
     }
 
     #[test]
@@ -815,14 +913,13 @@ mod column_scale_tests {
     }
 
     #[test]
-    fn a_forced_scale_takes_the_unit_of_the_largest_value_and_a_digit_spec_its_decimals_from_the_smallest() {
+    fn a_forced_scale_takes_the_unit_of_the_largest_value_and_its_decimals_come_from_the_set() {
         assert_eq!(forced_shared_scale(&[858.0, 1270.0]).map(|s| s.exponent), Some(3));
         assert!(forced_shared_scale(&[858.0, 12.0]).is_none(), "below thousands");
         assert!(forced_shared_scale(&[2_659_000.0, 12.0]).map(|s| s.exponent) == Some(6));
-        assert_eq!(column_digit_spec('-', Some(3), 12.3, 0), ",.1~f");
-        assert_eq!(column_digit_spec('-', Some(3), 150.0, 0), ",.0~f");
-        assert_eq!(column_digit_spec('-', Some(3), 150.0, 1), ",.1~f");
-        assert_eq!(column_digit_spec('-', None, 1.25, 0), ",.5~f");
+        let decimals = |figures, values: &[f64]| set_places(values, 0, Ceiling::Figures(figures), false).map(|shared| shared.decimals);
+        assert_eq!(decimals(Some(3), &[150.0]), Some(0));
+        assert_eq!(decimals(None, &[1.25]), Some(5));
     }
 
     #[test]

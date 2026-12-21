@@ -1162,10 +1162,6 @@ pub fn err_pie_slice_affix_brace(chart_id: impl Into<Value>, text: impl Into<Val
     Diagnostic::new(&codes::ERR_PIE_SLICE_AFFIX_BRACE, [("chart_id", chart_id.into()), ("text", text.into())])
 }
 
-pub fn err_pie_slice_format_quotes(chart_id: impl Into<Value>, text: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_PIE_SLICE_FORMAT_QUOTES, [("chart_id", chart_id.into()), ("text", text.into())])
-}
-
 pub fn err_pie_theta_invalid(chart_id: impl Into<Value>, reason: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_PIE_THETA_INVALID, [("chart_id", chart_id.into()), ("reason", reason.into())])
 }
@@ -1374,8 +1370,8 @@ pub fn err_source_missing_type(offending_value: impl Into<Value>) -> Diagnostic 
     Diagnostic::new(&codes::ERR_SOURCE_MISSING_TYPE, [("offending_value", offending_value.into())])
 }
 
-pub fn err_source_not_found(query_name: impl Into<Value>, source: impl Into<Value>, available: impl Into<Value>, advice: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::ERR_SOURCE_NOT_FOUND, [("query_name", query_name.into()), ("source", source.into()), ("available", available.into()), ("advice", advice.into())])
+pub fn err_source_not_found(source: impl Into<Value>, query_name: impl Into<Value>, available: impl Into<Value>, advice: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_SOURCE_NOT_FOUND, [("source", source.into()), ("query_name", query_name.into()), ("available", available.into()), ("advice", advice.into())])
 }
 
 pub fn err_source_not_found_empty(source: impl Into<Value>, advice: impl Into<Value>) -> Diagnostic {

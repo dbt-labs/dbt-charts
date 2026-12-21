@@ -331,7 +331,7 @@ rows:
 
         result = render_via(executor, board, format="text").output
 
-        assert "5.0%" in result
+        assert "5%" in result
         assert "vs last month" in result
 
     def test_kpi_support_follows_the_query_format(self, make_chart):
@@ -349,7 +349,7 @@ rows:
             _make_executor(data), _make_board([chart]), format="text"
         ).output
 
-        assert "5.0% vs last month" in result
+        assert "5% vs last month" in result
 
     def test_kpi_no_format_unchanged(self, make_chart):
         """A small, unformatted KPI value keeps the plain comma-grouped digits.

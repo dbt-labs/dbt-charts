@@ -1,0 +1,3 @@
+kind: Features
+body: 'A callout whose own style sets `tone: warning` or `tone: info` draws a warning triangle or an "i" sign before its text, and a warning adds a hatched band inside its left border.'
+time: 2026-12-20T12:00:00.000000-08:00

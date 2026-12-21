@@ -1647,6 +1647,9 @@ struct Baked {
     /// The vote declined to compact the column: its format is the exact digits `,.6~f`.
     exact: bool,
     pad_precision: Option<usize>,
+    /// A house column's shared tier and places when it has strays (`d3rs::numeral_scale::has_strays`): a stray cell
+    /// prints as the bound of the column's smallest step (`stray_step`).
+    strays: Option<(i32, u32)>,
 }
 
 /// A table's numeric columns (`summary` marks the rows that are summary or total rows; `allow_shared_scale` false is a chart-attached table's: each value prints at its
@@ -1695,7 +1698,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
         .iter()
         .zip(baked)
         .zip(&resolved)
-        .map(|((input, baked), (_, _, has_format))| {
+        .map(|((input, baked), (values, _, has_format))| {
             // A vote prints nothing: its cells never reach the painter, so a value it would refuse is no error.
             if input.role != Role::Painted {
                 return Ok(Vec::new());
@@ -1719,7 +1722,19 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
                     let Some(number) = cell else { return Ok(if *has_format || baked.exact { TableCell::TabularNull } else { TableCell::Null }) };
                     let value = as_double(number)?;
                     // The engine passes a printed sign through the digits, not into the prefix lane; `cell` quotes a percent-range refusal as the cell's own number, `25` and not `25.0`.
-                    let paint = |anchored: bool| format_kpi_parts(formats.locale, value, &baked.format.parts(), &PartsOptions { keep_affix_gaps: true, anchored, shared_scale: baked.scale.as_ref().map(ColumnScale::scaled), sub_unit_specs: Some(&sub_unit_specs), cell: Some(number), ..PartsOptions::default() });
+                    let step = baked.strays.and_then(|(exponent, places)| d3rs::numeral_scale::stray_step(value, exponent, places));
+                    let printed = step.unwrap_or(value);
+                    let paint = |anchored: bool| -> Result<_, Diagnostic> {
+                        let lanes_at = |v: f64| format_kpi_parts(formats.locale, v, &baked.format.at_value(v)?.parts(), &PartsOptions { keep_affix_gaps: true, anchored, shared_scale: baked.scale.as_ref().map(ColumnScale::scaled), sub_unit_specs: Some(&sub_unit_specs), cell: Some(number), ..PartsOptions::default() });
+                        let mut lanes = lanes_at(printed)?;
+                        lanes.number = match step {
+                            Some(_) => d3rs::numeral_scale::bound(value, &lanes.number),
+                            // A lone value is its whole set, mostly fractions when it is one: it prints as its format does.
+                            None if values.len() > 1 => d3rs::numeral_scale::bounded(value, |v| lanes_at(v).map(|lanes| lanes.number))?,
+                            None => lanes.number,
+                        };
+                        Ok(lanes)
+                    };
                     let lanes = paint(symbols == SymbolMode::Anchors)?;
                     // table/bind.rs:`bind_numbers`' `measured`: width reads the cell unanchored, in the locale's own currency
                     // placement; a shared scale reads its lanes, any other cell as `format_value` wraps it.
@@ -1856,14 +1871,17 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
     let scale = match (&si_parts, allow_shared_scale) {
         (Some(parts), true) => d3rs::numeral_scale::shared_scale_for_column(values)
             .or_else(|| force_one_unit.then(|| d3rs::numeral_scale::forced_shared_scale(values)).flatten())
-            .map(|raw| {
-                let magnitude = 10_f64.powi(raw.exponent);
-                // The decimals come from the smallest value at or above the unit, so they stay within the
-                // significant figures; a row further below prints on that grid or as its floor.
-                let majority_scaled = values.iter().map(|value| value.abs()).filter(|value| *value >= magnitude).fold(f64::INFINITY, f64::min) / magnitude;
+            .map(|raw| -> Result<ColumnScale, Diagnostic> {
                 let floor = floors.get(&raw.exponent).copied().unwrap_or(0);
-                ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::column_digit_spec(parts.sign, parts.precision, majority_scaled, floor), repeat: raw.mode == d3rs::numeral_scale::SuffixMode::Repeat }
-            }),
+                let repeat = raw.mode == d3rs::numeral_scale::SuffixMode::Repeat;
+                if format.is_house() {
+                    let places = house_places(values, raw.exponent, parts.precision);
+                    return Ok(ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::digit_spec_str(parts.sign, places as usize), repeat, places: Some(places) });
+                }
+                let places = d3rs::numeral_scale::set_places(values, raw.exponent, d3rs::numeral_scale::Ceiling::Figures(parts.precision), false).ok_or_else(|| diag::err_internal(format!("the column's shared scale 10^{} has no value in its tier", raw.exponent)))?;
+                Ok(ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::digit_spec_str(parts.sign, (places.decimals as usize).max(floor)), repeat, places: None })
+            })
+            .transpose()?,
         _ => None,
     };
     let mut format = format.clone();
@@ -1881,24 +1899,46 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
             }
         }
     }
+    if scale.is_none() {
+        format = format.shared_percent(values)?;
+    }
+    let strays = match &scale {
+        Some(scale) => scale.places.map(|places| (scale.exponent, places)),
+        None if exact => Some((0, exact_places(values, d3rs::format::parse_parts(&format.spec).map_err(Diagnostic::refused)?.precision.unwrap_or(6) as u32))),
+        None if format.is_house_si() => Some((0, house_places(values, 0, d3rs::format::parse_parts(&format.spec).map_err(Diagnostic::refused)?.precision))),
+        None if format.places_shared.is_some() && format.spec.ends_with('%') => d3rs::format::parse_parts(&format.spec).map_err(Diagnostic::refused)?.precision.map(|places| (-2, places as u32)),
+        None => None,
+    }
+    .filter(|(exponent, _)| d3rs::numeral_scale::has_strays(&values.iter().map(|value| value / 10_f64.powi(*exponent)).collect::<Vec<f64>>()));
+    // The cells as they print: a stray as the step it is the bound of.
+    let printed: Vec<f64> = values.iter().map(|&value| strays.and_then(|(exponent, places)| d3rs::numeral_scale::stray_step(value, exponent, places)).unwrap_or(value)).collect();
+    let values = printed.as_slice();
     let decimal = &locale.locale.decimal;
     let (pad_spec, pad_values): (&str, Vec<f64>) = match &scale {
         Some(scale) => (&scale.digit_spec, values.iter().map(|value| value / 10_f64.powi(scale.exponent)).collect()),
         // A column with no format of its own pads only through the SI fallback below (`resolved_fmt` is "" without `has_format`), even where the board redefines `number`.
         None => (if has_format || exact { format.spec.as_str() } else { "" }, values.to_vec()),
     };
-    let pad_precision = match d3rs::numeral_pad::pad_table_precision(pad_spec) {
+    // A shared percent prints each cell's places where its raw number carries them ([`ResolvedFormat::at_value`]), so its
+    // cells' depths differ as a trimmed spec's do.
+    let per_value = scale.is_none() && !pad_spec.is_empty() && format.places_shared.is_some() && format.spec.ends_with('%');
+    let pad_precision = match d3rs::numeral_pad::pad_table_precision(pad_spec).or_else(|| per_value.then(|| digit_precision(pad_spec).ok()).flatten().filter(|&precision| precision > 0)) {
         Some(precision) => {
             let mut depths = std::collections::HashSet::new();
-            for &value in &pad_values {
+            for (&value, &raw) in pad_values.iter().zip(values) {
                 // The depth gate uses the bare `d3_format` package, which reads en-US text whatever the board's locale.
-                let text = d3rs::format::format(&d3rs::format::Locale::en_us(), pad_spec, value).map_err(Diagnostic::refused)?;
+                let spec = match &scale {
+                    _ if per_value => format.at_value(value)?.spec,
+                    Some(scale) => scale.scaled().cell_spec(raw),
+                    None => pad_spec.to_string(),
+                };
+                let text = d3rs::format::format(&d3rs::format::Locale::en_us(), &spec, value).map_err(Diagnostic::refused)?;
                 let floored = scale.is_some() && value != 0.0 && !text.chars().any(|c| ('1'..='9').contains(&c));
                 depths.insert(if floored {
                     // The bound prints the smallest step, as deep as the spec.
                     digit_precision(pad_spec)?
                 } else {
-                    text.split_once('.').map_or(0, |(_, fraction)| fraction.len())
+                    d3rs::numeral_pad::fractional_digit_count(&text, ".")
                 });
             }
             match depths.iter().max() {
@@ -1917,7 +1957,19 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
         },
         (pad, _) => pad,
     };
-    Ok(Baked { format, scale, exact, pad_precision })
+    Ok(Baked { format, scale, exact, pad_precision, strays })
+}
+
+/// The places a house column shares in `10^exponent` units at `figures` (`set_value_places`).
+fn house_places(values: &[f64], exponent: i32, figures: Option<usize>) -> u32 {
+    let scaled: Vec<f64> = values.iter().map(|value| value.abs() / 10_f64.powi(exponent)).collect();
+    d3rs::numeral_scale::set_value_places(&scaled, figures.unwrap_or(6).max(1))
+}
+
+/// The places an exact-digits column shares: its deepest voter's own (`lossless_places` up to `places`), a stray left out.
+fn exact_places(values: &[f64], places: u32) -> u32 {
+    let deepest = |set: &[f64]| set.iter().map(|value| d3rs::numeral_scale::lossless_places(*value, places)).max().unwrap_or(0);
+    deepest(&d3rs::numeral_scale::voters(values, 0, deepest))
 }
 
 /// `non_anchor_suffix`: a row that is

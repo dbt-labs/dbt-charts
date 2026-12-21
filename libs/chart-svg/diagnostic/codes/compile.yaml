@@ -225,13 +225,15 @@
   docs_topic: queries
 - code: ERR-SOURCE-NOT-FOUND
   level: error
-  title: Query references an unknown source
-  template: 'Query {query_name!r} references unknown source {source!r}. Available sources:
-    {available}. dct sources are declared under `sources:` in your dbt_charts.yml; the source
-    name is not the dbt project name.{advice}'
-  doc: Fired when a query's `source:` names a source that is not declared in the sources registry.
-    Check for typos and ensure the source is declared under `sources:` in your dbt_charts.yml.
-    Also includes the execute-side failure of the same name (source lookup at query time).
+  title: Source has no connection
+  template: |-
+    Source {source!r} has no connection, so query {query_name!r} can't run.
+
+    Available sources: {available}.{advice}
+  doc: Fired when a query's `source:` names a source that has no connection. Either the source
+    is not declared under `sources:` in your dbt_charts.yml, or (in Cloud) it is declared but
+    has no connection mapped. Connect or declare it to fix the error; a typo gets a did-you-mean
+    hint. Also includes the execute-side failure of the same name (source lookup at query time).
   docs_topic: queries
   hint: suggest_close_source
 - code: ERR-SOURCE-INLINE-FORBIDDEN
@@ -1487,14 +1489,6 @@
     the zero baseline, or use `type: line` for a zoomed range. A floating bar (`y_start:`)
     has no zero baseline and is exempt.'
   summary: '`zero: false` on a bar chart without `y_start`.'
-  docs_topic: charts
-- code: ERR-PIE-SLICE-FORMAT-QUOTES
-  level: error
-  title: A pie slice format spec holds both quote characters
-  template: 'Pie chart {chart_id!r}: the slice format spec {text!r} contains both quote
-    characters, so the default slice label cannot embed it.'
-  doc: The default slice label writes the tooltip format's spec into a template as a quoted string, so a spec holding both a single and a double quote cannot be written. Use a spec without one of them, or author `labels.template`.
-  summary: A pie slice format spec holds both quote characters.
   docs_topic: charts
 - code: ERR-PIE-SLICE-AFFIX-BRACE
   level: error

@@ -145,11 +145,13 @@
   docs_topic: queries
 - code: ERR-SOURCE-NOT-FOUND-EMPTY
   level: error
-  title: No source profiles are configured
-  template: Source {source!r} not found. No source profiles are configured. Declare sources
-    under `sources:` in your dbt_charts.yml.{advice}
-  doc: Fired when a query references a source but no source profiles are configured at all.
-    Declare sources under `sources:` in your dbt_charts.yml.
+  title: No sources are configured
+  template: |-
+    Source {source!r} has no connection: this project has no sources yet.
+
+    Declare sources under `sources:` in your dbt_charts.yml.{advice}
+  doc: Fired when a query names a source but no sources are configured at all, so none has a
+    connection. Declare sources under `sources:` in your dbt_charts.yml.
   docs_topic: queries
 - code: ERR-SOURCE-NOT-NAMED
   level: error

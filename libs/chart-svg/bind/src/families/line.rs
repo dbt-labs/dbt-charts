@@ -520,9 +520,10 @@ fn label_format(context: &Context, own: Option<&board_model::primitives::NumberT
 /// A single-series line's value labels (`features/value_labels.py`): one per defined datum, in the datums' order, each
 /// printing `labels.field`'s cell or the value in the label's own format over the measure axis's,
 /// voted by the values it paints. The face is the labels' own font over the text mark's. `dots_every` is a line whose every
-/// label may take a dot: not a step, an area or a scatter.
+/// label may take a dot: not a step, an area or a scatter. Only a hover page holds a theme's turns to the label budget; an
+/// author's labels keep it everywhere.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size, dots_every): (bool, bool, Option<f64>, Option<f64>, bool), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64, reading: crate::value_labels::Reading) -> Result<bound::LineLabels, Diagnostic> {
+pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums: &[Datum], rows: &[serde_json::Map<String, Value>], axis_format: &ResolvedFormat, p: &Prelude<'_>, painted: &[f64], locale: &crate::formats::locale::NumberLocale, (by_rows, railed, width, point_size, dots_every, page_runtime): (bool, bool, Option<f64>, Option<f64>, bool, bool), row_panel: &[usize], value: &dyn Fn(&Datum) -> f64, reading: crate::value_labels::Reading) -> Result<bound::LineLabels, Diagnostic> {
     let context = placed.context;
     let base = &labels.base;
     // Labels on every mark printing the measure are a run.
@@ -600,7 +601,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
             None => Some(format.paint_label(locale, value(datum))?),
         };
         let digits = if field_is_text { None } else { text.as_deref().and_then(crate::formats::DigitRun::of) };
-        sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum), turn: turn_rank.get(&picked(datum)).copied() });
+        sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum), turn: turn_rank.get(&picked(datum)).copied().filter(|_| page_runtime || placed.authored("line_labels")) });
     }
     let face = label_face(labels, placed)?;
     // A labeled point on a dense line gets a dot: wherever there is room for its label there is room for one.
@@ -2690,14 +2691,14 @@ pub(crate) fn plotted(
         (Mark::Lines(style), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
             let stepped = style.band_step.is_some() || matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);
-            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
+            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
             let mut bound_labels = bound::LineLabels { right, ..bound_labels };
             rest_in_themed_ink(&mut bound_labels, placed);
             Mark::Lines(LineStyle { labels: Some(bound_labels), ..style })
         }
         (Mark::Areas(area), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
-            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
+            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
             // A normalized pile's labels read the format the axis had before its `.0%` pin: the raw value, as the resolve fallback does.
             // A pile's rail prints no values and a layered rail names the layers, so neither takes the last label's place (`rail_has_value`).
             // A pile's subtotals do not read as values, so only an authored position labels them.
@@ -3594,7 +3595,7 @@ pub(crate) fn bind_plotted(
         .with_view_width(lines.view_width, lines.preferred_width)
         .with_overlay_x(lines.overlay_x.clone());
         let locale = &context.number_locale;
-        let plane = crate::summary::of_plane(context, plane, &lines.measure, &|value| lines.value_format.paint_hover(locale, value))?;
+        let plane = crate::summary::of_plane(context, plane, &lines.measure, &|value| lines.value_format.paint_prose(locale, value))?;
         Ok(Ok((plane, frame)))
     };
     // A negative segment breaks the rail's cumulative midpoints: the engine raises that above the tiny tier, where the rail

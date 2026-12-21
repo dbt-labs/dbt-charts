@@ -127,6 +127,7 @@ def run_init(
             "list_diagnostic_codes, list_skills, "
             "render_board, search_files"
         )
+        typer.echo("  Also: describe_semantics when a source declares metricflow:")
         typer.echo(
             "  Resources: dct://boards, dct://board/{path}, "
             "dct://guide/{chart,board-layout,report-design}"

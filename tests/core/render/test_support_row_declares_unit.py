@@ -50,7 +50,10 @@ rows:
 
 def _texts(board: str) -> list[str]:
     svg = render_board_to_svg(board)
-    return re.findall(r">([^<>]+)</text>", svg)
+    # A cell's trailing figure and punctuation spaces are its decimal-alignment pad, not text.
+    return [
+        t.rstrip("\u2007\u2008\u200b") for t in re.findall(r">([^<>]+)</text>", svg)
+    ]
 
 
 @pytest.mark.parametrize("axis", [True, False])
@@ -119,7 +122,7 @@ def test_a_column_block_header_names_the_unit_and_its_cells_are_bare() -> None:
 """
     texts = _texts(_big_board(chart))
     assert "Pipeline, $M" in texts, texts
-    assert {"4.2", "1.8"} <= set(texts), texts
+    assert {"4.20", "1.80"} <= set(texts), texts
 
 
 def test_a_mixed_tier_row_prints_full_digits_and_names_no_tier() -> None:

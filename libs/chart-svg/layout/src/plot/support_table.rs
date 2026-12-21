@@ -47,6 +47,8 @@ pub trait StripFonts {
     fn measure(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String>;
     /// The shaped width, kerning included.
     fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String>;
+    /// The invisible digit and decimal-mark widths a cell reserves to align on the decimal (`compose_decimal_units`).
+    fn decimal_units(&self, face: Typeface) -> Result<(String, String), String>;
 }
 
 impl StripFonts for FontBook {
@@ -56,6 +58,9 @@ impl StripFonts for FontBook {
     fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
         FontBook::measure_shaped_featured(self, text, face.family, face.features, size)
     }
+    fn decimal_units(&self, face: Typeface) -> Result<(String, String), String> {
+        measure::reservation::compose_decimal_units(&*self.measurer(face.family)?, face.family, face.features)
+    }
 }
 
 impl StripFonts for measure::shaped::FontBook {
@@ -64,6 +69,9 @@ impl StripFonts for measure::shaped::FontBook {
     }
     fn measure_shaped(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
         Ok(self.run(text, &ShapedFont { family: face.family, size, weight: None, italic: false, features: face.features })?.advance)
+    }
+    fn decimal_units(&self, face: Typeface) -> Result<(String, String), String> {
+        measure::reservation::compose_decimal_units(&self.stack_measurer(face.family), face.family, face.features)
     }
 }
 
@@ -349,6 +357,11 @@ pub(crate) fn build_cells(context: &Context,
     face: Typeface,
     font_size: f64,
 ) -> Result<(Vec<ComposedCell>, f64), String> {
+    let row: Vec<f64> = values.iter().filter_map(|v| match v {
+        Some(CellValue::Num(num)) => Some(*num),
+        _ => None,
+    }).collect();
+    let numerals = &numerals.as_ref().map(|n| n.for_row(&row));
     let mut width = 0.0_f64;
     let mut cells = Vec::with_capacity(values.len());
     for (v, &x) in values.iter().zip(x_positions.iter()) {
@@ -1066,7 +1079,7 @@ mod tests {
         let lines = EntryLines {
             spec: Some("$.3~s".to_string()),
             lines: Vec::new(),
-            numerals: Some(StripNumerals::for_values(context, &[412_000.0, 388_000.0], "$.3~s").unwrap()),
+            numerals: Some(StripNumerals::for_values(context, &[412_000.0, 388_000.0], &bind::formats::ResolvedFormat { spec: "$.3~s".into(), ..Default::default() }).unwrap()),
             nums: Vec::new(),
             ribbons: Vec::new(),
         };

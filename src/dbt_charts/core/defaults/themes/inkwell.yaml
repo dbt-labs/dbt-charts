@@ -203,7 +203,7 @@ style:
           width: 1
         labels:
           visible: auto
-          preferred: [first, last, max, min]
+          preferred: [first, last, max, min, turns]
           stacked: false
           font:
             weight: 500

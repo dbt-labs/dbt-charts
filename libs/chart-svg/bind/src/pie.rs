@@ -249,28 +249,9 @@ pub fn bind_pie(
         Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error, table: None })),
         extra => extra?,
     };
-    // A column's declared format is the author's; otherwise the default label shares the slices' places, where the
-    // tooltip's format would print each at its own.
-    let printed = if declared.is_some() { tooltip.clone() } else { tooltip.shared_places(&numeric)? };
-    let template = match &labels.template {
-        Some(authored) => authored.clone(),
-        None => match default_label_template(if identity.is_some() { &labels.default_template.with_color } else { &labels.default_template.no_color }, &printed.prefix, &printed.spec, &printed.suffix, placed.public_id) {
-            Ok(template) => template,
-            Err(diagnostic) => {
-                return chart_error(diagnostic.with_sink_param("chart_id", placed.public_id.into()))
-            }
-        },
-    };
-    // The template filter prints a raw spec, so a default label bounding a slice under 1 spells the bound out.
-    let under_one = match labels.template.is_none() && printed.floors_under_one {
-        true => {
-            let theme = if identity.is_some() { &labels.default_template.with_color } else { &labels.default_template.no_color };
-            let step = d3_format(&context.number_locale, &printed.spec, 1.0).map_err(diag::err_internal)?;
-            let value_line = format!("{}{}{}", printed.prefix, crate::value_labels::bound(1.0, &step), printed.suffix);
-            Some(Template::parse(&theme.replace("{value_line}", &value_line)))
-        }
-        false => None,
-    };
+    // The default label is the theme's with `{value_line}` filled per slice by the slice's painted value.
+    let default_theme = labels.template.is_none().then(|| if identity.is_some() { &labels.default_template.with_color } else { &labels.default_template.no_color });
+    let template = labels.template.clone().unwrap_or_default();
     // `compute_shares` (resolve) reads the compensated sum and raises on a non-finite one; then the render stage's
     // `pie_totals` reads the plain sum, refusing a cell that is not a number and a total that is not positive.
     let render_failure = |diagnostic: Diagnostic, at_sizing: bool| {
@@ -294,6 +275,8 @@ pub fn bind_pie(
     }
     let shares: Vec<f64> = thetas.iter().map(|v| v / shares_total).collect();
     let field_labels = &chart.radial.labels.field_labels;
+    // A column's declared format is the author's; otherwise the slices are one set (the law's).
+    let slice_values = if declared.is_some() { thetas.iter().map(|&theta| tooltip.paint_label(locale, theta)).collect::<Result<Vec<_>, _>>()? } else { tooltip.paint_labels(locale, &thetas)? };
     let parsed_template = Template::parse(&template);
     let template = match parsed_template {
         Ok(template) => Some(template),
@@ -381,9 +364,23 @@ pub fn bind_pie(
         let short = on_fill.clone().map(|on_fill| d3_format(&context.number_locale, ".0%", share).map(|text| PieShort { text, on_fill })).transpose().map_err(diag::err_internal)?;
         let label = if drawn && shares[idx] >= INVISIBLE_SLICE_SHARE {
             let Some(template) = template.as_ref() else { return Err(diag::err_internal("a pie labels a slice only under a template that parses")) };
-            let template = match &under_one {
-                Some(Ok(under)) if thetas[idx] > 0.0 && thetas[idx] < 1.0 => under,
-                _ => template,
+            let painted;
+            let template = match default_theme {
+                Some(theme) => {
+                    if let Some(Value::Bool(flag)) = row.get(theta) {
+                        return render_failure(Diagnostic::refused(TemplateError::Unmodeled(format!("'value' is not a finite number: Bool({flag})"))), false);
+                    }
+                    let text = &slice_values[idx];
+                    if text.contains('{') {
+                        return chart_error(diag::err_pie_slice_affix_brace(placed.public_id, text.as_str()).with_sink_param("chart_id", placed.public_id.into()));
+                    }
+                    painted = match Template::parse(&theme.replace("{value_line}", text)) {
+                        Ok(parsed) => parsed,
+                        Err(unmodeled) => return render_failure(Diagnostic::refused(unmodeled), false),
+                    };
+                    &painted
+                }
+                None => template,
             };
             let lines = match template.render(context, formats, &scope) {
                 Ok(lines) => lines,
@@ -450,7 +447,7 @@ pub fn bind_pie(
         Some(field) => {
             let points = rows.iter().zip(&thetas).map(|(row, theta)| crate::summary::Point { x: tooltip_name(row, field), value: *theta }).collect();
             let facts = crate::summary::Facts { kind: crate::summary::Kind::Pie, ordered: false, measure: value_title, series: vec![crate::summary::Series { name: String::new(), points }] };
-            crate::summary::describe(context, &facts, &|value| tooltip.paint_hover(locale, value))?
+            crate::summary::describe(context, &facts, &|value| tooltip.paint_prose(locale, value))?
         }
         None => None,
     };
@@ -831,31 +828,6 @@ pub(crate) fn palette(style: &PieChartStyle, scope: &Style) -> Result<Vec<String
     }
 }
 
-/// `default_slice_label_template`: the theme's default label with `{value_line}` filled by the
-/// tooltip's format, its affixes around `{{ value | format(<spec>) }}`. An affix holding `{` would
-/// read as template syntax.
-fn default_label_template(
-    theme: &str,
-    prefix: &str,
-    spec: &str,
-    suffix: &str,
-    chart_id: &str,
-) -> Result<String, Diagnostic> {
-    for affix in [prefix, suffix] {
-        if affix.contains('{') {
-            return Err(diag::err_pie_slice_affix_brace(chart_id, affix));
-        }
-    }
-    // The spec embedded in the quote kind it does not hold.
-    let quote = match (spec.contains('\''), spec.contains('"')) {
-        (false, _) => '\'',
-        (true, false) => '"',
-        (true, true) => return Err(diag::err_pie_slice_format_quotes(chart_id, spec)),
-    };
-    let value_line = format!("{prefix}{{{{ value | format({quote}{}{quote}) }}}}{suffix}", spec.replace('\\', "\\\\"));
-    Ok(theme.replace("{value_line}", &value_line))
-}
-
 /// The center total's caption (`ChartTotal`): `None` for no center at all, else
 /// `Some` of a donut's derived caption unless `total:` names one, the authored `total.label` of a
 /// visible one (painted as written, never rendered as a template), or `Some(None)` for a visible
@@ -967,24 +939,6 @@ mod tests {
     }
 
     #[test]
-    fn a_spec_holding_both_quote_kinds_is_the_charts_error() {
-        let refused = default_label_template("{value_line}", "", "a'b\"c", "", "p").unwrap_err();
-        assert_eq!(
-            refused.code,
-            diagnostic::codes::ERR_PIE_SLICE_FORMAT_QUOTES.id
-        );
-    }
-
-    #[test]
-    fn an_affix_holding_a_brace_is_the_charts_error() {
-        let refused = default_label_template("{value_line}", "{", ",.0f", "", "p").unwrap_err();
-        assert_eq!(
-            refused.code,
-            diagnostic::codes::ERR_PIE_SLICE_AFFIX_BRACE.id
-        );
-    }
-
-    #[test]
     fn one_slice_at_ninety_five_percent_of_two_or_more_positive_slices_dominates() {
         assert_eq!(dominant_slice(&[95.0, 5.0], "n"), Some(Dominant { field: "n".to_string(), share: 0.95 }));
         assert_eq!(dominant_slice(&[94.0, 6.0], "n"), None);
@@ -992,11 +946,5 @@ mod tests {
         assert_eq!(dominant_slice(&[100.0, 0.0], "n"), None);
         assert_eq!(dominant_slice(&[], "n"), None);
         assert_eq!(dominant_slice(&[97.0, 0.0, 3.0], "n").map(|d| d.share), Some(0.97));
-    }
-
-    #[test]
-    fn a_spec_is_embedded_in_the_quote_kind_it_does_not_hold() {
-        assert_eq!(default_label_template("{value_line}", "$", ",.0f", "!", "p").unwrap(), "${{ value | format(',.0f') }}!");
-        assert_eq!(default_label_template("{value_line}", "", "a'b", "", "p").unwrap(), "{{ value | format(\"a'b\") }}");
     }
 }

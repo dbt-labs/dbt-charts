@@ -12,7 +12,7 @@ use model_core::Engine;
 
 use crate::plot::domain::{Decided, End, StepBy};
 use crate::bound::{Ladder, SeriesKey, Face, FrameEnds, FrameKey, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, ValueScale};
-use crate::formats::ResolvedFormat;
+use crate::formats::{resolve_format_parts, AuthoredFormat, Formats, ResolvedFormat};
 use crate::plot::zero::Setting;
 use crate::style::axis::AxisLadder;
 use board_model::style::axis::TextAlign;
@@ -22,8 +22,6 @@ use d3rs::vega_symbol::VegaSymbol;
 
 /// The tick stub a framed axis draws at each end.
 const FRAME_TICK: f64 = 4.0;
-/// The most digits that told-apart ends may gain.
-const MAX_EXTRA_DIGITS: usize = 2;
 
 /// One axis' parts: its ladder, its walked style, which edge it stands on and its name in a refusal.
 pub(super) struct Framed<'a> {
@@ -175,39 +173,17 @@ fn ends(context: &Context, id: &str, axis: &Framed<'_>, values: &[f64]) -> Resul
     Ok(FrameEnds { domain, extent, labels: end_labels(context, axis, extent)?, decided })
 }
 
-/// An axis's two end labels: each end in the authored format, else by the range-end rule.
+/// An axis's two end labels: each end in the authored format, else the two ends as one set at the end-value figures.
 fn end_labels(context: &Context, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<[String; 2], Diagnostic> {
     let locale = &context.number_locale;
     match axis.format {
         Some(authored) => Ok([authored.paint_tick(locale, lo)?, authored.paint_tick(locale, hi)?]),
-        None => range_end_labels(context, lo, hi),
-    }
-}
-
-/// The range-end rule over both ends of an axis. Two different values that print alike gain one digit together, up to
-/// [`MAX_EXTRA_DIGITS`], keeping trailing zeros so both show the same decimals; ends still alike after that print the plain rule.
-fn range_end_labels(context: &Context, lo: f64, hi: f64) -> Result<[String; 2], Diagnostic> {
-    let plain = [range_end_label(context, lo, 0, true)?, range_end_label(context, hi, 0, true)?];
-    if lo == hi || plain[0] != plain[1] {
-        return Ok(plain);
-    }
-    for extra in 1..=MAX_EXTRA_DIGITS {
-        let pair = [range_end_label(context, lo, extra, false)?, range_end_label(context, hi, extra, false)?];
-        if pair[0] != pair[1] {
-            return Ok(pair);
+        None => {
+            let number = resolve_format_parts(&AuthoredFormat::named("number"), Formats::new(locale, None))?;
+            let [lo, hi]: [String; 2] = number.paint_ends(locale, &[lo, hi])?.try_into().map_err(|_| diag::err_internal("two ends print as two labels"))?;
+            Ok([lo, hi])
         }
     }
-    Ok(plain)
-}
-
-/// The range-end rule for one end with no authored format: the house narrative SI register at two significant digits, never fewer
-/// than the integer digits of the mantissa shown (80, 7.6k, 412k), plus `extra` digits; trailing zeros are trimmed unless `trim` is off.
-fn range_end_label(context: &Context, v: f64, extra: usize, trim: bool) -> Result<String, Diagnostic> {
-    let exponent = if v.abs() < 1.0 { 0.0 } else { (v.abs().log10() / 3.0).floor().min(8.0) * 3.0 };
-    let mantissa_digits = (v.abs() / 10f64.powf(exponent)).log10().floor().max(0.0) as usize + 1;
-    let spec = format!(".{}{}s", mantissa_digits.max(2) + extra, if trim { "~" } else { "" });
-    let slot = ResolvedFormat { spec, raw: Some("number".into()), ..ResolvedFormat::default() };
-    crate::value_labels::format_mark_label(context, Some(&slot), v, true).map_err(|e| diag::err_internal(format!("a range frame end label of {v}: {e}")))
 }
 
 /// The glyph each series draws and the key that names them. One series draws solid circles and no key. Several draw the open glyph

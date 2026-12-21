@@ -2000,8 +2000,8 @@ fn settled(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
 const Y_SETTLE_PASSES: usize = 4;
 
 /// Whether a horizontal bar's names stand above its bars (`horizontal.rs`: `names_above`): the theme set `labels_above`, the bar is a
-/// lone plot on the left of a bottom value axis that no mirror, top rail or support block shares, and the names beside the bars, wrapped
-/// as they were laid out, would take more than the share of the card's width the theme allows.
+/// lone plot on the left of a bottom value axis that no mirror, top rail or support block shares, and the names beside the bars, on one
+/// line, would take more than the share of the card's width the theme allows.
 fn names_above_wins(plot: &bound::Plane, beside: &PlotPlan, cell: Size, pinned: Option<Rect>, panel: Option<PanelAt>, env: &Env) -> Result<bool, Diagnostic> {
     let Some((share, _)) = plot.names_above() else { return Ok(false) };
     let drawn = legend::plane(plot, cell.width, env)?;
@@ -2164,6 +2164,12 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         y_parts.labels_hidden = true;
         y_parts.padding = 0.0;
     }
+    // Under `labels_above` a horizontal bar's names never wrap beside its bars: one line, cut at the share of the card past which a
+    // bar of one bar per category sets them above its bars (`names_above_wins`).
+    let one_line = plot.names_above().filter(|_| horizontal).map(|(share, _)| share);
+    if let Some(share) = one_line {
+        y_parts.limit = share * cell.width;
+    }
     let title_warning = wrap_title(&mut y_parts, if horizontal { "x_label" } else { "y_label" }, false, panel.map_or((cell.height, 1.0), |panel| panel.title_extent), env)?;
     // A facet's panels do not carry their plan's warnings to the report, and every panel's title is the one chart's: it warns once.
     let title_warning = match (panel, title_warning) {
@@ -2247,7 +2253,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             let mut one = band_axis(Bands::Scale { plot, scale: y_scale, wrap: Wrap::No }, &beside, &y_parts, side, (cell.width, cell.width), flip, env)?;
             // A name wider than the label limit wraps onto as many rows as the band step holds, up to two, or
             // three beside the several bars of a group, and is cut on one row elsewhere.
-            if wide {
+            if wide && one_line.is_none() {
                 let grouped = plot.mark_style().bars.as_ref().is_some_and(|bars| bars.column_steps.is_some() || bars.groups.is_some());
                 for lines in (2..=if grouped { 3 } else { 2 }).rev() {
                     let rows = band_axis(Bands::Scale { plot, scale: y_scale, wrap: Wrap::Limit(lines) }, &beside, &y_parts, side, (cell.width, cell.width), flip, env)?;
@@ -2708,8 +2714,8 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     }
     if let YAxis::Band(band) = &y_axis {
         // A name wider than the label limit is painted with its rows as one text, a cut one
-        // carrying its full name on hover.
-        if !band.wrapped.is_empty() {
+        // carrying its full name on hover; under `labels_above` it is one row.
+        if !band.wrapped.is_empty() || one_line.is_some() {
             let band = band.at(at.height);
             y.names = Some((0..band.shown.len()).map(|slot| Some(&band.shown[slot]).filter(|name| band.axis.drawn_text(slot).replace(LINE_SEP, " ") != **name).cloned()).collect());
         }

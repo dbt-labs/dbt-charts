@@ -287,7 +287,7 @@ fn point_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &Prelude<'_>,
         }
     }
     let painted: Vec<f64> = datums.iter().map(|datum| datum.y1).collect();
-    let mut bound = crate::families::line::line_labels(labels, placed, &datums, rows, axis_format, p, &painted, locale, (true, false, None, None, false), &row_panel, &|datum| datum.y1, crate::value_labels::Reading::Marks)?;
+    let mut bound = crate::families::line::line_labels(labels, placed, &datums, rows, axis_format, p, &painted, locale, (true, false, None, None, false, true), &row_panel, &|datum| datum.y1, crate::value_labels::Reading::Marks)?;
     bound.right = y_right;
     if y_nominal {
         bound.sites.clear();

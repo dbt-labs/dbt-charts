@@ -75,7 +75,7 @@ def test_unknown_attribute_suggests_the_relationship_path(
     )
 
     assert "Unknown attribute" in message
-    assert "Did you mean `account.industry`?" in message
+    assert "Did you mean `account.industry`" in message
 
 
 def test_a_bare_attribute_suggests_the_path_that_reaches_it(

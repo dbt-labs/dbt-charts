@@ -115,6 +115,19 @@ impl ResolvedFormat {
         }
     }
 
+    /// A pie's slice labels: `values` one set, a house SI format with each label its own letter
+    /// ([`Self::suffixed_run`]), any other at the places they share ([`Self::shared_places`]).
+    pub fn paint_labels(&self, locale: &NumberLocale, values: &[f64]) -> Result<Vec<String>, Diagnostic> {
+        let shared = if self.is_house_si() { self.suffixed_run(values)? } else { self.shared_places(values)? };
+        values.iter().map(|&value| shared.paint_label(locale, value)).collect()
+    }
+
+    /// A range frame's end labels: `values` one set at the `compact` figures ([`Self::end_values`]).
+    pub fn paint_ends(&self, locale: &NumberLocale, values: &[f64]) -> Result<Vec<String>, Diagnostic> {
+        let shared = self.end_values(values, false)?;
+        values.iter().map(|&value| shared.paint_label(locale, value)).collect()
+    }
+
     /// The format a line's end values print in, the set `values`: a house SI format reads at the `compact` format's
     /// figures and the set shares its places (`suffixed_run`); any other is [`Self::label_fallback`]'s.
     pub fn end_values(&self, values: &[f64], axis_shown: bool) -> Result<ResolvedFormat, Diagnostic> {
@@ -127,34 +140,65 @@ impl ResolvedFormat {
         ResolvedFormat { spec, keeps_integers: true, ..self.clone() }.suffixed_run(values)
     }
 
-    /// This percent or fixed-point format at the places `values` share (`set_places`: dropped where every ordinary
-    /// label is whole there), zeros included. A fixed-point format's own places are a floor, or a ceiling where it trims
-    /// them (`,.2~f`: up to two). A set a percent run cannot share keeps the trimmed house percent, and any other format
+    /// This percent or fixed-point format at the places `values` share (`set_places`), each label printing them only
+    /// where its raw value has them ([`Self::at_value`]). A fixed-point format's own places are a floor, or a ceiling
+    /// where it trims them (`,.2~f`: up to two). A set a percent run cannot share keeps the trimmed house percent, and any other format
     /// is unchanged.
     pub fn shared_places(&self, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
+        self.places_for(values, false)
+    }
+
+    /// [`Self::shared_places`], or with `each` a percent set's own: its deepest value's real places, which every value
+    /// prints, never a trim the set's majority decides.
+    fn places_for(&self, values: &[f64], each: bool) -> Result<ResolvedFormat, Diagnostic> {
         // A native format (`duration`, `bytes`) paints its own unit and has no d3 places.
         if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&self.spec.as_str()) {
             return Ok(self.clone());
         }
         let parts = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?;
         let places = match parts.type_ {
-            '%' => d3rs::numeral_scale::set_places(values, -2, d3rs::numeral_scale::Ceiling::Percent(parts.precision), false).map(|shared| shared.pad),
+            // A percent set prints its deepest value's real places, every value at them: a round 41% is 41.0% beside
+            // 50.1% (RJ 2026-12-19), and a set of whole percents prints whole.
+            // A stray takes no part (`voters`).
+            '%' => {
+                let percent = |set: &[f64]| {
+                    d3rs::numeral_scale::set_places(set, -2, d3rs::numeral_scale::Ceiling::Percent(parts.precision), false).map(|shared| match each {
+                        true => {
+                            let places = set.iter().map(|value| d3rs::numeral_scale::real_places(*value, -2, shared.decimals)).max().unwrap_or(0);
+                            (places, places)
+                        }
+                        false => (shared.pad, 0),
+                    })
+                };
+                percent(&d3rs::numeral_scale::voters(values, -2, |rest| percent(rest).map_or(0, |(places, _)| places)))
+            }
             'f' => match parts.precision {
                 Some(own) => {
                     let own = own as u32;
                     let ceiling = d3rs::numeral_scale::Ceiling::Fixed { figures: house_sig_figs()?, cap: parts.trim.then_some(own) };
-                    d3rs::numeral_scale::set_places(values, 0, ceiling, false).map(|shared| if parts.trim { shared.pad } else { shared.pad.max(own) })
+                    let floor = if parts.trim { 0 } else { own };
+                    d3rs::numeral_scale::set_places(values, 0, ceiling, false).map(|shared| (shared.pad.max(floor), floor))
                 }
                 None => None,
             },
             _ => return Ok(self.clone()),
         };
-        let Some(places) = places else {
+        let Some((places, floor)) = places else {
             return Ok(self.trimmed_house_percent().unwrap_or_else(|| self.clone()));
         };
         let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
         let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
-        Ok(ResolvedFormat { spec: format!("{}.{places}{}", &self.spec[..dot], self.spec[dot + 1 + digits..].trim_start_matches('~')), places_shared: true, ..self.clone() })
+        Ok(ResolvedFormat { spec: format!("{}.{places}{}", &self.spec[..dot], self.spec[dot + 1 + digits..].trim_start_matches('~')), places_shared: Some(floor), ..self.clone() })
+    }
+
+    /// This house percent as one set prints it: every value at the deepest value's real places (`41.0%` beside `32.9%`,
+    /// `40.0%` beside `3.5%`), whole when every value is (`41% 50%`): a table column, a support row or a KPI value. Any other format is unchanged (a fixed-point format's places
+    /// are its author's), and so is a set holding a value out of percent range, whose refusal names the authored spec.
+    pub fn shared_percent(&self, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
+        if !self.is_house() || !self.spec.ends_with('%') || values.iter().any(|&value| value >= super::PERCENT_RANGE_THRESHOLD) {
+            return Ok(self.clone());
+        }
+        self.places_for(values, true)
     }
 
     /// `run_label_format`: the format a run of labels beside a value axis whose ruler is at `10^exponent` prints in,
@@ -175,9 +219,8 @@ impl ResolvedFormat {
     /// (`suffixed_run`).
     pub fn suffixed_run(&self, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
         let sig_figs = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
-        // A value under 1 beside a set that is mostly larger prints as the bound `<1` and does not vote.
-        let floors = super::sub_unit_values_floor(values);
-        let voters: Vec<f64> = if floors { values.iter().copied().filter(|value| value.abs() >= 1.0).collect() } else { values.to_vec() };
+        let floors = d3rs::numeral_scale::has_strays(values);
+        let voters = d3rs::numeral_scale::voters(values, 0, |_| 0);
         // House money under a thousand prints whole units or cents (`cents_spec`), never a run's tenths.
         let run = sig_figs.and_then(|sig_figs| d3rs::numeral_scale::suffixed_run(&voters, sig_figs)).filter(|run| run.tier != 0 || !self.is_house_money());
         Ok(ResolvedFormat { suffixed: run, floors_under_one: self.floors_under_one || (floors && run.is_some()), ..self.clone() })
@@ -189,13 +232,27 @@ impl ResolvedFormat {
         Ok(ResolvedFormat { spec: d3rs::format::without_symbol(&self.spec).map_err(Diagnostic::refused)?, prefix: String::new(), bare: run, ..self.clone() })
     }
 
-    /// A value label's text: `paint` of `value`, except that a [`Self::floors_under_one`] format prints a nonzero value
-    /// under 1 as the bound `<$1`. Hovers and axes paint the value itself.
-    pub fn floored<E>(&self, value: f64, paint: impl Fn(f64) -> Result<String, E>) -> Result<String, E> {
-        if self.floors_under_one && value != 0.0 && value.abs() < 1.0 {
-            return Ok(crate::value_labels::bound(value, &paint(1f64.copysign(value))?));
+    /// A value label's text: `paint` of `value`, except that a stray prints as the bound of its set's smallest step
+    /// ([`d3rs::numeral_scale::stray_step`]): `<$1` in a [`Self::floors_under_one`] format, `<0.1%` in a shared percent;
+    /// any other nonzero value never paints as a zero ([`d3rs::numeral_scale::bounded`]: `<+1`). Hovers and axes paint the
+    /// value itself.
+    pub fn floored<E: From<String>>(&self, value: f64, paint: impl Fn(f64) -> Result<String, E>) -> Result<String, E> {
+        match self.stray_step(value)? {
+            Some(step) => Ok(d3rs::numeral_scale::bound(value, &paint(step)?)),
+            None => d3rs::numeral_scale::bounded(value, paint),
         }
-        paint(value)
+    }
+
+    /// The step `value` prints as the bound of, as a stray of this format's set ([`Self::floored`]).
+    pub fn stray_step(&self, value: f64) -> Result<Option<f64>, String> {
+        if self.floors_under_one {
+            return Ok(d3rs::numeral_scale::stray_step(value, 0, 0));
+        }
+        if self.places_shared.is_none() || !self.spec.ends_with('%') {
+            return Ok(None);
+        }
+        let places = d3rs::format::parse_parts(&self.spec)?.precision.ok_or_else(|| format!("shared percent {:?} has no places", self.spec))?;
+        Ok(d3rs::numeral_scale::stray_step(value, -2, places as u32))
     }
 
     /// [`Self::paint_house`] as a value label ([`Self::floored`]).
@@ -205,28 +262,40 @@ impl ResolvedFormat {
 
     /// The value painted through the spec, prefix, suffix, notation and sign placement.
     pub fn paint(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
-        if self.places_shared && self.spec.ends_with('%') && !self.spec.contains('~') {
-            // A shared percent place prints only where the raw number carries it (`40%` beside `39.8%`, `40.0%` for 40.04).
-            let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
-            let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
-            let places = self.spec[dot + 1..dot + 1 + digits].parse::<u32>().map_err(|e| Diagnostic::refused(format!("{:?}: {e}", self.spec)))?;
-            let own = format!("{}.{}{}", &self.spec[..dot], d3rs::numeral_scale::real_places(value, -2, places), &self.spec[dot + 1 + digits..]);
-            return self.paint_as(locale, &own, self.notation, value);
-        }
-        if self.places_shared && value == 0.0 && !self.spec.contains('~') {
-            let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
-            let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
-            let trimmed = format!("{}~{}", &self.spec[..dot + 1 + digits], &self.spec[dot + 1 + digits..]);
-            return self.paint_as(locale, &trimmed, self.notation, value);
-        }
-        self.paint_as(locale, &self.spec, self.notation, value)
+        self.paint_as(locale, &self.at_value(value)?.spec, self.notation, value)
+    }
+
+    /// This format as `value` prints it: a shared place only where the raw value has it (`40%` beside `39.8%`, `40.0%`
+    /// for 40.04, `0` bare), never under the format's floor. Any other format is unchanged.
+    pub fn at_value(&self, value: f64) -> Result<ResolvedFormat, Diagnostic> {
+        let Some(floor) = self.places_shared else {
+            return Ok(self.clone());
+        };
+        let dot = self.spec.rfind('.').ok_or_else(|| Diagnostic::refused(format!("{:?} has no precision", self.spec)))?;
+        let digits = self.spec[dot + 1..].bytes().take_while(u8::is_ascii_digit).count();
+        let places = self.spec[dot + 1..dot + 1 + digits].parse::<u32>().map_err(|e| Diagnostic::refused(format!("{:?}: {e}", self.spec)))?;
+        let exponent = if self.spec.ends_with('%') { -2 } else { 0 };
+        let places = d3rs::numeral_scale::real_places(value, exponent, places).max(floor);
+        Ok(ResolvedFormat { spec: format!("{}.{places}{}", &self.spec[..dot], &self.spec[dot + 1 + digits..]), ..self.clone() })
     }
 
     /// A hover's number: one digit past the spec's precision, its trailing zeros trimmed, so a hover tells more than the
     /// axis or a value label and never pads a value past the digits it carries (`80`, not `80.0`). A spec with no
     /// precision, a currency spec (money reads to its cents) or a native one paints as [`Self::paint`].
     pub fn paint_hover(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
-        self.paint_as(locale, &self.hover_spec(value)?, self.notation, value)
+        self.paint_as(locale, &self.hover_spec(value)?, Some(self.hover_notation()), value)
+    }
+
+    /// A hover is one surface in one letter case: with no authored notation its magnitudes read in the analytic
+    /// register, never d3's own mix of `k` and `M`.
+    fn hover_notation(&self) -> Notation {
+        self.notation.unwrap_or(Notation::Analytic)
+    }
+
+    /// A chart's summary sentence: a hover's digits, read as prose in the narrative register unless the format
+    /// names its own.
+    pub fn paint_prose(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
+        self.paint_as(locale, &self.hover_spec(value)?, Some(self.notation.unwrap_or(Notation::Narrative)), value)
     }
 
     /// A scale's rungs each spelled whole at the places the ladder's step needs (`set_places`): a house SI rung with its
@@ -273,9 +342,12 @@ impl ResolvedFormat {
         if !self.is_house_si() {
             return self.paint(locale, value);
         }
-        if let Some((precision, trim)) = self.suffixed.and_then(|run| run.precision(value)) {
+        if let Some((run, (precision, trim))) = self.suffixed.and_then(|run| Some((run, run.precision(value)?))) {
             let parts = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?;
             let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
+            if let Some(places) = run.unsuffixed_places(value, precision) {
+                return self.paint_as(locale, &format!("{sign}{},.{places}f", if parts.symbol { "$" } else { "" }), None, value);
+            }
             let spec = format!("{sign}{}{}.{precision}{}s", if parts.symbol { "$" } else { "" }, if parts.comma { "," } else { "" }, if trim { "~" } else { "" });
             return self.paint_as(locale, &spec, Some(self.notation.unwrap_or(Notation::Narrative)), value);
         }
@@ -324,7 +396,7 @@ impl ResolvedFormat {
         if rises_only {
             return self.paint_hover(locale, magnitude);
         }
-        let digits = self.digits(locale, &self.hover_spec(magnitude)?, self.notation, magnitude)?;
+        let digits = self.digits(locale, &self.hover_spec(magnitude)?, Some(self.hover_notation()), magnitude)?;
         Ok(self.wear(self.placement(), if end >= start { "+" } else { "\u{2212}" }, &digits))
     }
 
@@ -643,6 +715,16 @@ mod suffixed_run_tests {
         let (beside_none, _) = house(".3~s").label_fallback(Some(&values), true, false).unwrap();
         assert_eq!(beside_axis.paint_label(&locale, 0.4).unwrap(), "<1");
         assert_eq!(beside_none.paint_label(&locale, 0.4).unwrap(), "<1");
+    }
+
+    #[test]
+    fn shared_fixed_places_print_only_where_the_raw_value_has_them() {
+        let values = [40.5, 30.0, 29.25];
+        let locale = NumberLocale::en_us();
+        let shared = house(",.2~f").shared_places(&values).unwrap();
+        assert_eq!(values.map(|v| shared.paint(&locale, v).unwrap()), ["40.5", "30", "29.3"]);
+        let floored = house(",.1f").shared_places(&values).unwrap();
+        assert_eq!(floored.paint(&locale, 30.0).unwrap(), "30.0", "an untrimmed spec's own places are a floor");
     }
 
     #[test]

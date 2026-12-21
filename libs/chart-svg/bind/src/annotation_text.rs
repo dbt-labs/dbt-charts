@@ -109,7 +109,7 @@ fn format_filter(context: &Context, value: &Value, spec: Option<&str>, number_fo
             let parts = column_format(FormatKind::Number, Tiers::default(), formats, None, None, &[]).map_err(diagnostic)?;
             paint_parts(number, &parts, formats, locale)
         }
-        None => paint_parts(number, number_format, formats, locale),
+        None => paint_parts(number, &number_format.shared_percent(&[number]).and_then(|shared| shared.at_value(number)).map_err(diagnostic)?, formats, locale),
     }
     .map_err(diagnostic)
 }

@@ -273,32 +273,6 @@ pub fn format_mark_label(context: &Context, fmt: Option<&crate::formats::Resolve
     }
 }
 
-/// `value` through `paint`, never a bare zero: a nonzero value too small for the format's digits prints the smallest
-/// step the format shows as a bound (`<$1`, `>−$1`).
-pub fn bounded<E: From<String>>(value: f64, paint: impl Fn(f64) -> Result<String, E>) -> Result<String, E> {
-    let magnitude = paint(value)?;
-    if value == 0.0 || has_nonzero_digit(&magnitude) {
-        return Ok(magnitude);
-    }
-    let first = value.abs().log10().ceil() as i32;
-    for k in first..first + 40 {
-        let step = paint(10_f64.powi(k).copysign(value))?;
-        if has_nonzero_digit(&step) {
-            return Ok(bound(value, &step));
-        }
-    }
-    Err(E::from(format!("no step of the label format paints a nonzero digit for {value}")))
-}
-
-/// `step`, the least amount a label shows with `value`'s sign, as the bound `value` lies inside.
-pub(crate) fn bound(value: f64, step: &str) -> String {
-    format!("{}{step}", if value > 0.0 { '<' } else { '>' })
-}
-
-fn has_nonzero_digit(text: &str) -> bool {
-    text.chars().any(|c| ('1'..='9').contains(&c))
-}
-
 #[cfg(test)]
 mod span_tests {
     use super::{anchored_points, span_rises_only, tied_spread, turns, LabelAnchor, Reading};

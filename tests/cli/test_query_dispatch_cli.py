@@ -184,7 +184,7 @@ class TestRawSqlExecute:
             ],
         )
         assert result.exit_code == 1
-        assert "unknown source" in result.output.lower()
+        assert "has no connection" in result.output.lower()
 
     def test_raw_sql_execute_var_flag(self, project_dir: Path) -> None:
         result = runner.invoke(

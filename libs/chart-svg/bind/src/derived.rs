@@ -183,6 +183,8 @@ pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
         "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored())],
         "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored()), ("canvas_borders", geoshape.canvas_borders.is_authored())],
         "scatter" => vec![("frame", scatter.frame.is_authored())],
+        "bar" => vec![("preferred_labels", patch.charts.marks.bar.labels.preferred.is_authored() || patch.charts.bar.marks.bar.labels.preferred.is_authored())],
+        "line" => vec![("line_labels", patch.charts.marks.line.labels.base.visible.is_authored() || patch.charts.line.marks.line.labels.base.visible.is_authored())],
         _ => Vec::new(),
     };
     looks.into_iter().filter_map(|(look, set)| set.then_some(look)).collect()

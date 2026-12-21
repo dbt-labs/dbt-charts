@@ -507,39 +507,51 @@ pub struct StripNumerals {
     /// What a non-negative composed cell leads with when the spec asks for a sign
     /// (`+` or a space); a negative one leads with the locale's minus instead.
     plus: String,
-    /// A composed row's shared magnitude and the decimals its grid prints, `None` for any other row.
-    grid: Option<(f64, i32)>,
+    /// A composed row's shared tier and places (`set_value_places`): each cell prints them where they are digits of
+    /// its raw value (`real_places`: `9.51 10.19`, `9.0` for 9,000); `None` for any other row.
+    grid: Option<(i32, u32)>,
+    /// A shared percent row's format, each cell at [`ResolvedFormat::at_value`]'s places.
+    shared: Option<ResolvedFormat>,
     /// A row that names no tier: each cell keeps every integer digit (a rounded `951,000` would
-    /// read as exact) and its shortest decimals up to this many significant digits, the spec's
-    /// precision, so a float's representation noise never prints.
-    exact: Option<i32>,
+    /// read as exact) and prints the row's places (`set_value_places`) where its raw value carries them (`real_places`).
+    exact: Option<u32>,
+    /// The figures `grid` and `exact` places are decided at, so [`Self::for_row`] can decide them again.
+    figures: usize,
     /// The pieces of the unit, in reading order (`$`, `K`), so a label that names some of them is
     /// given only the rest.
     unit: Vec<String>,
+    /// The row holds more than one value: a lone value is its whole set and prints as its format does.
+    set: bool,
 }
 
 impl StripNumerals {
     /// The numerals of a row of `values` formatted by `resolved`.
-    pub fn for_values(context: &Context, values: &[f64], resolved: &str) -> Result<StripNumerals, String> {
+    pub fn for_values(context: &Context, values: &[f64], format: &ResolvedFormat) -> Result<StripNumerals, String> {
+        let resolved = format.spec.as_str();
         let parts = d3rs::format::parse_parts(resolved).map_err(|e| format!("support_table: format {resolved:?}: {e}"))?;
         let currency = if parts.symbol { vec![currency_lead(context)] } else { Vec::new() };
-        let spec = if parts.symbol { d3rs::format::without_symbol(resolved)? } else { resolved.to_string() };
         if parts.type_ != 's' {
+            let shared = format.shared_percent(values).map_err(|e| e.to_string())?;
+            let spec = if parts.symbol { d3rs::format::without_symbol(&shared.spec)? } else { shared.spec.clone() };
             let percent = if parts.type_ == '%' { context.number_locale.locale.percent.clone() } else { String::new() };
             let unit = currency.into_iter().chain((!percent.is_empty()).then(|| percent.clone())).collect();
-            return Ok(StripNumerals { digit_spec: spec, percent, plus: String::new(), grid: None, exact: None, unit });
+            let shared = shared.places_shared.is_some().then_some(shared);
+            return Ok(StripNumerals { digit_spec: spec, percent, plus: String::new(), grid: None, shared, exact: None, figures: 0, unit, set: values.len() > 1 });
         }
         let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
-        let significant = parts.precision.unwrap_or(6).max(1) as i32;
+        let significant = parts.precision.unwrap_or(6).max(1);
+        let voters: Vec<f64> = values.iter().copied().filter(|v| *v != 0.0 && v.is_finite()).collect();
         let full_digits = || StripNumerals {
             digit_spec: format!("{sign},~f"),
             percent: String::new(),
             plus: String::new(),
             grid: None,
-            exact: Some(significant),
+            shared: None,
+            exact: Some(row_places(values, 1.0, significant)),
+            figures: significant,
             unit: currency.clone(),
+            set: values.len() > 1,
         };
-        let voters: Vec<f64> = values.iter().copied().filter(|v| *v != 0.0 && v.is_finite()).collect();
         // The tier most values sit in, as a table column votes (`shared_scale_for_column`): values
         // below every tier win any tie they are part of, and the row keeps its digits.
         let mut tally: std::collections::HashMap<Option<i32>, usize> = std::collections::HashMap::new();
@@ -551,16 +563,25 @@ impl StripNumerals {
         let Some(majority) = tied.iter().copied().max().filter(|_| !tied.contains(&None)).flatten() else {
             return Ok(full_digits());
         };
-        let magnitude = 10f64.powi(majority);
-        // Decimals come from the smallest value at or above the unit, as a table column's do, so
-        // they stay within the spec's significant digits; a value further below prints on that
-        // grid or as its floor (`cell_text`).
-        let unit_floor = voters.iter().map(|v| v.abs()).filter(|v| *v >= magnitude).fold(f64::INFINITY, f64::min);
-        let decimals = (significant - decimal_exponent(unit_floor / magnitude)).max(0);
-        let digit_spec = format!(",.{decimals}~f");
         let plus = if matches!(parts.sign, '+' | ' ') { parts.sign.to_string() } else { String::new() };
         let unit = currency.into_iter().chain([crate::formats::suffix_at_register(&context.number_locale, majority, true)?]).collect();
-        Ok(StripNumerals { digit_spec, percent: String::new(), plus, grid: Some((magnitude, decimals)), exact: None, unit })
+        Ok(StripNumerals { digit_spec: ",f".to_string(), percent: String::new(), plus, grid: Some((majority, row_places(&voters, 10f64.powi(majority), significant))), shared: None, exact: None, figures: significant, unit, set: values.len() > 1 })
+    }
+
+    /// These numerals for one row of the entry's `values`: the entry keeps one tier and unit, and each row is its own
+    /// set, sharing its own deepest value's places (a `per_series` row is not lent another series' places).
+    pub fn for_row(&self, values: &[f64]) -> StripNumerals {
+        StripNumerals { grid: self.grid.map(|(tier, _)| (tier, row_places(values, 10f64.powi(tier), self.figures))), exact: self.exact.map(|_| row_places(values, 1.0, self.figures)), set: values.len() > 1, ..self.clone() }
+    }
+
+    /// The step a stray of a composed or exact row prints as the bound of ([`d3rs::numeral_scale::stray_step`]).
+    fn stray_step(&self, v: f64) -> Result<Option<f64>, String> {
+        Ok(match (self.grid, self.exact, &self.shared) {
+            (Some((tier, places)), _, _) => d3rs::numeral_scale::stray_step(v, tier, places),
+            (None, Some(places), _) => d3rs::numeral_scale::stray_step(v, 0, places),
+            (None, None, Some(shared)) => return shared.stray_step(v),
+            _ => None,
+        })
     }
 
     /// The unit around `self`'s own: an authored `prefix` leads it and a `suffix` trails it.
@@ -601,35 +622,42 @@ impl StripNumerals {
         format!("{label}{}", self.unit_suffix(label))
     }
 
-    /// The text one cell paints: digits alone.
+    /// The text one cell paints: digits alone, a stray as the bound of the row's smallest step (`stray_step`), its sign
+    /// kept (`<+1`, `>−1`), and never a bare zero for a nonzero value of a set (`bounded`).
     pub fn cell_text(&self, context: &Context, v: f64) -> Result<String, String> {
+        match self.stray_step(v)? {
+            Some(step) => Ok(d3rs::numeral_scale::bound(v, &self.digits(context, step)?)),
+            None if self.set => d3rs::numeral_scale::bounded(v, |v| self.digits(context, v)),
+            None => self.digits(context, v),
+        }
+    }
+
+    fn digits(&self, context: &Context, v: f64) -> Result<String, String> {
         let wrong = |e: String| format!("support_table: format {:?}: {e}", self.digit_spec);
-        let text = if let Some(significant) = self.exact {
-            // Rust's `Display` for `f64` is the shortest round-trip form, never exponent notation.
-            let shortest = v.abs().to_string().split_once('.').map_or(0, |(_, fraction)| fraction.len());
-            let decimals = shortest.min((significant - decimal_exponent(v)).max(0) as usize);
-            let spec = self.digit_spec.replacen("~f", &format!(".{decimals}f"), 1);
+        let text = if let Some(places) = self.exact {
+            let spec = self.digit_spec.replacen("~f", &format!(".{}f", if v == 0.0 { 0 } else { d3rs::numeral_scale::real_places(v, 0, places) }), 1);
             crate::formats::locale::d3_format(&context.number_locale, &spec, v).map_err(wrong)?
-        } else if let Some((divisor, decimals)) = self.grid {
-            let scaled = v.abs() / divisor;
-            // Too small for the row's decimals: the grid's smallest step as a bound, never a
-            // bare zero (a table column's `format_kpi_parts` floor). Decided on the number, as a
-            // locale may print its own digits.
-            let floored = v != 0.0 && (scaled * 10_f64.powi(decimals)).round() == 0.0;
-            let shown = if floored { 10_f64.powi(-decimals) } else { scaled };
-            let digits = crate::formats::locale::d3_format(&context.number_locale, &self.digit_spec, shown).map_err(wrong)?;
-            let bound = match (floored, v > 0.0) {
-                (false, _) => "",
-                (true, true) => "<",
-                (true, false) => ">",
-            };
-            let locale = &context.number_locale;
-            format!("{bound}{}{digits}", if v < 0.0 { locale.locale.minus.as_str() } else { self.plus.as_str() })
+        } else if let Some((tier, places)) = self.grid {
+            let scaled = v.abs() / 10f64.powi(tier);
+            // A zero has no digits to be real: it prints bare.
+            let spec = format!(",.{}f", if v == 0.0 { 0 } else { d3rs::numeral_scale::real_places(v, tier, places) });
+            let digits = crate::formats::locale::d3_format(&context.number_locale, &spec, scaled).map_err(wrong)?;
+            format!("{}{digits}", if v < 0.0 { context.number_locale.locale.minus.as_str() } else { self.plus.as_str() })
+        } else if let Some(shared) = &self.shared {
+            let own = shared.at_value(v).map_err(|e| e.to_string())?.spec;
+            let own = if d3rs::format::parse_parts(&own)?.symbol { d3rs::format::without_symbol(&own)? } else { own };
+            crate::formats::locale::d3_format(&context.number_locale, &own, v).map_err(wrong)?
         } else {
             crate::formats::locale::d3_format(&context.number_locale, &self.digit_spec, v).map_err(wrong)?
         };
         Ok(if self.percent.is_empty() { text } else { text.replacen(self.percent.as_str(), "", 1) })
     }
+}
+
+/// The places a row of `values` in `unit`s shares (`set_value_places`).
+fn row_places(values: &[f64], unit: f64, figures: usize) -> u32 {
+    let scaled: Vec<f64> = values.iter().filter(|v| v.is_finite()).map(|v| v.abs() / unit).collect();
+    d3rs::numeral_scale::set_value_places(&scaled, figures)
 }
 
 /// SI tiers a shared scale may land on, highest first.
@@ -638,14 +666,6 @@ const SI_TIERS: [i32; 4] = [12, 9, 6, 3];
 fn natural_tier(v: f64) -> Option<i32> {
     let magnitude = v.abs();
     SI_TIERS.iter().copied().find(|&t| magnitude >= 10f64.powi(t))
-}
-
-/// Digits before the decimal point, negative-capable below 1.0.
-fn decimal_exponent(v: f64) -> i32 {
-    if v == 0.0 {
-        return 1;
-    }
-    v.abs().log10().floor() as i32 + 1
 }
 
 /// The currency symbol a row's unit names: the board's own.
@@ -755,12 +775,12 @@ pub fn entry_lines(context: &Context,
             crate::formats::check_percent_range(*n, None, spec)?;
         }
     }
-    let numerals = spec
-        .map(|spec| {
-            let mut numerals = StripNumerals::for_values(context, &nums, spec)?;
-            if let Some(slot) = &entry.format {
-                numerals.wrap_unit(&slot.prefix, &slot.suffix);
-            }
+    let numerals = entry
+        .format
+        .as_ref()
+        .map(|slot| {
+            let mut numerals = StripNumerals::for_values(context, &nums, slot)?;
+            numerals.wrap_unit(&slot.prefix, &slot.suffix);
             Ok::<_, String>(numerals)
         })
         .transpose()?;
@@ -1344,12 +1364,16 @@ pub fn strip(context: &Context,
 mod numerals_tests {
     use super::*;
 
+    fn plain(spec: &str) -> ResolvedFormat {
+        ResolvedFormat { spec: spec.into(), ..ResolvedFormat::default() }
+    }
+
     /// Rule 3: a row's cells print digits alone and the row label carries the unit, in
     /// the analytic register (`$K`), whichever way the format would have declared it.
     #[test]
     fn a_bare_row_prints_digits_and_names_its_unit() {
     let context = &Context::default();
-        let row = |vals: &[f64], spec: &str| StripNumerals::for_values(context, vals, spec).unwrap();
+        let row = |vals: &[f64], spec: &str| StripNumerals::for_values(context, vals, &plain(spec)).unwrap();
         let money = row(&[412_000.0, 388_000.0, 406_000.0], "$.3~s");
         assert_eq!(money.labeled("Pipeline"), "Pipeline, $K");
         assert_eq!(money.cell_text(context, 412_000.0).unwrap(), "412");
@@ -1371,33 +1395,33 @@ mod numerals_tests {
     #[test]
     fn a_row_label_is_given_only_the_unit_it_is_missing() {
     let context = &Context::default();
-        let money = StripNumerals::for_values(context, &[412_000.0, 388_000.0], "$.3~s").unwrap();
+        let money = StripNumerals::for_values(context, &[412_000.0, 388_000.0], &plain("$.3~s")).unwrap();
         assert_eq!(money.labeled("Total $"), "Total $, K");
         assert_eq!(money.labeled("Pipeline, $K"), "Pipeline, $K");
         assert_eq!(money.labeled("Kids"), "Kids, $K", "a word that merely contains the letter names nothing");
-        let mut euros = StripNumerals::for_values(context, &[412_000.0, 388_000.0], ".3~s").unwrap();
+        let mut euros = StripNumerals::for_values(context, &[412_000.0, 388_000.0], &plain(".3~s")).unwrap();
         euros.wrap_unit("EUR ", "");
         assert_eq!(euros.labeled("Net"), "Net, EUR K");
     }
 
-    /// One row keeps one unit and one decimal grid, as a table column does: the decimals come
-    /// from the smallest value at or above the unit, and a value below it prints on that grid,
-    /// or as the grid's smallest step when it is too small to show a digit.
+    /// One row keeps one unit, as a table column does, and shares its deepest voter's places: a stray below the unit
+    /// that would read as zero there prints as the bound of the row's step and never deepens the row (RJ 2026-12-20 S1).
     #[test]
-    fn a_row_below_its_unit_prints_on_the_units_grid_or_its_floor() {
+    fn a_stray_below_its_unit_prints_as_the_bound_of_the_rows_step() {
     let context = &Context::default();
-        let row = StripNumerals::for_values(context, &[950_000.0, 812_000.0, 120.0], "$.3~s").unwrap();
+        let row = StripNumerals::for_values(context, &[950_000.0, 812_000.0, 120.0], &plain("$.3~s")).unwrap();
         assert_eq!(row.cell_text(context, 950_000.0).unwrap(), "950");
         assert_eq!(row.cell_text(context, 120.0).unwrap(), "<1");
         assert_eq!(row.labeled("Revenue"), "Revenue, $K");
-        let spread = StripNumerals::for_values(context, &[1_234_567.0, 2_000_000.0, 4_500_000.0, 3.0, 15_670.0, 0.0, -3.0], "$.3~s").unwrap();
-        assert_eq!(spread.cell_text(context, 1_234_567.0).unwrap(), "1.23");
-        assert_eq!(spread.cell_text(context, 15_670.0).unwrap(), "0.02");
-        assert_eq!(spread.cell_text(context, 3.0).unwrap(), "<0.01");
+        let spread = StripNumerals::for_values(context, &[1_234_567.0, 2_000_000.0, 4_500_000.0, 3.0, 15_670.0, 0.0, -3.0], &plain("$.3~s")).unwrap();
+        assert_eq!(spread.cell_text(context, 1_234_567.0).unwrap(), "1.234567");
+        assert_eq!(spread.cell_text(context, 2_000_000.0).unwrap(), "2.000000", "integer digits below the tier are real");
+        assert_eq!(spread.cell_text(context, 15_670.0).unwrap(), "0.015670");
+        assert_eq!(spread.cell_text(context, 3.0).unwrap(), "0.000003");
         assert_eq!(spread.cell_text(context, 0.0).unwrap(), "0");
-        assert_eq!(spread.cell_text(context, -3.0).unwrap(), ">\u{2212}0.01");
+        assert_eq!(spread.cell_text(context, -3.0).unwrap(), "\u{2212}0.000003");
         assert_eq!(spread.labeled("Units"), "Units, $M");
-        let sliver = StripNumerals::for_values(context, &[4e-7, 2e-7], ".3~s").unwrap();
+        let sliver = StripNumerals::for_values(context, &[4e-7, 2e-7], &plain(".3~s")).unwrap();
         assert_eq!(sliver.cell_text(context, 4e-7).unwrap(), "0.0000004", "a row with no tier keeps its digits");
     }
 
@@ -1406,12 +1430,12 @@ mod numerals_tests {
     #[test]
     fn a_row_tied_with_tierless_values_keeps_its_digits() {
     let context = &Context::default();
-        let row = StripNumerals::for_values(context, &[950_000.0, 120.0], "$.3~s").unwrap();
+        let row = StripNumerals::for_values(context, &[950_000.0, 120.0], &plain("$.3~s")).unwrap();
         assert_eq!(row.cell_text(context, 950_000.0).unwrap(), "950,000");
         assert_eq!(row.cell_text(context, 120.0).unwrap(), "120");
         assert_eq!(row.labeled("Revenue"), "Revenue, $");
-        let fine = StripNumerals::for_values(context, &[1.23456789, 2_000_000.0], ".3~s").unwrap();
-        assert_eq!(fine.cell_text(context, 1.23456789).unwrap(), "1.23");
+        let fine = StripNumerals::for_values(context, &[1.23456789, 2_000_000.0], &plain(".3~s")).unwrap();
+        assert_eq!(fine.cell_text(context, 1.23456789).unwrap(), "1.23", "the row shares its deepest cell's places");
         assert_eq!(fine.cell_text(context, 2_000_000.0).unwrap(), "2,000,000");
         assert_eq!(fine.labeled("Units"), "Units");
     }
@@ -1421,31 +1445,31 @@ mod numerals_tests {
     #[test]
     fn full_digits_stop_at_the_specs_significant_digits() {
     let context = &Context::default();
-        let tierless = StripNumerals::for_values(context, &[448.1915451070001, 463.92677327099994, 252.223], ".3~s").unwrap();
+        let tierless = StripNumerals::for_values(context, &[448.1915451070001, 463.92677327099994, 252.223], &plain(".3~s")).unwrap();
         assert_eq!(tierless.cell_text(context, 448.1915451070001).unwrap(), "448");
         assert_eq!(tierless.cell_text(context, 463.92677327099994).unwrap(), "464");
         assert_eq!(tierless.cell_text(context, 252.223).unwrap(), "252");
         assert_eq!(tierless.labeled("Target"), "Target");
-        let small = StripNumerals::for_values(context, &[0.5, 1.5, 12.25], ".3~s").unwrap();
+        let small = StripNumerals::for_values(context, &[0.5, 1.5, 12.25], &plain(".3~s")).unwrap();
         assert_eq!(small.cell_text(context, 0.5).unwrap(), "0.5");
         assert_eq!(small.cell_text(context, 12.25).unwrap(), "12.3");
-        let sliver = StripNumerals::for_values(context, &[4.123456e-7, 2e-7], ".3~s").unwrap();
+        let sliver = StripNumerals::for_values(context, &[4.123456e-7, 2e-7], &plain(".3~s")).unwrap();
         assert_eq!(sliver.cell_text(context, 4.123456e-7).unwrap(), "0.000000412");
-        let no_precision = StripNumerals::for_values(context, &[0.3, 0.25], ".0~s").unwrap();
+        let no_precision = StripNumerals::for_values(context, &[0.3, 0.25], &plain(".0~s")).unwrap();
         assert_eq!(no_precision.cell_text(context, 0.3).unwrap(), "0.3");
     }
 
-    /// A signed row keeps one sign per cell, and a sliver prints its floor, never a zero cell.
+    /// A signed row keeps one sign per cell, and a sliver prints as a signed bound, never a zero cell.
     #[test]
     fn a_signed_row_prints_one_sign_per_cell() {
     let context = &Context::default();
-        let row = StripNumerals::for_values(context, &[14_000_000.0, -14_000_000.0, 2_500_000.0, 0.0], "+.3~s").unwrap();
-        assert_eq!(row.cell_text(context, 14_000_000.0).unwrap(), "+14");
-        assert_eq!(row.cell_text(context, -14_000_000.0).unwrap(), "\u{2212}14");
+        let row = StripNumerals::for_values(context, &[14_000_000.0, -14_000_000.0, 2_500_000.0, 0.0], &plain("+.3~s")).unwrap();
+        assert_eq!(row.cell_text(context, 14_000_000.0).unwrap(), "+14.0");
+        assert_eq!(row.cell_text(context, -14_000_000.0).unwrap(), "\u{2212}14.0");
         assert_eq!(row.cell_text(context, 2_500_000.0).unwrap(), "+2.5");
-        assert_eq!(row.cell_text(context, 0.0).unwrap(), "+0");
-        let sliver = StripNumerals::for_values(context, &[5_000_000.0, 3_000_000.0, 40.0], "+.3~s").unwrap();
-        assert_eq!(sliver.cell_text(context, 40.0).unwrap(), "<+0.01");
+        assert_eq!(row.cell_text(context, 0.0).unwrap(), "+0", "a zero prints bare");
+        let sliver = StripNumerals::for_values(context, &[5_000_000.0, 3_000_000.0, 40.0], &plain("+.3~s")).unwrap();
+        assert_eq!(sliver.cell_text(context, 40.0).unwrap(), "<+1", "a stray's bound keeps the sign");
     }
 
     /// The board's words and decimal are the locale's: the unit names the analytic word.
@@ -1457,19 +1481,19 @@ mod numerals_tests {
         wire["analytic"] = serde_json::json!(["\u{a0}k", "\u{a0}M", "\u{a0}Mrd", "\u{a0}Bio"]);
         let de: crate::formats::locale::NumberLocale = serde_json::from_value(wire).unwrap();
         let context = &Context::default().with_number_locale(de);
-        let row = StripNumerals::for_values(context, &[1_200_000.0, 3_400_000.0], "$.3~s").unwrap();
+        let row = StripNumerals::for_values(context, &[1_200_000.0, 3_400_000.0], &plain("$.3~s")).unwrap();
         assert_eq!(row.cell_text(context, 1_200_000.0).unwrap(), "1,2");
         assert_eq!(row.labeled("Umsatz"), "Umsatz, $\u{a0}M");
     }
 
-    /// A locale that prints its own digits keeps true values: a floor is decided on the number.
+    /// A locale that prints its own digits keeps true values: places are decided on the number.
     #[test]
-    fn a_row_in_a_locale_with_its_own_digits_floors_only_what_is_too_small() {
+    fn a_row_in_a_locale_with_its_own_digits_decides_places_on_the_number() {
         let mut wire = crate::formats::locale::en_us_wire();
         wire["numerals"] = serde_json::json!(["\u{660}", "\u{661}", "\u{662}", "\u{663}", "\u{664}", "\u{665}", "\u{666}", "\u{667}", "\u{668}", "\u{669}"]);
         let arabic: crate::formats::locale::NumberLocale = serde_json::from_value(wire).unwrap();
         let context = &Context::default().with_number_locale(arabic);
-        let row = StripNumerals::for_values(context, &[1_753_000.0, 2_000_000.0, 3.0], ".3~s").unwrap();
+        let row = StripNumerals::for_values(context, &[1_753_000.0, 2_000_000.0, 3.0], &plain(".3~s")).unwrap();
         assert_eq!(row.cell_text(context, 1_753_000.0).unwrap(), "\u{661}.\u{667}\u{665}");
         assert_eq!(row.cell_text(context, 3.0).unwrap(), "<\u{660}.\u{660}\u{661}");
     }
@@ -1478,10 +1502,24 @@ mod numerals_tests {
     #[test]
     fn a_compacted_count_row_names_its_tier_in_its_label() {
     let context = &Context::default();
-        let units = StripNumerals::for_values(context, &[9511.0, 9691.0, 10924.0], ".3~s").unwrap();
+        let units = StripNumerals::for_values(context, &[9511.0, 9691.0, 10924.0], &plain(".3~s")).unwrap();
         assert_eq!(units.labeled("Units"), "Units, K");
         assert_eq!(units.cell_text(context, 9511.0).unwrap(), "9.51");
         assert_eq!(units.cell_text(context, 9691.0).unwrap(), "9.69");
+        assert_eq!(units.cell_text(context, 10924.0).unwrap(), "10.92", "the row shares 9.51's places");
+    }
+
+    /// An entry's rows share its tier and unit, but each row is its own set: a `per_series` row is never lent another
+    /// series' places.
+    #[test]
+    fn each_row_of_an_entry_shares_only_its_own_places() {
+        let context = &Context::default();
+        let entry = StripNumerals::for_values(context, &[112_915.0, 119_309.0, 64_569.0, 53_410.0], &plain("$.3~s")).unwrap();
+        let electronics = entry.for_row(&[112_915.0, 119_309.0]);
+        assert_eq!(electronics.cell_text(context, 112_915.0).unwrap(), "113");
+        let tools = entry.for_row(&[64_569.0, 53_410.0]);
+        assert_eq!(tools.cell_text(context, 64_569.0).unwrap(), "64.6");
+        assert_eq!(tools.labeled("Tools"), electronics.labeled("Tools"), "one unit for the entry");
     }
 }
 

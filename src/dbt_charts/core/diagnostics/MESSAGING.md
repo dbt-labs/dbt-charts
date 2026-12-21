@@ -33,6 +33,10 @@ construction time.
   action ("Use a query that returns a single row"). Reserve `hint_generator`
   for fixes that need computed context (a "did you mean" suggestion, a
   dynamic list of valid values).
+- The first paragraph is the headline: one short sentence with the concrete
+  values. Supporting lists and context go after a blank line (`\n\n`); UIs
+  show that detail collapsed. A template using this blank line is the
+  documented multiline case below.
 - No raw `\n` inside a template meant to render on one line — the generated
   reference table renders each template as a single row; embed a real
   newline only in a template documented as intentionally multiline (e.g. an

@@ -265,8 +265,8 @@ pub(crate) fn check_sources(
         None => Ok(filed),
         Some(usage) => Err(HoistError::SourceNotFound(Box::new(
             diag::err_source_not_found(
-                usage.query.as_str(),
                 usage.source.as_str(),
+                usage.query.as_str(),
                 registry.0.keys().map(String::as_str).collect::<Vec<_>>(),
                 "",
             ),

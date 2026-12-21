@@ -7,12 +7,13 @@
 
 use crate::context::Context;
 use board_model::chart::CalloutChart;
+use board_model::primitives::Tone;
 use board_model::ids::ChartId;
 use diagnostic::Diagnostic;
 use indexmap::IndexMap;
 
 use crate::board::ChartStyles;
-use crate::bound::{AuthoredText, Callout, Failure, Family};
+use crate::bound::{AuthoredText, Callout, CalloutSign, Failure, Family};
 use crate::derived::Placed;
 use crate::run::RunResult;
 
@@ -25,7 +26,13 @@ pub fn bind_callout(id: &ChartId, chart: &CalloutChart, placed: &Placed, styles:
     // `r.title.filter(|t| !t.is_empty())`: an empty title is no title.
     let title = chart.title.as_ref().map(|title| filled(title.as_str())).transpose()?.filter(|title| !title.is_empty());
     let authored = AuthoredText { title: chart.title.as_ref().map(|title| title.as_str().to_string()), message: chart.message.as_str().to_string() };
-    Ok(Ok(Family::Callout(Callout { title, message, authored })))
+    // Only the chart's own `tone` draws a sign: a theme's default tone colors the card and draws none.
+    let sign = match placed.own.charts.callout.tone {
+        Some(Tone::Warning) => Some(CalloutSign::Warning),
+        Some(Tone::Info) => Some(CalloutSign::Info),
+        Some(Tone::Positive | Tone::Negative) | None => None,
+    };
+    Ok(Ok(Family::Callout(Callout { title, message, sign, authored })))
 }
 
 /// `text` as resolve leaves it: template syntax filled from the run's variables and the

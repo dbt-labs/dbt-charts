@@ -28,7 +28,7 @@ use crate::vega_bounds::Bounds;
 use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, linked_receded, mark_group, GhostRule, GhostRun, ItemRole};
 use crate::geom::{bar_corner_radius, Insets, EdgePad, Size};
 use crate::chrome::font::weight_css;
-use crate::plot::bar_labels::{band_thickness, Rephase, weight_value, grouped_column, label_center, place, sub_band_start, thinned, value_labels, zero_layer_drawn, Site};
+use crate::plot::bar_labels::{band_thickness, crowds, Rephase, weight_value, grouped_column, label_center, place, sub_band_start, thinned, value_labels, zero_layer_drawn, Site};
 use std::collections::HashMap;
 use crate::plot::cartesian::Painted;
 use crate::plot::rules::{layer_rule, Rules};
@@ -301,15 +301,16 @@ fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64, far: Far) -> PathData {
     }
 }
 
-/// The outline of a horizontal bar standing on the zero line, open along its base: its top, its `far` end and its bottom, so its
-/// visible edge reaches the line. A leftward bar's base is its right side.
+/// The outline of a bar standing on the zero line, open along its base: its two sides and its `far` end, so its visible edge
+/// reaches the line. A leftward bar's base is its right side, a downward column's its top.
 fn open_edge(x: f64, y: f64, w: f64, h: f64, r: f64, far: Far) -> PathData {
     let (x2, y2) = (x + w, y + h);
     let round = |path: PathData, sweep: bool, (to_x, to_y): (f64, f64)| if r > 0.0 { path.arc_to(r, sweep, to_x, to_y) } else { path };
-    if matches!(far, Far::Right) {
-        round(round(PathData::new().move_to(x, y).line_to(x2 - r, y), true, (x2, y + r)).line_to(x2, y2 - r), true, (x2 - r, y2)).line_to(x, y2)
-    } else {
-        round(round(PathData::new().move_to(x2, y).line_to(x + r, y), false, (x, y + r)).line_to(x, y2 - r), false, (x + r, y2)).line_to(x2, y2)
+    match far {
+        Far::Right => round(round(PathData::new().move_to(x, y).line_to(x2 - r, y), true, (x2, y + r)).line_to(x2, y2 - r), true, (x2 - r, y2)).line_to(x, y2),
+        Far::Top => round(round(PathData::new().move_to(x, y2).line_to(x, y + r), true, (x + r, y)).line_to(x2 - r, y), true, (x2, y + r)).line_to(x2, y2),
+        Far::Bottom => round(round(PathData::new().move_to(x, y).line_to(x, y2 - r), false, (x + r, y2)).line_to(x2 - r, y2), false, (x2, y2 - r)).line_to(x2, y),
+        _ => round(round(PathData::new().move_to(x2, y).line_to(x + r, y), false, (x, y + r)).line_to(x, y2 - r), false, (x + r, y2)).line_to(x2, y2),
     }
 }
 
@@ -345,7 +346,14 @@ fn bar(
     let stroked = if outlined_by_rule { stroke_w > 0.0 && stroke != "none" && !stroke.is_empty() } else { ink.is_some() || outline.is_some() };
     // A ladder tile is cut from the bar's own center line and base, so the bar is drawn at that origin and shifted back.
     let (ax, ay) = if far.horizontal() { mark.anchor(zero, y + h / 2.0) } else { mark.anchor(x + w / 2.0, zero) };
-    let open = matches!(far, Far::Left | Far::Right) && (if matches!(far, Far::Right) { x } else { x + w } - zero).abs() < 0.005;
+    let base = match far {
+        Far::Right => Some(x),
+        Far::Left => Some(x + w),
+        Far::Top => Some(y + h),
+        Far::Bottom => Some(y),
+        Far::Both { .. } => None,
+    };
+    let open = base.is_some_and(|base| (base - zero).abs() < 0.005);
     let (x, y) = (x - ax, y - ay);
     // A zero-width rect paints nothing; the path of the same box still prints and strokes its edge (`bar_passes`'s square arm).
     let collapsed = !far.horizontal() && w == 0.0;
@@ -919,8 +927,9 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     diagnostics.extend(band_warning);
     let mut labeled = false;
     let mut rephased = Vec::new();
-    for (layer, sites) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
-        let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
+    let crowded = crowded_layers(plot, size, cell, book)?;
+    for (index, (layer, sites)) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))?.into_iter().enumerate() {
+        let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book, crowded.get(index).copied().ok_or_else(|| diag::err_internal("a bar label layer counted in no panel"))?)?;
         let earlier = rephased.len();
         let (group, out, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut seats, &mut rephased, book, style.link_open)?;
         rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
@@ -1249,6 +1258,30 @@ fn sites_of<'a>(parts: &'a [SiteParts<'a>]) -> Vec<Site<'a>> {
     parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect, tiling), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, tiling: tiling.as_ref(), series: *series }).collect()
 }
 
+/// For each label layer of a bar plot on a plot of `size` in a cell of `cell`, whether its labels crowd in any panel: small
+/// multiples are read together, so one rule thins them all.
+fn crowded_layers(plot: &Plane, size: Size, cell: Size, book: &FontBook) -> Result<Vec<bool>, Diagnostic> {
+    let (Some(style), [marks, ..]) = (&plot.mark_style().bars, plot.layers()) else { return Ok(Vec::new()) };
+    let Mark::Bars = &marks.mark else { return Ok(Vec::new()) };
+    let horizontal = plot.orient() == Orient::Horizontal;
+    let plain = crate::plot::patterns::series_paints(&crate::pattern::PatternPlan::default(), plot)?;
+    let mut crowded: Vec<bool> = Vec::new();
+    for (panel, datums) in marks.panels.iter().enumerate() {
+        let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+        let spots = Spots::of(plot, panel, marks, if horizontal { size.height } else { size.width }, 0, None)?;
+        let at = |value: f64| if horizontal { pixel(y, value, 0.0, size.width) } else { pixel(y, value, size.height, 0.0) };
+        let torn = torn_of(plot, y, size, cell);
+        for (index, (layer, parts)) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &plain, &HashMap::new(), &|_| None)?.into_iter().enumerate() {
+            let here = crowds(layer, horizontal, &sites_of(&parts), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
+            match crowded.get_mut(index) {
+                Some(any) => *any |= here,
+                None => crowded.push(here),
+            }
+        }
+    }
+    Ok(crowded)
+}
+
 /// The labels of a bar plot placed on a plot of `size` in a cell of `cell`, each as its category's band and its ink,
 /// which the plan's fit grows the plot's margins by ([`label_reach`]) and the category labels clear; none on a plot with
 /// no labels.
@@ -1264,8 +1297,9 @@ pub fn value_label_inks(plot: &Plane, panel: usize, size: Size, cell: Size, book
     let mut inks = Vec::new();
     // A label's ink never reads its bar's paint, so the bars' plain hues stand in for their tiles.
     let plain = crate::plot::patterns::series_paints(&crate::pattern::PatternPlan::default(), plot)?;
-    for (layer, parts) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &plain, &HashMap::new(), &|_| None)? {
-        let (layer, sites) = thinned(layer, horizontal, sites_of(&parts), &at, size, torn.as_ref().map(|(law, _)| law), book)?;
+    let crowded = crowded_layers(plot, size, cell, book)?;
+    for (index, (layer, parts)) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &plain, &HashMap::new(), &|_| None)?.into_iter().enumerate() {
+        let (layer, sites) = thinned(layer, horizontal, sites_of(&parts), &at, size, torn.as_ref().map(|(law, _)| law), book, crowded.get(index).copied().ok_or_else(|| diag::err_internal("a bar label layer counted in no panel"))?)?;
         for label in place(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), book)? {
             let Some(ink) = label.ink else { continue };
             // Only a horizontal bar's category clearance reads the band; a bar standing at its number has none.

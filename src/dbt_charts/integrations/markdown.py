@@ -216,7 +216,7 @@ def _file_render_contexts(board_dir: ProjectDirectory) -> list[tuple[Path, Path]
 
 
 _SOURCE_NOT_FOUND_RE = re.compile(
-    r"Source .+ not found|No source profiles are configured",
+    r"Source .+ not found|this project has no sources yet",
     re.I,
 )
 

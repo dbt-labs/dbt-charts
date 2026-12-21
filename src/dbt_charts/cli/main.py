@@ -1297,7 +1297,7 @@ def exposures(
     )
 
 
-@app.command("semantics", hidden=True)
+@app.command("semantics", rich_help_panel="Data & SQL")
 def semantics(
     source: Annotated[
         str,

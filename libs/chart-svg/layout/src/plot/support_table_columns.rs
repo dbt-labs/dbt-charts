@@ -134,7 +134,7 @@ pub fn warn_block_share(chart_id: &str, block_width: f64, plot_width: f64, share
 /// on that series' sub-band, `sub_offsets[i]` past the category's band center.
 /// `ribbon_rows` adds a funnel's rows between consecutive stages to every plain
 /// column: the change from the stage above.
-pub fn build_block(context: &Context, 
+pub fn build_block(context: &Context,
     config: &SupportTableConfig,
     rows: &[serde_json::Map<String, Value>],
     cat_field: &str,
@@ -163,7 +163,7 @@ pub fn build_block(context: &Context,
 }
 
 /// [`build_block`] over entries already resolved against the rows: a bound chart's strip.
-pub fn block_of(context: &Context, 
+pub fn block_of(context: &Context,
     entries: &[StripEntry],
     cell_copies: usize,
     domain: &[String],
@@ -227,8 +227,16 @@ pub fn block_of(context: &Context,
         let mut digits_w = 0.0_f64;
         match (&numerals, spec) {
             (Some(n), Some(_)) => {
-                for &v in nums.iter().filter(|v| v.is_finite()) {
-                    digits_w = digits_w.max(fonts.measure(&n.cell_text(context, v)?, numeral, font_size)?);
+                // Each line is one set, as `build_cells` paints it, and a funnel's ribbon changes are another.
+                for line in lines.iter().chain(std::iter::once(ribbons)) {
+                    let row: Vec<f64> = line.iter().filter_map(|v| match v {
+                        Some(CellValue::Num(num)) if num.is_finite() => Some(*num),
+                        _ => None,
+                    }).collect();
+                    let n = n.for_row(&row);
+                    for &v in &row {
+                        digits_w = digits_w.max(fonts.measure(&n.cell_text(context, v)?, numeral, font_size)?);
+                    }
                 }
             }
             _ => {
@@ -261,6 +269,7 @@ pub fn block_of(context: &Context,
                     cells.push(cell);
                 }
             }
+            let width = width.max(if numerals.is_some() { align_decimals(context, &mut cells, fonts, numeral, font_size)? + pad } else { 0.0 });
             let header = headers.into_iter().next().expect("single_column has one header");
             columns.push(Column {
                 header_w: fonts.measure_shaped(&header, label_face, label_size)?,
@@ -279,16 +288,14 @@ pub fn block_of(context: &Context,
         for (i, header) in headers.into_iter().enumerate() {
             // The ribbon values trail the stages so the first stage stays the row's anchor.
             let ribbon_centers: Vec<f64> = if ribbons.is_empty() { Vec::new() } else { centers.windows(2).map(|pair| (pair[0] + pair[1]) / 2.0).collect() };
-            let values: Vec<Option<CellValue>> = lines[i].iter().chain(ribbons).cloned().collect();
-            let positions: Vec<f64> = centers.iter().chain(&ribbon_centers).copied().collect();
-            let (mut cells, _bare_w) =
-                build_cells(context, &values, &positions, numerals, spec, fonts, numeral, font_size)?;
-            let ribbon_cells: Vec<ComposedCell> =
-                cells.split_off(centers.len()).into_iter().zip(ribbons).filter(|(_, change)| change.is_some()).map(|(cell, _)| cell).collect();
+            let (mut cells, _bare_w) = build_cells(context, &lines[i], centers, numerals, spec, fonts, numeral, font_size)?;
+            let (changes, _bare_w) = build_cells(context, ribbons, &ribbon_centers, numerals, spec, fonts, numeral, font_size)?;
+            let ribbon_cells: Vec<ComposedCell> = changes.into_iter().zip(ribbons).filter(|(_, change)| change.is_some()).map(|(cell, _)| cell).collect();
             if entry.change_of_previous {
                 cells.clear();
             }
             link_cells(&mut cells, entry, domain, links);
+            let width = width.max(if numerals.is_some() { align_decimals(context, &mut cells, fonts, numeral, font_size)? + pad } else { 0.0 });
             let header_shaped = fonts.measure_shaped(&header, label_face, label_size)?;
             columns.push(Column {
                 header,
@@ -315,6 +322,27 @@ pub fn block_of(context: &Context,
         label_ink,
         ribbon_ink: style.ribbon_color.clone(),
     })
+}
+
+/// Aligns a column's numeric cells on the decimal mark: a cell with fewer fractional digits than the column's deepest
+/// trails invisible digit and mark widths (`decimal_reservation_pad`), never a printed zero. Returns the widest cell.
+fn align_decimals(context: &Context, cells: &mut [ComposedCell], fonts: &impl StripFonts, face: Typeface, size: f64) -> Result<f64, String> {
+    let mark = context.number_locale.locale.decimal.as_str();
+    let fraction = |text: &str| text.split_once(mark).map(|(_, digits)| digits.chars().count());
+    let numeric: Vec<usize> = (0..cells.len()).filter(|&i| cells[i].text.chars().any(char::is_numeric)).collect();
+    let deepest = numeric.iter().filter_map(|&i| fraction(&cells[i].text)).max().unwrap_or(0);
+    if deepest > 0 {
+        let (digit, dot) = fonts.decimal_units(face)?;
+        for &i in &numeric {
+            let own = fraction(&cells[i].text);
+            let missing = deepest - own.unwrap_or(0) + usize::from(own.is_none());
+            if missing > 0 {
+                cells[i].text.push_str(&d3rs::numeral_pad::decimal_reservation_pad(missing, own.is_some(), &digit, &dot));
+                cells[i].w = fonts.measure_shaped(&cells[i].text, face, size)?;
+            }
+        }
+    }
+    numeric.iter().map(|&i| fonts.measure(&cells[i].text, face, size)).try_fold(0.0_f64, |widest, w| Ok(widest.max(w?)))
 }
 
 impl ColumnBlock {
@@ -527,14 +555,14 @@ mod tests {
         block_over(context, &rows(), entries)
     }
 
-    fn block_over(context: &Context, 
+    fn block_over(context: &Context,
         rows: &[serde_json::Map<String, Value>],
         entries: serde_json::Value,
     ) -> Result<ColumnBlock, Diagnostic> {
         let config = parse_config(&serde_json::json!({ "entries": entries }), "bar").unwrap();
         let dom = domain();
         let centers = [10.0, 30.0, 50.0];
-        build_block(context, 
+        build_block(context,
             &config,
             rows,
             "cat",
@@ -603,7 +631,7 @@ mod tests {
             .iter()
             .map(|(c, u)| serde_json::from_value(serde_json::json!({"cat": c, "units": u})).unwrap())
             .collect();
-        let block = block_over(context, 
+        let block = block_over(context,
             &rows,
             serde_json::json!([{"source": "units", "format": {"spec": ".3~s", "raw": "number"}, "label": "U"}]),
         )
@@ -653,7 +681,7 @@ mod tests {
     #[test]
     fn a_column_header_takes_its_baked_ink() {
     let context = &Context::default();
-        let mut block = block_of(context, 
+        let mut block = block_of(context,
             serde_json::json!([
                 {"source": "units", "label": "U"},
                 {"source": "revenue", "label": "V"},
@@ -704,7 +732,7 @@ mod tests {
         let dom: Vec<String> = vec!["A".into(), "B".into()];
         let series: Vec<String> = vec!["Online".into(), "Retail Stores".into()];
         let ink: Vec<String> = vec!["#111111".into(), "#222222".into()];
-        let block = build_block(context, 
+        let block = build_block(context,
             &config, &rows, "cat", &dom, &[10.0, 30.0], &fonts, &style(), tab(), Side::Left, 6.0,
             Some("series"), &series, Some(&ink), None, None, false)
         .unwrap();
@@ -728,23 +756,27 @@ mod tests {
         assert_eq!(texts, ["5", "60", "7"]);
     }
 
-    /// An SI row whose cells share one tier but print different fractional depths
-    /// (`15`, `3.5`) prints each as is, no pad spaces, and its header names the tier.
+    /// An SI row is one set: its cells share the deepest cell's places where they are digits of the raw value (`15.0`
+    /// for 15,000 in K, whose hundreds digit is real), and its header names the tier. A tierless row prints `15` and
+    /// `5` beside `3.5`, each reserving the decimal it lacks, so the column aligns on the mark.
     #[test]
-    fn an_si_row_with_mixed_fractional_depths_prints_each_cell_as_is() {
+    fn an_si_row_shares_its_deepest_cells_places() {
     let context = &Context::default();
-        let rows: Vec<serde_json::Map<String, Value>> = [("A", 15000.0), ("B", 5000.0), ("C", 3500.0)]
-            .iter()
-            .map(|(c, r)| serde_json::from_value(serde_json::json!({"cat": c, "revenue": r})).unwrap())
-            .collect();
-        let block = block_over(context, 
-            &rows,
-            serde_json::json!([{"source": "revenue", "format": {"spec": ".3~s", "raw": "number"}, "label": "R"}]),
-        )
-        .unwrap();
-        let texts: Vec<&str> = block.columns[0].cells.iter().map(|c| c.text.as_str()).collect();
-        assert_eq!(texts, ["15", "5", "3.5"]);
-        assert_eq!(block.columns[0].header, "R, K");
+        let block = |values: [f64; 3]| {
+            let rows: Vec<serde_json::Map<String, Value>> = ["A", "B", "C"]
+                .iter()
+                .zip(values)
+                .map(|(c, r)| serde_json::from_value(serde_json::json!({"cat": c, "revenue": r})).unwrap())
+                .collect();
+            block_over(context, &rows, serde_json::json!([{"source": "revenue", "format": {"spec": ".3~s", "raw": "number"}, "label": "R"}])).unwrap()
+        };
+        let texts = |block: &ColumnBlock| -> Vec<String> { block.columns[0].cells.iter().map(|c| c.text.trim_end_matches(['\u{2007}', '\u{2008}', '\u{200b}']).to_string()).collect() };
+        let thousands = block([15000.0, 5000.0, 3500.0]);
+        assert_eq!(texts(&thousands), ["15.0", "5.0", "3.5"]);
+        assert_eq!(thousands.columns[0].header, "R, K");
+        let units = block([15.0, 5.0, 3.5]);
+        assert_eq!(texts(&units), ["15", "5", "3.5"]);
+        assert!(units.columns[0].cells[0].text.len() > "15".len(), "a whole cell reserves the decimal it lacks");
     }
 
     /// Cells that print different units (`1.2M`, `30`) share no decimal
@@ -769,7 +801,7 @@ mod tests {
                 .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "note": n})).unwrap())
                 .collect();
             let dom: Vec<String> = vec!["A".into(), "B".into()];
-            build_block(context, 
+            build_block(context,
                 &config, &rows, "cat", &dom, &[10.0, 30.0], &test_fonts(), &style(), tab(), Side::Left, 6.0, None, &[], None, None, None, false)
             .unwrap()
         };
@@ -788,7 +820,7 @@ mod tests {
         let config = parse_config(&serde_json::json!({"entries": [{"source": "units", "format": ",d"}]}), "bar").unwrap();
         let mut rows = rows();
         rows.push(rows[0].clone());
-        let err = build_block(context, 
+        let err = build_block(context,
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(),
             tab(),
             Side::Left, 6.0, None, &[], None, None, None, false)
@@ -811,7 +843,7 @@ mod tests {
     }
 
     fn rendered(context: &Context, style: &SupportTableStyle) -> String {
-        let block = block_of(context, 
+        let block = block_of(context,
             serde_json::json!([
                 {"source": "units", "format": ",d", "label": "U"},
                 {"source": "revenue", "format": ",d", "label": "R"}
@@ -828,7 +860,7 @@ mod tests {
     fn a_rule_sits_one_padding_past_the_left_columns_edge() {
     let context = &Context::default();
         let out = rendered(context, &divider_style(true, 1.0, "#8A8C8F", None));
-        let block = block_of(context, 
+        let block = block_of(context,
             serde_json::json!([
                 {"source": "units", "format": ",d", "label": "U"},
                 {"source": "revenue", "format": ",d", "label": "R"}
@@ -879,7 +911,7 @@ mod tests {
             let mut value = style_json();
             value[path[0]].as_object_mut().unwrap().remove(path[1]);
             let style: SupportTableStyle = serde_json::from_value(value).unwrap();
-            let err = build_block(context, 
+            let err = build_block(context,
                 &config, &rows(), "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style,
                 tab(),
                 Side::Left, 6.0, None, &[], None, None, None, false)
@@ -889,7 +921,7 @@ mod tests {
         let mut value = style_json();
         value["label"]["font"].as_object_mut().unwrap().remove("color");
         let style: SupportTableStyle = serde_json::from_value(value).unwrap();
-        let err = build_block(context, 
+        let err = build_block(context,
             &config, &rows(), "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style,
             tab(),
             Side::Left, 6.0, None, &[], None, None, None, false)
@@ -903,7 +935,7 @@ mod tests {
             .iter()
             .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "n": n})).unwrap())
             .collect();
-        build_block(context, 
+        build_block(context,
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), tab(),
             Side::Left, 6.0, None, &[], None, None, None, ribbon_rows,
         )
@@ -958,7 +990,7 @@ mod tests {
             .iter()
             .map(|(c, n)| serde_json::from_value(serde_json::json!({"cat": c, "n": n})).unwrap())
             .collect();
-        let err = build_block(context, 
+        let err = build_block(context,
             &config, &rows, "cat", &domain(), &[10.0, 30.0, 50.0], &test_fonts(), &style(), tab(),
             Side::Left, 6.0, None, &[], None, None, None, true,
         )

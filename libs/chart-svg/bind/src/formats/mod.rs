@@ -327,9 +327,9 @@ pub struct ResolvedFormat {
     /// Set by resolve on a line's end values ([`Self::end_values`]): a label outside the run still keeps its integer digits.
     /// Never authored.
     pub keeps_integers: bool,
-    /// Set by resolve on value labels whose places their set shares (`shared_places`): a zero among them trims its places
-    /// (`0%`, not `0.0%`). Never authored.
-    pub places_shared: bool,
+    /// Set by resolve on value labels whose places their set shares (`shared_places`): the fewest places a label prints,
+    /// each printing more only where its raw value has them (`at_value`). Never authored.
+    pub places_shared: Option<u32>,
     /// Set by the sub-unit vote on a money set with only a stray value under 1: a value label prints it as a bound
     /// ([`Self::floored`]). Never authored.
     pub floors_under_one: bool,
@@ -337,8 +337,7 @@ pub struct ResolvedFormat {
 
 /// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol and no letter. The
 /// run's ordinary labels (those with `ordinary_digits` integer digits) print at `pad` places, zeros included where they
-/// are digits of the raw number (`real_places`); any other
-/// label trims its zeros, up to the `decimals` ceiling.
+/// are digits of the raw number (`real_places`); any other label trims its zeros, up to the `decimals` ceiling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BareRun {
     pub exponent: i32,
@@ -505,7 +504,7 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         bare: None,
         suffixed: None,
         keeps_integers: false,
-        places_shared: false,
+        places_shared: None,
         floors_under_one: false,
     })
 }
@@ -522,13 +521,6 @@ fn is_money_format(format: &ResolvedFormat) -> bool {
                 || MONEY_CODES.contains(&stripped.to_uppercase().as_str()))
     };
     format.spec.contains('$') || affix_is_money(&format.prefix) || affix_is_money(&format.suffix)
-}
-
-/// The sub-unit vote: whether values inside the band below 1 are fewer than half the nonzero ones, so a set keeps its
-/// compact form and its value labels bound them (`<1`, `<$1`); else it prints them all.
-pub(crate) fn sub_unit_values_floor(values: &[f64]) -> bool {
-    let under = values.iter().filter(|value| in_sub_unit_band(**value)).count();
-    under > 0 && under * 2 < values.iter().filter(|value| **value != 0.0).count()
 }
 
 fn in_sub_unit_band(value: f64) -> bool {
@@ -573,18 +565,16 @@ pub fn sub_unit_spec_for_value(
     d3rs::format::sub_unit_spec_for_value(spec, &full, value).map_err(Diagnostic::refused)
 }
 
-/// The sub-unit vote over a money slot with a value inside the band: where such values are fewer than half of the
-/// nonzero ones the slot stays compact and its value labels bound them (`<$1`), else it prints its `_full` sibling
-/// slot-wide. A plain `number` slot keeps its spec and paints its sub-1 values per value
+/// The stray vote ([`d3rs::numeral_scale::has_strays`]) over a money slot: strays keep the slot compact and its value
+/// labels bound them (`<$1`); else a value its `_full` sibling shows (half a cent and up) prints that sibling slot-wide. A plain `number` slot keeps its spec and paints its sub-1 values per value
 /// ([`sub_unit_spec_for_value`]).
 fn vote_sub_unit(format: &mut ResolvedFormat, formats: Formats<'_>, values: &[f64]) -> Result<(), Diagnostic> {
     let raw = format.raw.clone();
     if let Some(raw) = raw.as_deref().filter(|raw| d3rs::format::sub_unit_fallback(raw).is_some()) {
-        let under = values.iter().filter(|value| in_sub_unit_band(**value)).count();
-        if is_money_format(format) && under > 0 {
-            if sub_unit_values_floor(values) {
+        if is_money_format(format) {
+            if d3rs::numeral_scale::has_strays(values) {
                 format.floors_under_one = true;
-            } else {
+            } else if values.iter().any(|value| in_sub_unit_band(*value)) {
                 format.spec = sub_unit_spec(raw, formats)?;
             }
         }
@@ -715,7 +705,7 @@ fn merge_tiers(
         bare: None,
         suffixed: None,
         keeps_integers: false,
-        places_shared: false,
+        places_shared: None,
         floors_under_one: false,
     })
 }

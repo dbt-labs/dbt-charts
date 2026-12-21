@@ -38,12 +38,12 @@ pub fn build_decimal_pad_table(precision: usize, digit_unit: &str, dot_unit: &st
 }
 
 /// `decimal_pad_table_for`'s gate: the precision a pad table is built at for a
-/// literal d3 spec, which is a trim-enabled fixed-point type with decimals
-/// (declared precision, or 6 when absent). `None` for every other spec, a
+/// literal d3 spec, which is a trim-enabled fixed-point or percent type with
+/// decimals (declared precision, or 6 when absent). `None` for every other spec, a
 /// native name or anything d3 cannot parse.
 pub fn pad_table_precision(spec: &str) -> Option<usize> {
     let parts = crate::format::parse_parts(spec).ok()?;
-    if !parts.trim || parts.type_ != 'f' {
+    if !parts.trim || !matches!(parts.type_, 'f' | '%') {
         return None;
     }
     Some(parts.precision.unwrap_or(6)).filter(|&precision| precision > 0)
@@ -113,10 +113,11 @@ mod tests {
     }
 
     #[test]
-    fn only_a_trim_fixed_point_spec_with_decimals_pads() {
+    fn only_a_trim_fixed_point_or_percent_spec_with_decimals_pads() {
         assert_eq!(pad_table_precision(",.2~f"), Some(2));
+        assert_eq!(pad_table_precision(".1~%"), Some(1));
         assert_eq!(pad_table_precision(",~f"), Some(6));
-        for spec in [",.2f", ",.0~f", ".3~s", "not a spec"] {
+        for spec in [",.2f", ",.0~f", ".1%", ".3~s", "not a spec"] {
             assert_eq!(pad_table_precision(spec), None, "{spec}");
         }
     }

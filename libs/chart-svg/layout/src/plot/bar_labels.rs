@@ -44,8 +44,8 @@ pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::
         let paint = |value: f64| format.paint_label(locale, value);
         for site in layer.sites.iter_mut().filter(|site| site.text.is_some()) {
             site.text = Some(match site.span.and_then(|span| span.label().lead()) {
-                Some(sign) => format!("{sign}{}", paint(site.value)?),
-                None => bind::value_labels::bounded(site.value, paint)?,
+                Some(sign) => format!("{sign}{}", format.paint_house(locale, site.value)?),
+                None => paint(site.value)?,
             });
         }
     }
@@ -54,15 +54,18 @@ pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::
         let Some(run) = run else { continue };
         let format = crate::plot::value_axis::run_format(run, axis, length)?;
         for (value, text) in texts {
-            *text = bind::value_labels::bounded(*value, |end| format.paint_label(locale, end))?;
+            *text = format.paint_label(locale, *value)?;
         }
     }
     Ok(Some(style))
 }
 
-/// The gap between a bar's end and a label sitting just past it (or just inside it), and each side
-/// of the room a horizontal label needs.
+/// The gap between a bar's end and a label just past it, each side of the room a horizontal label needs, and the gap a
+/// label keeps from a legend or ribbon.
 pub const LABEL_FIT_PADDING: f64 = 4.0;
+
+/// The gap between a bar's end and a label sitting just inside it.
+pub const LABEL_END_INSET: f64 = 6.0;
 
 /// `common.rs::VALUE_AXIS_BREATHING_ROOM`: the gap past a gutter measured on its own, and the gap a value
 /// label hanging past the plot keeps from the category labels.
@@ -209,8 +212,9 @@ pub fn funnel_label_fits(length: f64, thickness: f64, width: f64, font_size: f64
 /// `text_ink` alignment; `None` for a name that is no position.
 pub fn horizontal_offset(position: &str, (dx, dy): (Option<f64>, Option<f64>)) -> Option<(f64, f64, &'static str)> {
     let (default_dx, align) = match position {
-        "above" | "bottom" => (4.0, "left"),
-        "top" => (-4.0, "right"),
+        "above" => (LABEL_FIT_PADDING, "left"),
+        "bottom" => (LABEL_END_INSET, "left"),
+        "top" => (-LABEL_END_INSET, "right"),
         "middle" | "middle_aligned" => (0.0, "center"),
         _ => return None,
     };
@@ -277,8 +281,8 @@ pub fn plain_label_place(
     // A horizontal scale reads left to right; a reversed one runs a positive bar leftward, so
     // that bar takes a negative bar's labels and a negative bar a positive one's.
     let negative = (value < 0.0) != (horizontal && upward < 0.0);
-    // A vertical `top`/`bottom` label sits `LABEL_FIT_PADDING` in from its end, so it needs that room too.
-    let need = if !horizontal && matches!(position, "top" | "bottom") { need + LABEL_FIT_PADDING } else { need };
+    // A vertical `top`/`bottom` label sits `LABEL_END_INSET` in from its end, so it needs that room too.
+    let need = if !horizontal && matches!(position, "top" | "bottom") { need + LABEL_END_INSET } else { need };
     match position {
         "top" | "middle" | "bottom" if painted_extent(px, range, value) < need => {
             let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
@@ -326,15 +330,19 @@ pub fn span_spot((dx, dy): (Option<f64>, Option<f64>), position: &str, horizonta
     let (rises, from_zero) = (span.rises(), matches!(span, SpanLabel::FromZero { .. }));
     if horizontal {
         let (default_dx, anchor) = match (position, from_zero, rises) {
-            ("above", _, true) | ("bottom", _, true) | ("top", true, false) => (4.0, "start"),
-            ("above", _, false) | ("bottom", _, false) | ("top", true, true) => (-4.0, "end"),
+            ("above", _, true) => (LABEL_FIT_PADDING, "start"),
+            ("above", _, false) => (-LABEL_FIT_PADDING, "end"),
+            ("bottom", _, true) | ("top", true, false) => (LABEL_END_INSET, "start"),
+            ("bottom", _, false) | ("top", true, true) => (-LABEL_END_INSET, "end"),
             _ => (0.0, "middle"),
         };
         return LabelSpot { x: extent + dx.unwrap_or(default_dx), y: center + dy.unwrap_or(0.0), baseline: "middle", anchor };
     }
     let (baseline, default_dy) = match (position, from_zero, rises) {
-        ("above", _, true) | ("bottom", _, true) | ("top", true, false) => ("bottom", -4.0),
-        ("above", _, false) | ("bottom", _, false) | ("top", true, true) => ("top", 4.0),
+        ("above", _, true) => ("bottom", -LABEL_FIT_PADDING),
+        ("above", _, false) => ("top", LABEL_FIT_PADDING),
+        ("bottom", _, true) | ("top", true, false) => ("bottom", -LABEL_END_INSET),
+        ("bottom", _, false) | ("top", true, true) => ("top", LABEL_END_INSET),
         _ => ("middle", 0.0),
     };
     LabelSpot { x: center + dx.unwrap_or(0.0), y: extent + dy.unwrap_or(default_dy), baseline, anchor: "middle" }
@@ -354,7 +362,7 @@ pub fn label_spot(
 ) -> LabelSpot {
     if let Some(side @ (LabelSide::Out(_) | LabelSide::In(_))) = side {
         let dir = side.run();
-        let off = dir * LABEL_FIT_PADDING;
+        let off = dir * if matches!(side, LabelSide::Out(_)) { LABEL_FIT_PADDING } else { LABEL_END_INSET };
         return if horizontal_offset.is_some() {
             LabelSpot { x: extent + dx.unwrap_or(off), y: center + dy.unwrap_or(0.0), baseline: "middle", anchor: if dir > 0.0 { "start" } else { "end" } }
         } else {
@@ -378,8 +386,9 @@ pub fn label_spot(
     // positioned at its own pixel). A ranged bar's `top` label reads its row:
     // from zero it keeps the tip, inside a rise and past a fall; a change centers.
     let (baseline, map_measure_off) = match position {
-        "above" | "bottom" => ("bottom", -4.0),
-        "top" => ("top", 4.0),
+        "above" => ("bottom", -LABEL_FIT_PADDING),
+        "bottom" => ("bottom", -LABEL_END_INSET),
+        "top" => ("top", LABEL_END_INSET),
         _ => ("middle", 0.0),
     };
     LabelSpot { x: center + dx.unwrap_or(0.0), y: extent + dy.unwrap_or(map_measure_off), baseline, anchor: "middle" }
@@ -738,29 +747,46 @@ fn crowded(labels: impl IntoIterator<Item = (Bounds, Option<f64>)>) -> bool {
     tightest.is_finite() && widest > tightest
 }
 
-/// `layer` and its `sites` as they paint: where its labels do not fit their columns (one wider than its vertical bar, or two
-/// overlapping) and it names the ones to keep (`kept`), only those, past their bars' ends; then, from the last rank up, a
-/// label that overlaps another kept one drops, the later of two first. The first rank always stays.
-pub fn thinned<'l, 'a>(layer: &'l BarLabels, horizontal: bool, sites: Vec<Site<'a>>, at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, book: &FontBook) -> Result<(std::borrow::Cow<'l, BarLabels>, Vec<Site<'a>>), Diagnostic> {
+/// Whether `layer`'s labels over `sites` crowd as they paint ([`crowded`]): only a layer that names the ones to keep thins.
+pub fn crowds(layer: &BarLabels, horizontal: bool, sites: &[Site<'_>], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, book: &FontBook) -> Result<bool, Diagnostic> {
+    if layer.kept.is_none() {
+        return Ok(false);
+    }
+    let placed = place(layer, horizontal, sites, at, size, torn, book)?;
+    Ok(crowded(placed.iter().filter_map(|label| label.ink.map(|ink| (ink, (!horizontal).then_some(label.site.bar_width))))))
+}
+
+/// `layer` and its `sites` as they paint. An ordered axis at rest on a page (`anchors_only`) keeps only the `kept` ones, where
+/// they stand. Where the labels crowd (`crowds`: here, or in any panel read beside this one) and `kept` names the ones to keep,
+/// only those stand, past their bars' ends: from the last rank up, a label that overlaps another kept one drops, the later of two
+/// first, and the first rank always stays. A stack's totals keep the rest too, left to right, each that overlaps no total already kept.
+pub fn thinned<'l, 'a>(layer: &'l BarLabels, horizontal: bool, sites: Vec<Site<'a>>, at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, book: &FontBook, crowds: bool) -> Result<(std::borrow::Cow<'l, BarLabels>, Vec<Site<'a>>), Diagnostic> {
     let Some(ranked) = &layer.kept else { return Ok((std::borrow::Cow::Borrowed(layer), sites)) };
-    let placed = place(layer, horizontal, &sites, at, size, torn, book)?;
-    if !crowded(placed.iter().filter_map(|label| label.ink.map(|ink| (ink, (!horizontal).then_some(label.site.bar_width))))) {
+    if !crowds {
+        let sites = if layer.anchors_only { sites.into_iter().filter(|site| ranked.iter().any(|(row, _)| *row == site.label.row)).collect() } else { sites };
         return Ok((std::borrow::Cow::Borrowed(layer), sites));
     }
     let above = BarLabels { position: BarLabelPosition::Above, ..layer.clone() };
-    let rank = |site: &Site| ranked.iter().find(|(row, _)| *row == site.label.row).map(|&(_, rank)| rank);
+    let rest = (layer.kind == LabelKind::Total && !layer.anchors_only).then(|| ranked.iter().map(|&(_, rank)| rank + 1).max().unwrap_or(0));
+    let rank = |site: &Site| ranked.iter().find(|(row, _)| *row == site.label.row).map(|&(_, rank)| rank).or(rest);
     let sites: Vec<Site<'a>> = sites.into_iter().filter(|site| rank(site).is_some()).collect();
     let inks: Vec<Option<Bounds>> = place(&above, horizontal, &sites, at, size, torn, book)?.iter().map(|label| label.ink.filter(|ink| ink.x2 > ink.x1)).collect();
     let ranks: Vec<usize> = sites.iter().map(|site| rank(site).unwrap_or(0)).collect();
     let overlap = |a: &Bounds, b: &Bounds| a.x1 < b.x2 && b.x1 < a.x2 && a.y1 < b.y2 && b.y1 < a.y2;
-    let mut kept = vec![true; sites.len()];
-    for last in (1..=ranks.iter().copied().max().unwrap_or(0)).rev() {
+    let mut kept: Vec<bool> = ranks.iter().map(|rank| Some(*rank) != rest).collect();
+    let named = ranks.iter().copied().filter(|rank| Some(*rank) != rest).max().unwrap_or(0);
+    for last in (1..=named).rev() {
         for i in (0..sites.len()).rev().filter(|&i| ranks[i] == last) {
             let Some(ink) = &inks[i] else { continue };
             if (0..sites.len()).any(|j| j != i && kept[j] && inks[j].as_ref().is_some_and(|other| overlap(ink, other))) {
                 kept[i] = false;
             }
         }
+    }
+    let mut order: Vec<usize> = (0..sites.len()).filter(|&i| Some(ranks[i]) == rest).collect();
+    order.sort_by(|&a, &b| sites[a].center.total_cmp(&sites[b].center));
+    for i in order {
+        kept[i] = inks[i].as_ref().is_none_or(|ink| !(0..sites.len()).any(|j| kept[j] && inks[j].as_ref().is_some_and(|other| overlap(ink, other))));
     }
     let sites = sites.into_iter().zip(kept).filter_map(|(site, kept)| kept.then_some(site)).collect();
     Ok((std::borrow::Cow::Owned(above), sites))

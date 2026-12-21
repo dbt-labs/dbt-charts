@@ -10,8 +10,12 @@
 //! [`CalloutStyle::of`] derives the style from the chart's total `CalloutChartStyle` on the board's total
 //! `Style`: a `by_tone` color takes the tone's palette role, and stacks carry the emoji family. The card
 //! rectangle is [`failed`](super::failed)'s.
+//!
+//! A callout whose own style marks it `warning` or `info` (bind's [`CalloutSign`]) draws a sign in its first text's ink before
+//! that text, which wraps in what the sign leaves: the cut marker's warning triangle, or an "i" in a circle. A warning also
+//! draws a band of the pattern ladder's diagonal hatch inside its left border. A theme's tone draws neither.
 
-use bind::bound::Callout;
+use bind::bound::{Callout, CalloutSign};
 use board_model::palette;
 use board_model::style::callout::CalloutChartStyle;
 use board_model::style::style::Style;
@@ -30,6 +34,15 @@ use super::failed::{card_rect, code_family, Border, Face, Padding, Weight, LINE_
 const MAX_TITLE_LINES: usize = 3;
 /// callout.rs:`compose`. The least width the text may wrap in.
 const MIN_CONTENT_WIDTH: f64 = 40.0;
+/// The warning triangle's height and baseline in its text's line, as shares of the text's size.
+const CAP_HEIGHT: f64 = 0.72;
+const CAP_BASELINE: f64 = 0.9;
+/// The gap after a toned callout's sign, as a share of its first text's size.
+const SIGN_GAP: f64 = 0.4;
+/// The width of a warning's band of hatch inside its left border.
+const BAND_W: f64 = 6.0;
+/// The pattern ladder rung a warning's band draws: the `one-ink` ladder's first step of four, its diagonal hatch.
+const BAND_LADDER: (&str, &str) = ("one-ink", "4");
 
 /// A title or message: its face and where it sits from its anchor.
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +148,8 @@ pub struct Plan {
     /// Each block with the height it is drawn at: its own, or its line cap when taller.
     title: Option<(Block, f64)>,
     message: (Block, f64),
+    /// The size of the sign the first text follows and the room it takes, where the author marked the callout's tone.
+    sign: Option<(f64, f64)>,
     /// The card's least height: its content and padding, at least the minimum card height.
     pub natural_height: f64,
     /// The texts its clip ids are hashed over: the title and message after their project
@@ -260,23 +275,28 @@ pub fn plan(card: &CalloutCard, book: &FontBook, width: f64) -> Result<Plan, Dia
     if let (Some(authored), Some(title)) = (&card.callout.authored.title, &card.callout.title) {
         check_images_written_out(authored, title)?;
     }
+    // A marked callout's sign sits before its first text, the title or else the message, which wraps in what is left.
+    let first = if card.callout.title.is_some() { &style.title } else { &style.message };
+    let sign = card.callout.sign.map(|_| (first.face.size, first.face.size * (1.0 + SIGN_GAP)));
+    let indent = sign.map_or(0.0, |(_, room)| room);
     let own = std::cell::RefCell::new(mdsvg::StyleScope::default());
     let scope = card.scope.unwrap_or(&own);
     let title_text = card.callout.title.as_deref().map(|text| resolved_text(text, card.images, card.id)).transpose()?;
     let title = match &title_text {
         Some(text) => {
             let renderer = markdown_renderer(book, style, &style.title, link)?;
-            let block = markdown_block(&renderer, text, content_width, &mut scope.borrow_mut())?;
+            let block = markdown_block(&renderer, text, (content_width - indent).max(MIN_CONTENT_WIDTH), &mut scope.borrow_mut())?;
             Some(capped(block, &style.title.face, MAX_TITLE_LINES, card.id, "title", card.callout.title.as_deref().unwrap_or(text), &mut diagnostics))
         }
         None => None,
     };
     let message_text = resolved_text(&card.callout.message, card.images, card.id)?;
     let renderer = markdown_renderer(book, style, &style.message, link)?;
-    let block = markdown_block(&renderer, &message_text, content_width, &mut scope.borrow_mut())?;
+    let message_width = if title.is_some() { content_width } else { (content_width - indent).max(MIN_CONTENT_WIDTH) };
+    let block = markdown_block(&renderer, &message_text, message_width, &mut scope.borrow_mut())?;
     let message = capped(block, &style.message.face, MAX_MESSAGE_LINES, card.id, "message", &card.callout.message, &mut diagnostics);
     let natural_height = content_height(pad, title.as_ref().map(|(_, height)| *height), style.section_gap, message.1).max(MIN_HEIGHT);
-    Ok(Plan { width: w, content_width, title, message, natural_height, title_text, message_text, diagnostics })
+    Ok(Plan { width: w, content_width, title, message, sign, natural_height, title_text, message_text, diagnostics })
 }
 
 /// callout.rs:`compose`'s `natural_height` before its floor: the padding, the drawn title and its
@@ -342,23 +362,70 @@ pub fn draw(card: &CalloutCard, plan: Plan, height: f64) -> Vec<Node> {
     let h = height;
     let hash = clip_hash(card, &plan);
     let content_width = plan.content_width;
-    let clip = |prefix: &str, block: &Block, drawn: f64| (block.height > drawn).then(|| (format!("{prefix}-clip-{hash}"), content_width, drawn));
+    let clip = |prefix: &str, block: &Block, width: f64, drawn: f64| (block.height > drawn).then(|| (format!("{prefix}-clip-{hash}"), width, drawn));
     let mut children = vec![card_rect(&style.background, &style.border, plan.width, 0.0, h)];
+    if card.callout.sign == Some(CalloutSign::Warning) {
+        children.extend(hatch_band(style, plan.width, h, &hash));
+    }
     let mut body = Vec::new();
     let mut current_y = pad.top;
+    let indent = plan.sign.map_or(0.0, |(_, room)| room);
+    // The first text wrapped in what its sign leaves, as `plan` laid it out.
+    let beside_sign = (content_width - indent).max(MIN_CONTENT_WIDTH);
+    let mut sign = card.callout.sign.zip(plan.sign);
     if let (Some((title, drawn)), Some(text)) = (plan.title, plan.title_text.as_deref()) {
-        let clipped = clip("title", &title, drawn);
+        let clipped = clip("title", &title, beside_sign, drawn);
         children.extend(title.styles);
-        body.extend(block_nodes(title.nodes, (pad.left, current_y + style.title.y_offset), clipped, text, Some("title")));
+        let y = current_y + style.title.y_offset;
+        body.extend(sign.take().map(|(kind, (size, _))| sign_node(kind, size, &style.title.face.color, (pad.left, y))));
+        body.extend(block_nodes(title.nodes, (pad.left + indent, y), clipped, text, Some("title")));
         current_y += drawn + style.section_gap;
     }
     let (message, drawn) = plan.message;
-    let clipped = clip("msg", &message, drawn);
+    let (shift, width) = if sign.is_some() { (indent, beside_sign) } else { (0.0, content_width) };
+    let clipped = clip("msg", &message, width, drawn);
     children.extend(message.styles);
-    body.extend(block_nodes(message.nodes, (pad.left, current_y + style.message.y_offset), clipped, &plan.message_text, None));
+    let y = current_y + style.message.y_offset;
+    body.extend(sign.take().map(|(kind, (size, _))| sign_node(kind, size, &style.message.face.color, (pad.left, y))));
+    body.extend(block_nodes(message.nodes, (pad.left + shift, y), clipped, &plan.message_text, None));
     children.extend(body);
     let extent = Extent { width: plan.width, height: h };
     vec![Node::new(Role::Chrome, Attrs::new().quick("class", "dbt-chart-callout"), Shape::Svg { extent, children })]
+}
+
+/// A toned callout's sign in `ink` on its text's first line, `size` its text's size, its left at `at`: the warning triangle for a
+/// warning, an "i" in a circle for info.
+fn sign_node(kind: CalloutSign, size: f64, ink: &str, at: (f64, f64)) -> Node {
+    let top = (size * LINE_HEIGHT_RATIO - size) / 2.0;
+    let (tone, mark) = match kind {
+        CalloutSign::Warning => ("warning", vec![crate::board::cut_marker::warning_triangle((0.0, top + size * CAP_BASELINE), size * CAP_HEIGHT, Attrs::new().set("fill", ink))]),
+        CalloutSign::Info => {
+            let line = (size / 12.0).max(1.0);
+            let stem = size * 0.14;
+            let mid = size / 2.0 - stem / 2.0;
+            let solid = |(x, y, w, h): (f64, f64, f64, f64)| Node::rect(Role::Chrome, (x, top + y, w, h), Attrs::new().set("fill", ink));
+            let outline = Attrs::new().set("fill", "none").set("stroke", ink).num("stroke-width", line);
+            ("info", vec![Node::circle(Role::Chrome, (size / 2.0, top + size / 2.0), (size - line) / 2.0, outline), solid((mid, size * 0.22, stem, stem)), solid((mid, size * 0.44, stem, size * 0.34))])
+        }
+    };
+    Node::group(Role::Chrome, Attrs::new().set("data-dbt-callout-sign", tone), mark).translate(at.0, at.1)
+}
+
+/// A warning's band of the pattern ladder's diagonal hatch, inside the card's border along its left edge, in the border's
+/// ink on the card's ground, clipped to the card's inside.
+fn hatch_band(style: &CalloutStyle, w: f64, h: f64, hash: &str) -> Vec<Node> {
+    let (ladder, count) = BAND_LADDER;
+    let step = &crate::pattern::library::shipped().ladders[ladder][count][0];
+    let (ink, ground) = (style.border.color.as_str(), style.background.as_str());
+    let (marks, under) = if step.step.inverse { (ground, ink) } else { (ink, ground) };
+    let (tile_id, clip_id) = (format!("callout-hatch-{hash}"), format!("callout-band-clip-{hash}"));
+    let tile = crate::pattern::tile_node(&tile_id, &tile_id, &step.step.tile, marks, under);
+    let inner = style.border.width / 2.0;
+    let rx = (style.border.radius - inner).max(0.0);
+    let clip = Node::new(Role::Chrome, Attrs::new().quick("id", &clip_id), Shape::ClipPath(vec![Node::new(Role::Chrome, Attrs::new(), Shape::Rect { x: inner, y: inner, w: w - 2.0 * inner, h: h - 2.0 * inner, rx })]));
+    let band = (inner, inner, BAND_W, h - 2.0 * inner);
+    let attrs = Attrs::new().set("fill", format!("url(#{tile_id})")).set("clip-path", format!("url(#{clip_id})")).set("data-dbt-callout-band", "warning");
+    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![tile, clip])), Node::rect(Role::Chrome, band, attrs)]
 }
 
 impl Family for CalloutCard<'_> {

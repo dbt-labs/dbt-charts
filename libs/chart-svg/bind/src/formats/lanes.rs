@@ -14,6 +14,10 @@ pub struct ColumnScale {
     pub exponent: i32,
     pub digit_spec: String,
     pub repeat: bool,
+    /// A house format's shared places (`set_value_places`), named by `digit_spec` too: each cell prints them where
+    /// they are digits of its raw value (`real_places`: `9.0` for 9,000 in K, `88` beside `84.3`); `None` prints every
+    /// cell through `digit_spec`.
+    pub places: Option<u32>,
 }
 
 impl ResolvedFormat {
@@ -32,7 +36,20 @@ impl ResolvedFormat {
 
 impl ColumnScale {
     pub fn scaled(&self) -> ScaledColumn<'_> {
-        ScaledColumn { exponent: self.exponent, digit_spec: &self.digit_spec, repeat: self.repeat }
+        ScaledColumn { exponent: self.exponent, digit_spec: &self.digit_spec, repeat: self.repeat, places: self.places }
+    }
+}
+
+impl ScaledColumn<'_> {
+    /// The fixed-point spec one cell of raw `value` prints through, in the column's tier.
+    pub fn cell_spec(&self, value: f64) -> String {
+        match self.places {
+            Some(places) => {
+                let lead = self.digit_spec.split_once('.').map_or(",", |(lead, _)| lead);
+                format!("{lead}.{}f", if value == 0.0 { 0 } else { d3rs::numeral_scale::real_places(value, self.exponent, places) })
+            }
+            None => self.digit_spec.to_string(),
+        }
     }
 }
 
@@ -122,6 +139,7 @@ pub struct ScaledColumn<'a> {
     /// `SuffixMode.REPEAT` picks the narrative register; else analytic. Every
     /// nonzero row paints the word either way: a magnitude changes the value.
     pub repeat: bool,
+    pub places: Option<u32>,
 }
 
 /// `format_kpi_parts`' switches.
@@ -217,15 +235,8 @@ pub fn format_kpi_parts(locale: &locale::NumberLocale, value: f64, f: &FormatPar
     let mut d3_suffix = String::new();
     let mut number_str;
     if format_spec.is_empty() {
-        // No spec is exact digits, an integral value
-        // below 1e15 through d3's `,d` (a negative zero is `0`) and every
-        // other float through `,.2f`, under the board's locale; d3 supplies
-        // the house minus.
-        number_str = if value == value.trunc() && value.abs() < 1e15 {
-            locale::d3_format(locale, ",d", if value == 0.0 { 0.0 } else { value })?
-        } else {
-            locale::d3_format(locale, d3rs::format::SUB_UNIT_NUMBER_SPEC, value)?
-        };
+        // No spec prints up to two places, trimmed, under the board's locale (a negative zero is `0`); d3 supplies the house minus.
+        number_str = locale::d3_format(locale, ",.2~f", if value == 0.0 { 0.0 } else { value })?;
     } else {
         if format_spec.contains('$') {
             [d3_prefix, d3_suffix] =
@@ -242,17 +253,9 @@ pub fn format_kpi_parts(locale: &locale::NumberLocale, value: f64, f: &FormatPar
         if let Some(scale) = &o.shared_scale {
             // The column's one baked magnitude, never the value's own SI
             // letter.
-            number_str = locale::d3_format(locale, scale.digit_spec, value / 10_f64.powi(scale.exponent))?;
-            if value != 0.0 && !number_str.chars().any(|c| ('1'..='9').contains(&c)) {
-                // Too small for the column's decimals: the grid's smallest
-                // step as a bound, never a bare zero.
-                let decimals = d3rs::format::parse_parts(scale.digit_spec)?
-                    .precision
-                    .ok_or_else(|| format!("baked digit spec {:?} has no precision", scale.digit_spec))?;
-                let step = 10_f64.powi(-(decimals as i32)).copysign(value);
-                let bound = if value > 0.0 { "<" } else { ">" };
-                number_str = format!("{bound}{}", locale::d3_format(locale, scale.digit_spec, step)?);
-            }
+            let scaled = value / 10_f64.powi(scale.exponent);
+            let cell_spec = scale.cell_spec(value);
+            number_str = d3rs::numeral_scale::bounded(scaled, |v| locale::d3_format(locale, &cell_spec, v))?;
             if value != 0.0 {
                 let analytic = match f.notation {
                     None => !scale.repeat,
@@ -386,4 +389,3 @@ pub fn suffix_at_register(locale: &locale::NumberLocale, exponent: i32, analytic
 fn printed_magnitude_word(locale: &locale::NumberLocale, d3_suffix: &str, notation: &str) -> Result<String, String> {
     Ok(locale.magnitude_word(d3_suffix, notation)?.unwrap_or_else(|| d3_suffix.to_string()))
 }
-

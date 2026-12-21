@@ -40,6 +40,8 @@ Jinja helpers in query SQL:
 {{ helper('filter_date_range') }}
 {{ helper('identifier') }}
 
+A source with `metricflow:` carries a semantic bundle: its queries use `AGG()` for declared calculations, `relationship.attribute` paths, and constellations as tables. Read the semantic-query skill before writing one.
+
 ## Charts
 
 {{ keys('chart_common') }}

@@ -62,7 +62,7 @@ def test_unresolved_source_raises_query_error_not_duckdb_parse_error(
 
     msg = str(exc_info.value)
     assert "my_bigquery" in msg
-    assert "not found" in msg.lower()
+    assert "has no connection" in msg.lower()
     lowered = msg.lower()
     assert "parser" not in lowered
     assert "syntax" not in lowered

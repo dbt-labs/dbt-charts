@@ -1423,8 +1423,7 @@
         const form = light.form;
         const tag = el.tagName.toLowerCase();
         if (tag === 'text' || isSymbolMark(el)) {
-            const plate = el.previousElementSibling;
-            if (tag === 'text' && plate && plate.tagName.toLowerCase() === 'rect' && plate.getAttribute('pointer-events') === 'none') next.set(plate, { visibility: 'hidden' });
+            if (tag === 'text') groundsOf(el).forEach(function (under) { next.set(under, { visibility: 'hidden' }); });
             next.set(el, { visibility: 'hidden' });
             return;
         }
@@ -1432,7 +1431,7 @@
         const fill = own('fill');
         const stroke = own('stroke');
         if (isPatternUrl(fill) || isColor(fill)) {
-            const ink = isPatternUrl(fill) ? patternInk(el, fill, stroke)
+            const ink = isPatternUrl(fill) ? patternInk(el, fill, stroke, light.canvas)
                 : fill.toLowerCase() === light.canvas.toLowerCase() ? stroke : fill;
             if (!isColor(ink)) return;
             next.set(el, { fill: light.canvas, stroke: ink, 'stroke-width': form.outline + 'px', 'stroke-dasharray': form.dash.join(','), 'shape-rendering': 'auto' });
@@ -1442,18 +1441,32 @@
         next.set(el, { 'stroke-width': form.lineWidth + 'px', 'stroke-dasharray': form.dash.join(','), 'stroke-linecap': 'butt' });
     }
 
-    /*{# A patterned mark's ink: its own stroke, or the outline its pattern draws inside. #}*/
-    function patternInk(el, fill, stroke) {
+    /*{# A patterned mark's ink: its own stroke, or the first paint its pattern draws that is not #}*/
+    /*{# the canvas (canvas lines on an ink ground take the ground). #}*/
+    function patternInk(el, fill, stroke, canvas) {
         if (isColor(stroke)) return stroke;
         const source = el.ownerDocument.getElementById(patternPaint(fill).id);
-        const edge = source && source.querySelector('[stroke]');
-        return edge && edge.getAttribute('stroke');
+        const paints = source ? Array.prototype.flatMap.call(source.querySelectorAll('[fill], [stroke]'), function (node) {
+            return [node.getAttribute('fill'), node.getAttribute('stroke')];
+        }) : [];
+        return paints.find(function (paint) { return isColor(paint) && paint.toLowerCase() !== canvas.toLowerCase(); });
+    }
+
+    /*{# The grounds a printed value stands on: the inert rects just ahead of it (a plate, and #}*/
+    /*{# the covers over the pattern dots it touches). #}*/
+    function groundsOf(text) {
+        const grounds = [];
+        for (let el = text.previousElementSibling; el && el.tagName.toLowerCase() === 'rect' && el.getAttribute('pointer-events') === 'none'; el = el.previousElementSibling) {
+            grounds.push(el);
+        }
+        return grounds;
     }
 
     /*{# Lifts the series' marks (a line or area, dots, bars, wedges) and the #}*/
     /*{# labels that belong to them after their plot's last mark group, so #}*/
     /*{# they paint over overlapping receded series. A name is never lifted: #}*/
-    /*{# it is under the pointer. A faceted chart lifts within each panel. #}*/
+    /*{# it is under the pointer, so the lift goes in under the plot's first #}*/
+    /*{# direct name. A faceted chart lifts within each panel. #}*/
     /*{# The lifted group takes no pointer events; clearHoverEmphasis puts #}*/
     /*{# every node back. #}*/
     function raiseSeries(state, handle, ink) {
@@ -1476,7 +1489,9 @@
             const lifted = document.createElementNS(SVG_NS, 'g');
             lifted.setAttribute('data-dbt-raised', '');
             lifted.setAttribute('pointer-events', 'none');
-            plot.insertBefore(lifted, marks[marks.length - 1].nextSibling);
+            const last = marks[marks.length - 1];
+            const name = plot.querySelector(':scope > text[data-dbt-series]:not([data-dbt-category])');
+            plot.insertBefore(lifted, name && name.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING ? name : last.nextSibling);
             Array.from(new Set(units)).forEach(function (node) {
                 state.emphasis.raised.push({ node: node, parent: node.parentNode, next: node.nextSibling });
                 lifted.appendChild(node);

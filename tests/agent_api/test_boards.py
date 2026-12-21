@@ -1941,7 +1941,7 @@ class TestRaiseOnDashboardFailure:
 
         fe = self._board_error(ERR_SOURCE_NOT_FOUND_EMPTY, source="s", advice="")
         assert REGISTRY.get(fe.code).domain == "execute"
-        with pytest.raises(ValueError, match="not found") as excinfo:
+        with pytest.raises(ValueError, match="has no connection") as excinfo:
             raise_on_dashboard_failure(
                 BoardRenderResult(status="failed", board_error=fe)
             )

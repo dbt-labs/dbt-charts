@@ -616,6 +616,7 @@ def test_configured_trailer_advertises_every_tool_and_resource_family(
     assert trailer_tools == canonical_tools, (
         f"Trailer drift vs ALL_TOOLS — missing {canonical_tools - trailer_tools}, extra {trailer_tools - canonical_tools}"
     )
+    assert "describe_semantics when a source declares metricflow:" in output
 
     resources_block = "\n".join(
         line for line in output.splitlines() if "Resources:" in line or "dct://" in line

@@ -9,6 +9,8 @@ untouched.
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
 import sys
 import textwrap
 import threading
@@ -19,13 +21,14 @@ from typing import Any
 
 import duckdb
 import pytest
+import sqlglot
 import yaml
 from pydantic import ValidationError
 
 from dbt_charts.agent_api.query import execute_query
 from dbt_charts.agent_api.semantics import describe_semantics, semantic_diagnostics
 from dbt_charts.cli.filesystem_project import FilesystemProject
-from dbt_charts.core.diagnostics.execution import QueryError
+from dbt_charts.core.diagnostics.execution import ExecutionError, QueryError
 from dbt_charts.core.execute import metricflow
 from dbt_charts.core.execute.compose import semantic_layer
 from dbt_charts.core.execute.env import build_exec_env
@@ -213,6 +216,29 @@ def test_dataset_query_compiles_and_runs(tmp_path: Path) -> None:
         )
     )
     assert rows == [("media", 10.0), ("retail", 150.0)]
+
+
+@needs_metricflow
+def test_scalar_subquery_keeps_a_sibling_cte_used_by_the_outer_join(
+    tmp_path: Path,
+) -> None:
+    rows = _run(
+        _project(tmp_path, metricflow=REQUIRED),
+        """
+        WITH bounds AS (
+            SELECT MIN(total) AS minimum FROM invoices
+        ), repeat_buyers AS (
+            SELECT account_id FROM invoices GROUP BY 1 HAVING COUNT(*) > 1
+        )
+        SELECT COUNT(*) AS accounts,
+               (SELECT COUNT(*) FROM invoices, bounds
+                WHERE total >= bounds.minimum) AS invoices,
+               COUNT(repeat_buyers.account_id) AS repeat_accounts
+        FROM accounts
+        LEFT JOIN repeat_buyers ON repeat_buyers.account_id = accounts.id
+        """,
+    )
+    assert rows == [{"accounts": 2, "invoices": 3, "repeat_accounts": 1}]
 
 
 @needs_metricflow
@@ -680,3 +706,211 @@ def test_a_changed_required_flag_changes_the_cache_key(tmp_path: Path) -> None:
         )
     )
     assert key(FilesystemProject(tmp_path)) != before
+
+
+_LEGACY_MANIFEST = {
+    "semantic_models": [
+        {
+            "name": "invoices",
+            "node_relation": {
+                "alias": "invoices",
+                "schema_name": "main",
+                "database": "warehouse",
+                "relation_name": '"warehouse"."main"."invoices"',
+            },
+            "defaults": {"agg_time_dimension": "created_at"},
+            "entities": [
+                {"name": "invoice", "type": "primary", "expr": "id"},
+                {"name": "account", "type": "foreign", "expr": "account_id"},
+            ],
+            "measures": [{"name": "invoiced", "agg": "sum", "expr": "total"}],
+            "dimensions": [
+                {
+                    "name": "created_at",
+                    "type": "time",
+                    "type_params": {"time_granularity": "day"},
+                }
+            ],
+        },
+        {
+            "name": "accounts",
+            "node_relation": {
+                "alias": "accounts",
+                "schema_name": "main",
+                "database": "warehouse",
+                "relation_name": '"warehouse"."main"."accounts"',
+            },
+            "entities": [{"name": "account", "type": "primary", "expr": "id"}],
+            "measures": [],
+            "dimensions": [{"name": "industry", "type": "categorical"}],
+        },
+    ],
+    "metrics": [
+        {
+            "name": "revenue",
+            "type": "simple",
+            "type_params": {
+                "measure": {"name": "invoiced"},
+                "input_measures": [{"name": "invoiced"}],
+            },
+        }
+    ],
+    "project_configuration": {"time_spine_table_configurations": []},
+    "saved_queries": [],
+}
+
+
+@needs_metricflow
+def test_a_converted_legacy_semantic_manifest_is_queryable(tmp_path: Path) -> None:
+    """The documented path: `metricflow-serve convert-legacy`, then `metricflow:`."""
+    project = _project(tmp_path)
+    (tmp_path / "semantics" / "fragment.yaml").unlink()
+    manifest = tmp_path / "semantic_manifest.json"
+    manifest.write_text(json.dumps(_LEGACY_MANIFEST))
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "metricflow_sql.server.serve",
+            "convert-legacy",
+            str(manifest),
+            str(tmp_path / "semantics" / "fragment.json"),
+            "--bundle",
+            "shop",
+            "--dialect",
+            "duckdb",
+        ],
+        check=True,
+    )
+    rows = _table(
+        _run(
+            project,
+            "SELECT account.industry AS industry, AGG(revenue) AS revenue\n"
+            "FROM legacy.metrics GROUP BY 1",
+        )
+    )
+    assert rows == [("media", 10.0), ("retail", 150.0)]
+
+
+@needs_metricflow
+def test_a_bundle_in_a_dialect_that_uppercases_names_compiles(tmp_path: Path) -> None:
+    """Snowflake folds unquoted names to upper case, the bundle's own name included."""
+    project = _project(tmp_path)
+    (tmp_path / "semantics" / "fragment.yaml").write_text(
+        FRAGMENT.replace("dialect: duckdb", "dialect: snowflake")
+    )
+    layer = SemanticLayer.load(project, MetricFlowConfig(path="semantics"))
+    compiled = layer.compile(
+        "SELECT account.industry AS industry, AGG(invoiced_total) AS total\n"
+        "FROM invoices GROUP BY 1",
+        "snowflake",
+        "snowflake",
+    )
+    assert "SUM(" in compiled
+
+
+@needs_metricflow
+def test_redshift_output_has_no_aggregate_filter_clause(tmp_path: Path) -> None:
+    """Redshift has no `FILTER (WHERE ...)`; a filtered metric becomes a CASE."""
+    project = _project(tmp_path)
+    fragment = FRAGMENT.replace(
+        "expr: SUM(total)", "expr: SUM(total) FILTER (WHERE total > 20)"
+    )
+    assert fragment != FRAGMENT
+    (tmp_path / "semantics" / "fragment.yaml").write_text(fragment)
+    layer = SemanticLayer.load(project, MetricFlowConfig(path="semantics"))
+    compiled = layer.compile(
+        "SELECT AGG(invoiced_total) AS total FROM invoices", "redshift", "redshift"
+    )
+    assert "FILTER" not in compiled
+    assert "CASE WHEN" in compiled
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "SELECT a.x, b.y FROM (SELECT 1 AS x WHERE FALSE) a FULL OUTER JOIN (SELECT 2 AS y) b ON TRUE",
+        "SELECT a.x, b.y FROM (SELECT COUNT(*) AS x HAVING FALSE) a FULL OUTER JOIN (SELECT COUNT(*) AS y) b ON TRUE",
+        "WITH a AS (SELECT 1 AS x WHERE FALSE), b AS (SELECT COUNT(*) AS y) SELECT a.x, b.y FROM a FULL OUTER JOIN b ON TRUE",
+        "SELECT a.x, c.z FROM (SELECT COUNT(*) AS x) a INNER JOIN (SELECT COUNT(*) AS y) b ON FALSE FULL OUTER JOIN (SELECT COUNT(*) AS z) c ON TRUE",
+    ],
+)
+def test_redshift_does_not_lose_the_nonempty_side_of_an_unproven_full_join(
+    query: str,
+) -> None:
+    with duckdb.connect() as connection:
+        assert connection.execute(query).fetchall()
+    with pytest.raises(ExecutionError, match="guaranteed scalar totals") as raised:
+        metricflow._for_redshift(query)
+    assert raised.value.code.code == "ERR-METRICFLOW-COMPILE-FAILED"
+
+
+@pytest.mark.parametrize(
+    "aggregate",
+    [
+        "COUNT(*)",
+        "COUNT()",
+        "COUNT(DISTINCT x)",
+        "SUM(x)",
+        "AVG(x)",
+        "LISTAGG(label, '|') WITHIN GROUP (ORDER BY label)",
+        "PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY x)",
+    ],
+)
+@pytest.mark.parametrize("empty", [False, True])
+def test_redshift_filtered_aggregates_preserve_values_and_empty_input(
+    aggregate: str, empty: bool
+) -> None:
+    sql = f"""WITH t AS (
+        SELECT 1 AS x, 'a' AS label, TRUE AS keep_row
+        UNION ALL SELECT 2, 'excluded', FALSE
+        UNION ALL SELECT 1, 'b', TRUE
+        UNION ALL SELECT NULL, 'null', TRUE
+    ) SELECT {aggregate} FILTER (WHERE keep_row) AS result FROM t"""
+    if empty:
+        sql += " WHERE FALSE"
+    expected_sql = sqlglot.parse_one(sql, read="redshift").sql(dialect="duckdb")
+    rewritten = metricflow._for_redshift(sql)
+    assert "FILTER" not in rewritten
+    actual_sql = sqlglot.parse_one(rewritten, read="redshift").sql(dialect="duckdb")
+    with duckdb.connect() as connection:
+        assert (
+            connection.execute(actual_sql).fetchall()
+            == connection.execute(expected_sql).fetchall()
+        )
+
+
+@pytest.mark.parametrize(
+    "aggregate",
+    ["COUNT(DISTINCT x, y)", "ROW_NUMBER()", "unknown_aggregate(x, y)", "ARRAY_AGG(x)"],
+)
+def test_redshift_refuses_filtered_aggregates_it_cannot_rewrite_safely(
+    aggregate: str,
+) -> None:
+    with pytest.raises(ExecutionError, match="FILTER") as raised:
+        metricflow._for_redshift(f"SELECT {aggregate} FILTER (WHERE keep_row) FROM t")
+    assert raised.value.code.code == "ERR-METRICFLOW-COMPILE-FAILED"
+
+
+@needs_metricflow
+@pytest.mark.parametrize(
+    "empty_tables", [(), ("invoices",), ("charges",), ("invoices", "charges")]
+)
+def test_redshift_constellation_total_joins_its_single_rows_without_a_full_join(
+    tmp_path: Path,
+    empty_tables: tuple[str, ...],
+) -> None:
+    """Redshift cannot plan `FULL OUTER JOIN ... ON TRUE`, which a total compiles to."""
+    layer = SemanticLayer.load(_project(tmp_path), MetricFlowConfig(path="semantics"))
+    query = "SELECT AGG(invoiced_total) AS invoiced, AGG(charged_amount) AS charged FROM billing"
+    assert "FULL OUTER JOIN" in layer.compile(query, "duckdb", "duckdb")
+    compiled = layer.compile(query, "redshift", "redshift")
+    assert "FULL OUTER JOIN" not in compiled
+    assert "CROSS JOIN" in compiled
+    with duckdb.connect(str(tmp_path / "warehouse.duckdb")) as connection:
+        for table in empty_tables:
+            connection.execute(f"DELETE FROM {table}")
+        expected = connection.execute(
+            layer.compile(query, "duckdb", "duckdb")
+        ).fetchall()
+        assert connection.execute(compiled).fetchall() == expected

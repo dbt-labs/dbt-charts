@@ -25,7 +25,10 @@ from typing import TYPE_CHECKING
 
 import sqlglot
 from sqlglot import exp
-from sqlglot.errors import SqlglotError
+from sqlglot.dialects.dialect import no_filter_sql
+from sqlglot.dialects.redshift import Redshift
+from sqlglot.errors import ErrorLevel, SqlglotError
+from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from dbt_charts.core.diagnostics.codes import (
     ERR_METRICFLOW_BUNDLE_INVALID,
@@ -51,7 +54,7 @@ if TYPE_CHECKING:
     # Optional at runtime: imported inside the methods that need it.
     from metricflow_sql.registry.memory import InMemoryRegistry
 
-INSTALL_HINT = "pip install 'metricflow-sql[yaml]>=0.5.4'"
+INSTALL_HINT = "pip install 'metricflow-sql[yaml]>=0.7.0'"
 
 # The sentinel `sql_literals.INLINE_PLACEHOLDERS` renders a variable as. MetricFlow
 # validates every bare name as a column, so a sentinel crosses its compiler as a
@@ -102,6 +105,113 @@ _BUILD_LOCK = threading.Lock()
 # times the bundle's size in memory: a long-lived server keeps the few in use, not
 # every version it has seen.
 _LAYER_CACHE_SIZE = 4
+
+
+def _scalar_total(source: Scope | exp.Table) -> bool:
+    if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select):
+        return False
+    select = source.expression
+    if any(
+        select.args.get(key) is not None
+        for key in ("group", "having", "qualify", "limit", "offset")
+    ):
+        return False
+    return any(
+        aggregate.find_ancestor(exp.Select) is select
+        and aggregate.find_ancestor(exp.Window, exp.Select) is select
+        for projection in select.expressions
+        for aggregate in projection.find_all(exp.AggFunc)
+    )
+
+
+def _for_redshift(sql: str) -> str:
+    """Lower supported FILTER aggregates and proven scalar-total joins.
+
+    A global aggregate emits one row even on empty input. Grouping, HAVING,
+    QUALIFY and row limits remove that guarantee, so their full joins are refused.
+    """
+    tree = sqlglot.parse_one(sql, read="redshift")
+    for scope in traverse_scope(tree):
+        select = scope.expression
+        if (
+            not isinstance(select, exp.Select)
+            or not (source := select.args.get("from_"))
+            or not (joins := select.args.get("joins"))
+        ):
+            continue
+        left = scope.sources.get(source.alias_or_name)
+        scalar = left is not None and _scalar_total(left)
+        for join in joins:
+            right = scope.sources.get(join.alias_or_name)
+            right_scalar = right is not None and _scalar_total(right)
+            on = join.args.get("on")
+            unconditional = isinstance(on, exp.Boolean) and on.this
+            if join.side == "FULL" and unconditional:
+                if not (scalar and right_scalar):
+                    raise ExecutionError.from_code(
+                        ERR_METRICFLOW_COMPILE_FAILED,
+                        reason="Redshift FULL JOIN ON TRUE requires guaranteed scalar totals on both sides",
+                    )
+                join.set("side", None)
+                join.set("kind", "CROSS")
+                join.set("on", None)
+            scalar = (
+                scalar
+                and right_scalar
+                and (join.kind == "CROSS" or (not join.side and unconditional))
+            )
+    generator = Redshift().generator(
+        unsupported_level=ErrorLevel.IMMEDIATE, pretty=True
+    )
+    for clause in reversed(list(tree.find_all(exp.Filter))):
+        aggregate = clause.this
+        if isinstance(aggregate, exp.IgnoreNulls):
+            aggregate = aggregate.this
+        if isinstance(aggregate, exp.WithinGroup):
+            aggregate = aggregate.this
+        if not isinstance(
+            aggregate,
+            (
+                exp.Count,
+                exp.Sum,
+                exp.Avg,
+                exp.Min,
+                exp.Max,
+                exp.Median,
+                exp.Stddev,
+                exp.StddevPop,
+                exp.StddevSamp,
+                exp.Variance,
+                exp.VariancePop,
+                exp.LogicalAnd,
+                exp.LogicalOr,
+                exp.GroupConcat,
+                exp.PercentileCont,
+                exp.PercentileDisc,
+            ),
+        ):
+            raise ExecutionError.from_code(
+                ERR_METRICFLOW_COMPILE_FAILED,
+                reason=f"Redshift FILTER cannot safely rewrite {aggregate.key}",
+            )
+        argument = aggregate.this
+        if isinstance(argument, exp.Distinct) and len(argument.expressions) != 1:
+            raise ExecutionError.from_code(
+                ERR_METRICFLOW_COMPILE_FAILED,
+                reason="Redshift FILTER cannot rewrite multi-expression DISTINCT",
+            )
+        if isinstance(aggregate, exp.Count) and (argument is None or argument.is_star):
+            # no_filter_sql otherwise lowers COUNT(*) through SUM, whose empty result is NULL.
+            aggregate.set("this", exp.Literal.number(1))
+        elif not isinstance(argument, exp.Expression):
+            raise ExecutionError.from_code(
+                ERR_METRICFLOW_COMPILE_FAILED,
+                reason=f"Redshift FILTER requires an input for {aggregate.key}",
+            )
+        clause.replace(
+            sqlglot.parse_one(no_filter_sql(generator, clause), read="redshift")
+        )
+    return generator.generate(tree)
 
 
 @dataclass(frozen=True)
@@ -429,17 +539,25 @@ class SemanticLayer:
         from metricflow_sql.compiler.compiler import Compiler
         from metricflow_sql.objects.base import DEFAULT_NAMESPACE
 
+        # The cluster matches the bundle's name the way the compiler folds the
+        # query's: without the strategy an upper-casing dialect never finds it.
+        strategy = self.registry.normalization_strategy
         compiler = Compiler(
-            cluster=Cluster({self.catalog: SemanticCatalog(self.registry)}),
+            cluster=Cluster(
+                {self.catalog: SemanticCatalog(self.registry)},
+                normalization_strategy=strategy,
+            ),
             catalog=self.catalog,
             db=DEFAULT_NAMESPACE,
             input_dialect=sqlglot_dialect(read),
             output_dialect=sqlglot_dialect(write),
-            normalization_strategy=self.registry.normalization_strategy,
+            normalization_strategy=strategy,
         )
         literal = _PARAM_SENTINEL.sub(lambda m: f"'__dct_param_{m.group(1)}__'", sql)
         try:
             out = compiler.compile(literal, read_only=True).out_sql
+            if sqlglot_dialect(write) == "redshift":
+                out = _for_redshift(out)
         except (SqlglotError, ValueError) as exc:
             reason = str(exc)
             if hints := self.describe().did_you_mean(reason):

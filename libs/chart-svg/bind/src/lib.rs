@@ -41,7 +41,7 @@ mod recording;
 
 pub mod annotation;
 pub mod annotation_stats;
-pub(crate) mod annotation_text;
+pub mod annotation_text;
 pub mod board;
 pub(crate) mod callout;
 pub mod category_colors;

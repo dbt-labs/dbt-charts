@@ -199,7 +199,7 @@ def test_search_with_no_match_says_so(project_dir: Path) -> None:
     assert "Nothing matches 'zzzqqq'." in result.stdout
 
 
-def test_semantics_is_hidden_from_root_help() -> None:
+def test_semantics_is_listed_in_root_help() -> None:
     result = runner.invoke(cli_main.app, ["--help"], env={"COLUMNS": "200"})
     assert result.exit_code == 0
-    assert "semantics" not in result.output
+    assert "semantics" in result.output

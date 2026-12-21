@@ -66,16 +66,21 @@ impl CutMarker {
         Node::group(Role::Chrome, Attrs::new().set("class", "dbt-chart-cut"), vec![Node::element(tooltip), self.triangle((x, top)), label])
     }
 
-    /// A filled triangle with its "!" cut out of it (even-odd), so the card shows through.
     fn triangle(&self, (x0, top): (f64, f64)) -> Node {
         let (cap, fill) = &self.icon;
-        let (width, y1) = ((cap * 1.15).round(), top + self.baseline);
-        let (y0, mid) = (y1 - cap, x0 + width / 2.0);
-        let bar = (cap * 0.14).max(1.0);
-        let rect = |path: PathData, y: f64, h: f64| path.move_to(mid - bar / 2.0, y).line_to(mid + bar / 2.0, y).line_to(mid + bar / 2.0, y + h).line_to(mid - bar / 2.0, y + h).close();
-        let path = PathData::new().move_to(mid, y0).line_to(x0 + width, y1).line_to(x0, y1).close();
-        let path = rect(path, y0 + cap * 0.38, cap * 0.3);
-        let path = rect(path, y0 + cap * 0.76, bar);
-        Node::path(Role::Chrome, path, Attrs::new().set("class", "dbt-chart-cut-icon").set("fill", fill.as_str()).set("fill-rule", "evenodd"))
+        warning_triangle((x0, top + self.baseline), *cap, Attrs::new().set("class", "dbt-chart-cut-icon").set("fill", fill.as_str()))
     }
+}
+
+/// The warning sign: a filled triangle `cap` tall standing on `baseline` from `x0`, with its "!" cut out of it (even-odd), so
+/// the ground shows through.
+pub(crate) fn warning_triangle((x0, baseline): (f64, f64), cap: f64, attrs: Attrs) -> Node {
+    let width = (cap * 1.15).round();
+    let (y0, mid) = (baseline - cap, x0 + width / 2.0);
+    let bar = (cap * 0.14).max(1.0);
+    let rect = |path: PathData, y: f64, h: f64| path.move_to(mid - bar / 2.0, y).line_to(mid + bar / 2.0, y).line_to(mid + bar / 2.0, y + h).line_to(mid - bar / 2.0, y + h).close();
+    let path = PathData::new().move_to(mid, y0).line_to(x0 + width, baseline).line_to(x0, baseline).close();
+    let path = rect(path, y0 + cap * 0.38, cap * 0.3);
+    let path = rect(path, y0 + cap * 0.76, bar);
+    Node::path(Role::Chrome, path, attrs.set("fill-rule", "evenodd"))
 }

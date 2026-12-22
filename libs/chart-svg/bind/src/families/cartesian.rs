@@ -648,7 +648,7 @@ fn tick_label_choice(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[
         tabular: labeling.tabular,
     };
     let ruler = if rulers {
-        d3rs::numeral_scale::decide_ruler(&inputs, ticks).map_err(|e| match e {
+        d3rs::numeral_scale::decide_ruler(&inputs, drawn).map_err(|e| match e {
             d3rs::numeral_scale::LabelError::ColumnNeedsTabularFont => diag::err_axis_column_requires_tabular_font(labeling.chart_id.as_str(), labeling.family.as_str()),
             d3rs::numeral_scale::LabelError::Other(message) => diag::err_internal(message),
         })?

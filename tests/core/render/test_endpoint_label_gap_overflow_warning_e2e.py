@@ -215,7 +215,7 @@ queries:
     sql: SELECT * FROM t
     source: test_source
 rows:
-  - height: 250
+  - height: 230
     cols:
       - trend
 """
@@ -224,6 +224,12 @@ rows:
 def test_a_clustered_rail_keeps_the_isolated_and_bottom_labels_and_folds_the_rest() -> (
     None
 ):
+    """The row is 230 px because the authored domain -5 to 55 draws a step-5 ladder of 13
+    gridlines whose labels thin to every other one from zero (0 to 50): the end labels -5
+    and 55 are no longer drawn, so the plot loses their overhang and stands about 6 px
+    taller than at 250 px, enough for the ten gaps to fit globally. 230 px keeps the
+    rail overflowing outright.
+    """
     executor = _make_executor(_LOCAL_OVERFLOW, _clustered_rows())
 
     # A live page folds the cluster into "+N more"; a static render draws a legend instead.

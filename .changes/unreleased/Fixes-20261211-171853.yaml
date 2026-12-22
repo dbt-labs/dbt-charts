@@ -1,5 +1,0 @@
-kind: Fixes
-body: A `point_map` or `bubble_map` now honors `style.marks.point.filled`, `fill` and `stroke_width` (an unfilled point is a ring, in the size legend too) and the authored `style.color.gradient` of its `color:` channel.
-time: 2026-12-11T17:18:53.575433-08:00
-custom:
-    DbtChartsIssue: "189"

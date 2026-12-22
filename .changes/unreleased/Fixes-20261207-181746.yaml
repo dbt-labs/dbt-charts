@@ -1,3 +1,0 @@
-kind: Fixes
-body: Lines, areas and scatter points past a pinned `axis_x` domain are now cut at the plot edge, with a warning.
-time: 2026-12-07T18:17:46.976616-08:00

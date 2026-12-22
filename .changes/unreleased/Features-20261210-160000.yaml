@@ -1,5 +1,0 @@
-kind: Features
-body: 'A scatter whose points are hollow glyphs keys each series in its hover card with its own glyph, not a filled square, and the ring around a hovered point is lighter: 1.25 px, 3 px out.'
-time: 2026-12-10T16:00:00.000000-08:00
-custom:
-    Feature: none

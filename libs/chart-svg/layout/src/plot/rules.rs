@@ -239,10 +239,10 @@ impl Rules {
         self.horizontal.iter().map(|rule| ThresholdRule { at: rule.at, tick_at: snap(rule.at), stroke: &rule.color, width: rule.width }).collect()
     }
 
-    /// The rule mark sets in paint order, the horizontal rules spanning `floor` across the plot.
-    pub(crate) fn nodes(&self, size: Size, floor: (f64, f64)) -> Vec<Node> {
+    /// The rule mark sets in paint order, the horizontal rules spanning `floor` across the plot and the upright ones `rise` above its top.
+    pub(crate) fn nodes(&self, size: Size, floor: (f64, f64), rise: f64) -> Vec<Node> {
         let horizontal = self.horizontal.iter().map(|rule| ((floor.0, rule.at), (floor.1, rule.at), rule));
-        let vertical = self.vertical.iter().map(|rule| ((rule.at, 0.0), (rule.at, size.height), rule));
+        let vertical = self.vertical.iter().map(|rule| ((rule.at, -rise), (rule.at, size.height), rule));
         horizontal
             .chain(vertical)
             .enumerate()
@@ -346,7 +346,7 @@ mod tests {
     /// owns: from 0 as an underlay, past the marks' layers after them.
     #[test]
     fn the_rules_paint_the_horizontal_first_and_number_from_their_first_layer() {
-        let names = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0)).iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
+        let names = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0), 0.0).iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
         let under = names(rules(Some(rule(20.0, 2.0)), Some(rule(30.0, 3.0)), true));
         assert!(under[0].contains("layer_0_marks") && under[1].contains("layer_1_marks"), "{under:?}");
         let over = names(rules(Some(rule(20.0, 2.0)), Some(rule(30.0, 3.0)), false));
@@ -365,7 +365,7 @@ mod tests {
             numbered,
             nested: Vec::new(),
         };
-        let classes = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0)).iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
+        let classes = |rules: Rules| -> Vec<String> { rules.nodes(SIZE, (0.0, 100.0), 0.0).iter().map(|node| format!("{:?}", node.attrs.get("class"))).collect() };
         for (index, class) in classes(both(true)).iter().enumerate() {
             assert!(class.contains(&format!("layer_{index}_marks")), "{class}");
         }

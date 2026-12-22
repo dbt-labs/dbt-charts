@@ -76,7 +76,7 @@ def test_a_ruler_axis_that_repeats_its_unit_trails_the_magnitude() -> None:
         "type": "bar",
         "x": "c",
         "y": "v",
-        "style": {"number_format": "currency"},
+        "style": {"number_format": "currency", "axis_y": {"ticks": {"count": 4}}},
     }
     svg = render_board_to_svg(yaml.safe_dump(board))
     cells = [c for c in re.findall(r"<text[^>]*>([^<]*)</text>", svg) if "€" in c]

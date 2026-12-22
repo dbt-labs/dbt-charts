@@ -1,3 +1,0 @@
-kind: Features
-body: Re-render one board with fresh query results with `dct cloud render BOARD`, for any Creator or Admin who may refresh it.
-time: 2026-12-21T11:14:25.263862-05:00

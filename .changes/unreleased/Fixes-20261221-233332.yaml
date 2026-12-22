@@ -1,3 +1,0 @@
-kind: Fixes
-body: A histogram or heatmap that sets `axis_x.scale.x_reverse` on the chart now refuses the key by name; one inherited from a theme or board still has no effect.
-time: 2026-12-21T23:33:32.212212285Z

@@ -1,3 +1,0 @@
-kind: Fixes
-body: 'Hovering a line layered on a `type: scatter` chart marks the point with the line''s small dot instead of an oversized ring.'
-time: 2026-12-09T11:46:57.386037-08:00

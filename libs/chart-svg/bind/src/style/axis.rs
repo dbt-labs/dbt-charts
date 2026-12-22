@@ -24,7 +24,7 @@ use crate::plot::zero::Setting;
 use model_core::{DropNulls, Engine, Leaf, Patch, Slot, Spell, Tri};
 
 use super::{Tier, Tiers};
-use crate::column_kind::ChannelType;
+use crate::column_kind::{is_year_number, ChannelType, YEARS};
 use crate::formats::{self, AuthoredFormat};
 use crate::walk::{absent, sparse, Ladder};
 
@@ -1013,12 +1013,14 @@ impl<'a> AxisLadder<'a> {
         self.channel == ChannelType::Temporal
     }
 
-    /// `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`), an unset end `None`: a number
-    /// is milliseconds, a text an ISO date. `family` heads the error a text that names no date raises.
+    /// `scale.continuous.domain` of a temporal x axis as its two ends in days (`authored_day_domain`), an unset end `None`: a year
+    /// (`is_year_number`, as in the column) is its January 1, any longer number milliseconds since 1970, a text an ISO date. `family` heads the error a text that names no date raises.
     pub fn day_domain(&self, family: &str) -> Result<Option<DayEnds>, Diagnostic> {
         // The engine's bar reads the authored domain through the scatter axis first, which names itself.
         let family = if family == "bar" { "scatter" } else { family };
         let day = |bound: &DomainBound| match bound {
+            DomainBound::Number(year) if is_year_number(&serde_json::Value::from(*year)) => Ok(d3rs::calendar::days_from_civil(*year as i32, 1, 1) as f64),
+            DomainBound::Number(short) if short.abs() < 10_000.0 => Err(diag::err_axis_scale_invalid(format!("the x axis's date domain value {short} is neither a year from {} to {} nor an ISO date; write a date such as '1650-01-01'", YEARS.start(), YEARS.end()))),
             DomainBound::Number(ms) => Ok(ms / 864e5),
             DomainBound::Text(text) => crate::time_axis::date_text_day(text).ok_or_else(|| diag::err_axis_scale_invalid(format!("the {family} x axis's authored date domain value {text:?} is not an ISO date"))),
         };

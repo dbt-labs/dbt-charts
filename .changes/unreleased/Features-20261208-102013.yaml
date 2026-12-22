@@ -1,6 +1,0 @@
-kind: Features
-body: A funnel ribbon label names the change between two stages as `change`, `change_of_previous` and `change_of_first_points`, a support table's `percent:` column adds up down its ribbon rows, and a new `change_of_previous:` column prints each step's rate; `dct migrate` rewrites the old ribbon names.
-time: 2026-12-08T10:20:13.000000-08:00
-custom:
-    DbtChartsIssue: "132"
-    Feature: value_labels

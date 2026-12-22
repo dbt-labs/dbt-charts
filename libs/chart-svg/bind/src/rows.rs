@@ -450,12 +450,9 @@ pub fn last_nonnull_value(
 /// alone does not catch it. This predicate is the missing precondition a
 /// categorical-x gate (line/area's authored-sort gate) needs alongside it.
 pub fn is_year_shaped(types: &ColumnTypes, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<bool, String> {
-    use crate::column_kind::{field_kind_in, ColumnKind, Window};
+    use crate::column_kind::{field_kind_in, Window};
     // Every non-null cell, as `normalize_labeled_temporal` reads `values`: it then rewrites every row.
-    match field_kind_in(types, rows, field, Window::All).map_err(|d| d.to_string())? {
-        ColumnKind::Number { year } | ColumnKind::Text { year, .. } => Ok(year),
-        ColumnKind::Empty | ColumnKind::Date | ColumnKind::Boolean | ColumnKind::Other => Ok(false),
-    }
+    Ok(field_kind_in(types, rows, field, Window::All).map_err(|d| d.to_string())?.is_year())
 }
 
 /// A color channel's legend/palette domain: the distinct values, sorted the

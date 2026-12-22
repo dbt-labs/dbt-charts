@@ -7,6 +7,7 @@ test that proves the cancellation happens in the warehouse, not the client.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Callable
@@ -28,6 +29,7 @@ from dbt_charts.core.diagnostics.codes import ERR_QUERY_DURATION_EXCEEDED
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.query_result import resolve_effective_row_limit
 from dbt_charts.core.query.normalized import SqlQuery
+from dbt_charts.core.render.engine_cell import unwired_fields
 from dbt_charts.core.text.time_zones import UTC
 
 from .conftest import DbtHarness
@@ -290,6 +292,183 @@ class TestQueryDurationExceeded:
         assert result.error.code is ERR_QUERY_DURATION_EXCEEDED
         assert "max_query_duration_seconds=5s" in str(result.error)
         assert "'mypg'" in str(result.error)
+        assert unwired_fields(result.error) is None
+
+    def _timed_out_on(
+        self,
+        source_type: str,
+        plan: Callable[[str], tuple | None],
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+    ) -> tuple[Any, list[str]]:
+        """Run a query the warehouse times out on; *plan* answers every other
+        statement that reaches the adapter with fetch. Returns the error and the
+        statements sent with fetch."""
+        from snowflake.connector.errors import ProgrammingError
+
+        sent: list[str] = []
+
+        def fake_execute(sql: str, **kwargs: object) -> tuple | None:
+            if not kwargs.get("fetch"):
+                return None
+            sent.append(sql)
+            if not sql.startswith("EXPLAIN"):
+                timeout = DbtDatabaseError("timeout")
+                timeout.__cause__ = ProgrammingError(errno=630, msg="timeout")
+                raise timeout
+            return plan(sql)
+
+        source_config = {
+            "type": source_type,
+            "account": "xy",
+            "user": "u",
+            "database": "db",
+            "warehouse": "wh",
+            "max_query_duration_seconds": 5,
+        }
+        sql_adapter = _sql_adapter(tmp_path, local_project, source_type)
+        query = SqlQuery(sql="SELECT * FROM orders", source="wh")
+        with patch(_BUILD_ADAPTER, return_value=_mock_dbt_adapter(fake_execute)):
+            result = sql_adapter.run_resolved(
+                _prepared("SELECT * FROM orders"), query, source_config
+            )
+        assert result.error is not None
+        assert result.error.code is ERR_QUERY_DURATION_EXCEEDED
+        return result.error, sent
+
+    def test_snowflake_timeout_names_what_the_plan_scans(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        explain = json.dumps(
+            {
+                "GlobalStats": {
+                    "partitionsTotal": 1310,
+                    "partitionsAssigned": 1204,
+                    "bytesAssigned": 412_000_000_000,
+                },
+                "Operations": [
+                    [
+                        {"id": 0, "operation": "Result"},
+                        {
+                            "id": 1,
+                            "operation": "TableScan",
+                            "objects": ["DB.S.EVENTS"],
+                            "bytesAssigned": 400_000_000_000,
+                        },
+                        {
+                            "id": 2,
+                            "operation": "TableScan",
+                            "objects": ["DB.S.USERS"],
+                            "bytesAssigned": 12_000_000_000,
+                        },
+                    ]
+                ],
+            }
+        )
+        table = MagicMock()
+        table.column_names = ["content"]
+        table.rows = [(explain,)]
+
+        error, sent = self._timed_out_on(
+            "snowflake", lambda _sql: (None, table), tmp_path, local_project
+        )
+
+        assert sent[-1] == "EXPLAIN USING JSON SELECT * FROM orders"
+        assert error.note == (
+            "The plan scans 1,204 of 1,310 partitions (412 GB); "
+            "the largest scan is DB.S.EVENTS."
+        )
+        assert str(error).endswith(f" {error.note}")
+        assert unwired_fields(error) is None
+
+    def test_bigquery_timeout_names_the_bytes_the_plan_reads(self) -> None:
+        from dbt_charts.core.execute.plan_summary import plan_summary
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
+
+        source = DbtTargetSourceConfig(type="bigquery", project="p")
+        job = MagicMock(total_bytes_processed=412_000_000_000)
+        with patch(
+            "dbt_charts.core.execute.plan_summary.bigquery_dry_run_job",
+            return_value=job,
+        ) as dry_run:
+            summary = plan_summary(MagicMock(), source, _prepared("SELECT 1"))
+
+        assert summary == "The plan reads 412 GB."
+        assert dry_run.call_args.args[0]["project"] == "p"
+
+    @pytest.mark.parametrize("estimate", [0, None])
+    def test_bigquery_dry_run_without_an_estimate_says_nothing(
+        self, estimate: int | None
+    ) -> None:
+        from dbt_charts.core.execute.plan_summary import plan_summary
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
+
+        source = DbtTargetSourceConfig(type="bigquery", project="p")
+        job = MagicMock(total_bytes_processed=estimate)
+        with patch(
+            "dbt_charts.core.execute.plan_summary.bigquery_dry_run_job",
+            return_value=job,
+        ):
+            assert plan_summary(MagicMock(), source, _prepared("SELECT 1")) is None
+
+    def test_plan_that_never_answers_is_abandoned(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from dbt_charts.core.execute import plan_summary as module
+        from dbt_charts.core.sources.models import DbtTargetSourceConfig
+
+        monkeypatch.setattr(module, "PLAN_SECONDS", 0.05)
+        backend = MagicMock()
+        backend.execute.side_effect = lambda *_: time.sleep(1)
+        source = DbtTargetSourceConfig(type="snowflake", account="xy")
+
+        started = time.monotonic()
+        assert module.plan_summary(backend, source, _prepared("SELECT 1")) is None
+        assert time.monotonic() - started < 0.5
+
+    def test_failed_plan_leaves_the_plain_timeout(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        def refuse(_sql: str) -> tuple | None:
+            raise RuntimeError("EXPLAIN not permitted")
+
+        error, _ = self._timed_out_on("snowflake", refuse, tmp_path, local_project)
+
+        assert error.note is None
+        assert unwired_fields(error) is None
+
+    def test_dialect_without_plan_support_sends_no_plan(
+        self, tmp_path: Path, local_project: Callable[..., FilesystemProject]
+    ) -> None:
+        """Postgres cancels a statement the same way, but has no plan summary: the
+        timeout stands and nothing but the query is sent."""
+        data_sql: list[str] = []
+
+        def fake_execute(sql: str, **kwargs: object) -> tuple | None:
+            if kwargs.get("fetch"):
+                data_sql.append(sql)
+                raise _postgres_timeout()
+            return None
+
+        source_config = {
+            "type": "postgres",
+            "host": "h",
+            "dbname": "db",
+            "user": "u",
+            "password": "p",
+            "max_query_duration_seconds": 5,
+        }
+        sql_adapter = _sql_adapter(tmp_path, local_project, "postgres")
+        with patch(_BUILD_ADAPTER, return_value=_mock_dbt_adapter(fake_execute)):
+            result = sql_adapter.run_resolved(
+                _prepared("SELECT 1"),
+                SqlQuery(sql="SELECT 1", source="mypg"),
+                source_config,
+            )
+
+        assert result.error is not None
+        assert result.error.note is None
+        assert data_sql == ["SELECT 1"]
 
     def test_does_not_retry_after_duration_exceeded(
         self, tmp_path: Path, local_project: Callable[..., FilesystemProject]

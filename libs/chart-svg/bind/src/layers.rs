@@ -927,16 +927,21 @@ pub fn own_ticks(extent: (f64, f64), count: usize, min_step: Option<f64>) -> ((f
 }
 
 /// The value scale over `bounds` a pinned layer draws on, its rungs `ticks` printed as `texts`.
-pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), ticks: &[f64], texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
+/// Each candidate step of a layer's own axis with its spelled labels and rungs.
+pub type OwnSteps = Vec<(f64, Vec<String>, Vec<f64>)>;
+
+pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), (ticks, steps): (&[f64], OwnSteps), texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
     let bounds = Extent::new(bounds.0, bounds.1)?;
-    let rungs = ticks.iter().zip(texts).map(|(&value, text)| Rung { value, text, pad: None }).collect();
+    let spelled = |ticks: &[f64], texts: Vec<String>| ticks.iter().zip(texts).map(|(&value, text)| Rung { value, text, pad: None }).collect::<Vec<_>>();
+    let by_step = steps.into_iter().map(|(step, texts, rungs)| Ok((step, FixedLadder::new(spelled(&rungs, texts), bounds)?))).collect::<Result<Vec<_>, Invalid>>()?;
+    let rungs = spelled(ticks, texts);
     let domain = ValueDomain {
         scale: ValueScale::Linear,
         extent: bounds,
         zero: Zero::Anchored,
         headroom: 0.0,
         authored,
-        ladder: Ladder::Fixed(FixedLadder::new(rungs, bounds)?),
+        ladder: Ladder::Fixed(FixedLadder::new(rungs, bounds)?.with_steps(by_step)),
         min: None,
         max: None,
         bounds: Bounds { extent: bounds, reason: if authored.is_some() { BoundsReason::Authored } else { BoundsReason::Niced } },

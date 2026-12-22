@@ -1,3 +1,0 @@
-kind: Fixes
-body: Line and area chart tooltips key each series with a square swatch; a line drawn over bars or points keeps its line.
-time: 2026-12-16T16:39:58.71156-08:00

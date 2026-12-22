@@ -42,6 +42,7 @@ from dbt_charts.core.diagnostics.codes import (
 )
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.diagnostics.registry import ErrorCode
+from dbt_charts.core.text.humanize import format_gigabytes
 
 # Type alias for query parameters
 QueryParams = list[Any] | None
@@ -436,14 +437,6 @@ BIGQUERY_BYTES_CAP_MESSAGE = re.compile(
 BIGQUERY_JOB_API_DEADLINE_MESSAGE = re.compile(r"Timeout of (\d+(?:\.\d+)?)s exceeded")
 
 
-def _format_gigabytes(byte_count: str) -> str:
-    """Decimal GB (1 GB = 1,000,000,000 bytes), the unit the cap is set in."""
-    gigabytes = int(byte_count) / 1_000_000_000
-    if gigabytes >= 1000:
-        return f"{gigabytes / 1000:.4g} TB"
-    return f"{gigabytes:.4g} GB"
-
-
 # Message forms of rejected or expired credentials, by dialect. Substrings of
 # the text dbt's exception wrapper carries: BigQuery's google.auth
 # RefreshError/DefaultCredentialsError wording, Snowflake's 250001 / 390114
@@ -487,6 +480,16 @@ _PERMISSION_MESSAGES: dict[str, re.Pattern[str]] = {
 }
 
 
+def with_note(error: QueryError, note: str) -> QueryError:
+    """*error* with *note* after its text: the engine words the card from the code
+    and shows the note as its hint."""
+    noted = QueryError(f"{error} {note}", code=error.code)
+    noted.fields = dict(error.fields)
+    noted.detail = error.detail
+    noted.note = note
+    return noted
+
+
 def classify_warehouse_error(
     operation: str, error: Exception, dialect: str, *, source: str
 ) -> QueryResult:
@@ -528,8 +531,8 @@ def classify_warehouse_error(
         rejected = QueryError.from_code(
             ERR_WAREHOUSE_BYTES_CAP_EXCEEDED,
             detail=str(error),
-            cap=_format_gigabytes(cap[1]),
-            required=_format_gigabytes(cap[2]),
+            cap=format_gigabytes(cap[1]),
+            required=format_gigabytes(cap[2]),
         )
         return QueryResult(data=[], error=rejected)
     elif dialect == "bigquery" and (
@@ -573,8 +576,5 @@ def classify_warehouse_error(
             f"To list a table's real names, run `dct query {source} --table <table>`."
         )
     if notes:
-        noted = QueryError(f"{classified} {' '.join(notes)}", code=code)
-        noted.detail = classified.detail
-        noted.note = " ".join(notes)
-        return QueryResult(data=[], error=noted)
+        return QueryResult(data=[], error=with_note(classified, " ".join(notes)))
     return QueryResult(data=[], error=classified)

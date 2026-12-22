@@ -61,8 +61,6 @@ has to be read for whose fault it was.
 from __future__ import annotations
 
 import dataclasses
-import json
-import re
 from typing import TYPE_CHECKING, Literal, NamedTuple
 
 import sqlglot
@@ -70,7 +68,7 @@ import sqlglot.errors
 import sqlglot.expressions as exp
 from pydantic import BaseModel, ConfigDict
 
-from dbt_charts.core.attribution import attribute, attribution_payload
+from dbt_charts.core.attribution import attribute
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.codes import (
     ERR_BINDER_GROUP_BY,
@@ -94,6 +92,7 @@ from dbt_charts.core.execute.plan_reader import (
     cache_refs,
     resolve_planned_source,
 )
+from dbt_charts.core.execute.plan_summary import bigquery_dry_run_job
 from dbt_charts.core.execute.planned import compose_query, translate_query
 from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.execute.query_result import QueryResult
@@ -607,35 +606,6 @@ def _is_query_defect(error_code: ErrorCode | None) -> bool:
     return error_code is not None and error_code.code in _QUERY_DEFECT_CODES
 
 
-# BigQuery's dry run gets no session to hold setup_sql across two statements
-# (see _check_bigquery below), so the two are joined into one script with an
-# explicit `;\n` separator. If setup_sql itself already ends with a `;` — or a
-# comment that would swallow the appended `;` — the join produces `;;` or eats
-# the separator; this is the only remaining place in the module that needs a
-# semicolon strip, since DESCRIBE wraps in nothing a trailing artifact
-# could land inside of. Repeated because a pasted `;;` is as common as a single
-# one and leaving the second one produces the same rejected script. A loop, not
-# one regex: the regex form backtracks quadratically on long `;`/space runs.
-_SEMICOLON_COMMENT_RE = re.compile(r";[ \t]*--[^\n]*\Z")
-
-
-def _strip_trailing_semicolon_for_script_join(sql: str) -> str:
-    text = sql.rstrip()
-    end = len(text)
-    while True:
-        last = end
-        while last and text[last - 1].isspace():
-            last -= 1
-        if last and text[last - 1] == ";":
-            end = last - 1
-            continue
-        line_start = text.rfind("\n", 0, last) + 1
-        comment = _SEMICOLON_COMMENT_RE.search(text, line_start, last)
-        if comment is None:
-            return text[:end]
-        end = comment.start()
-
-
 def _check_sqlserver(
     plan: QueryPlan,
     query_name: str,
@@ -780,14 +750,11 @@ def _check_bigquery(
     ``model_dump()`` below rather than attribute access, mirroring
     ``bigquery_default_dataset``'s own dict-based read.
     """
-    from dbt_charts.core.connections import build_bigquery_client, import_bigquery
-    from dbt_charts.core.execute.backends.dbt_core import bigquery_default_dataset
+    from dbt_charts.core.connections import import_bigquery
     from dbt_charts.core.execute.query_result import BIGQUERY_UNKNOWN_REF_SUBSTRINGS
 
     # Through the same helper the rest of the BigQuery surface uses, so a
     # missing extra names itself instead of surfacing a bare ModuleNotFoundError.
-    bigquery = import_bigquery("google.cloud.bigquery")
-    QueryJobConfig = bigquery.QueryJobConfig
     BadRequest = import_bigquery("google.api_core.exceptions").BadRequest
 
     composed = compose_query(
@@ -814,15 +781,6 @@ def _check_bigquery(
             reason="the query could not be prepared for a dry run",
         )
 
-    # A dry run gets no session to hold `setup_sql` across two statements, but
-    # it does validate a whole multi-statement script in one call — so send both
-    # together rather than dropping the definitions the query calls into.
-    sql = composed.inline(source_config.type)
-    wire_sql = (
-        f"{_strip_trailing_semicolon_for_script_join(composed.setup_sql[0])};\n{sql}"
-        if composed.setup_sql
-        else sql
-    )
     config = source_config.model_dump()
     # Read the same key `bigquery_default_dataset` reads, and read it outside
     # the SDK boundary below. A target reached through a dbt profile can
@@ -849,28 +807,7 @@ def _check_bigquery(
         # google.auth.default() and raises DefaultCredentialsError on a machine
         # without ADC — a credentials fault exactly like one raised mid-query,
         # and one that says nothing about this SQL either.
-        client = build_bigquery_client(
-            project=project,
-            keyfile_json=config.get("keyfile_json"),
-            keyfile=config.get("keyfile"),
-        )
-        query_job = client.query(
-            wire_sql,
-            job_config=QueryJobConfig(
-                dry_run=True,
-                labels=json.loads(attribution_payload()),
-                use_query_cache=False,
-                # Execution binds this to the connection, so without it a bare
-                # `FROM orders` — the normal spelling once the source names the
-                # dataset — dry-runs as "missing dataset" on a healthy board.
-                default_dataset=bigquery_default_dataset(config),
-                connection_properties=[
-                    bigquery.ConnectionProperty("time_zone", composed.time_zone)
-                ],
-            ),
-            # A dataset outside the default region is invisible without it.
-            location=config.get("location"),
-        )
+        query_job = bigquery_dry_run_job(config, composed)
     except Exception as exc:  # noqa: BLE001 — BigQuery SDK boundary
         # BadRequest is the SDK's "this SQL is wrong". An unresolvable relation
         # arrives as NotFound instead — a sibling of BadRequest, not a subclass

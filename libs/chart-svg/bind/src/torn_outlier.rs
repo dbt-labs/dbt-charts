@@ -220,7 +220,7 @@ mod tests {
     fn ticks_stop_at_the_break_and_an_authored_ladder_is_cut_to_it() {
         assert_eq!(ticks(Some(&[0.0, 5.0, 10.0, 20.0]), Some(5), None, 10.0, None, false), vec![0.0, 5.0, 10.0]);
         assert_eq!(ticks(None, None, None, 10.0, None, false), Vec::<f64>::new());
-        assert_eq!(ticks(None, Some(3), None, 10.0, None, false), vec![0.0, 5.0, 10.0]);
+        assert_eq!(ticks(None, Some(3), None, 10.0, None, false), vec![0.0, 10.0]);
     }
 
     #[test]

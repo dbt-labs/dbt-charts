@@ -1,5 +1,0 @@
-kind: Features
-body: 'A theme or board can draw series colored by a chrome gray as the light form of their mark in the ink with `charts.color.categorical.gray_series: light_ink`: a thin dither of short dashes for a line, an outlined bar or area, a hollow point. A one-ink theme then draws no gray marks.'
-time: 2026-12-08T00:57:51.792246-08:00
-custom:
-    Feature: gray_series

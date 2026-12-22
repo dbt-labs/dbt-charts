@@ -314,14 +314,13 @@ fn marks_root(nodes: Vec<Node>) -> Vec<Node> {
         .collect()
 }
 
-/// A callout card drawn at (width, height), or at its content's height with none, with the project
-/// `images` its host read: its `<svg>` extent, its content and the warnings it raises. The board's
+/// A callout card at its content's height, `width` wide or its least width if that is larger, with the project `images` its host read: its `<svg>` extent, its content and the warnings it raises. The board's
 /// slot draws a callout through this.
 pub(crate) fn callout_card(
     placed: &Style,
     body: &BoardBody,
     source: CalloutSource<'_>,
-    cell: CardBox,
+    width: f64,
     book: &FontBook,
 ) -> Result<(Extent, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let CalloutSource { callout, id, images, scope } = source;
@@ -337,7 +336,7 @@ pub(crate) fn callout_card(
         nodes,
         diagnostics: warnings,
         ..
-    } = laid(&card, cell, None, book)?;
+    } = laid(&card, CardBox { width, height: None }, None, book)?;
     let (extent, content) = card_svg(nodes)?;
     Ok((extent, content, warnings))
 }
@@ -2171,8 +2170,10 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     )
                 }
                 Some(Ok(Family::Callout(callout))) => {
-                    // A callout paints its own border and background, and takes neither the card padding
-                    // nor the chart's own: its card fills the wrapper.
+                    // The shadow is the bordered box's, drawn here: the shared `card_chrome` call below skips callouts.
+                    let card_padding = leaf(style.frame.card_padding, "style.frame.card_padding")?;
+                    let pad = (card_padding, card_padding, card_padding, card_padding);
+                    let inner = (placed.width - pad.0 - pad.1).max(0.0);
                     let (extent, content, warnings) = callout_card(
                         slot.placed,
                         slot.body,
@@ -2182,19 +2183,17 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                             images: &self.run.images,
                             scope: Some(&self.scope),
                         },
-                        CardBox {
-                            width: placed.width,
-                            height: Some(placed.height),
-                        },
+                        inner,
                         self.book,
                     )?;
                     self.warnings.borrow_mut().extend(warnings);
+                    let content = self.card_chrome(slot, body, None, content, (extent.width, extent.height), None)?;
                     let title = callout.title.clone().unwrap_or_else(|| id.to_string());
                     (
                         "dbt-chart dbt-chart-callout",
                         title,
-                        extent.height,
-                        unpadded(placed.width, extent.height, content),
+                        extent.height + px(pad.2) + px(pad.3),
+                        padded(Extent { width: inner, height: extent.height }, content, pad, false),
                     )
                 }
                 Some(Ok(Family::Custom(custom))) => {
@@ -2580,14 +2579,17 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             format!("{id}#{}", placement + 1)
         };
         self.card_spacing(style, slot, body, (placed.width, extent_height))?;
-        let children = self.card_chrome(
-            slot,
-            body,
-            canvas.as_deref(),
-            children,
-            (placed.width, extent_height),
-            grows.then_some(placement_key.as_str()),
-        )?;
+        let children = match body {
+            Some(Ok(Family::Callout(_))) => children,
+            _ => self.card_chrome(
+                slot,
+                body,
+                canvas.as_deref(),
+                children,
+                (placed.width, extent_height),
+                grows.then_some(placement_key.as_str()),
+            )?,
+        };
         let generated = match body {
             Some(Ok(Family::Pie(pie))) => pie.summary.as_deref(),
             Some(Ok(Family::Cartesian(bound::Cartesian::Plane(plane)))) => plane.summary(),
@@ -2641,7 +2643,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             Some(Ok(Family::Table(_))) => Some(&charts.table.padding),
             Some(Ok(Family::SparkBar(_))) => Some(&charts.spark_bar.padding),
             Some(Ok(
-                Family::Cartesian(_) | Family::Heatmap(_) | Family::Pie(_),
+                Family::Cartesian(_) | Family::Heatmap(_) | Family::Pie(_) | Family::Callout(_),
             )) => None,
             _ => return Ok(()),
         };
@@ -2660,7 +2662,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
 
     /// The chrome around a chart's card `content`: the board's drop shadow
     /// under it, filled with the canvas the card paints on, and the border over it
-    ///. A callout draws its own border; a KPI, a table, a geoshape and a point map carry theirs on their own
+    ///. A callout draws its own border, and its `size` is its own box inside the card padding; a KPI, a table, a geoshape and a point map carry theirs on their own
     /// style, a failed chart and every other family the board's `charts.border`.
     fn card_chrome(
         &self,

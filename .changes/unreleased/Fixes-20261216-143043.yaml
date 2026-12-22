@@ -1,3 +1,0 @@
-kind: Fixes
-body: Cards that start on the same `grid:` row now share a first title baseline, as `cols:` rows already did.
-time: 2026-12-16T14:30:43.063293-08:00

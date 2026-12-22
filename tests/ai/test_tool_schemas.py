@@ -36,6 +36,7 @@ def test_agent_tools_offer_the_builtin_apply_patch_and_not_edit_file() -> None:
 
     assert {"type": "apply_patch"} in normalize_openai_tools(AGENT_TOOLS)
     assert "edit_file" not in {t.get("name") for t in AGENT_TOOLS}
+    assert "edit_file" in {t["name"] for t in FILE_TOOLS}
 
 
 class TestOpenAIStrictModeValidity:
@@ -238,7 +239,7 @@ class TestToStrictJsonSchema:
         assert set(schema.get("required", [])) == {"a", "b"}
 
 
-_WRITE_TOOLS = {"write_file", "apply_patch", "move_file", "delete_file"}
+_WRITE_TOOLS = {"write_file", "edit_file", "apply_patch", "move_file", "delete_file"}
 # They run author SQL, which the local session lets DuckDB point at arbitrary URLs.
 _OPEN_WORLD_TOOLS = {"render_board", "execute_sql"}
 

@@ -269,6 +269,14 @@ def _handle_write_file(args: dict[str, Any], ctx: DbtChartsAIContext) -> dict[st
     ).model_dump(mode="json", exclude_none=True)
 
 
+def _handle_edit_file(args: dict[str, Any], ctx: DbtChartsAIContext) -> dict[str, Any]:
+    # No content_sha256, for the reason apply_patch returns none.
+    parsed = _files.EditFileArgs.model_validate(args)
+    return _files.edit_file(
+        parsed.path, parsed.old_string, parsed.new_string, ctx.project_session.project
+    ).model_dump(mode="json", exclude_none=True)
+
+
 def _handle_apply_patch(
     args: dict[str, Any], ctx: DbtChartsAIContext
 ) -> dict[str, Any]:
@@ -306,6 +314,7 @@ TOOL_HANDLERS: dict[str, ToolHandler] = {
     "describe_semantics": _handle_describe_semantics,
     "read_file": _handle_read_file,
     "write_file": _handle_write_file,
+    "edit_file": _handle_edit_file,
     "apply_patch": _handle_apply_patch,
     "move_file": _handle_move_file,
     "delete_file": _handle_delete_file,

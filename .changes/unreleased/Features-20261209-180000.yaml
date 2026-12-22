@@ -1,5 +1,0 @@
-kind: Features
-body: "Value labels outside bars read in gray, and `font.color: series` brings the series color back. A grouped horizontal bar's category name wraps onto up to three lines where its band is tall enough."
-time: 2026-12-09T18:00:00-08:00
-custom:
-    Feature: chart_bar

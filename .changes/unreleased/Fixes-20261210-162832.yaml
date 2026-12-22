@@ -1,3 +1,0 @@
-kind: Fixes
-body: 'Error messages no longer say "render engine": a query with no result now reads "No result came back for the query …", and a chart or annotation dbt Charts cannot draw says so in those words.'
-time: 2026-12-10T16:28:32.831228-08:00

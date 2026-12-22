@@ -1,3 +1,0 @@
-kind: Features
-body: A hover drop line that crosses filled areas or bars takes the one neutral color, from the theme's text ink to its background, that reads best against every fill it crosses, so it stays visible over dark fills, stacked bands and patterns. In a chart drawn in one ink, the hover dot on an outline-only series is now drawn in that ink instead of vanishing into the background.
-time: 2026-12-07T17:15:00.000000000Z

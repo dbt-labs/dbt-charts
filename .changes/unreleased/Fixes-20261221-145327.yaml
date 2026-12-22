@@ -1,3 +1,0 @@
-kind: Fixes
-body: 'Year labels on a `time_unit: none` axis no longer run into each other; they thin to an even step.'
-time: 2026-12-21T14:53:27.328749-08:00

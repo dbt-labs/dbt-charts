@@ -43,6 +43,8 @@ pub struct MeasureAxis {
     pub authored_ladder: Option<Vec<f64>>,
     /// `ticks.count`.
     pub target_count: Option<usize>,
+    /// Bake the ladder of this step instead of the target's pick (one of [`crate::ticks::candidate_steps`]), whatever the target.
+    pub step: Option<f64>,
     /// The step the axis's fixed-decimal format floors the ladder at.
     pub min_step: Option<f64>,
 }
@@ -53,6 +55,8 @@ pub struct TickBake {
     pub ticks: Vec<f64>,
     pub domain_max: Option<f64>,
     pub domain_min: Option<f64>,
+    /// The extent the ladder covers: the candidates of an `auto` axis are steps over it.
+    pub range: Option<(f64, f64)>,
 }
 
 /// Approximate Vega-Lite tick count on a ladder-less measure axis
@@ -79,6 +83,7 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
             ticks: ladder,
             domain_max: None,
             domain_min: negative_floor,
+            range: None,
         };
     }
     let min_step = axis.min_step;
@@ -88,6 +93,7 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
             ticks: Vec::new(),
             domain_max: None,
             domain_min: negative_floor,
+            range: None,
         };
     }
     // Set only in the zero-anchored mixed-sign case: the headroom-expanded data
@@ -154,15 +160,20 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
                 ticks: Vec::new(),
                 domain_max: None,
                 domain_min: negative_floor,
+                range: None,
             };
         }
         return TickBake {
             ticks: Vec::new(),
             domain_max,
             domain_min,
+            range: None,
         };
     };
-    let ticks = crate::ticks::nice_tick_values(tick_min, tick_max, target_count, min_step);
+    let ticks = match axis.step {
+        Some(step) => crate::ticks::ticks_at_step(tick_min, tick_max, step),
+        None => crate::ticks::nice_tick_values(tick_min, tick_max, target_count, min_step),
+    };
     if let (Some(floor_at), Some(_), Some(first)) = (mixed_sign_floor, min_step, ticks.first()) {
         // Compare against the UNFLOORED pick: nice rounding always extends the
         // bottom rung past the data by itself, so only a floor that pushed it
@@ -176,5 +187,6 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
         ticks,
         domain_max,
         domain_min,
+        range: Some((tick_min, tick_max)),
     }
 }

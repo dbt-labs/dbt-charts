@@ -1,3 +1,0 @@
-kind: Features
-body: A histogram of whole numbers whose bins are one unit wide labels each bar with its number, centered under it, instead of ticking the edges between bars. Every other histogram keeps its edge ticks.
-time: 2026-12-08T15:01:00.000000000Z

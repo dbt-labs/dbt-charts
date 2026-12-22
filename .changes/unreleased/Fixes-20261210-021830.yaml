@@ -1,3 +1,0 @@
-kind: Fixes
-body: Scatter dots shrink as a plot gets more crowded, so dense scatters stay readable; an authored `marks.point.size` still sets every dot's area.
-time: 2026-12-10T02:18:30.959326-08:00

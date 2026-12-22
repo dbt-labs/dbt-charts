@@ -1,5 +1,0 @@
-kind: Fixes
-body: A line, area or scatter chart with several timestamps a day over more than two days now shows each point's time of day in its hover card.
-time: 2026-12-16T20:26:41.291878577Z
-custom:
-    DbtChartsIssue: "203"

@@ -49,7 +49,6 @@ def _codes(result: RenderResult) -> set[str]:
 
 # The warnings a squeezed table raises.
 _SQUEEZE = {
-    "WARN-TABLE-COLUMNS-OVERFLOW",
     "WARN-TABLE-HEADER-EXTRA-WRAP",
     "WARN-TABLE-TEXT-TRUNCATED",
 }
@@ -67,6 +66,46 @@ def test_a_table_wider_than_its_slot_scrolls_instead_of_squeezing() -> None:
     assert _max(svg, "y") == 0
     assert not _SQUEEZE & _codes(result)
     assert 'data-dbt-scroll-thumb="x"' in svg
+
+
+_PLANS = [
+    "Starter for individuals",
+    "Team collaboration",
+    "Enterprise with dedicated support",
+    "Government and education",
+]
+
+
+def _plans_board(style: str) -> str:
+    text = "Unlimited projects and priority onboarding with named contacts"
+    cells = "".join(f"        {plan}: {text}\n" for plan in _PLANS)
+    return (
+        "width: 640\nqueries:\n  q:\n    type: values\n    rows:\n"
+        f"      - metric: Projects\n{cells}"
+        f"charts:\n  t:\n    query: q\n    type: table\n{style}rows:\n  - t\n"
+    )
+
+
+def _overflow_messages(yaml_text: str) -> list[str]:
+    _, result = _render(yaml_text)
+    return [
+        w.message for w in result.warnings if w.code == "WARN-TABLE-COLUMNS-OVERFLOW"
+    ]
+
+
+def test_columns_past_the_slot_are_named_in_one_warning() -> None:
+    (message,) = _overflow_messages(_plans_board(""))
+    named = [plan for plan in _PLANS if f"'{plan}'" in message]
+    assert named == ["Enterprise with dedicated support", "Government and education"]
+    assert "'Metric'" not in message
+
+
+def test_a_transposed_table_names_the_column_past_its_slot() -> None:
+    transpose = "    style:\n      transpose: true\n"
+    assert _overflow_messages(_plans_board(transpose)) == []
+    pinned = transpose + "      column_defaults:\n        width: 700\n"
+    (message,) = _overflow_messages(_plans_board(pinned))
+    assert "'Value'" in message
 
 
 def _rightmost_text_x(svg: str) -> float:

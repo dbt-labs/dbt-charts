@@ -1,3 +1,0 @@
-kind: Fixes
-body: A category map's key names the regions the query returns no row for as "No results", in the basemap fill they draw.
-time: 2026-12-08T09:00:00.000000Z

@@ -133,6 +133,21 @@ pub(crate) fn parity_visible(ink: &[Bounds], separation: f64) -> Vec<bool> {
     visible
 }
 
+/// A value axis's thinning when a rung stands at zero: while three or more labels remain and any neighboring pair sits closer than
+/// `separation`, keep every `k`th rung counted from zero (k = 2, 3, ...), so 0 is always labeled (−20,000, 0, 20,000, never
+/// −30,000, −10,000, 10,000). `None` where no rung is zero or nothing is crowded, which leaves the labels to Vega's parity rule.
+pub(crate) fn zero_parity_visible(values: &[f64], ink: &[Bounds], separation: f64) -> Option<Vec<bool>> {
+    let slack = values.iter().fold(0.0_f64, |most, value| most.max(value.abs())) * 1e-9;
+    let origin = values.iter().position(|value| value.abs() <= slack)?;
+    let crowded = |kept: &[usize]| kept.windows(2).any(|w| close(&ink[w[0]], &ink[w[1]], separation));
+    let all: Vec<usize> = (0..ink.len()).collect();
+    if all.len() < 3 || !crowded(&all) {
+        return None;
+    }
+    let kept = (2..=ink.len()).map(|k| all.iter().copied().filter(|i| i.abs_diff(origin) % k == 0).collect::<Vec<_>>()).find(|kept| kept.len() > 1 && !crowded(kept))?;
+    Some(all.iter().map(|i| kept.contains(i)).collect())
+}
+
 /// Whether two label boxes sit closer than `separation` (Vega's `Overlap.js` bound test).
 pub(crate) fn close(a: &Bounds, b: &Bounds, separation: f64) -> bool {
     separation > (b.x1 - a.x2).max(a.x1 - b.x2).max(b.y1 - a.y2).max(a.y1 - b.y2)
@@ -246,7 +261,7 @@ pub(crate) fn drawn_labels(domain: &ValueDomain, values: &[f64], texts: &[&str],
             let candidates: Vec<f64> = printed.iter().map(|&i| values[i]).collect();
             log_cadence_visible(base, &candidates, &boxes, separation)
         }
-        _ => parity_visible(&boxes, separation),
+        _ => zero_parity_visible(&printed.iter().map(|&i| values[i]).collect::<Vec<_>>(), &boxes, separation).unwrap_or_else(|| parity_visible(&boxes, separation)),
     };
     let mut visible = vec![false; texts.len()];
     for (&i, shown) in printed.iter().zip(survivors) {
@@ -320,6 +335,17 @@ mod tests {
         assert!(greedy_visible(&[], 16.0).is_empty());
         let apart: Vec<Bounds> = (0..5).map(|i| at(i as f64 * 100.0)).collect();
         assert!(greedy_visible(&apart, 16.0).iter().all(|&shown| shown));
+    }
+
+    #[test]
+    fn a_value_axis_thins_to_every_other_gridline_from_zero() {
+        // −30k to 30k, labels 41 px apart under a 45 px gap: every other one from 0, not from the first.
+        let ink: Vec<Bounds> = (0..7).map(|i| at(i as f64 * 61.0)).collect();
+        let values = [-30.0, -20.0, -10.0, 0.0, 10.0, 20.0, 30.0];
+        assert_eq!(zero_parity_visible(&values, &ink, 45.0), Some(vec![false, true, false, true, false, true, false]));
+        assert_eq!(zero_parity_visible(&[1.0, 2.0, 3.0], &ink[..3], 45.0), None, "no zero rung: Vega's parity decides");
+        // Zero first: 0, 50k, 100k, 150k with labels 61 px apart under a 90 px gap keeps 0 and 100k, not 0 and the last rung.
+        assert_eq!(zero_parity_visible(&[0.0, 50.0, 100.0, 150.0], &ink[..4], 45.0 * 2.0), Some(vec![true, false, true, false]));
     }
 
     #[test]

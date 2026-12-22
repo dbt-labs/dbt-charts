@@ -1,3 +1,0 @@
-kind: Fixes
-body: Stacked area bands no longer outline their sides and baseline; only the seam along each band's top is drawn, so the baseline and the gridlines at the first and last date stay whole.
-time: 2026-12-17T00:50:48.000000000Z

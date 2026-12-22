@@ -1,3 +1,0 @@
-kind: Fixes
-body: A table with row numbers over no rows and no `style.columns` draws its empty state instead of failing
-time: 2026-12-03T14:40:02.427298-08:00

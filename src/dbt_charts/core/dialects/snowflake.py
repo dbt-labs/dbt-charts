@@ -6,9 +6,10 @@ Snowflake uses:
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 
-from dbt_charts.core.dialects.base import SQLDialect, error_chain
+from dbt_charts.core.dialects.base import PlanScan, SQLDialect, error_chain
 
 
 class SnowflakeDialect(SQLDialect):
@@ -63,6 +64,30 @@ class SnowflakeDialect(SQLDialect):
         return any(
             isinstance(error, Error) and error.errno == 630
             for error in error_chain(exc)
+        )
+
+    def plan_sql(self, sql: str) -> str:
+        return f"EXPLAIN USING JSON {sql}"
+
+    def parse_plan(self, plan: str) -> PlanScan:
+        """Partitions and bytes the plan assigns, and its largest table scan.
+
+        https://docs.snowflake.com/en/sql-reference/sql/explain
+        """
+        document = json.loads(plan)
+        stats = document["GlobalStats"]
+        scans = [
+            operation
+            for operations in document["Operations"]
+            for operation in operations
+            if operation["operation"] == "TableScan" and "bytesAssigned" in operation
+        ]
+        largest = max(scans, key=lambda scan: scan["bytesAssigned"], default=None)
+        return PlanScan(
+            stats["partitionsAssigned"],
+            stats["partitionsTotal"],
+            stats["bytesAssigned"],
+            ", ".join(largest["objects"]) if largest else None,
         )
 
     def bulk_schema_sql(self, scope: str = "") -> str:

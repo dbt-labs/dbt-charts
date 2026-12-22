@@ -5,8 +5,8 @@
 //! - A failed chart is a card slotted at its family's static estimate.
 //! - A KPI card is inset by the card and chart padding in the chart wrapper, and slotted at
 //!   the same estimate on the chart's own padding.
-//! - A callout card fills the chart wrapper with no padding, slotted at its natural height at the
-//!   width it gets.
+//! - A callout card is inset by the card padding in the chart wrapper, slotted at its natural height
+//!   in the width that padding leaves, and drawn at that height whatever its cell's.
 //! - A plain table of text columns is inset like a KPI's, slotted at the height the table draws at
 //!   in the width its padding leaves; its wrapper carries the chart canvas as `Slot.canvas`.
 //! - A direct-mode pie or donut is slotted at `pie_content_height`, the board's pie aspect ratio at
@@ -1215,12 +1215,11 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
         // A titled chart's row band holds its cut marker, which the natural height adds (`natural`).
         let marker = cut_marker(self.facts, slot, width, self.book)?;
         let height = match (slot.drawn, slot.chart) {
-            // A callout's slot is its card: it is rendered at the slot's width and
-            // takes its natural height, with no card padding.
             (Ok(Family::Callout(callout)), ModelChart::Callout(_)) => {
                 let style = CalloutStyle::of(&slot.placed.charts.callout, total_style(slot.body)?)?;
-                let height = natural_pass(&CalloutCard { callout, style: &style, id: &chart.id, images: self.images, scope: None }, width, self.book)?;
-                return Ok(NaturalPlan { height, title: None });
+                let card_padding = leaf(self.facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
+                let height = natural_pass(&CalloutCard { callout, style: &style, id: &chart.id, images: self.images, scope: None }, (width - 2.0 * card_padding).max(0.0), self.book)?;
+                return Ok(NaturalPlan { height: height + 2.0 * card_padding, title: None });
             }
             // A table's slot is the height the engine draws it at, unbounded, in the width its
             // padding leaves, plus that padding.

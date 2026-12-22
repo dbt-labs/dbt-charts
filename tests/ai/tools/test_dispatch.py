@@ -651,6 +651,7 @@ _TOOL_HAPPY_PATH_ARGS: dict[str, dict[str, Any]] = {
         "path": "nonexistent.yml",
         "diff": "@@\n-a\n+b\n",
     },
+    "edit_file": {"path": "nonexistent.yml", "old_string": "a", "new_string": "b"},
     "move_file": {"source_path": "nonexistent.yml", "destination_path": "dest.yml"},
     "delete_file": {"path": "nonexistent.yml"},
     "list_skills": {},

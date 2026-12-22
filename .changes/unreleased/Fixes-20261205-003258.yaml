@@ -1,3 +1,0 @@
-kind: Fixes
-body: Four board values are now snake_case (`bar_normalize`, `system_default`, `trusted_raw`, `safe_subset`); boards with the hyphenated spellings migrate automatically.
-time: 2026-12-05T00:32:58.245123237Z

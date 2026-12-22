@@ -1,3 +1,0 @@
-kind: Fixes
-body: Table `columns` and `area` sparks are measured from zero, and a `spark_bar` null prints a dash instead of 0
-time: 2026-12-21T14:45:29.428846-08:00

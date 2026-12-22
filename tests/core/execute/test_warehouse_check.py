@@ -36,6 +36,9 @@ from dbt_charts.core.execute import (
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.env import ExecEnv, build_exec_env, make_exec_env
 from dbt_charts.core.execute.plan_reader import resolve_planned_source
+from dbt_charts.core.execute.plan_summary import (
+    _strip_trailing_semicolon_for_script_join,
+)
 from dbt_charts.core.execute.planned import plan_board
 from dbt_charts.core.execute.query_plan import QueryPlan
 from dbt_charts.core.execute.query_result import (
@@ -45,7 +48,6 @@ from dbt_charts.core.execute.query_result import (
 from dbt_charts.core.execute.run import run_planned
 from dbt_charts.core.execute.warehouse_check import (
     WarehouseCheckColumn,
-    _strip_trailing_semicolon_for_script_join,
     warehouse_check,
 )
 from dbt_charts.core.project import Project

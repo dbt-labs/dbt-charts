@@ -488,6 +488,8 @@ passes offered.
 - Formats: `value_format_name` for values, `label_value_format` for labels;
   `show_totals_labels`, `y_axes` (sides, `showLabels`), `series_cell_visualizations`
   (data bars), and pivot `total`/`row_total`.
+- Data bars: the screenshot, not `series_cell_visualizations`, says which columns
+  have one. A table without the setting still draws a bar on its first measure.
 - Header tiles often render a LookML `html:` template the bundle lacks; look in
   the project's LookML, or flag the missing fields.
 - Looker draws a null dimension value as `∅` (legend, axis, table cell). Keep

@@ -70,12 +70,12 @@ mod v0_10_0;
 mod v0_11_0;
 mod v0_12_0;
 mod v0_13_0;
-mod v0_14_0;
 mod v0_4_0;
 mod v0_5_0;
 mod v0_6_0;
 mod v0_7_0;
 mod v0_9_0;
+mod v1_0_0;
 
 pub use catalog::{latest_released, parse_date, Date};
 pub use decl::{
@@ -105,7 +105,7 @@ pub(crate) const MODULES: &[(&str, Module)] = &[
     ("0.11.0", v0_11_0::declarations),
     ("0.12.0", v0_12_0::declarations),
     ("0.13.0", v0_13_0::declarations),
-    ("0.14.0", v0_14_0::declarations),
+    ("1.0.0", v1_0_0::declarations),
 ];
 
 /// The versions with a registered module, for the sweeps.

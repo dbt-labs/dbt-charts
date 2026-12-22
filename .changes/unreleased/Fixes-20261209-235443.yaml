@@ -1,3 +1,0 @@
-kind: Fixes
-body: 'Overlapping bubble-map bubbles stay apart: each is ringed in the canvas color and the largest draw first; `marks.point.halo: 0` removes the ring.'
-time: 2026-12-09T23:54:43.662949674Z

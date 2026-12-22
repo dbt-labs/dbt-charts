@@ -1,3 +1,0 @@
-kind: Fixes
-body: A value label inside its bar stands 6 px from the bar's end, 2 px further than before, in every theme.
-time: 2026-12-19T12:00:00.000000-08:00

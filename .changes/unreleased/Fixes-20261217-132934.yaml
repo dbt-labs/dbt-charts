@@ -1,3 +1,0 @@
-kind: Fixes
-body: A line chart's last value prints right of its dot, level with it, where that seat is clear, in a right value axis' gutter or with no axis beside the plot.
-time: 2026-12-17T13:29:34.438226-08:00

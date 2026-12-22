@@ -398,6 +398,9 @@ fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, coun
     Ok(((bounds.lo(), bounds.hi()), rungs))
 }
 
+/// Spells a ladder's rungs through the layer axis' own format.
+type Spell<'a> = Box<dyn Fn(&[f64]) -> Result<Vec<String>, Diagnostic> + 'a>;
+
 #[allow(clippy::too_many_arguments)]
 fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, (own, index): (&Own<'_>, usize), side: Edge, nominal_base: bool) -> Result<(Scale, AxisStyle), Diagnostic> {
     let context = placed.context;
@@ -414,6 +417,8 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     // A rung step finer than the format prints would repeat a label (`3% 3%`): the ladder steps no finer than it.
     let min_step = d3rs::numeral_scale::tick_min_step_for_format(&own_format.as_ref().unwrap_or(base_format).spec);
     let domain = authored.and_then(|axis| axis.scale.as_ref()).and_then(|scale| scale.domain.as_ref());
+    // A layer on its own scale at `auto` picks its step by the plot's length, as every value axis does: layout chooses among the steps baked here.
+    let auto = own_count.is_none() && matches!(cartesian::count(&p.y_ladder)?, Some(Count::Auto) | None);
     let (bounds, ticks, authored_domain) = match domain {
         Some(pair) => {
             let (lo, hi) = (pair.min.get(), pair.max.get());
@@ -432,7 +437,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
         }
     };
     // The layer stands on a side of its own, so it is labeled by that edge's facts, not the base's.
-    let (format, composed, texts) = match own_format {
+    let (format, composed, spell) = match own_format {
         Some(format) => {
             // The resolved format, an alias's affix and sign included, is what the engine's validation reads.
             if !format.prefix.is_empty() && format.sign_placement == Some(crate::formats::SignPlacement::BeforePrefix) && format.repeat == Some(crate::formats::Repeat::Anchor) {
@@ -441,28 +446,45 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             // No house tick label trims a layer's own format (`affix_tick_label`): every rung prints through it, a house SI ladder
             // at its shared tier with the zero rung wearing the affix too (`ladderless_tick_label`).
             let locale = &context.number_locale;
-            let texts = if format.is_house_si() {
-                ticks.iter().map(|tick| format.paint_house(locale, *tick)).collect::<Result<_, _>>()?
-            } else {
-                cartesian::affix_text(&format, locale, &ticks, &ticks, false)?
-            };
-            (format, true, texts)
+            let painted = format.clone();
+            let spell: Spell<'_> = Box::new(move |ticks| {
+                if painted.is_house_si() {
+                    ticks.iter().map(|tick| painted.paint_house(locale, *tick)).collect::<Result<_, _>>()
+                } else {
+                    cartesian::affix_text(&painted, locale, ticks, ticks, false)
+                }
+            });
+            (format, true, spell)
         }
         None => {
             let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, base_format, true, Some(side))?;
             // A base that prints through a ruler or tick label leaves the layer its format's spec alone (`base_bare`); any other prints
             // the rungs through the base's format with no ruler (`format_y_label` over the layer's own, absent, tick label).
-            let texts = if base_composed {
-                ticks.iter().map(|tick| crate::formats::locale::d3_format(&context.number_locale, &base_format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()?
-            } else {
-                cartesian::layer_rung_text(context, base_format, &labeling, &ticks)?
-            };
-            (base_format.clone(), base_composed, texts)
+            let spell: Spell<'_> = Box::new(move |ticks| {
+                if base_composed {
+                    ticks.iter().map(|tick| crate::formats::locale::d3_format(&context.number_locale, &base_format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()
+                } else {
+                    cartesian::layer_rung_text(context, base_format, &labeling, ticks)
+                }
+            });
+            (base_format.clone(), base_composed, spell)
         }
     };
     let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, &format, true, Some(side))?;
     let name = authored.and_then(|axis| axis.title.as_ref()).map_or(own.name, |title| title.as_str());
-    let scale = layers::own_scale((bounds, authored_domain), &ticks, texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
+    let texts = spell(&ticks)?;
+    let steps = if auto && authored_domain.is_none() && !nominal_base {
+        d3rs::ticks::candidate_steps(bounds.0, bounds.1, min_step, crate::plot::domain::printed_unit(format.spec.contains('%')), 1e3)
+            .into_iter()
+            .map(|step| {
+                let rungs = d3rs::ticks::ticks_at_step(bounds.0, bounds.1, step).into_iter().filter(|rung| bounds.0 <= *rung && *rung <= bounds.1).collect::<Vec<_>>();
+                Ok((step, spell(&rungs)?, rungs))
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?
+    } else {
+        Vec::new()
+    };
+    let scale = layers::own_scale((bounds, authored_domain), (&ticks, steps), texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
     let mut style = template.clone();
     style.side = side;
     // The engine paints the layer's tick labels as `ScaledLayer::axis` makes them: no `labels.expr` rewrite, no flush.

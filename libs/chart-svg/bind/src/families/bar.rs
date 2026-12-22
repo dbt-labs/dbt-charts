@@ -3044,8 +3044,12 @@ pub fn bars(
         let keeps = |rung: &bound::Rung| rung.value <= hi + eps && (lo == 0.0 || rung.value >= lo - eps);
         match &axis.domain.ladder {
             bound::Ladder::Fixed(fixed) => {
-                let (inner, dropped): (Vec<_>, Vec<_>) = fixed.rungs().iter().cloned().partition(keeps);
-                axis.domain.ladder = bound::Ladder::Fixed(bound::FixedLadder::new(inner, fixed.bounds()).map_err(bound::Invalid::within("bar"))?.with_undrawn(dropped).with_baked(fixed.baked().to_vec()));
+                let refilter = |ladder: &bound::FixedLadder| {
+                    let (inner, dropped): (Vec<_>, Vec<_>) = ladder.rungs().iter().cloned().partition(keeps);
+                    Ok::<_, bound::Invalid>(bound::FixedLadder::new(inner, ladder.bounds())?.with_undrawn(dropped).with_baked(ladder.baked().to_vec()))
+                };
+                let by_step = fixed.steps().iter().map(|(step, ladder)| Ok((*step, refilter(ladder)?))).collect::<Result<Vec<_>, bound::Invalid>>().map_err(bound::Invalid::within("bar"))?;
+                axis.domain.ladder = bound::Ladder::Fixed(refilter(fixed).map_err(bound::Invalid::within("bar"))?.with_steps(by_step));
             }
             bound::Ladder::Authored(rungs) => {
                 let inner = rungs.iter().filter(|rung| keeps(rung)).cloned().collect();

@@ -30,22 +30,60 @@ options:
   {% if v <= 0 %}{{ raise_error("Flow values must be positive: " ~ r[source_col] ~ " -> " ~ r[target_col] ~ " is " ~ v) }}{% endif %}
   {% set ns.links = ns.links + [{"source": r[source_col] | string, "target": r[target_col] | string, "value": v}] %}
 {% endfor %}
-{% set g = d3.sankey(ns.links, size=[width, height], node_width=p.node_width, node_padding=p.node_gap) %}
+{# A theme that patterns its bars in one ink gets dotted, edged ribbons and each end label outside its node. #}
+{% set ink = style.charts.bar.pattern.color %}
+{# End labels then sit outside the diagram, so it gives them a right margin. #}
+{% set room = namespace(right=0) %}
+{% if ink %}
+  {% set sources = ns.links | map(attribute="source") | list %}
+  {% for name in ns.links | map(attribute="target") | unique if name not in sources %}
+    {% set v = ns.links | selectattr("target", "equalto", name) | map(attribute="value") | sum | format(p.value_format) %}
+    {% set room.right = [room.right, 12 + text_width(name, label_size, 600) + text_width(v, label_size)] | max %}
+  {% endfor %}
+{% endif %}
+{% set g = d3.sankey(ns.links, size=[width - room.right, height], node_width=p.node_width, node_padding=p.node_gap) %}
 {% set last = g.nodes | map(attribute="layer") | max %}
+{% if ink %}
+<defs><pattern id="{{ uid }}-dot" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="1.2" height="1.2" fill="{{ ink }}"/><rect x="2" y="2" width="1.2" height="1.2" fill="{{ ink }}"/></pattern></defs>
+<g fill="url(#{{ uid }}-dot)" stroke="{{ ink }}">
+{% for l in g.links %}
+  {% set x0 = l.source.x1 + 2 %}{% set x1 = l.target.x0 - 2 %}{% set xm = (x0 + x1) / 2 %}
+  {% set h = [l.width - 2, 1] | max / 2 %}
+  <path d="M{{ x0|round(1) }},{{ (l.y0 - h)|round(1) }}C{{ xm|round(1) }},{{ (l.y0 - h)|round(1) }} {{ xm|round(1) }},{{ (l.y1 - h)|round(1) }} {{ x1|round(1) }},{{ (l.y1 - h)|round(1) }}L{{ x1|round(1) }},{{ (l.y1 + h)|round(1) }}C{{ xm|round(1) }},{{ (l.y1 + h)|round(1) }} {{ xm|round(1) }},{{ (l.y0 + h)|round(1) }} {{ x0|round(1) }},{{ (l.y0 + h)|round(1) }}Z"><title>{{ l.source.name }} → {{ l.target.name }}: {{ l.value | format(p.value_format) }}</title></path>
+{% endfor %}
+</g>
+{% else %}
 <g fill="none" stroke-opacity="0.35">
 {% for l in g.links %}
   <path d="{{ d3.sankey_link_horizontal(l) }}" stroke="{{ color_for(l.source.name, source_col) }}" stroke-width="{{ [l.width, 1] | max | round(1) }}"><title>{{ l.source.name }} → {{ l.target.name }}: {{ l.value | format(p.value_format) }}</title></path>
 {% endfor %}
 </g>
+{% endif %}
 <g font-family="{{ style.font.family }}" font-size="{{ label_size }}" fill="{{ style.font.color }}">
 {% for n in g.nodes %}
   {% set hgt = [n.y1 - n.y0, 1] | max %}
-  <rect x="{{ n.x0 | round(1) }}" y="{{ n.y0 | round(1) }}" width="{{ (n.x1 - n.x0) | round(1) }}" height="{{ hgt | round(1) }}" fill="{{ color_for(n.name, source_col) }}"><title>{{ n.name }}: {{ n.value | format(p.value_format) }}</title></rect>
+  <rect x="{{ n.x0 | round(1) }}" y="{{ n.y0 | round(1) }}" width="{{ (n.x1 - n.x0) | round(1) }}" height="{{ hgt | round(1) }}" fill="{{ ink if ink else color_for(n.name, source_col) }}"><title>{{ n.name }}: {{ n.value | format(p.value_format) }}</title></rect>
   {% set end = n.layer == last %}
   {% set v = n.value | format(p.value_format) %}
   {% set nw = text_width(n.name, label_size, 600) %}
-  {% set lx = n.x0 - 6 - nw - 4 - text_width(v, label_size) if end else n.x1 + 6 %}
+  {% set lx = n.x0 - 6 - nw - 4 - text_width(v, label_size) if end and not ink else n.x1 + 6 %}
   {% set ly = ((n.y0 + n.y1) / 2) | round(1) %}
+  {# An inner label stays on one ribbon, so its backing hides no other: the incoming one where there is just one and the label fits it, else the widest outgoing. #}
+  {% if ink and not end %}
+    {% set at = namespace(into=[], out=[]) %}
+    {% for l in g.links %}
+      {% if l.target.name == n.name %}{% set at.into = at.into + [{"y": l.y1, "h": l.width, "from": l.source.x1}] %}{% endif %}
+      {% if l.source.name == n.name %}{% set at.out = at.out + [{"y": l.y0, "h": l.width}] %}{% endif %}
+    {% endfor %}
+    {% set lw = nw + 4 + text_width(v, label_size) %}
+    {% set left = at.into | length == 1 and n.x0 - at.into[0]["from"] >= lw + 9 %}
+    {% set ribbon = at.into[0] if left else at.out | sort(attribute="h") | last %}
+    {% set lx = n.x0 - 6 - lw if left else lx %}
+    {% set box = [[label_size * 1.6, ribbon.h - 2] | min, 0] | max %}
+    {% set play = [ribbon.h - 2 - box, 0] | max / 2 %}
+    {% set ly = ([[ly, ribbon.y - play] | max, ribbon.y + play] | min) | round(1) %}
+  <rect x="{{ (lx - 3)|round(1) }}" y="{{ (ly - box / 2)|round(1) }}" width="{{ (lw + 6)|round(1) }}" height="{{ box|round(1) }}" fill="{{ style.background }}"/>
+  {% endif %}
   <text x="{{ lx | round(1) }}" y="{{ ly }}" dy="0.35em" font-weight="600">{{ n.name }}</text>
   <text x="{{ (lx + nw + 4) | round(1) }}" y="{{ ly }}" dy="0.35em" fill="{{ style.fonts.secondary.color }}">{{ v }}</text>
 {% endfor %}

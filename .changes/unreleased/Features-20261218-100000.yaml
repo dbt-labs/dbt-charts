@@ -1,3 +1,0 @@
-kind: Features
-body: '`dct cloud status` shows each project''s last sync: when, which commit, any sync error, and whether a sync is queued or running.'
-time: 2026-12-18T10:00:00.000000-08:00

@@ -1,6 +1,0 @@
-kind: Features
-body: 'Filters lay out as a grid with labels above the fields (`style.variables.label_placement`) that folds to a caret and a read-out of the set filters with `style.variables.collapsed`, or floats as a chip level with the title at the content''s right edge with `style.variables.position: float` (`collapsed: false` opens its menu on load). Static exports draw filters as a one-line read-out.'
-time: 2026-11-30T17:41:50.153803-08:00
-custom:
-    DbtChartsIssue: "149"
-    Feature: variable_controls

@@ -1,5 +1,0 @@
-kind: Features
-body: A chart layer can set `style.color.categorical.palette` to draw its color series in a different palette, such as the lighter `category.light`, with each series keeping the slot it holds in the chart's palette.
-time: 2026-12-08T19:00:00.000000000Z
-custom:
-    Feature: chart_layers

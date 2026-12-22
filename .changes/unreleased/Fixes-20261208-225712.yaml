@@ -1,3 +1,0 @@
-kind: Fixes
-body: '`marks.line.halo_pad` replaces `halo_multiplier`, so every line and point halo leaves the same 1.5 px canvas gap; an authored multiplier migrates to its pad.'
-time: 2026-12-08T22:57:12.840013-08:00

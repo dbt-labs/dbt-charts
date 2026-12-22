@@ -1,3 +1,0 @@
-kind: Fixes
-body: A stacked area now stacks its series in the same order as a stacked column, baseline series first, whatever order the rows list them in.
-time: 2026-12-17T13:00:00.000000-08:00

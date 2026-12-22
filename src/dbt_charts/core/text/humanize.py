@@ -141,3 +141,11 @@ def slug_to_text(slug: str) -> str:
     # A first word spelled with a capital (``iPhone``, ``YoY``) is already as intended.
     first_word = text.split(" ", 1)[0]
     return text if first_word != first_word.lower() else sentence_case(text)
+
+
+def format_gigabytes(byte_count: int | str) -> str:
+    """Decimal GB (1 GB = 1,000,000,000 bytes), the unit the cap is set in."""
+    gigabytes = int(byte_count) / 1_000_000_000
+    if gigabytes >= 1000:
+        return f"{gigabytes / 1000:.4g} TB"
+    return f"{gigabytes:.4g} GB"

@@ -1,3 +1,0 @@
-kind: Fixes
-body: A query over `{{ queries.X.cache }}` whose cached rows hold a decimal wider than 38 digits now raises `ERR-CACHED-DECIMAL-TOO-WIDE`, naming the query, column, and needed precision with how to narrow it, instead of a generic isolated-engine error.
-time: 2026-12-10T22:59:29.792691833Z

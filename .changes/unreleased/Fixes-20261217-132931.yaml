@@ -1,3 +1,0 @@
-kind: Fixes
-body: A bar value too wide for its column now prints past the bar end, and a stacked column keeps its total in a clear seat.
-time: 2026-12-17T13:29:31.996198-08:00

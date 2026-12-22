@@ -235,7 +235,7 @@ impl AxisStyle {
         let drawn: Vec<f64> =
             ticks.iter().copied().filter(|&tick| self.domain_min.is_none_or(|lo| tick >= lo) && self.domain_max.is_none_or(|hi| tick <= hi)).collect();
         let ruler = if self.ruler.is_some() || ladderless.is_some() {
-            d3rs::numeral_scale::decide_ruler(&inputs, ticks).map_err(|e| match e {
+            d3rs::numeral_scale::decide_ruler(&inputs, &drawn).map_err(|e| match e {
                 d3rs::numeral_scale::LabelError::ColumnNeedsTabularFont => "a column-forming axis needs a tabular label font".to_string(),
                 d3rs::numeral_scale::LabelError::Other(message) => message,
             })?

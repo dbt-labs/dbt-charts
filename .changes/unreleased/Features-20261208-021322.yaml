@@ -1,5 +1,0 @@
-kind: Features
-body: 'A dot under a value label on a line is never narrower than the line itself, rounded up to a quarter pixel, so the point reads on a thick line.'
-time: 2026-12-08T02:13:22.955445-08:00
-custom:
-    Feature: chart_line

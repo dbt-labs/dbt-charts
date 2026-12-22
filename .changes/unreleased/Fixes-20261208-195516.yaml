@@ -1,5 +1,0 @@
-kind: Fixes
-body: '`dct exposures` no longer writes a templated board `title:` or `notes:` that makes `dbt parse` fail.'
-time: 2026-12-08T19:55:16.370969488Z
-custom:
-    DbtChartsIssue: "198"

@@ -11,7 +11,7 @@ use bind::formats::locale::NumberLocale;
 use bind::formats::ResolvedFormat;
 use bind::bound::{AxisLabeling, BoundsReason, Extent, GutterEstimate, Ladder, Pad, PinReason, Rung, ValueDomain, ValueScale};
 use d3rs::scale::Continuous;
-use d3rs::ticks::nice_tick_values;
+use d3rs::ticks::{nice_tick_values, spacing_ticks, Spacing, HORIZONTAL, VERTICAL};
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use scene::Bounds;
@@ -398,15 +398,17 @@ pub(crate) fn default_tick_count(length: f64) -> usize {
     (length / 40.0).ceil() as usize
 }
 
-/// The values `domain`'s ladder ticks over an axis `length` px long, before Vega's `validTicks` drops those outside its
+/// The values `domain`'s ladder ticks over an axis `length` px long, its domain spanning `span` px of it (the gridlines the
+/// spacing law picks sit that far apart), before Vega's `validTicks` drops those outside its
 /// bounds: the ladder a ruler is decided over. `None` for a ladder of dates, or none.
-pub fn ladder_ticks(domain: &ValueDomain, length: f64) -> Option<Vec<f64>> {
+pub fn ladder_ticks(domain: &ValueDomain, length: f64, span: f64, spacing: Spacing) -> Option<Vec<f64>> {
     let (start, stop) = direction(domain);
     let values = |rungs: &[Rung]| rungs.iter().map(|rung| rung.value).collect();
     let (start, stop, count, min_step) = match &domain.ladder {
         Ladder::Authored(rungs) | Ladder::Log { rungs, .. } => return Some(values(rungs)),
-        Ladder::Fixed(fixed) => return Some(values(fixed.rungs())),
-        Ladder::BySize { min_step, count } => (start, stop, count.unwrap_or_else(|| default_tick_count(length)), *min_step),
+        Ladder::Fixed(fixed) => return Some(values(fixed.at_length(span, (start.min(stop), start.max(stop)), spacing).rungs())),
+        Ladder::BySize { min_step, count: None } => return Some(spacing_ticks(start, stop, *min_step, span, spacing)),
+        Ladder::BySize { min_step, count: Some(count) } => (start, stop, *count, *min_step),
         Ladder::Picked { min_step, count, over } => (over.lo(), over.hi(), *count, *min_step),
         Ladder::Counts => (start, stop, default_tick_count(length).min(domain.bounds.extent.hi().floor() as usize).max(1), None),
         Ladder::Counted(target) => (start, stop, *target, None),
@@ -440,13 +442,18 @@ pub struct AxisRecord {
 }
 
 impl ValueAxis<'_> {
+    /// How this axis picks its step: a horizontal axis (labels on the bottom or top) aims for 120 px and the step whose lines reach furthest, a vertical one for 80 px.
+    fn spacing(&self) -> Spacing {
+        if matches!(self.labels.side, Side::Bottom | Side::Top) { HORIZONTAL } else { VERTICAL }
+    }
+
     /// The record of this axis laid along `length` px with `placed` rungs.
     pub fn record(&self, role: AxisRole, length: f64, placed: &Placement) -> AxisRecord {
         let domain = self.domain;
         let length = self.rung_length.unwrap_or(length);
         let step = match domain.ladder {
             Ladder::Log { .. } | Ladder::Dates { .. } => None,
-            _ => ladder_ticks(domain, length).and_then(|ticks| ticks.windows(2).map(|pair| (pair[1] - pair[0]).abs()).reduce(f64::min)),
+            _ => ladder_ticks(domain, length, self.domain_span(length), self.spacing()).and_then(|ticks| ticks.windows(2).map(|pair| (pair[1] - pair[0]).abs()).reduce(f64::min)),
         };
         AxisRecord { role, length, low: domain.bounds.extent.lo(), high: domain.bounds.extent.hi(), step, rungs: placed.rungs.iter().map(|rung| rung.value).collect(), decided: bind::plot::domain::decided(domain) }
     }
@@ -454,8 +461,8 @@ impl ValueAxis<'_> {
 
 /// The format a run of value labels beside `axis` prints in once the axis draws its ladder along `length` px
 /// (`run_label_format`): a ladder that takes no ruler leaves each label its own letter, at the places they share.
-pub fn run_format(run: &bind::bound::LabelRun, axis: &bind::bound::ValueAxis, length: f64) -> Result<bind::formats::ResolvedFormat, Diagnostic> {
-    let ruler = match ladder_ticks(&axis.domain, length) {
+pub fn run_format(run: &bind::bound::LabelRun, axis: &bind::bound::ValueAxis, length: f64, spacing: Spacing) -> Result<bind::formats::ResolvedFormat, Diagnostic> {
+    let ruler = match ladder_ticks(&axis.domain, length, length, spacing) {
         Some(ticks) => bind::families::cartesian::ruler_exponent(&axis.format, &axis.labeling, &ticks)?,
         None => None,
     };
@@ -686,6 +693,12 @@ impl<'a> ValueAxis<'a> {
         self.speak(context, spelled)
     }
 
+    /// The px the domain spans along an axis `length` px long: a torn line's range keeps its paper off the torn side, and an
+    /// inset range keeps its pads off both.
+    fn domain_span(&self, length: f64) -> f64 {
+        self.inset.span(crate::plot::tear::span(self.tear.as_ref(), length))
+    }
+
     /// Rungs outside the bounds are not drawn (Vega's `validTicks`). An authored `labels.expr` then
     /// speaks each rung's text.
     pub fn rungs(&self, context: &Context, length: f64) -> Result<Vec<(f64, String)>, Diagnostic> {
@@ -701,10 +714,11 @@ impl<'a> ValueAxis<'a> {
             rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| Ok((r.value, self.spelled(context, r)?))).collect()
         };
         let ValueLabels { format, locale, labeling, .. } = self.labels;
-        let ticks = || ladder_ticks(self.domain, length).expect("a numeric ladder ticks");
+        let span = self.domain_span(length);
+        let ticks = || ladder_ticks(self.domain, length, span, self.spacing()).expect("a numeric ladder ticks");
         let rungs = match &self.domain.ladder {
             Ladder::Authored(rungs) => inside(rungs),
-            Ladder::Fixed(fixed) => inside(fixed.rungs()),
+            Ladder::Fixed(fixed) => inside(fixed.at_length(span, (lo, hi), self.spacing()).rungs()),
             Ladder::Log { rungs, cadence } => inside(rungs).map(|rungs| match self.domain.scale {
                 ValueScale::Log { base } if *cadence => {
                     let values: Vec<f64> = rungs.iter().map(|rung| rung.0).collect();

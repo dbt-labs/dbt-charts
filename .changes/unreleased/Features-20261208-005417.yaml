@@ -1,5 +1,0 @@
-kind: Features
-body: 'A series name over a line chart sits where its own line runs alone, centered on that stretch and above its line when two seats tie, and `marks.line.halo_pad` sizes a line halo in pixels.'
-time: 2026-12-08T00:54:17.423081-08:00
-custom:
-    Feature: chart_line

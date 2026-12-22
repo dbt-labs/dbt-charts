@@ -18,6 +18,8 @@ pub(crate) const GAP: f64 = geometry::GAP;
 pub(crate) const CLEAR: f64 = 2.0 * GAP;
 /// How far text keeps off tick labels beside the plot.
 const AXIS_GAP: f64 = 8.0;
+/// How many connector lengths off its point a note's text may move to find a clear spot.
+const NEAR_LENGTHS: f64 = 4.0;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Placed<'a> {
@@ -526,6 +528,33 @@ const COMPASS: [(Edge, Align); 8] = [
 /// A spot `arrange` may take: its group, its box, and the anchor and edge it brings, if any.
 type Candidate = (u8, Bounds, Option<(TextAnchor, Edge)>);
 
+/// The point of a note whose side, align and connector are all left to placement, which moves
+/// off it in any direction, and how far off it its enclosure reaches.
+fn free_point(p: &Placed) -> Option<((f64, f64), f64)> {
+    match p.spot? {
+        Spot { geom: Geom::Point { x, y, reach }, pos, nudge: (0.0, 0.0), .. } if pos.auto_edge && pos.auto_align && p.tether.is_none() => {
+            Some(((x, y), reach))
+        }
+        _ => None,
+    }
+}
+
+/// The nearest leading coordinates to `at` outside every open interval of `blocked`, one each way.
+fn nearest_free(at: f64, blocked: &[(f64, f64)]) -> [f64; 2] {
+    [true, false].map(|up| {
+        let mut to = at;
+        while let Some(&(a, b)) = blocked.iter().find(|&&(a, b)| a < to && to < b) {
+            to = if up { b } else { a };
+        }
+        to
+    })
+}
+
+/// How far `b` is from the point `(x, y)`.
+fn distance((x, y): (f64, f64), b: &Bounds) -> f64 {
+    (b.x1 - x).max(x - b.x2).max(0.0).hypot((b.y1 - y).max(y - b.y2).max(0.0))
+}
+
 /// Moves each text, in list order, off `occupied` (the chart's ink as boxes)
 /// and every other text. Candidates: where it is; the compass spots at `GAP`
 /// and `2 * GAP` off its geometry that its `auto` edge and align allow; then
@@ -534,6 +563,11 @@ type Candidate = (u8, Bounds, Option<(TextAnchor, Edge)>);
 /// stays within the plot (inside text within its rect) or no further outside
 /// than it was, so the fit's reserve still holds. A mark under a note's
 /// anchor is what it annotates and never pushes it.
+///
+/// A `free_point` note does not slide: it takes the nearest clear spot within
+/// `NEAR_LENGTHS` connector lengths of its point, in any direction, or stays by
+/// its point, `strayed` if a slide would have cleared it. One that ends more than its line height off its
+/// point draws a connector back to it.
 pub(crate) fn arrange(items: &mut [Placed], ctx: &AnnotationCtx, occupied: &[Bounds]) {
     for i in 0..items.len() {
         let Some((x0, y0, x1, y1)) = text_box(&items[i]).filter(|_| !items[i].settled) else { continue };
@@ -625,16 +659,41 @@ pub(crate) fn arrange(items: &mut [Placed], ctx: &AnnotationCtx, occupied: &[Bou
             .filter(|&(_, (o0, o1))| o0 < c1 && c0 < o1)
             .map(|((o0, o1), _)| (o0 - size, o1))
             .collect();
-        for up in [true, false] {
-            let mut to = lo;
-            while let Some(&(a, b)) = blocked.iter().find(|&&(a, b)| a < to && to < b) {
-                to = if up { b } else { a };
-            }
+        let slides = nearest_free(lo, &blocked).map(|to| {
             let b = match slide {
                 Slide::X => at(to, start.y1),
                 Slide::Y => at(start.x1, to),
             };
-            candidates.push((3, b, None));
+            (3, b, None)
+        });
+        // A free note that a slide would clear, farther off than it may go.
+        let mut held_back = false;
+        if let Some((point, reach)) = free_point(&items[i]) {
+            let slid: Vec<(u8, Bounds)> = [(0, start)].into_iter().chain(slides.iter().map(|&(group, b, _)| (group, b))).collect();
+            held_back = overlap(&slid[best_spot(&slid, &room, &obstacles)].1, &obstacles) < EPS;
+            let near = NEAR_LENGTHS * items[i].style.line().length.expect("validate requires a note length") + reach;
+            let off = reach.max(items[i].style.circle().point_radius) + GAP;
+            let own = Bounds::new(point.0, point.1, point.0, point.1).expand(off);
+            // The box origins that reach the point by `near`, then what stands among them.
+            let (x0, x1) = (point.0 - near - w, point.0 + near);
+            let (y0, y1) = (point.1 - near - h, point.1 + near);
+            let blocked: Vec<Bounds> = clearances
+                .iter()
+                .chain([&own])
+                .filter(|o| o.x1 < x1 + w && o.x2 > x0 && o.y1 < y1 + h && o.y2 > y0)
+                .copied()
+                .collect();
+            let mut rows: Vec<f64> = blocked.iter().flat_map(|o| [o.y1 - h, o.y2]).chain([start.y1]).filter(|y| (y0..=y1).contains(y)).collect();
+            rows.sort_by(f64::total_cmp);
+            rows.dedup();
+            for y in rows {
+                let row: Vec<(f64, f64)> = blocked.iter().filter(|o| o.y1 < y + h && y < o.y2).map(|o| (o.x1 - w, o.x2)).collect();
+                candidates.extend(
+                    nearest_free(start.x1, &row).map(|x| at(x, y)).into_iter().filter(|b| distance(point, b) <= near).map(|b| (3, b, None)),
+                );
+            }
+        } else {
+            candidates.extend(slides);
         }
         let scored: Vec<(u8, Bounds)> = candidates.iter().map(|&(group, b, _)| (group, b)).collect();
         let k = best_spot(&scored, &room, &obstacles);
@@ -643,6 +702,7 @@ pub(crate) fn arrange(items: &mut [Placed], ctx: &AnnotationCtx, occupied: &[Bou
             items[i].left_out = true;
             continue;
         }
+        items[i].strayed = held_back && overlap(&candidates[k].1, &obstacles) >= EPS;
         if k == 0 {
             continue;
         }
@@ -653,10 +713,26 @@ pub(crate) fn arrange(items: &mut [Placed], ctx: &AnnotationCtx, occupied: &[Bou
         if let Some((anchor, edge)) = side {
             t.anchor = anchor;
             let own = p.spot.expect("a compass candidate has a spot").pos.edge;
-            p.strayed = edge != own && point.is_some() && p.tether.is_none();
+            p.strayed |= edge != own && point.is_some() && p.tether.is_none();
         }
         relink(p);
     }
+    for p in items.iter_mut() {
+        tie(p);
+    }
+}
+
+/// Draws the connector of a `free_point` note whose text left its point: more than a line height off it.
+fn tie(p: &mut Placed) {
+    let (Some((point, reach)), Some(b)) = (free_point(p), &p.text) else { return };
+    if distance(point, &Bounds::new(b.x, b.y, b.x + b.w, b.y + b.h)) - reach <= b.line_h {
+        return;
+    }
+    let style = p.style;
+    let reach = if matches!(p.enclosure, Some(Mark::Circle { .. })) { reach } else { style.circle().point_radius };
+    p.tether = Some(Tether { point, reach, arrow: false });
+    p.strayed = false;
+    relink(p);
 }
 
 /// Whether a note with no authored connector needs a leader: its text, placed
@@ -1998,6 +2074,88 @@ mod tests {
         };
         let items = resolved_over(context, copies(7, &[&linked]), above());
         assert!(items[0].connector.is_some() && !items[0].strayed);
+    }
+
+    /// `auto_note` with its align left to placement too, as an unstyled note is.
+    fn free_note(x: &'static str) -> impl Fn(&mut Annotation) {
+        move |a: &mut Annotation| {
+            auto_note(x)(a);
+            a.style.text.position.auto_align = true;
+        }
+    }
+
+    /// Contract note 7's anchor on the `ctx` plot, and how far `p`'s text box is from it.
+    fn off_point(p: &Placed) -> f64 {
+        let x = (day("2024-07-01") - day("2024-01-01")) / (day("2024-12-31") - day("2024-01-01")) * 200.0;
+        let t = text_of(p);
+        (t.x - x).max(x - t.x - t.w).max(0.0).hypot((t.y - 54.0).max(54.0 - t.y - t.h).max(0.0))
+    }
+
+    /// A block of ink over the columns `x0..x1` and rows `y0..y1`, all round the anchor's own
+    /// dot: a mark under the anchor would be what the note annotates, and push nothing.
+    fn around_anchor(x0: f64, y0: f64, x1: f64, y1: f64) -> Vec<DataMark> {
+        [(x0, y0, 97.0, y1), (103.0, y0, x1, y1), (97.0, y0, 103.0, 51.0), (97.0, 57.0, 103.0, y1)]
+            .map(|(a, b, c, d)| DataMark::rect(a, b, c - a, d - b))
+            .into()
+    }
+
+    #[test]
+    fn a_note_leaving_its_point_takes_the_nearest_clear_spot_with_a_connector() {
+    let context = &Context::default();
+        let note = free_note("2024-07-01");
+        // Ink all round the anchor, its own row open only far to the right; open ground above.
+        let wall = || around_anchor(0.0, 30.0, 150.0, 100.0);
+        let items = resolved_over(context, copies(7, &[&note]), wall());
+        let t = text_of(&items[0]);
+        assert!(wall().iter().all(|m| !hits(&items[0], m)), "{t:?}");
+        assert!(t.y + t.h < 30.0 && off_point(&items[0]) < 40.0, "{t:?}");
+        assert!(items[0].connector.is_some() && !items[0].strayed, "{t:?}");
+        // An authored side keeps the slide along it, and no connector.
+        let authored = |a: &mut Annotation| {
+            note(a);
+            a.style.text.position.auto_edge = false;
+        };
+        let slid = resolved_over(context, copies(7, &[&authored]), wall());
+        assert!(text_of(&slid[0]).x >= 150.0 && slid[0].connector.is_none(), "{:?}", text_of(&slid[0]));
+    }
+
+    #[test]
+    fn a_note_that_moves_within_a_line_of_its_point_draws_no_connector() {
+    let context = &Context::default();
+        let note = free_note("2024-07-01");
+        let alone = resolved(context, copies(7, &[&note]), Reach::default());
+        let own = text_of(&alone[0]).clone();
+        // A dot on the text's left half.
+        let dot = DataMark::rect(own.x, own.y, 4.0, 4.0);
+        let items = resolved_over(context, copies(7, &[&note]), vec![dot.clone()]);
+        assert!(!hits(&items[0], &dot), "{:?}", text_of(&items[0]));
+        assert!(off_point(&items[0]) <= own.h && items[0].connector.is_none(), "{:?}", text_of(&items[0]));
+    }
+
+    #[test]
+    fn a_note_with_no_clear_spot_near_stays_by_its_point_and_warns() {
+    let context = &Context::default();
+        let note = free_note("2024-07-01");
+        let short = |a: &mut Annotation| {
+            note(a);
+            a.style.line.as_mut().unwrap().length = Some(5.0);
+        };
+        // A slide along the row would clear the ink, but farther off than the connector reaches.
+        let items = resolved_over(context, copies(7, &[&short]), around_anchor(60.0, 0.0, 200.0, 100.0));
+        let t = text_of(&items[0]);
+        assert!(off_point(&items[0]) <= t.h, "{t:?}");
+        assert!(items[0].connector.is_none() && items[0].strayed);
+    }
+
+    #[test]
+    fn a_note_no_slide_could_clear_stays_where_it_was_without_a_warning() {
+    let context = &Context::default();
+        let note = free_note("2024-07-01");
+        let alone = resolved(context, copies(7, &[&note]), Reach::default());
+        // Ink over the whole plot, as inside a fill: the note is no worse off than anywhere else.
+        let items = resolved_over(context, copies(7, &[&note]), around_anchor(0.0, 0.0, 200.0, 100.0));
+        assert_eq!(text_of(&items[0]), text_of(&alone[0]));
+        assert!(items[0].connector.is_none() && !items[0].strayed);
     }
 
     #[test]

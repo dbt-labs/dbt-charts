@@ -193,6 +193,18 @@ pub enum CartesianLayer {
     Scatter(ScatterLayer),
 }
 
+impl CartesianLayerPatch {
+    /// The fields every layer type shares.
+    pub fn base(&self) -> &Patch<LayerBase> {
+        match self {
+            Self::Bar(l) => &l.base,
+            Self::Line(l) => &l.base,
+            Self::Area(l) => &l.base,
+            Self::Scatter(l) => &l.base,
+        }
+    }
+}
+
 /// A bare `y_start:` is null, which must not read as "start at zero". The spine's `absent` field
 /// takes null as its absent state, so the parsed patch is where it is still seen. Python's one
 /// `Y_START_NOT_NULL` rule serves the bar layer and the bar chart alike.

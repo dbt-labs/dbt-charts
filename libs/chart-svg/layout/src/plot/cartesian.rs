@@ -378,6 +378,8 @@ pub struct PlotPlan {
     size: Size,
     /// The x-ray's scale: the value axis's rungs, spelled as the values print. No axis reads them.
     xray_rungs: Option<Vec<crate::plot::value_axis::PlacedRung>>,
+    /// Where the capitals of the first name set above a horizontal bar's bars begin, which its zero line reaches up to.
+    name_cap_top: Option<f64>,
     /// A capped column plot's height and its width before the cap: the plot the next pass judges its names' wrap at.
     column_judged: Option<(f64, f64)>,
     /// How far a capped column plot stands right of where the fit left it: the card's content but its title moves as one piece to center it.
@@ -2580,6 +2582,18 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     // A scatter axis no point feeds captions the lone `0` it holds, not the domain Vega widens around it.
     let over_data = |channel: &str, scale: &Scale| (channel == "X" && matches!(scale.kind, ScaleKind::Linear(_)) && matches!(plot.layers()[0].mark, Mark::Lines(_) | Mark::Areas(_))) || (matches!(plot.layers()[0].mark, Mark::Points { .. }) && matches!(&scale.kind, ScaleKind::Linear(value) if value.holds_no_value()));
     let planned = |placement: Placement, parts: &Parts, scale: &Scale, style: &AxisStyle, channel: &str, angle: f64| -> Result<Planned, Diagnostic> {
+        // Thinning leaves no gridline past the outermost label: a rung with nothing to say stands only between the labels.
+        let mut placement = placement;
+        if drops_hidden_labels(plot, scale, channel) && !paints_all_labels(plot, scale, channel) {
+            let labeled = |rung: &crate::plot::value_axis::PlacedRung| rung.visible && !rung.text.is_empty();
+            if let (Some(first), Some(last)) = (placement.rungs.iter().position(labeled), placement.rungs.iter().rposition(labeled)) {
+                let mut index = 0;
+                placement.rungs.retain(|rung| {
+                    index += 1;
+                    (first..=last).contains(&(index - 1)) || rung.text.is_empty()
+                });
+            }
+        }
         let floor_ticks = channel == "X" && matches!(scale.kind, ScaleKind::Point { as_band: true, .. });
         // A faceted scatter's footer prints a point scale's labels exactly on their centers, with no crisp half pixel.
         let faceted_points = channel == "X" && panel.is_some() && matches!(scale.kind, ScaleKind::Point { .. }) && matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. }));
@@ -2701,6 +2715,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             XPlanned::Time(PlannedTime { grid: along.grid.clone(), stubs, stub_xs, edge_in, offset: x_parts.offset, labels: x_parts.labels.clone(), fills, placement, ticks, caption: time_caption(context, domain, x_parts.title_text.as_deref(), env.x_inset.filter(|_| points || matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Points { .. }))).map(|inset| (inset.left, at.width)), (spans_buckets, matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_)))))?, title: x_parts.title.clone(), title_cut: x_parts.title_cut.clone(), title_field: if horizontal { "y_label" } else { "x_label" }, above: x_parts.edge == Edge::Top, rows_down: matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_))), unpainted: x_parts.labels_hidden || x_parts.labels_unpainted })
         }
     };
+    let mut name_cap_top = None;
     let y_clear = y_clearance(plot, &y_axis, &bars::value_label_inks(plot, panel.map_or(0, |panel| panel.index), at, cell, env.book)?, at.height)?;
     let mut y = planned(place_y(plot, &y_axis, at, panel, y_clear)?, &y_parts, y_scale, &beside, "Y", y_parts.angle)?;
     if let (YAxis::Band(_), ScaleKind::Band(domain)) = (&y_axis, &y_scale.kind) {
@@ -2708,6 +2723,8 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             let font = y_parts.labels.font();
             let (names, advance, cut) = (y_parts.band_texts(context, "y", domain.text())?, |text: &str| env.book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal), |text: &str, width: f64| measure::fit::truncate(text, width, |t| env.book.run(t, &font).map(|run| run.advance)).map_err(diag::err_internal));
             let (rungs, fulls) = bars::name_rungs(plot, at, &names, font.size, (&advance, &cut))?;
+            let cap_em = env.book.cap_height_em(font.family).map_err(diag::err_internal)?;
+            name_cap_top = bars::first_name_cap_top(&rungs, font.size, cap_em);
             y.placement.rungs = rungs;
             y.names = Some(fulls);
         }
@@ -2910,7 +2927,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             Some(rungs.into_iter().zip(texts).map(|(rung, text)| crate::plot::value_axis::PlacedRung { text, ..rung }).collect())
         }
     };
-    Ok(PlotPlan { size, xray_rungs, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, axes, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
+    Ok(PlotPlan { size, xray_rungs, name_cap_top, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, axes, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
 }
 
 /// The chart's canvas color as a hex string: the paint a bar's outline knocks out of the grid.
@@ -3429,7 +3446,7 @@ pub(crate) fn plot_body(
         marks.insert(nested.at, hidden_mark_group("rule", &format!("layer_{}_marks", nested.layer), vec![Node::line(Role::Rule, (span.0, nested.y), (span.1, nested.y), attrs)]));
     }
     rules = rules.with_nested(nested_rules.iter().map(|nested| (nested.y, color.clone(), width)));
-    let drawn = rules.nodes(at, floor);
+    let drawn = rules.nodes(at, floor, plan.name_cap_top.map_or(0.0, |top| (-top).max(0.0)));
     let mut rules_spliced = (usize::MAX, 0);
     if rules.under() {
         rules_spliced = (rules_at, drawn.len());
@@ -3443,7 +3460,7 @@ pub(crate) fn plot_body(
     marks.extend(labels);
     marks.extend(plan.columns.iter().cloned());
     let y_label = if plan.horizontal { "x_label" } else { "y_label" };
-    let mut y_axis = axis_group(book, &plan.y, ("y-axis", (plan.y_origins[0], 0.0)), (!plan.faceted).then_some(y_label), (at.height, at.height), plan.rises, &rules, base_stubs.map(|(nodes, _)| nodes).unwrap_or_default(), true)?;
+    let y_axis = axis_group(book, &plan.y, ("y-axis", (plan.y_origins[0], 0.0)), (!plan.faceted).then_some(y_label), (at.height, at.height), plan.rises, &rules, base_stubs.map(|(nodes, _)| nodes).unwrap_or_default(), true)?;
     let ghost = ghost_group(book, &plan.y, at, plan.rises, plan.y_ticks.as_ref().filter(|(.., stand_off)| stand_off.is_none()).map(|(ticks, edge, _)| (ticks, *edge)), &rules)?;
     let x_axis = x_axis.then(|| x_axis_group(book, plan, (at.height, at.height), &rules)).transpose()?.flatten();
     let x_mirror = if x_axis.is_some() { x_mirror_group(book, plan, &rules)? } else { None };
@@ -3512,7 +3529,7 @@ pub(crate) fn plot_body(
         // The annotations drawn over the marks are laid out already: a label keeps off their rules and text too, and off the x
         // axis' tick marks and labels.
         let under: Vec<Node> = inner.iter().chain(&marks[..at]).chain(&foreground).chain(&x_axis).cloned().collect();
-        let crate::plot::line_labels::Placed { nodes: placed, told, gone } = late.spilling(if plan.faceted || plan.legend_side() == Some(board_model::style::legend::LegendEdge::Right) { 0.0 } else { plan.size.width - plan.plot.x - plan.plot.width }).place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
+        let crate::plot::line_labels::Placed { nodes: placed, gone, .. } = late.spilling(if plan.faceted || plan.legend_side() == Some(board_model::style::legend::LegendEdge::Right) { 0.0 } else { plan.size.width - plan.plot.x - plan.plot.width }).place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
         marks.splice(at..at, placed);
         // A clear hover target at the same spot keeps announcing its datum, and a layer's own point there stays drawn.
         let is_gone_dot = |node: &Node| {
@@ -3523,14 +3540,6 @@ pub(crate) fn plot_body(
         };
         scene::prune(&mut marks, &is_gone_dot);
         scene::prune(&mut inner, &is_gone_dot);
-        // A tick level with a dropped value reads as that value: it takes the label's ink.
-        for (text, ink) in told {
-            scene::for_each_mut(std::slice::from_mut(&mut y_axis), &mut |node| {
-                if node.role == Role::Label && node.text_content().as_deref() == Some(text.as_str()) {
-                    node.attrs = std::mem::take(&mut node.attrs).without(&["fill"]).set("fill", ink.as_str());
-                }
-            });
-        }
     }
     // Only the first axis of the chart edits the label of a title the base draws none of.
     let layer_axes = plan.layer_ys.iter().enumerate().map(|(at_layer, layer)| axis_group(book, layer, ("y-axis", (plan.y_origins[at_layer + 1], 0.0)), (at_layer == 0 && plan.y.placement.title.is_none() && !plan.faceted).then_some(y_label), (at.height, at.height), false, &rules, plan.layer_ticks[at_layer].as_ref().map(|(ticks, edge)| y_stubs(layer, ticks, *edge, at, None, None)).transpose()?.flatten().map(|(nodes, _)| nodes).unwrap_or_default(), true)).collect::<Result<Vec<_>, _>>()?;
@@ -3733,7 +3742,7 @@ fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontB
         .filter(|(node, _)| matches!(node.role, scene::Role::Label))
         .filter_map(|(node, map)| Some(node.bounds()?.transformed(&map)))
         .collect();
-    xray::scale(style, side, rungs, &bars, edge, &resting, book)
+    xray::scale(style, side, rungs, &bars, edge, &resting, plan.name_cap_top, book)
 }
 
 /// The spacing a plan applies, in the card's coordinates: the header's gap to the plot and each axis's label and title

@@ -434,14 +434,14 @@ pub(crate) fn undrawn_pattern_pins(as_written: &Node, patch: &Patch) -> Vec<Diag
 }
 
 /// WARN-CATEGORY-COLOR-PIN-ORPHAN for each `category_colors` pin the board file writes whose field no
-/// chart of the tree colors by. A pin inherited from a `meta.yml` is a shared default most boards
+/// chart of the tree, nor a layer of one, colors by. A pin inherited from a `meta.yml` is a shared default most boards
 /// never draw, and a custom chart reads pins by any of its columns, so a board with one judges none.
 pub(crate) fn orphan_pins(as_written: &Node, patch: &Patch) -> Vec<Diagnostic> {
     let charts = || patch.body.charts.values().flatten();
     if charts().any(|c| matches!(c, ChartPatch::Custom(_))) {
         return Vec::new();
     }
-    let colored: BTreeSet<&str> = charts().filter_map(ChartPatch::categorical_color_field).collect();
+    let colored: BTreeSet<&str> = charts().flat_map(ChartPatch::color_fields).collect();
     let mut pins = Vec::new();
     own_pins(as_written, "category_colors", &mut Vec::new(), &mut pins);
     let mut seen = BTreeSet::new();

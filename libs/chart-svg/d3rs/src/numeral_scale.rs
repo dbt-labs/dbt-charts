@@ -368,7 +368,7 @@ pub struct TickLabelChoice {
 /// written) or the ladder has fewer than two distinct rungs. `drawn_ticks` are the rungs inside the
 /// domain.
 pub fn decide_tick_label(inputs: &LabelInputs, ticks: &[f64], drawn_ticks: &[f64]) -> Result<Option<TickLabelChoice>, String> {
-    let compacts = !ticks.is_empty() && shared_scale_for_ladder(ticks).is_some();
+    let compacts = !drawn_ticks.is_empty() && shared_scale_for_ladder(drawn_ticks).is_some();
     let step_format = inputs.fixed_decimal_format.or(if compacts { None } else { inputs.si_format });
     let two_distinct_rungs = ticks.len() >= 2 && *at(ticks, 0) != *at(ticks, 1);
     let (Some(step_format), true, true) = (step_format, two_distinct_rungs, inputs.format_is_house && !inputs.label_expr_authored) else {

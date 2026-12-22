@@ -1,3 +1,0 @@
-kind: Fixes
-body: A hover card now shows one precision rule. A tooltip row that takes its format from the column hovers one decimal place past it, like the chart's own value, and a tooltip entry with its own format prints exactly that. Hover labels paint as written instead of being re-cased.
-time: 2026-12-17T12:25:00.000000-08:00

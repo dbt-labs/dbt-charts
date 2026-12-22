@@ -185,17 +185,17 @@ mod tests {
 
     #[test]
     fn a_chart_warning_with_no_finer_anchor_sits_on_the_chart_under_its_public_id() {
-        let found = [diag::warn_table_columns_overflow("@rows[0]", 900.0, 600.0)];
+        let found = [diag::warn_table_columns_overflow("@rows[0]", 900.0, 600.0, "'City', 'State'")];
         let done = finish(&found, |raised| (raised == "@rows[0]").then(|| "t".to_string())).unwrap();
         assert_eq!(done[0].diagnostic.path.as_ref().map(ToString::to_string).as_deref(), Some("charts.t"));
-        assert_eq!(done[0].message.as_deref(), Some("Table 't' overflows its slot: needed 900px but only 600px available."));
+        assert_eq!(done[0].message.as_deref(), Some("Table 't' needs 900px but has only 600px, so these columns do not fit: 'City', 'State'."));
         assert!(done[0].fix.is_some());
     }
 
     #[test]
     fn an_overflow_names_the_word_that_holds_its_column_up() {
         let cause = json!({"column": "city", "word_width": 120.4, "header_word": "Population"});
-        let found = [diag::warn_table_columns_overflow("t", 900.0, 600.0).with_sink_param("cause", cause)];
+        let found = [diag::warn_table_columns_overflow("t", 900.0, 600.0, "'City', 'State'").with_sink_param("cause", cause)];
         let done = finish(&found, same).unwrap();
         assert!(done[0].message.as_deref().unwrap().ends_with(" The 'city' column cannot go below 120px: the word 'Population' in its header cannot be broken."));
     }

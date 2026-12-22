@@ -457,6 +457,7 @@ pub fn refit(axis: &mut AxisStyle, shown: &[f64], column_forming: bool) {
         authored_domain: axis.authored_continuous_domain(),
         authored_ladder: axis.authored_scale_values(),
         target_count: axis.ticks.count.map(|count| count as usize),
+        step: None,
         min_step: axis
             .is_quantitative
             .then(|| axis.labels.format.as_ref().and_then(|slot| d3rs::numeral_scale::tick_min_step_for_format(&slot.spec)))

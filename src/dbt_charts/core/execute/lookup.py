@@ -26,7 +26,7 @@ from datetime import datetime
 from typing import Any
 
 from dbt_charts.core.column_types import TruncatedReason
-from dbt_charts.core.diagnostics.base import DbtChartsError
+from dbt_charts.core.diagnostics.base import DbtChartsError, displayed_fields
 from dbt_charts.core.diagnostics.codes import (
     ERR_QUERY_DURATION_EXCEEDED,
     ERR_WAREHOUSE_RUNTIME,
@@ -279,6 +279,7 @@ def _replayed_query_error(failure: CachedQueryFailure, query_name: str) -> Query
     error.fields = {**failure.error_fields}
     error.fields.setdefault("query_name", query_name)
     error.detail = _stored_detail(code, failure.error_message, error.fields)
+    error.note = _stored_note(code, failure.error_message, error.fields)
     error.__cause__ = failure
     return error
 
@@ -304,6 +305,22 @@ def _stored_detail(
     if not (message.startswith(before) and message.endswith(after)):
         return None
     return message[len(before) : len(message) - len(after)]
+
+
+def _stored_note(code: ErrorCode | None, message: str, fields: JsonDict) -> str | None:
+    """The note a stored failure carried after its template's text, which the failure
+    cache does not hold apart from the message. None when the template takes the
+    warehouse's `detail` (no note follows such text) or the message is not the
+    template's text followed by a note."""
+    if code is None or "{detail}" in code.message_template:
+        return None
+    try:
+        worded = code.message_template.format(**displayed_fields(fields))
+    except KeyError:
+        # A field the template names is missing, so the message is not its text.
+        return None
+    prefix = f"{worded} "
+    return message.removeprefix(prefix) if message.startswith(prefix) else None
 
 
 def _memoized_error(stored: Exception, query_name: str) -> QueryError:

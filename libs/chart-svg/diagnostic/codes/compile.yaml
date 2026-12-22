@@ -1979,7 +1979,7 @@
   fix: Pin a field a chart colors by with `color:`. A multi-measure `y:` chart has no such
     field; its series take palette slots in `y:` order.
   doc: Fired when a field pinned under `style.charts.category_colors` is named by no chart's
-    `color:` channel, on the root board or any nested one. Typical causes are a misspelled
+    or layer's `color:` channel, on the root board or any nested one. Typical causes are a misspelled
     column or a pin aimed at a measure name of a multi-measure `y:` chart, whose series have
     no color field to pin. The pin is ignored.
   summary: Fired when a category_colors pin names a field no chart colors by.

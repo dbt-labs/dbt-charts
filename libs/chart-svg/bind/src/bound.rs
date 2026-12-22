@@ -4888,7 +4888,8 @@ pub enum Zero {
 pub enum Ladder {
     /// `scale.values`, verbatim.
     Authored(Vec<Rung>),
-    /// `ticks.count` set (or `"auto"` = 6): size-free.
+    /// `ticks.count` set (or `"auto"` = 6): size-free, except that an `auto` ladder carries the ladder of every step it may draw at, for layout to
+    /// pick from by the plot's length (`FixedLadder::at_length`).
     Fixed(FixedLadder),
     /// An independent panel's ladder: `count` is the authored or baked `ticks.count`, else layout picks the count from the plot length.
     BySize { min_step: Option<f64>, count: Option<usize> },
@@ -4922,6 +4923,8 @@ pub struct FixedLadder {
     /// The whole baked ladder spelled as one column, its ruler's anchor on its own top rung: what the engine sizes a right gutter
     /// over, where the drawn ladder stops short of that top.
     baked: Vec<Rung>,
+    /// `ticks.count: auto` only: each step the axis may draw at (`d3rs::ticks::candidate_steps`), with its ladder.
+    by_step: Vec<(f64, FixedLadder)>,
 }
 
 impl FixedLadder {
@@ -4929,13 +4932,38 @@ impl FixedLadder {
         if let Some(rung) = rungs.iter().find(|rung| !(bounds.lo..=bounds.hi).contains(&rung.value)) {
             return Err(Invalid::RungOutside { value: rung.value });
         }
-        Ok(Self { baked: rungs.clone(), rungs, bounds, undrawn: Vec::new() })
+        Ok(Self { baked: rungs.clone(), rungs, bounds, undrawn: Vec::new(), by_step: Vec::new() })
     }
 
     /// Rungs the engine baked and sized the gutter over but never draws (`nice_shared_scale`'s filter).
     pub fn with_undrawn(mut self, undrawn: Vec<Rung>) -> Self {
         self.undrawn = undrawn;
         self
+    }
+
+    pub fn with_steps(mut self, by_step: Vec<(f64, FixedLadder)>) -> Self {
+        self.by_step = by_step;
+        self
+    }
+
+    /// Every step an `auto` axis may draw at, with its ladder; none for a count the author set.
+    pub fn steps(&self) -> &[(f64, FixedLadder)] {
+        &self.by_step
+    }
+
+    /// The ladder an axis `length` px long draws over the domain `lo..=hi`: of the steps baked, the one whose gridlines sit nearest
+    /// `target` px apart (`d3rs::ticks::pick_by_spacing`). This ladder where none was baked (a count the author set).
+    pub fn at_length(&self, length: f64, (lo, hi): (f64, f64), spacing: d3rs::ticks::Spacing) -> &FixedLadder {
+        let slack = (hi - lo) * 1e-9;
+        let choices: Vec<(f64, usize, f64)> = self
+            .by_step
+            .iter()
+            .map(|(step, ladder)| {
+                let inside: Vec<f64> = ladder.rungs.iter().map(|rung| rung.value).filter(|value| lo - slack <= *value && *value <= hi + slack).collect();
+                (*step, inside.len(), (inside.iter().copied().fold(lo, f64::max) - lo) / (hi - lo))
+            })
+            .collect();
+        d3rs::ticks::pick_by_spacing(&choices, length, hi - lo, spacing).and_then(|at| self.by_step.get(at)).map_or(self, |(_, ladder)| ladder)
     }
 
     pub fn undrawn(&self) -> &[Rung] {

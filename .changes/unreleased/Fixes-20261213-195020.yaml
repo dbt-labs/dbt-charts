@@ -1,3 +1,0 @@
-kind: Fixes
-body: BigQuery now allows 60 seconds to accept a query instead of 5; a submission that still times out reports `ERR-WAREHOUSE-JOB-API-DEADLINE`.
-time: 2026-12-13T19:50:20.951356-08:00

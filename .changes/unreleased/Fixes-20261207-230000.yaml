@@ -1,3 +1,0 @@
-kind: Fixes
-body: An outlined (hollow) point draws its stroke inside its radius, so it is the same size as a filled point of the same value.
-time: 2026-12-07T23:00:00.000000Z

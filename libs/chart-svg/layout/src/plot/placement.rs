@@ -285,9 +285,14 @@ pub fn grid_rows(nodes: &[Node]) -> Vec<f64> {
 }
 
 /// The drawn tick a value label at height `y` only repeats: level with it and reading the same
-/// text. `ticks` are the drawn tick labels' `(top, bottom, text)`.
+/// text (a ruler's anchor tick spells its magnitude word in capitals, `$175K`, where a value label spells it `$175k`). `ticks` are the drawn tick labels' `(top, bottom, text)`.
 pub fn repeats_axis(y: f64, text: &str, ticks: &[(f64, f64, String)]) -> Option<usize> {
-    ticks.iter().position(|(top, bottom, label)| (*top..=*bottom).contains(&y) && label == text)
+    ticks.iter().position(|(top, bottom, label)| (*top..=*bottom).contains(&y) && label.eq_ignore_ascii_case(text))
+}
+
+/// The drawn tick a value label inked at `ink` would read onto: its text box overlaps the label's and reads the same text.
+pub fn repeats_axis_in(ink: &Bounds, text: &str, ticks: &[(f64, f64, String)]) -> Option<usize> {
+    ticks.iter().position(|(top, bottom, label)| *top < ink.y2 && ink.y1 < *bottom && label.eq_ignore_ascii_case(text))
 }
 
 /// `WARN-VALUE-LABELS-NO-MARKERS`: a line or area with value labels on several series and no
@@ -750,7 +755,7 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
                 }
             }
             if b.x1 < room.x1 - EPS || b.y1 < room.y1 - EPS || b.x2 > room.x2 + EPS || b.y2 > room.y2 + EPS {
-                continue;
+                    continue;
             }
             let slack = slack_of(&b);
             let over_fill = field.obstacles.iter().any(|o| o.soft && gap(&b, &o.b) < EPS);
@@ -915,6 +920,10 @@ mod tests {
         assert_eq!(repeats_axis(110.0, "20%", &ticks), Some(0));
         assert_eq!(repeats_axis(117.0, "20%", &ticks), None, "below the tick's text");
         assert_eq!(repeats_axis(110.0, "30%", &ticks), None);
+        let anchored = [(100.0, 120.0, "$175K".to_string())];
+        assert_eq!(repeats_axis(110.0, "$175k", &anchored), Some(0), "a magnitude word in either case is the same value");
+        assert_eq!(repeats_axis_in(&Bounds::new(40.0, 119.0, 70.0, 130.0), "$175k", &anchored), Some(0), "a seat that overlaps the tick reads onto it");
+        assert_eq!(repeats_axis_in(&Bounds::new(40.0, 121.0, 70.0, 132.0), "$175k", &anchored), None);
     }
 
     fn top() -> CaptionSpot {

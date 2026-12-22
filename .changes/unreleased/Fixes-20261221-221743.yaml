@@ -1,3 +1,0 @@
-kind: Fixes
-body: The error for a stacked area on a log axis now suggests a line chart with one line per series plus a line for the total.
-time: 2026-12-21T22:17:43.135682067Z

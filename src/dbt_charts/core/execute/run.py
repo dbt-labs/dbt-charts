@@ -100,6 +100,7 @@ from dbt_charts.core.execute.plan_sources import (
     resolve_query_source,
     source_not_named_error,
 )
+from dbt_charts.core.execute.plan_summary import plan_summary
 from dbt_charts.core.execute.query_plan import PlannedQuery, QueryPlan
 from dbt_charts.core.execute.query_result import (
     UNKNOWN_RELATION_MANIFEST_NOTE,
@@ -116,6 +117,7 @@ from dbt_charts.core.execute.query_result import (
     primary_truncation_reason,
     resolve_effective_row_limit,
     take,
+    with_note,
 )
 from dbt_charts.core.execute.result import rows_to_query_result
 from dbt_charts.core.execute.schema_adapter import schema_rows
@@ -1096,15 +1098,14 @@ def execute_on_backend(
         try:
             table = backend.execute(source_config, resolved)
         except QueryDurationExceeded as exc:
-            return QueryResult(
-                data=[],
-                error=QueryError(
-                    ERR_QUERY_DURATION_EXCEEDED.message_template.format(
-                        seconds=exc.seconds, source=source_name or dialect_name
-                    ),
-                    code=ERR_QUERY_DURATION_EXCEEDED,
-                ),
+            timeout = QueryError.from_code(
+                ERR_QUERY_DURATION_EXCEEDED,
+                seconds=exc.seconds,
+                source=source_name or dialect_name,
             )
+            if (summary := plan_summary(backend, source_config, resolved)) is not None:
+                timeout = with_note(timeout, summary)
+            return QueryResult(data=[], error=timeout)
         except QueryError as exc:
             return QueryResult(data=[], error=exc)
         except DbtChartsError as exc:

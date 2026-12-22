@@ -16,7 +16,7 @@ use crate::contract::{linked, value_label_group};
 use crate::geom::Size;
 use crate::plot::bar_labels::{label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{
-    grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
+    grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, repeats_axis_in, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
 };
 use crate::text_ink::{numeral_shift, text_ink};
 use crate::vega_bounds::Bounds;
@@ -103,16 +103,13 @@ pub fn series_names(series: &[bound::Series]) -> Vec<Option<String>> {
     series.iter().map(|one| (series.len() > 1).then(|| one.display.clone())).collect()
 }
 
-/// A drawn tick's claim on a dropped value: its index, the series (`None`: unnamed, or a second one at the point), the
-/// value's ink and the point.
-type Claim = (usize, Option<usize>, String, (f64, f64));
+/// A drawn tick's claim on a dropped value: its index, the series (`None`: unnamed, or a second one at the point) and the point.
+type Claim = (usize, Option<usize>, (f64, f64));
 
 /// Where the labels settled, and what that leaves of the plot around them.
 pub struct Placed {
     /// The labels' text group.
     pub nodes: Vec<Node>,
-    /// The `(text, ink)` of each y tick that takes the ink of the value label it replaces.
-    pub told: Vec<(String, String)>,
     /// The anchors of the anchor-only dots whose label is neither drawn nor told: they draw nothing.
     pub gone: Vec<(f64, f64)>,
 }
@@ -174,7 +171,7 @@ const LABEL_WIDTH: f64 = 150.0;
 /// nominal y has none.
 pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[bound::Datum], at: impl Fn(&bound::Datum) -> Result<(f64, f64), Diagnostic>, marks: Marks<'_>, size: Size, fills: Option<Vec<String>>, axis: Option<&bound::ValueAxis>, (book, chart_id): (&FontBook, &str)) -> Result<Late, Diagnostic> {
     let run = match (&labels.run, axis) {
-        (Some(run), Some(axis)) => Some(crate::plot::value_axis::run_format(run, axis, size.height)?),
+        (Some(run), Some(axis)) => Some(crate::plot::value_axis::run_format(run, axis, size.height, d3rs::ticks::VERTICAL)?),
         _ => None,
     };
     let locale = &context.number_locale;
@@ -346,8 +343,8 @@ impl Late {
     /// The labels' text group, placed against `plot` (the grids, marks and rules drawn so far), the y axis' tick labels and
     /// the endpoint `rail` beside the plot, in its own frame.
     ///
-    /// A label whose text the tick level with it already prints is dropped, and that tick takes the label's ink
-    /// (`Placed::told`; two series on one tick leave it plain).
+    /// A label whose text the tick level with it already prints is dropped, and that tick, in the axis ink, stands for it
+    /// (two series on one tick leave it plain).
     pub fn place(self, plot: &[Node], axis: &[Tick], rail: Option<crate::plot::placement::Frame<'_>>, canvas: &str) -> Result<Placed, Diagnostic> {
         let (plot_w, plot_h) = (self.size.width, self.size.height);
         let ticks: Vec<(f64, f64, String)> = axis.iter().map(|tick| (tick.ink.y1, tick.ink.y2, tick.text.clone())).collect();
@@ -381,33 +378,34 @@ impl Late {
             let x = if first { (x.0, x.1.max(plot_w + self.spill)) } else { x };
             beside.then_some(Gutter { spot, x, first })
         };
-        let ink_of = |site: &Site| {
-            let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
-            site.patch.as_ref().and_then(|(color, _)| color.as_deref()).unwrap_or(inherited).to_string()
-        };
         // A label on the y axis, or one beside it that fits its gutter, reading the text of the drawn tick level with its
-        // point only repeats the axis: it is dropped and the tick takes its ink. Per drawn tick: the series (`None`: a
-        // second one at the same point) whose value it tells, and that value's ink.
+        // point only repeats the axis: it is dropped and the tick, in the axis ink, stands for it (RJ 2026-12-21: on a collision the axis label
+        // wins). Per drawn tick: the series (`None`: a second one at the same point) whose value it tells.
         let mut told_by_tick: Vec<Claim> = Vec::new();
         if self.auto {
             kept.retain(|site| {
                 let beside = gutter_at(site).is_some_and(|gutter| site.width <= gutter.x.1 - gutter.x.0);
                 let on_axis = (site.anchor.0 - edge_x).abs() < 1.0;
-                let tick = if on_axis || beside { repeats_axis(site.anchor.1, site.text.as_deref().unwrap_or(""), &ticks) } else { None };
+                let text = site.text.as_deref().unwrap_or("");
+                // A value whose gutter seat would read onto the tick that spells it is told by that tick, whatever its height beside the point's.
+                let tick = if on_axis || beside {
+                    repeats_axis(site.anchor.1, text, &ticks).or_else(|| gutter_at(site).filter(|_| beside).and_then(|gutter| repeats_axis_in(&self.ink(site.anchor, site.width, &gutter.spot), text, &ticks)))
+                } else {
+                    None
+                };
                 let Some(tick) = tick else { return true };
                 // A scatter's label that only repeats the axis is dropped and tells nothing (`scatter/layout.rs`).
                 if let Law::Line { named } = &self.law {
-                    told_by_tick.push((tick, named[site.series].then_some(site.series), ink_of(site), site.anchor));
+                    told_by_tick.push((tick, named[site.series].then_some(site.series), site.anchor));
                     let peer = self.sites.iter().any(|other| other.series != site.series && (other.anchor.0 - site.anchor.0).abs() < 1.0 && (other.anchor.1 - site.anchor.1).abs() < 1.0);
                     if peer {
-                        told_by_tick.push((tick, None, String::new(), site.anchor));
+                        told_by_tick.push((tick, None, site.anchor));
                     }
                 }
                 false
             });
         }
         let sole: Vec<&Claim> = told_by_tick.iter().filter(|(tick, series, ..)| series.is_some() && told_by_tick.iter().filter(|other| other.0 == *tick).all(|other| other.1 == *series)).collect();
-        let told: Vec<(String, String)> = sole.iter().map(|(tick, _, ink, _)| (ticks[*tick].2.clone(), ink.clone())).collect();
         // An anchor-only dot marks the point its label names: no drawn label and no tick telling it, no dot. A rail that
         // names each series beside its end already labels the dot there.
         let dots_of = |drawn: &[(f64, f64)]| -> Vec<(f64, f64)> {
@@ -417,11 +415,11 @@ impl Late {
             if rail.is_some() && !self.dense_only {
                 return self.unbudgeted.clone();
             }
-            let told_at: Vec<(f64, f64)> = sole.iter().map(|entry| entry.3).collect();
+            let told_at: Vec<(f64, f64)> = sole.iter().map(|entry| entry.2).collect();
             self.sites.iter().map(|site| site.anchor).filter(|at| !drawn.contains(at) && !told_at.contains(at)).chain(self.unbudgeted.iter().copied()).collect()
         };
         if kept.is_empty() {
-            return Ok(Placed { nodes: Vec::new(), told, gone: dots_of(&[]) });
+            return Ok(Placed { nodes: Vec::new(), gone: dots_of(&[]) });
         }
         let mut owners: Vec<usize> = Vec::new();
         let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -500,7 +498,7 @@ impl Late {
             Law::Line { .. } => "layer_4_marks",
             Law::Points { group } => group,
         };
-        Ok(Placed { nodes: vec![value_label_group(group, nodes).map_err(diag::err_internal)?], told, gone: dots_of(&drawn) })
+        Ok(Placed { nodes: vec![value_label_group(group, nodes).map_err(diag::err_internal)?], gone: dots_of(&drawn) })
     }
 }
 
@@ -555,15 +553,14 @@ mod tests {
         assert_eq!(drawn(late(&anchors, false)), 3, "an authored position labels every point");
     }
 
-    /// A scatter's label at the axis edge that reads the text of the tick level with it is dropped, and the tick takes no ink: a scatter filters such a label out and tells nothing, where a line's tick takes the label's series' ink.
+    /// A scatter's label at the axis edge that reads the text of the tick level with it is dropped: a scatter filters such a label out and tells nothing, where a line's dot is told by the tick.
     /// No recorded board reaches the case, since a scatter's x scale insets its points by `point_x_padding`, so a point rarely sits within the filter's pixel of the axis edge.
     #[test]
-    fn a_scatter_label_that_repeats_a_tick_is_dropped_and_the_tick_takes_no_ink() {
+    fn a_scatter_label_that_repeats_a_tick_is_dropped() {
         let mut labels = late(&[(0.0, 100.0)], true);
         labels.law = Law::Points { group: "layer_1_marks".into() };
         let tick = Tick { ink: Bounds::new(-20.0, 95.0, -6.0, 105.0), text: "1".into(), x: -6.0, align: "right", width: 14.0, channel: true };
         let placed = labels.place(&[], &[tick], None, "#ffffff").unwrap();
-        assert!(placed.told.is_empty(), "the tick tells nothing: {:?}", placed.told);
         assert!(placed.nodes.iter().all(|group| group.children().is_empty()), "the repeating label is dropped");
     }
 

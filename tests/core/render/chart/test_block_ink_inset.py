@@ -55,10 +55,13 @@ rows:
 
 _CHART_PATHS = ("charts.paired", "charts.lone")
 
-# render_svg_family returns a callout card full-bleed at 0,0 — the padding its
-# caller was handed is never applied to it.
-_FULL_BLEED_BOARD = """
-title: Full Bleed Probe
+_CALLOUT_PADDING = 24
+
+_CALLOUT_BOARD = f"""
+title: Callout Probe
+style:
+  frame:
+    card_padding: {_CALLOUT_PADDING}
 charts:
   note:
     type: callout
@@ -158,20 +161,19 @@ def test_the_gutter_between_two_charts_belongs_to_neither() -> None:
         )
 
 
-def test_a_full_bleed_card_claims_no_inset_it_does_not_have() -> None:
-    """The inner box describes where the ink is, so a card that paints to its
-    own edge must declare the whole cell.
-
-    A ``callout`` is not a plot family and is not one of the padding-shrunk SVG
-    families either, so it reaches the same branch as a plot chart while its
-    card is returned full-bleed. Insetting it there put a 60px card's pointer
-    target on a 4px strip of its own ink.
+def test_a_callout_claims_the_box_it_draws() -> None:
+    """The inner box describes where the ink is: a callout's is its own bordered
+    box, inside the card padding on every side.
     """
-    svg = render_board_to_svg(_FULL_BLEED_BOARD)
+    svg = render_board_to_svg(_CALLOUT_BOARD)
+    x, y, width, height = authored_boxes(svg, "dbt-box-outer")["charts.note"]
+    inner = authored_boxes(svg, "dbt-box-inner")["charts.note"]
 
-    assert (
-        authored_boxes(svg, "dbt-box-inner")["charts.note"]
-        == authored_boxes(svg, "dbt-box-outer")["charts.note"]
+    assert inner == (
+        x + _CALLOUT_PADDING,
+        y + _CALLOUT_PADDING,
+        width - 2 * _CALLOUT_PADDING,
+        height - 2 * _CALLOUT_PADDING,
     )
 
 
@@ -182,7 +184,7 @@ def test_a_composed_companion_table_claims_no_inset_it_does_not_have() -> None:
     The wheel is a plot render carrying the padding; the table underneath it
     sits on the composite's own bottom edge. The block therefore has no single
     inset to claim, and claiming one puts its pointer target on the table's
-    last row — the same defect a `callout` had, one composition further out.
+    last row.
     """
     svg = render_board_to_svg(_ATTACHED_TABLE_BOARD)
 

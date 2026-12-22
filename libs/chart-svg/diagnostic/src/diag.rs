@@ -2266,8 +2266,8 @@ pub fn warn_table_align_no_visible_effect(chart_id: impl Into<Value>, column: im
     Diagnostic::new(&codes::WARN_TABLE_ALIGN_NO_VISIBLE_EFFECT, [("chart_id", chart_id.into()), ("column", column.into())])
 }
 
-pub fn warn_table_columns_overflow(chart_id: impl Into<Value>, needed_width: impl Into<Value>, available_width: impl Into<Value>) -> Diagnostic {
-    Diagnostic::new(&codes::WARN_TABLE_COLUMNS_OVERFLOW, [("chart_id", chart_id.into()), ("needed_width", needed_width.into()), ("available_width", available_width.into())])
+pub fn warn_table_columns_overflow(chart_id: impl Into<Value>, needed_width: impl Into<Value>, available_width: impl Into<Value>, columns: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_TABLE_COLUMNS_OVERFLOW, [("chart_id", chart_id.into()), ("needed_width", needed_width.into()), ("available_width", available_width.into()), ("columns", columns.into())])
 }
 
 pub fn warn_table_content_taller_than_wide(chart_id: impl Into<Value>, column: impl Into<Value>, max_lines: impl Into<Value>, cell_count: impl Into<Value>, column_width: impl Into<Value>) -> Diagnostic {

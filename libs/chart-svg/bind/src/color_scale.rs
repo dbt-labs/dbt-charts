@@ -29,7 +29,7 @@ pub fn scale_domain(values: impl IntoIterator<Item = f64>, min: Option<f64>, max
 /// The nice tick ladder over a data extent: the one rounding law every gradient consumer
 /// (heatmap, channel colors, maps, table columns) shares.
 pub fn nice_ticks(lo: f64, hi: f64) -> Vec<f64> {
-    d3rs::ticks::nice_tick_values(lo, hi, GRADIENT_NICE_TICK_COUNT, None)
+    d3rs::ticks::nice_tick_values_from(lo, hi, GRADIENT_NICE_TICK_COUNT, None, 1e3)
 }
 
 /// A gradient's color domain over the data extent `(lo, hi)`: widened to `nice_ticks`' round ends when

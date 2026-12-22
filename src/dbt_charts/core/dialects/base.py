@@ -17,7 +17,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
 from datetime import date, datetime, time
-from typing import Any
+from typing import Any, NamedTuple
 
 
 def error_chain(exc: BaseException) -> Iterator[BaseException]:
@@ -97,6 +97,15 @@ def ansi_information_schema_columns_sql() -> str:
         "AND table_catalog NOT IN ('system', 'temp') "
         "ORDER BY table_schema, table_name, ordinal_position"
     )
+
+
+class PlanScan(NamedTuple):
+    """What a warehouse's plan says a query reads."""
+
+    partitions_assigned: int
+    partitions_total: int
+    bytes_assigned: int
+    largest_table: str | None
 
 
 class SQLDialect(ABC):
@@ -304,6 +313,19 @@ class SQLDialect(ABC):
             True if exc signals a statement timeout; False otherwise.
         """
         return False
+
+    def plan_sql(self, sql: str) -> str | None:
+        """A statement that returns *sql*'s plan without running it, or None when this
+        dialect has none (see :meth:`parse_plan`)."""
+        return None
+
+    def parse_plan(self, plan: str) -> PlanScan:
+        """What the text :meth:`plan_sql` returned says the query reads.
+
+        Raises:
+            NotImplementedError: the dialect has no :meth:`plan_sql`.
+        """
+        raise NotImplementedError(f"{self.name} has no plan to parse")
 
     # --- Namespace probe ---
 

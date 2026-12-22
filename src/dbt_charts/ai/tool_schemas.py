@@ -19,6 +19,7 @@ from dbt_charts.agent_api.diagnostics import (
 )
 from dbt_charts.agent_api.files import (
     DeleteFileArgs,
+    EditFileArgs,
     MoveFileArgs,
     ReadFileArgs,
     WriteFileArgs,
@@ -177,6 +178,7 @@ LIST_SKILLS = _ai_tool("list_skills", ListSkillsArgs, "List skills")
 GET_SKILL = _ai_tool("get_skill", GetSkillArgs, "Get skill")
 READ_FILE = _ai_tool("read_file", ReadFileArgs, "Read file")
 WRITE_FILE = _ai_tool("write_file", WriteFileArgs, "Write file", **_WRITES)
+EDIT_FILE = _ai_tool("edit_file", EditFileArgs, "Edit file", **_WRITES)
 MOVE_FILE = _ai_tool("move_file", MoveFileArgs, "Move file", **_WRITES)
 DELETE_FILE = _ai_tool("delete_file", DeleteFileArgs, "Delete file", **_WRITES)
 
@@ -214,6 +216,7 @@ def tool_name(tool: dict[str, Any]) -> str:
 FILE_TOOLS: list[dict[str, Any]] = [
     READ_FILE,
     WRITE_FILE,
+    EDIT_FILE,
     MOVE_FILE,
     DELETE_FILE,
 ]
@@ -255,8 +258,10 @@ SUGGEST_BOARD_PLACEMENT = _ai_tool(
 )
 
 # find_queries is MCP-only: the in-process agent's hosts keep a cache with no listing.
+# edit_file is for hosts that cannot carry apply_patch: offered both, the OpenAI
+# loop would split its edits across two verbs.
 AGENT_TOOLS: list[dict[str, Any]] = [
     *(t for t in ALL_TOOLS if t is not FIND_QUERIES),
-    *FILE_TOOLS,
+    *(t for t in FILE_TOOLS if t is not EDIT_FILE),
     APPLY_PATCH,
 ]

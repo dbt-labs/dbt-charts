@@ -1417,14 +1417,16 @@
   redundant: true
 - code: WARN-TABLE-COLUMNS-OVERFLOW
   level: warning
-  title: Table is wider than its dashboard slot
-  template: 'Table {chart_id!r} overflows its slot: needed {needed_width:.0f}px but only {available_width:.0f}px
-    available.'
-  fix: Widen the table's dashboard slot, reduce the number of columns, or add explicit column
-    widths to control how the table distributes its available space.
-  doc: Fires when a table needs more width than the slot it was given. A table sizes each
-    column to its minimum readable width; when those widths sum past the available width,
-    the renderer clips the table at its slot's edge, so the columns past it are not shown.
+  title: Table is wider than its slot
+  template: 'Table {chart_id!r} needs {needed_width:.0f}px but has only {available_width:.0f}px,
+    so these columns do not fit: {columns}.'
+  fix: 'Widen the board or the table''s slot, drop columns, or narrow them with `style.columns.<column>.width`
+    (`style.column_defaults.width` with `transpose`). `style.column_layout.overflow: fit`
+    squeezes the columns of a table that scrolls.'
+  doc: 'Fires once per table that needs more width than the slot it was given, and names, by
+    header, each column that ends past the slot''s edge. Under `overflow: scroll` (the default)
+    a reader reaches those columns by scrolling, but a PNG or PDF shows only the first view.
+    Under `overflow: fit` the table is clipped at the edge, so what passes it is never shown.'
   docs_topic: charts
 - code: WARN-TABLE-SCROLL-ROWS-CAPPED
   level: warning
@@ -2934,15 +2936,16 @@
   docs_topic: charts
 - code: WARN-ANNOTATION-NOTE-MOVED
   level: warning
-  title: Annotation note moved away from its point
-  template: 'Chart {chart_id!r}: annotation {index}''s text moved to another side of its point
-    to clear the chart, with no connector back to it.'
-  fix: 'Set `connector: line` so the note points at its anchor, or set `style.marks.text.position.edge`
-    to keep the text on one side.'
-  doc: Fired when a note's `auto` text edge could not stay on its preferred side without covering
-    the data or other annotation text, so the text moved to another side of its point, and
-    the note draws no connector to say which point it names.
-  summary: Fired when a note's text moves off its point without a connector.
+  title: Annotation note has no clear spot by its point
+  template: 'Chart {chart_id!r}: annotation {index}''s text could not stay on its side of its point
+    clear of the chart, and draws no connector back to it.'
+  fix: 'Set `connector: line` so the note points at its anchor, shorten its text, give the chart
+    more room, or set `style.marks.text.position.edge` to keep the text on one side.'
+  doc: Fired when a note with no authored side, align, nudge or connector stays by its point over
+    the data or other annotation text because the only clear spot along its side is too far off;
+    and when a note's `auto` text moved to another side of its point with no connector to say
+    which point it names.
+  summary: Fired when a note's text covers ink or changes sides without a connector.
   docs_topic: charts
 - code: WARN-ANNOTATION-TEXT-LEFT-OUT
   level: warning

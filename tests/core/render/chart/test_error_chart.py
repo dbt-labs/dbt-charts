@@ -123,22 +123,6 @@ def test_chart_error_fallback_layout_item_matches_authored_callout_padding() -> 
     assert width is not None and f'width="{width.group(1)}"' in svg
 
 
-def test_callout_chart_layout_item_uses_full_item_width_without_outer_card_padding() -> (
-    None
-):
-    svg = chart_svg(
-        {
-            "type": "callout",
-            "message": "The renderer should use as much of the visible card width as it safely can.",
-        }
-    )
-
-    width = re.search(r'data-chart-width="([\d.]+)"', svg)
-    assert width is not None
-    assert '<g transform="translate(16.0, 16.0)">' not in svg
-    assert f'width="{width.group(1)}"' in svg
-
-
 def test_callout_card_reads_structural_style_from_charts_callout() -> None:
     """The board's `charts.callout` style sets the callout's structural spacing."""
     chart = {

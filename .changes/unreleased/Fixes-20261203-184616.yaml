@@ -1,3 +1,0 @@
-kind: Fixes
-body: A board whose title or text reads a query that failed now reports that query's own error, not `ERR-ENGINE-NEEDS-DATA`.
-time: 2026-12-03T18:46:16.249578-08:00

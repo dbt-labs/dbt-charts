@@ -46,6 +46,7 @@ def _handler_args() -> dict[str, dict[str, Any]]:
         "describe_board": {"path": "nonexistent.yml"},
         "read_file": {"path": "nonexistent.yml"},
         "write_file": {"path": "out.yml", "content": "title: X\n"},
+        "edit_file": {"path": "nonexistent.yml", "old_string": "a", "new_string": "b"},
         "apply_patch": {
             "type": "update_file",
             "path": "nonexistent.yml",

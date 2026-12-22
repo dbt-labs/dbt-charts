@@ -412,6 +412,27 @@ impl ChartPatch {
         }
     }
 
+    /// The chart's `layers:`, none for a family that draws none.
+    pub fn layers(&self) -> impl Iterator<Item = &layer::CartesianLayerPatch> {
+        let layers = match self {
+            Self::Scatter(c) => Some(&c.layers),
+            Self::Bar(c) | Self::Histogram(c) | Self::Funnel(c) => Some(&c.layers),
+            Self::Line(c) => Some(&c.layers),
+            Self::Area(c) => Some(&c.layers),
+            _ => None,
+        };
+        layers.into_iter().flat_map(|layers| layers.iter().flatten())
+    }
+
+    /// Every field the chart colors by: its own [`Self::categorical_color_field`] and each layer's `color:`.
+    pub fn color_fields(&self) -> impl Iterator<Item = &str> {
+        let layers = self.layers().filter_map(|layer| match &layer.base().color {
+            model_core::Tri::Value(color) => Some(color.as_str()),
+            model_core::Tri::Unset | model_core::Tri::Null => None,
+        });
+        self.categorical_color_field().into_iter().chain(layers)
+    }
+
     /// The chart's `title:`, for the families that take one.
     pub fn title(&self) -> Option<&str> {
         use model_core::first_set;
@@ -447,21 +468,8 @@ impl ChartPatch {
                 named([("title", text(s.title.as_ref())), ("subtitle", text(s.subtitle.as_ref()))])
             }),
         };
-        let layers = match self {
-            Self::Scatter(c) => &c.layers,
-            Self::Bar(c) | Self::Funnel(c) => &c.layers,
-            Self::Line(c) => &c.layers,
-            Self::Area(c) => &c.layers,
-            _ => return out,
-        };
-        out.extend(layers.iter().flatten().enumerate().filter_map(|(at, layer)| {
-            let label = match layer {
-                layer::CartesianLayerPatch::Bar(l) => &l.base.label,
-                layer::CartesianLayerPatch::Line(l) => &l.base.label,
-                layer::CartesianLayerPatch::Area(l) => &l.base.label,
-                layer::CartesianLayerPatch::Scatter(l) => &l.base.label,
-            };
-            Some((format!("layers[{at}].label"), first_set([label.as_ref()]).map(String::as_str)?))
+        out.extend(self.layers().enumerate().filter_map(|(at, layer)| {
+            Some((format!("layers[{at}].label"), first_set([layer.base().label.as_ref()]).map(String::as_str)?))
         }));
         out
     }

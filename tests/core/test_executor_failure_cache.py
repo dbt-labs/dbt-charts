@@ -21,8 +21,9 @@ from dbt_charts.core.execute import QueryError
 from dbt_charts.core.execute.cache_backend import CachedQueryFailure
 from dbt_charts.core.execute.lookup import Ledger, memo_key
 from dbt_charts.core.execute.plan import plan
-from dbt_charts.core.execute.query_result import QueryResult
+from dbt_charts.core.execute.query_result import QueryResult, with_note
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
+from dbt_charts.core.render.engine_cell import unwired_fields
 
 from .._results import rows_result, rows_schema
 from .._run import Run
@@ -148,6 +149,31 @@ class TestCachedFailureKeepsItsCode:
 
             assert second.value.fields == first.value.fields
             assert str(second.value) == str(first.value)
+        finally:
+            cache.close()
+
+    def test_replayed_timeout_keeps_its_plan_note(self, routes: Mock):
+        cache = TrivialDuckDBCache(failure_ttl_seconds=900)
+        try:
+            error = with_note(
+                QueryError.from_code(
+                    ERR_QUERY_DURATION_EXCEEDED, seconds=30, source="wh"
+                ),
+                "The plan reads 412 GB.",
+            )
+            fresh = _make_executor(
+                routes, result_cache=cache, adapter_result=_failed_result(error)
+            )
+            with pytest.raises(QueryError) as first:
+                fresh.execute_query("good_query")
+
+            replay = _make_executor(routes, result_cache=cache)
+            with pytest.raises(QueryError) as second:
+                replay.execute_query("good_query")
+
+            assert second.value.note == "The plan reads 412 GB."
+            assert str(second.value) == str(first.value)
+            assert unwired_fields(second.value) is None
         finally:
             cache.close()
 

@@ -13,6 +13,7 @@ refused — these tools never touch the wider filesystem.
 from __future__ import annotations
 
 import hashlib
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
@@ -53,8 +54,9 @@ class WriteFileArgs(BaseModel):
     that read_file (or your last write_file) returned for it — you cannot
     preserve what you have not seen, and a file changed since you read it is
     refused. Omit it only to create a new file. To change part of an existing
-    file, prefer apply_patch. Path is root-relative (includes the charts/ prefix
-    for a dashboard) and may not escape it. If the path came from search_files,
+    file, prefer edit_file or apply_patch, whichever you have. Path is
+    root-relative (includes the charts/ prefix for a dashboard) and may not
+    escape it. If the path came from search_files,
     use the hit's file_path, not board_path.
     """
 
@@ -69,6 +71,25 @@ class WriteFileArgs(BaseModel):
             "Required to overwrite an existing file; omit to create a new one."
         ),
     )
+
+
+class EditFileArgs(BaseModel):
+    """Replace one exact string in a project file, writing nothing on failure.
+
+    old_string must occur exactly once: include enough surrounding lines to
+    make it unique. Copy it from read_file's content, whitespace included.
+    Path is root-relative (includes the charts/ prefix for a dashboard) and may
+    not escape it. If the path came from search_files, use the hit's file_path,
+    not board_path.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(description="File path relative to the project root.")
+    old_string: str = Field(
+        min_length=1, description="Exact text to replace; must occur once."
+    )
+    new_string: str = Field(description="Text to put in its place.")
 
 
 class MoveFileArgs(BaseModel):
@@ -222,8 +243,8 @@ def write_file(
             error = (
                 f"{target} already exists and has not been read. Overwriting it "
                 "would discard content you have not seen. Call read_file and pass "
-                "its content_sha256 as expected_sha256, or use apply_patch to "
-                "change part of it."
+                "its content_sha256 as expected_sha256, or use edit_file or "
+                "apply_patch to change part of it."
             )
         elif expected_sha256 != _sha256(existing):
             error = (
@@ -262,6 +283,38 @@ def _closest_lines(text: str, old_string: str) -> str | None:
         return shared, SequenceMatcher(None, window, old_string).ratio()
 
     return max(windows, key=score)
+
+
+def edit_file(
+    path: str, old_string: str, new_string: str, project: Project
+) -> PatchResult:
+    """Replace the one occurrence of *old_string* in *path*. LOCAL semantics:
+    nothing is written unless it occurs exactly once, and no exception escapes.
+
+    Like ``write_file``, a package board path saves its host copy (see
+    ``copy_on_write_paths``); the result's ``path`` is where it was written.
+    """
+    try:
+        source, path = copy_on_write_paths(path, project)
+        text = project.read_text(source)
+        # Lookahead counts overlapping matches, which str.count misses.
+        count = len(re.findall(f"(?={re.escape(old_string)})", text))
+        if count == 0:
+            raise ValueError(
+                "old_string not found in the file. Closest lines:\n"
+                f"{_closest_lines(text, old_string)}"
+            )
+        if count > 1:
+            raise ValueError(
+                f"old_string occurs {count} times; include surrounding lines "
+                "so it occurs once"
+            )
+        project.write_text(path, text.replace(old_string, new_string))
+    except FileNotFoundError:
+        return PatchResult(success=False, path=path, error=f"file not found: {path}")
+    except (ValueError, IsADirectoryError, *_UNREADABLE_FILE) as exc:
+        return PatchResult(success=False, path=path, error=str(exc))
+    return PatchResult(success=True, path=path)
 
 
 # -- apply_patch: the Responses API built-in tool, Codex semantics -----------------

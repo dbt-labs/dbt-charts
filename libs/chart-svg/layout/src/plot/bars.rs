@@ -202,6 +202,12 @@ pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (a
     Ok((rungs, fulls))
 }
 
+/// The y where the capitals of the topmost of `rungs`' names begin (the rungs [`name_rungs`] set, painted on their baseline), `font_size` tall with capitals `cap_em` of it: how far
+/// up the zero line runs so the first name has the line beside it.
+pub fn first_name_cap_top(rungs: &[crate::plot::value_axis::PlacedRung], font_size: f64, cap_em: f64) -> Option<f64> {
+    rungs.iter().map(|rung| crate::plot::label::vega_baseline(rung.y, rung.baseline, font_size) + crate::plot::band_axis::CRISP - cap_em * font_size).reduce(f64::min)
+}
+
 /// A horizontal bar's category labels, shown or hidden: a hidden axis still sizes its bands by the face it would wear.
 pub(crate) fn category_labels(axis: &bind::bound::AxisStyle) -> Result<&bind::bound::Labels, Diagnostic> {
     axis.labels.as_ref().or(axis.hidden_labels.as_ref()).ok_or_else(|| diag::err_internal("a horizontal bar's category axis carries no labels, shown or hidden"))
@@ -686,7 +692,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let Some(style) = &plot.mark_style().bars else {
         return Err(diag::err_internal("a bar layer on a plot with no bar mark"));
     };
-    let repainted = crate::plot::bar_labels::with_runs(context, style, value_axis, if horizontal { size.width } else { size.height })?;
+    let repainted = crate::plot::bar_labels::with_runs(context, style, value_axis, if horizontal { size.width } else { size.height }, if horizontal { d3rs::ticks::HORIZONTAL } else { d3rs::ticks::VERTICAL })?;
     let style = repainted.as_ref().unwrap_or(style);
     // A vertical bar's bands are judged only when no endpoint rail names its series (`show_rail_v`); a horizontal bar's
     // always.

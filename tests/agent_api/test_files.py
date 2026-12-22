@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
+from pydantic import ValidationError
 
 from dbt_charts.agent_api.files import (
+    EditFileArgs,
     PatchOperation,
     PatchResult,
     apply_patch,
     delete_file,
+    edit_file,
     move_file,
     read_file,
     write_file,
@@ -204,6 +207,54 @@ class TestApplyPatch:
         assert result.success is False
 
 
+class TestEditFile:
+    def test_replaces_the_one_occurrence(self, project: FilesystemProject) -> None:
+        result = edit_file("notes.txt", "beta", "BETA", project)
+        assert result.success is True
+        assert result.path == "notes.txt"
+        assert (project.root / "notes.txt").read_text() == "alpha\nBETA\ngamma\n"
+
+    def test_a_missing_string_shows_the_closest_lines_and_writes_nothing(
+        self, project: FilesystemProject
+    ) -> None:
+        result = edit_file("notes.txt", "betta\n", "x\n", project)
+        assert result.success is False
+        assert "not found" in (result.error or "")
+        assert "beta" in (result.error or "")
+        assert (project.root / "notes.txt").read_text() == "alpha\nbeta\ngamma\n"
+
+    def test_a_repeated_string_is_refused_and_writes_nothing(
+        self, project: FilesystemProject
+    ) -> None:
+        result = edit_file("notes.txt", "a\n", "A\n", project)
+        assert result.success is False
+        assert "3 times" in (result.error or "")
+        assert (project.root / "notes.txt").read_text() == "alpha\nbeta\ngamma\n"
+
+    def test_overlapping_matches_are_refused(self, project: FilesystemProject) -> None:
+        (project.root / "notes.txt").write_text("- a\n- a\n- a\n")
+        result = edit_file("notes.txt", "- a\n- a\n", "- b\n", project)
+        assert result.success is False
+        assert "2 times" in (result.error or "")
+        assert (project.root / "notes.txt").read_text() == "- a\n- a\n- a\n"
+
+    def test_an_empty_string_is_refused(self, project: FilesystemProject) -> None:
+        with pytest.raises(ValidationError):
+            EditFileArgs(path="notes.txt", old_string="", new_string="x")
+        result = edit_file("notes.txt", "", "x", project)
+        assert result.success is False
+        assert (project.root / "notes.txt").read_text() == "alpha\nbeta\ngamma\n"
+
+    def test_a_missing_file_is_not_found(self, project: FilesystemProject) -> None:
+        result = edit_file("charts/nope.yml", "a", "b", project)
+        assert result.success is False
+        assert result.error == "file not found: charts/nope.yml"
+
+    def test_escape_is_refused(self, project: FilesystemProject) -> None:
+        result = edit_file("../outside.yml", "a", "b", project)
+        assert result.success is False
+
+
 class TestMoveFile:
     def test_move_renames_file(self, project: FilesystemProject) -> None:
         m = move_file("charts/existing.yml", "charts/renamed.yml", project=project)
@@ -319,6 +370,11 @@ class TestNonFilesystemProject:
         assert r.success
         assert "bob" in (r.content or "")
 
+    def test_edit_file_updates_store(self, store: Project) -> None:
+        e = edit_file("charts/report.yml", "alice", "bob", store)
+        assert e.success, e.error
+        assert "bob" in (read_file("charts/report.yml", project=store).content or "")
+
     def test_read_uses_backing_store(self, store: Project) -> None:
         r = read_file("charts/report.yml", project=store)
         assert r.success
@@ -368,6 +424,16 @@ class TestPackageBoardCopyOnWrite:
         )
         assert again.success is True
         assert (root / "charts/zendesk/overview.yml").read_text() == "title: Again\n"
+
+    def test_edit_file_saves_the_host_copy(
+        self, pkg_project: FilesystemProject
+    ) -> None:
+        result = edit_file(self.PKG_BOARD, "Pkg", "Mine", pkg_project)
+        assert result.success is True
+        assert result.path == "charts/zendesk/overview.yml"
+        root = pkg_project.root
+        assert (root / "charts/zendesk/overview.yml").read_text() == "title: Mine\n"
+        assert (root / self.PKG_BOARD).read_text() == "title: Pkg\n"
 
     def test_create_reports_the_host_path(self, pkg_project: FilesystemProject) -> None:
         result = _patch(pkg_project, "create_file", self.PKG_BOARD, "+title: New\n")

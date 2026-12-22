@@ -7,7 +7,7 @@ use d3rs::scale::Continuous;
 use d3rs::ticks::nice_tick_values;
 use diagnostic::{diag, Diagnostic};
 
-use crate::bound::{Authored, Bounds, BoundsReason, Extent, Gutter, Invalid, Ladder, Pin, PinReason, Rung, Spelling, ValueDomain, ValueScale, Zero};
+use crate::bound::{FixedLadder, Authored, Bounds, BoundsReason, Extent, Gutter, Invalid, Ladder, Pin, PinReason, Rung, Spelling, ValueDomain, ValueScale, Zero};
 
 /// `ticks.count: auto`.
 pub const AUTO_TICK_TARGET: usize = 6;
@@ -196,15 +196,16 @@ fn values_scale(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Va
         };
         (ladder, None, None)
     } else {
-        let measure = MeasureAxis {
+        let measure = |step| MeasureAxis {
             headroom: Some(axis.headroom),
             percent: axis.percent,
             authored_domain: axis.domain,
             authored_ladder: axis.values.clone(),
             target_count: axis.count.map(Count::target),
+            step,
             min_step: axis.min_step,
         };
-        let mut baked = bake_ticks(&measure, values, anchored);
+        let mut baked = bake_ticks(&measure(None), values, anchored);
         // An authored ladder bakes no bound, so a bar draws it from the data's top with headroom over a floor of 0
         // (`bar/domain.rs::value_domain_and_ticks`: `raw_max * (1 + headroom)`), a negative bar below it clipped.
         // A ranged bar (`Mark::Bar` off zero) keeps its fitted floor under the same headroomed top, un-niced.
@@ -222,7 +223,7 @@ fn values_scale(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Va
             baked.domain_max = Some(headroom_top(hi, axis.headroom, axis.percent, (lo, hi)));
             baked.domain_min = None;
             // The engine bakes the ladder an empty extent covers from zero, and draws the rungs inside the domain.
-            baked.ticks = bake_ticks(&measure, values, true).ticks;
+            baked.ticks = bake_ticks(&measure(None), values, true).ticks;
         }
         let max_pin = baked.domain_max.map(|value| Pin { value, reason: PinReason::Headroom });
         let min_pin = if axis.independent { None } else { baked.domain_min }.map(|value| Pin { value, reason: if anchored && lo < 0.0 && hi >= 0.0 { PinReason::FormatFloor } else { PinReason::Headroom } });
@@ -249,17 +250,30 @@ fn values_scale(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Va
         } else if axis.count.is_none() {
             Ladder::BySize { min_step: axis.min_step, count: None }
         } else {
-            let ticks = match axis.domain {
-                // A line or area's authored domain also ticks each end the ladder misses (`with_authored_end_ticks`,
-                // `line/layout.rs: end_ticks`).
-                Some(domain) if axis.mark == Mark::Plotted => with_authored_end_ticks(clip_to_domain(&baked.ticks, domain), domain.0, domain.1),
-                Some(domain) => clip_to_domain(&baked.ticks, domain),
-                None => baked.ticks,
+            // A line or area's authored domain also ticks each end the ladder misses (`with_authored_end_ticks`,
+            // `line/layout.rs: end_ticks`).
+            let ladder_of = |ticks: Vec<f64>| -> Result<FixedLadder, Invalid> {
+                let ticks = match axis.domain {
+                    Some(domain) if axis.mark == Mark::Plotted => with_authored_end_ticks(clip_to_domain(&ticks, domain), domain.0, domain.1),
+                    Some(domain) => clip_to_domain(&ticks, domain),
+                    None => ticks,
+                };
+                // A line's zoomed floor is the data minimum, so a rung under it is not drawn: an anchored unit sits on a rung
+                // Vega draws (a bar's floor is its ladder's first rung).
+                let within = if axis.mark == Mark::Plotted { (Some(rounded.extent.lo()), Some(rounded.extent.hi())) } else { (None, Some(rounded.extent.hi())) };
+                fixed_to(ticks, ends, within, authored.map(|a| a.extent), text)
             };
-            // A line's zoomed floor is the data minimum, so a rung under it is not drawn: an anchored unit sits on a rung
-            // Vega draws (a bar's floor is its ladder's first rung).
-            let within = if axis.mark == Mark::Plotted { (Some(rounded.extent.lo()), Some(rounded.extent.hi())) } else { (None, None) };
-            fixed_to(ticks, ends, within, authored.map(|a| a.extent), text)?
+            // `auto` also bakes the ladder of every step the axis may draw at; layout picks by the plot's length.
+            let by_step = match (axis.count, baked.range) {
+                (Some(Count::Auto), Some((near, far))) => {
+                    let steps = d3rs::ticks::candidate_steps(near, far, axis.min_step, printed_unit(axis.percent), d3rs::ticks::AXIS_K_TIER);
+                    let tiling: Vec<f64> = steps.iter().copied().filter(|&step| axis.mark != Mark::Plotted || axis.domain.is_none_or(|(a, b)| tiles(step, a) && tiles(step, b))).collect();
+                    let steps = if tiling.is_empty() { steps } else { tiling };
+                    steps.into_iter().map(|step| Ok((step, ladder_of(d3rs::ticks::ticks_at_step(min.map_or(rounded.extent.lo(), |pin| pin.value.min(rounded.extent.lo())), baked.domain_max.map_or(rounded.extent.hi(), |end| end.max(rounded.extent.hi())), step))?))).collect::<Result<_, Invalid>>()?
+                }
+                _ => Vec::new(),
+            };
+            Ladder::Fixed(ladder_of(baked.ticks)?.with_steps(by_step))
         };
         let max = baked.domain_max.map(|value| Pin { value, reason: PinReason::Headroom });
         (ladder, min, max)
@@ -267,6 +281,18 @@ fn values_scale(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Va
     let extent = Extent::new(lo, hi)?;
     let bounds = linear_bounds(axis, anchored, (lo, hi), authored, min, max)?;
     Ok(Some(ValueDomain { scale: axis.scale, extent, zero: axis.zero, headroom: axis.headroom, authored, ladder, min, max, bounds, gutter: None }))
+}
+
+/// Whether `end` sits on a gridline of `step`: a line's authored domain ticks both its ends, so it is drawn only by a step that lands on both
+/// (a set never mixes two steps).
+fn tiles(step: f64, end: f64) -> bool {
+    let at = end / step;
+    (at - at.round()).abs() < 1e-9
+}
+
+/// The value of one printed unit on a value axis: a percent format prints a share times 100.
+pub(crate) fn printed_unit(percent: bool) -> f64 {
+    if percent { 0.01 } else { 1.0 }
 }
 
 /// A normalized bar stack's rungs: the quartiles the bar emitter bakes; an
@@ -410,7 +436,16 @@ fn stacked_scale(axis: &Axis, (values, domain_floor, annotations, panel_max, flu
     // anchors on the whole ladder's magnitude extreme, where an area's is baked; the rungs it paints are the ones inside its domain, a
     // pile's floor included.
     let bar_text = |ticks: &[f64], drawn: &[f64], top_baked: bool| text(ticks, drawn, top_baked && axis.mark == Mark::Plotted);
-    let pinned = domain(fixed_to(ticks, (None, drawn_top), ((axis.mark != Mark::Plotted).then(|| bounds.extent.lo()), (!flush_top).then(|| bounds.extent.hi())), None, &bar_text)?)?;
+    let ladder_of = |ticks: Vec<f64>| fixed_to(ticks, (None, drawn_top), ((axis.mark != Mark::Plotted).then(|| bounds.extent.lo()), (!flush_top).then(|| bounds.extent.hi())), None, &bar_text);
+    // `auto` also bakes the ladder of every step the axis may draw at; layout picks by the plot's length.
+    let by_step = match axis.count {
+        Some(Count::Auto) => d3rs::ticks::candidate_steps(tick_min, tick_max, axis.min_step, printed_unit(axis.percent), d3rs::ticks::AXIS_K_TIER)
+            .into_iter()
+            .map(|step| Ok((step, ladder_of(d3rs::ticks::ticks_at_step(tick_min, tick_max, step))?)))
+            .collect::<Result<_, Invalid>>()?,
+        _ => Vec::new(),
+    };
+    let pinned = domain(Ladder::Fixed(ladder_of(ticks)?.with_steps(by_step)))?;
     Ok(pinned.map(|domain| ValueDomain { min: floor_pin, ..domain }))
 }
 
@@ -630,12 +665,12 @@ pub fn authored(domain: Option<(f64, f64)>) -> Result<Option<Authored>, Invalid>
 
 /// Rungs on the ladder `ticks`, printed together.
 pub(crate) fn fixed(ticks: Vec<f64>, ends: (Option<f64>, Option<f64>), authored: Option<Extent>, text: RungText) -> Result<Ladder, Invalid> {
-    fixed_to(ticks, ends, (None, None), authored, text)
+    fixed_to(ticks, ends, (None, None), authored, text).map(Ladder::Fixed)
 }
 
 /// [`fixed`] for a ladder with rungs past the domain: the rungs outside `drawn_within` are spelled but not drawn, so a ruler
 /// or an anchored symbol sits on the rung Vega draws.
-pub(crate) fn fixed_to(ticks: Vec<f64>, ends: (Option<f64>, Option<f64>), drawn_within: (Option<f64>, Option<f64>), authored: Option<Extent>, text: RungText) -> Result<Ladder, Invalid> {
+pub(crate) fn fixed_to(ticks: Vec<f64>, ends: (Option<f64>, Option<f64>), drawn_within: (Option<f64>, Option<f64>), authored: Option<Extent>, text: RungText) -> Result<FixedLadder, Invalid> {
     let bounds = match authored {
         Some(authored) => authored,
         None => {
@@ -645,7 +680,7 @@ pub(crate) fn fixed_to(ticks: Vec<f64>, ends: (Option<f64>, Option<f64>), drawn_
         }
     };
     let baked: Vec<Rung> = ticks.iter().zip(text(&ticks, &ticks, ends.1.is_some())).map(|(&value, spelling)| Rung::spelled(value, spelling)).collect();
-    Ok(Ladder::Fixed(crate::bound::FixedLadder::new(rungs_to(&ticks, ends, drawn_within, text), bounds)?.with_baked(baked)))
+    Ok(crate::bound::FixedLadder::new(rungs_to(&ticks, ends, drawn_within, text), bounds)?.with_baked(baked))
 }
 
 pub(crate) fn rungs(values: &[f64], ends: (Option<f64>, Option<f64>), text: RungText) -> Vec<Rung> {
@@ -782,7 +817,7 @@ impl End {
 pub enum StepBy {
     /// The cover ladder bind bakes at `ticks.count` (`d3rs::measure_axis::bake_ticks`).
     Baked,
-    /// d3's ticks at one per 40 px of plot length (`Ladder::BySize`, `Ladder::Counts`).
+    /// The step nearest 80 px apart on the plot (`Ladder::BySize`), or d3's ticks at one per 40 px (`Ladder::Counts`).
     BySize,
     /// d3's ticks at a fixed count (`Ladder::Counted`, `Ladder::Picked`).
     Counted,
@@ -800,9 +835,10 @@ impl StepBy {
     /// The scale law's clause this picker is; `None` for one the law does not have.
     pub fn clause(self) -> Option<u8> {
         match self {
-            StepBy::BySize => Some(5),
+            StepBy::Baked => Some(4),
+            StepBy::BySize => Some(4),
             StepBy::Log => Some(11),
-            StepBy::Baked | StepBy::Counted | StepBy::Quartiles | StepBy::Authored | StepBy::Unticked => None,
+            StepBy::Counted | StepBy::Quartiles | StepBy::Authored | StepBy::Unticked => None,
         }
     }
 }
@@ -992,7 +1028,7 @@ mod tests {
     fn a_set_count_fixes_a_nice_ladder_with_headroom_on_the_anchored_top() {
         let axis = Axis { count: Some(Count::N(6)), headroom: 0.1, ..axis(Zero::Anchored) };
         let domain = linear(&axis, &[3.0, 92.0], &digits).unwrap().unwrap();
-        assert_eq!(rung_values(&domain), [0.0, 50.0, 100.0, 150.0]);
+        assert_eq!(rung_values(&domain), [0.0, 25.0, 50.0, 75.0, 100.0, 125.0]);
         assert_eq!((domain.min, domain.max), (None, Some(Pin { value: 92.0 * 1.1, reason: PinReason::Headroom })));
         assert_eq!((domain.extent.lo(), domain.extent.hi()), (3.0, 92.0));
     }
@@ -1002,7 +1038,7 @@ mod tests {
         let axis = Axis { count: Some(Count::Auto), headroom: 0.1, ..axis(Zero::Free) };
         let domain = linear(&axis, &[100.0, 200.0], &digits).unwrap().unwrap();
         assert_eq!((domain.min.map(|p| p.value), domain.max.map(|p| p.value)), (Some(90.0), Some(210.0)));
-        assert_eq!(rung_values(&domain), [50.0, 100.0, 150.0, 200.0, 250.0]);
+        assert_eq!(rung_values(&domain), [75.0, 100.0, 125.0, 150.0, 175.0, 200.0, 225.0]);
     }
 
     #[test]
@@ -1041,8 +1077,14 @@ mod tests {
         let explicit = Axis { count: Some(Count::N(AUTO_TICK_TARGET)), ..axis(Zero::Anchored) };
         let absent = axis(Zero::Anchored);
         let ladder = |axis: &Axis| linear(axis, &[1.0, 95.0], &digits).unwrap().unwrap().ladder;
-        assert!(matches!(ladder(&auto), Ladder::Fixed(_)));
-        assert_eq!(ladder(&auto), ladder(&explicit));
+        let (Ladder::Fixed(auto), Ladder::Fixed(explicit)) = (ladder(&auto), ladder(&explicit)) else { panic!("a set count bakes a ladder") };
+        assert_eq!(auto.rungs(), explicit.rungs());
+        // `auto` also bakes the ladder of every step; layout picks by the plot's length. A count the author set stands at every length.
+        let at = |length| auto.at_length(length, (0.0, 102.6), d3rs::ticks::VERTICAL).rungs().iter().map(|rung| rung.value).collect::<Vec<_>>();
+        assert!(!auto.steps().is_empty());
+        assert_eq!(at(300.0), vec![0.0, 25.0, 50.0, 75.0, 100.0]);
+        assert_eq!(at(160.0), vec![0.0, 50.0, 100.0]);
+        assert_eq!(explicit.at_length(300.0, (0.0, 102.6), d3rs::ticks::VERTICAL), &explicit);
         assert_eq!(ladder(&absent), Ladder::BySize { min_step: None, count: None });
     }
 
@@ -1337,8 +1379,8 @@ mod tests {
     fn a_rule_names_the_law_clause_it_implements_and_a_legacy_rule_none() {
         assert_eq!([End::Zero, End::Mirror, End::Headroom, End::StackTop, End::PercentCap, End::SpansZero, End::Authored, End::NormalizedStack, End::Empty].map(End::clause), [14, 15, 16, 17, 18, 19, 22, 23, 24].map(Some));
         assert_eq!([End::Niced, End::ClearOfData, End::Data, End::FirstRung, End::Flush, End::LogPower].map(End::clause), [None; 6]);
-        assert_eq!([StepBy::Log, StepBy::BySize].map(StepBy::clause), [Some(11), Some(5)]);
-        assert_eq!([StepBy::Baked, StepBy::Counted, StepBy::Quartiles, StepBy::Authored].map(StepBy::clause), [None; 4]);
+        assert_eq!([StepBy::Log, StepBy::BySize].map(StepBy::clause), [Some(11), Some(4)]);
+        assert_eq!([StepBy::Baked, StepBy::Counted, StepBy::Quartiles, StepBy::Authored].map(StepBy::clause), [Some(4), None, None, None]);
     }
 
     #[test]
@@ -1410,6 +1452,16 @@ mod stacked_tests {
     }
 
     #[test]
+    fn a_stacked_axis_of_any_mark_keeps_two_lines_under_the_floor() {
+        let at = |mark| {
+            let axis = Axis { count: Some(Count::Auto), mark, ..axis() };
+            let Ladder::Fixed(fixed) = linear(&axis, &[3.0, 40.0, 20.0], 0.0, &[], Some(60.0), false, &digits).unwrap().unwrap().ladder else { panic!("auto bakes a ladder") };
+            fixed.at_length(30.0, (0.0, 60.0), d3rs::ticks::VERTICAL).rungs().len()
+        };
+        assert!(at(Mark::Plotted) >= 2 && at(Mark::Bar) >= 2, "an area and a bar both draw 0 and one more");
+    }
+
+    #[test]
     fn a_normalized_stack_is_the_unit_extent_on_quartile_rungs() {
         let domain = scale_for(&axis(), Spread::NormalizedBar, &digits).unwrap().unwrap();
         assert_eq!((domain.bounds.extent.lo(), domain.bounds.extent.hi()), (0.0, 1.0));
@@ -1421,7 +1473,7 @@ mod stacked_tests {
     fn the_ladder_spans_zero_to_the_headroom_top_of_the_tallest_total() {
         let axis = Axis { headroom: 0.1, ..axis() };
         let domain = linear(&axis, &[3.0, 4.0, 2.0], 0.0, &[], Some(95.0), false, &digits).unwrap().unwrap();
-        assert_eq!(rungs(&domain), [0.0, 50.0, 100.0, 150.0]);
+        assert_eq!(rungs(&domain), [0.0, 25.0, 50.0, 75.0, 100.0, 125.0]);
         assert_eq!((domain.extent.lo(), domain.extent.hi()), (0.0, 95.0));
     }
 
@@ -1444,10 +1496,10 @@ mod stacked_tests {
             digits(ticks, drawn, top_baked)
         };
         let domain = linear(&axis, &[3.0, 4.0, 2.0], 0.0, &[], Some(95.0), true, &text).unwrap().unwrap();
-        assert!(domain.max.is_some_and(|pin| pin.value < 150.0), "the pin sits below the top rung");
+        assert!(domain.max.is_some_and(|pin| pin.value < 125.0), "the pin sits below the top rung");
         let (ticks, drawn) = seen.into_inner().unwrap();
-        assert_eq!(ticks, [0.0, 50.0, 100.0, 150.0]);
-        assert_eq!(drawn, [0.0, 50.0, 100.0]);
+        assert_eq!(ticks, [0.0, 25.0, 50.0, 75.0, 100.0, 125.0]);
+        assert_eq!(drawn, [0.0, 25.0, 50.0, 75.0, 100.0]);
     }
 
     #[test]
@@ -1474,7 +1526,7 @@ mod stacked_tests {
         let pinned = Axis { zero: Zero::Pinned(true), ..axis() };
         let domain = linear(&pinned, &[1200.0, 800.0, -300.0], -300.0, &[], Some(2000.0), false, &digits).unwrap().unwrap();
         let rungs = rungs(&domain);
-        assert_eq!(domain.min, Some(Pin { value: -1000.0, reason: PinReason::FormatFloor }), "{rungs:?}");
+        assert_eq!(domain.min, Some(Pin { value: -500.0, reason: PinReason::FormatFloor }), "{rungs:?}");
         let free = linear(&axis(), &[1200.0, 800.0, -300.0], -300.0, &[], Some(2000.0), false, &digits).unwrap().unwrap();
         assert_eq!(free.min, None);
     }

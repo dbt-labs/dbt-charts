@@ -1,3 +1,0 @@
-kind: Fixes
-body: A query naming a source with no connection now fails with a one-sentence headline that says so, `ERR-SOURCE-NOT-FOUND` listing the available sources after it and `ERR-SOURCE-NOT-FOUND-EMPTY` saying the project has no sources yet.
-time: 2026-12-10T14:34:06.558522-08:00

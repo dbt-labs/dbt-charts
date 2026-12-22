@@ -147,6 +147,14 @@ impl LineTear {
         self.padded.is_none().then_some(self.edge)
     }
 
+    /// The px the domain spans down a plot `height` px tall: the range keeps [`pad`] px off the torn side.
+    pub fn span(&self, height: f64) -> f64 {
+        match self.padded {
+            Some(_) => height - pad(self.amplitude),
+            None => height,
+        }
+    }
+
     /// How far down a plot `height` px tall `value` stands: the range keeps [`pad`] px off the torn side.
     pub fn down(&self, domain: &ValueDomain, value: f64, height: f64) -> f64 {
         match self.padded {
@@ -165,6 +173,11 @@ pub fn down(tear: Option<&LineTear>, domain: &ValueDomain, value: f64, height: f
         Some(tear) => tear.down(domain, value, height),
         None => pixel(domain, value, height, 0.0),
     }
+}
+
+/// The px a line chart's y axis spans down a plot `height` px tall: the padded range under a tear, else the whole height.
+pub fn span(tear: Option<&LineTear>, height: f64) -> f64 {
+    tear.map_or(height, |tear| tear.span(height))
 }
 
 /// A value axis's tear over a plot.

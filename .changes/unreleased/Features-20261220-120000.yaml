@@ -1,3 +1,0 @@
-kind: Features
-body: 'A callout whose own style sets `tone: warning`, `tone: negative` or `tone: info` draws a warning triangle, a filled octagon with a bar cut out, or an "i" sign before its text; a warning adds a hatched band inside its left border, and a negative callout the same band around all four sides.'
-time: 2026-12-20T12:00:00.000000-08:00

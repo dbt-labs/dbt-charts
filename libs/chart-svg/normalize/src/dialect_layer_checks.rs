@@ -128,15 +128,8 @@ fn annotation_layers(chart: &ChartPatch) -> Vec<StylePatch> {
 
 /// Each layer's `style:` as a board-style layer: its `marks` under its own family's slot and its categorical palette under `charts.color`.
 fn layers(chart: &ChartPatch) -> Vec<StylePatch> {
-    let authored = match chart {
-        ChartPatch::Bar(c) => &c.layers,
-        ChartPatch::Line(c) => &c.layers,
-        ChartPatch::Area(c) => &c.layers,
-        ChartPatch::Scatter(c) => &c.layers,
-        _ => return Vec::new(),
-    };
     let mut out = Vec::new();
-    for layer in authored.iter().flatten() {
+    for layer in chart.layers() {
         let mut charts = <ChartsStyle as Leaf>::Patch::default();
         match layer {
             Layer::Bar(l) => charts.bar.marks = marks(&l.style, |s| s.marks.clone()),

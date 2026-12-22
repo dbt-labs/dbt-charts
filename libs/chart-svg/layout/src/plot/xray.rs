@@ -22,8 +22,8 @@ const OVER: &str = "role-xray-over";
 /// label's box (`resting`); an upright gridline also leaves out its stretch between two bars that both cross it closer
 /// than half a scale label's height. The zero line
 /// runs whole, past resting labels too, centered on the bars' base so it covers their outline there. A scale label that would meet a resting
-/// label is left out.
-pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], bars: &[Bounds], edge: f64, resting: &[Bounds], book: &FontBook) -> Result<Option<Node>, Diagnostic> {
+/// label is left out. When names sit above horizontal bars, `cap_top` is where the first name's capitals begin, which the zero line reaches up to.
+pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], bars: &[Bounds], edge: f64, resting: &[Bounds], cap_top: Option<f64>, book: &FontBook) -> Result<Option<Node>, Diagnostic> {
     let Some(marks) = bars.iter().copied().reduce(Bounds::union) else { return Ok(None) };
     let ink = Ink::of(&xray.face)?;
     let size = ink.size;
@@ -62,7 +62,8 @@ pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], bars: &[Bound
                 let between = crossing.windows(2).filter(|pair| pair[1].y1 - pair[0].y2 < size / 2.0 && !bars.iter().any(|bar| bar.y1 >= pair[0].y2 && bar.y2 <= pair[1].y1)).map(|pair| (pair[0].y2 - edge, pair[1].y1 + edge));
                 let crossed = crossing.iter().map(|bar| (bar.y1 + edge, bar.y2 - edge));
                 let labeled = resting.iter().filter(|label| !zero && label.x1 - near < x && x < label.x2 + near).map(|label| (label.y1 - gap, label.y2 + gap));
-                let segments: Vec<_> = cut((marks.y1 - reach, marks.y2 + reach), crossed.chain(between).chain(labeled)).into_iter().map(|(a, b)| ((x, a), (x, b))).collect();
+                let top = cap_top.filter(|_| zero).map_or(marks.y1 - reach, |cap| cap.min(marks.y1 - reach));
+                let segments: Vec<_> = cut((top, marks.y2 + reach), crossed.chain(between).chain(labeled)).into_iter().map(|(a, b)| ((x, a), (x, b))).collect();
                 let (label, at) = match side {
                     Side::Top => {
                         let bottom = marks.y1 - reach - gap;

@@ -1,6 +1,0 @@
-kind: Features
-body: 'A date x axis''s `scale.continuous.domain` may leave one end open beside a date, and its ends may be style expressions such as `["{{ period[0] }}", "{{ period[1] }}"]` over a date-range variable, so the axis follows the picked range. An end that is null follows the data.'
-time: 2026-12-08T20:15:00.000000000Z
-custom:
-    DbtChartsIssue: "157"
-    Feature: axis_scale

@@ -1,5 +1,0 @@
-kind: Fixes
-body: A conditional rule's `eq` and `ne` now compare a text value shaped like a call, such as `Open (new)`, instead of refusing it as an unknown aggregate function.
-time: 2026-12-11T17:22:36.529031-08:00
-custom:
-    DbtChartsIssue: "195"

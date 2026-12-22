@@ -32,6 +32,7 @@ use d3rs::py_float::py_float_sum;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use measure::SAMPLE_ROWS;
+use pyrepr::py_str_repr;
 use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run};
 
 use super::failed::Face;
@@ -425,8 +426,8 @@ struct Plan {
     /// layout.rs:`lay_out`'s WARN-TABLE-CONTENT-TALLER-THAN-WIDE and WARN-TABLE-HEADER-EXTRA-WRAP, which a table in a chart cell raises
     /// while it wraps its cells and its headers.
     taller_warnings: Vec<Diagnostic>,
-    /// layout.rs:`lay_out`'s WARN-TABLE-COLUMNS-OVERFLOW: an `overflow: fit` table's columns sum past its width.
-    fit_warning: Option<Diagnostic>,
+    /// layout.rs:`lay_out`'s WARN-TABLE-COLUMNS-OVERFLOW: the table's columns sum past its width.
+    overflow_warning: Option<Diagnostic>,
     /// The columns pass the table's width, so the table clips itself to its card: unclipped, they would paint over what sits
     /// beside it.
     clip: bool,
@@ -648,7 +649,7 @@ impl Plan {
         if let Some(paged) = self.paged.as_ref().filter(|paged| !paged.live) {
             diagnostic::text_line(paged.id.as_str(), pagination_line(n_rows, paged.per_page, n_rows.div_ceil(paged.per_page)));
         }
-        self.fit_warning.iter().cloned().chain(self.taller_warnings.iter().cloned()).chain(self.align_warnings.iter().cloned()).chain(truncated).chain(self.header_warnings.iter().cloned()).chain(capped).chain(squeezed).collect()
+        self.overflow_warning.iter().cloned().chain(self.taller_warnings.iter().cloned()).chain(self.align_warnings.iter().cloned()).chain(truncated).chain(self.header_warnings.iter().cloned()).chain(capped).chain(squeezed).collect()
     }
 }
 
@@ -1568,7 +1569,7 @@ fn plan_empty(card: &TableCard, filters: Option<&str>, book: &FontBook, width: f
         title_lines,
         subtitle_lines,
         taller_warnings: Vec::new(),
-        fit_warning: None,
+        overflow_warning: None,
         clip: false,
         align_warnings: Vec::new(),
         header_warnings: Vec::new(),
@@ -1880,7 +1881,7 @@ fn authored_pins(card: &TableCard) -> Vec<Option<Pin>> {
 /// The columns' widths in `table_width` (layout.rs:`calculate_column_layout_port`): a `width:` pins its column (a percent
 /// one to that share of `table_width`) and the rest share what the pins leave (a single one takes it all). Under
 /// `overflow: scroll` a table that needs more than its slot is allocated in the budget `scroll_plan` grows it to; under
-/// `overflow: fit` the pins and word floors can still sum past it, which [`fit_overflow`] warns about.
+/// `overflow: fit` the pins and word floors can still sum past it.
 fn decide_widths(card: &TableCard, measure: &Measurer, pad: f64, size: Type, table_width: f64) -> Result<Vec<f64>, Diagnostic> {
     let inputs = column_inputs(card, measure, pad, size)?;
     let law = widths_law(card.style, pad);
@@ -1894,10 +1895,22 @@ fn decide_widths(card: &TableCard, measure: &Measurer, pad: f64, size: Type, tab
     Ok(widths)
 }
 
-/// layout.rs:`lay_out`'s WARN-TABLE-COLUMNS-OVERFLOW for an `overflow: fit` table whose columns sum past `table_width`. A
-/// word floor is its cause only when the columns fit with every floor lifted; of the columns a floor holds up, the one with
-/// the widest word is named (the last of equals, as `max_by` keeps it), with the header's word when the header set it.
-fn fit_overflow(card: &TableCard, measure: &Measurer, (pad, size): (f64, Type), (table_width, width, outer, numbers): (f64, f64, f64, f64), widths: &[f64], id: &str) -> Result<Diagnostic, Diagnostic> {
+/// The headers, quoted, of the columns that end past `table_width`: the ones a table wider than its slot cuts or leaves out
+/// until it is scrolled. A grouped column's header follows its groups', which alone tell two pivot leaves of one name apart.
+fn past_slot(card: &TableCard, widths: &[f64], numbers: f64, table_width: f64) -> String {
+    let placed = plan_columns(widths, numbers);
+    let named = |col: usize| {
+        let groups = card.table.header_spans.iter().flatten().filter(|span| (span.first..span.first + span.columns).contains(&col));
+        groups.map(|span| span.label.as_str()).chain([card.table.columns[col].header.as_str()]).collect::<Vec<_>>().join(" / ")
+    };
+    let past = placed.iter().enumerate().filter(|(_, (x, w))| x + w > table_width + OVERFLOW_EPSILON);
+    past.map(|(col, _)| py_str_repr(&named(col))).collect::<Vec<_>>().join(", ")
+}
+
+/// Why an `overflow: fit` table's columns sum past `table_width`, WARN-TABLE-COLUMNS-OVERFLOW's `cause`. A word floor is the
+/// cause only when the columns fit with every floor lifted; of the columns a floor holds up, the one with the widest word is
+/// named (the last of equals, as `max_by` keeps it), with the header's word when the header set it.
+fn fit_cause(card: &TableCard, measure: &Measurer, (pad, size): (f64, Type), (table_width, numbers): (f64, f64), widths: &[f64]) -> Result<serde_json::Value, Diagnostic> {
     let inputs = column_inputs(card, measure, pad, size)?;
     let unfloored_inputs: Vec<Column> = inputs.iter().map(|column| Column { word_floor: 0.0, ..column.clone() }).collect();
     let unfloored = column_widths(&authored_pins(card), &unfloored_inputs, widths_law(card.style, pad), table_width - numbers);
@@ -1906,8 +1919,7 @@ fn fit_overflow(card: &TableCard, measure: &Measurer, (pad, size): (f64, Type), 
         .filter(|&i| widths[i] - unfloored[i] > OVERFLOW_EPSILON)
         .max_by(|&a, &b| inputs[a].word_floor.total_cmp(&inputs[b].word_floor))
         .filter(|_| fits_unfloored);
-    let cause = culprit.map_or(serde_json::Value::Null, |i| serde_json::json!({ "column": inputs[i].name, "word_width": inputs[i].word_floor - 2.0 * pad, "header_word": inputs[i].header_word }));
-    Ok(diag::warn_table_columns_overflow(id, numbers + widths.iter().sum::<f64>() + 2.0 * outer, width).with_sink_param("cause", cause))
+    Ok(culprit.map_or(serde_json::Value::Null, |i| serde_json::json!({ "column": inputs[i].name, "word_width": inputs[i].word_floor - 2.0 * pad, "header_word": inputs[i].header_word })))
 }
 
 /// The table at `width`: its columns sized, its rows and header placed, and every leaf this slice
@@ -1920,7 +1932,8 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     let pad = style.column_layout.cell_padding.trunc();
     // layout.rs:`lay_out`: the columns share the width less `int(outer_padding)` on each side and the scrollbar's band.
     let outer = style.outer_padding.trunc();
-    let table_width = width - 2.0 * outer - row_scrollbar_band(style, n_rows);
+    let row_bar = row_scrollbar_band(style, n_rows);
+    let table_width = width - 2.0 * outer - row_bar;
     if let Some(empty) = card.table.empty
         .as_ref()
         .filter(|_| card.table.columns.is_empty()) {
@@ -2000,15 +2013,18 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     };
     let content_width = numbers + py_float_sum(&widths);
     // layout.rs:`lay_out`: columns past the slot scroll under `overflow: scroll`; under `overflow: fit` they overflow it, clipped
-    // to the card, with a warning.
+    // to the card. Either way one warning names the columns past the slot.
     let content_overflows = content_width > table_width + OVERFLOW_EPSILON;
     let overflows_width = content_overflows && style.column_layout.overflow == ColumnOverflow::Scroll;
     // Every table the board or a pie draws is laid out in a chart cell, which its scroll panes and clip are named by.
     if card.cell.is_none() && content_overflows {
         return Err(diag::err_internal("a table laid out outside a chart cell needs more than its width"));
     }
-    let fit_warning = match card.cell {
-        Some(cell) if content_overflows && !overflows_width => Some(fit_overflow(card, &measure, (alloc_pad, alloc_type), (table_width, width, outer, numbers), &widths, cell.id)?),
+    let overflow_warning = match card.cell {
+        Some(cell) if content_overflows => {
+            let cause = if overflows_width { serde_json::Value::Null } else { fit_cause(card, &measure, (alloc_pad, alloc_type), (table_width, numbers), &widths)? };
+            Some(diag::warn_table_columns_overflow(cell.id, numbers + widths.iter().sum::<f64>() + 2.0 * outer + row_bar, width, past_slot(card, &widths, numbers, table_width)).with_sink_param("cause", cause))
+        }
         _ => None,
     };
     // layout.rs:`wrapped_headers` and the wrap pass: a header or cell wider than the column's content
@@ -2398,7 +2414,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
         title_lines,
         subtitle_lines,
         taller_warnings,
-        fit_warning,
+        overflow_warning,
         clip: content_overflows,
         align_warnings,
         header_warnings,

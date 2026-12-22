@@ -1,3 +1,0 @@
-kind: Fixes
-body: A line or area chart's first and last points sit on an x gridline or y-axis line drawn at their value; otherwise the plot keeps room only for the point, not its halo.
-time: 2026-12-09T13:37:47.340155-08:00

@@ -1,3 +1,0 @@
-kind: Fixes
-body: A chart-level `axis_y.scale.continuous.domain` now pins the base series' axis on a dual-axis chart instead of raising `ERR-LAYERS-AMBIGUOUS-Y-DOMAIN`.
-time: 2026-12-09T23:35:28.226471897Z

@@ -1,3 +1,0 @@
-kind: Features
-body: A scrolling table's header shade fades over the rows like the frozen-column edge does, the two meet without darkening their corner, and the frozen edge starts at the header labels.
-time: 2026-12-08T07:11:34.509203-08:00

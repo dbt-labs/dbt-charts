@@ -298,7 +298,10 @@ class TestLineLabelRun:
             "color": "region",
             "height": 400,
             "style": {
-                "axis_y": {"labels": {"format": "currency_compact"}},
+                "axis_y": {
+                    "labels": {"format": "currency_compact"},
+                    "ticks": {"count": 4},
+                },
                 "marks": {"line": {"labels": {"visible": True}}},
             },
         }

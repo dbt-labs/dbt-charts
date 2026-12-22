@@ -1,3 +1,0 @@
-kind: Fixes
-body: A stacked bar's segment value centers in its own segment and never sits past the stack's end, where the total prints; an empty segment prints no 0. A total that a labeled line already states, such as a target, is left out without a warning. A step line's level prints once, at the first clear spot along its own run, and a layer value no longer prints in its own ink over a bar of that ink. An unlabeled constant line prints its value once, at its left end.
-time: 2026-12-08T15:30:00.000000000Z

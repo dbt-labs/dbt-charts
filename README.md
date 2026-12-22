@@ -215,7 +215,7 @@ rows:
 
 ## Getting started
 
-> **Beta.** dbt Charts is pre-1.0. Requires Python 3.11 to 3.14.
+> **Beta.** Requires Python 3.11 to 3.14.
 
 ### With an agent
 
@@ -471,7 +471,7 @@ also checks `ref()` and `source()` calls against your models.
 
 ## Migrations
 
-The YAML syntax will change before 1.0. Boards written against an older syntax still
+The YAML syntax changes between releases. Boards written against an older syntax still
 parse: the engine recognizes the older shape and migrates it in memory. `dct migrate`
 rewrites the files themselves to the latest released syntax; see
 [`dct migrate`](https://docs.dbtcharts.com/cli/migrate/).
@@ -487,7 +487,7 @@ board YAML → compile (validate, resolve theme + layout)
 ```
 
 Built on Pydantic (schema validation), Jinja2 (templating, as in dbt), its own
-Rust render engine (charting; `vl-convert` converts the SVG to PNG and PDF), and
+Rust render engine (charting, and the SVG to PNG and PDF export), and
 FastAPI (the preview server).
 
 ---

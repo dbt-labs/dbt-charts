@@ -1,5 +1,0 @@
-kind: Features
-body: '`style.charts.category_patterns` pins a pattern motif to a category across every bar, area, pie, donut and heatmap chart on a board; values it does not list draw flat.'
-time: 2026-12-08T12:00:00.000000-08:00
-custom:
-    Feature: none

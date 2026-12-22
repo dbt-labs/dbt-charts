@@ -474,14 +474,13 @@ pub fn check(context: &Context, facts: &XFacts, types: &ColumnTypes, rows: &[Row
     }
     if facts.chart_type == "scatter" {
         scatter_y(context, facts, types, rows)?;
-        if infer_vega_type(types, rows, field)? == VegaType::Quantitative {
-            return Ok(());
-        }
     }
-    // Bar and the other cartesian emitters rewrite a labeled or year-shaped x
-    // to ISO dates before anything below reads it.
+    // Every family rewrites a labeled or year-shaped x to ISO dates before anything below reads it.
     let x_axis = &facts.law;
     let rows = x_axis.law_rows(types, rows, field)?;
+    if facts.chart_type == "scatter" && infer_vega_type(types, &rows, field)? == VegaType::Quantitative {
+        return label_format(context, facts, field, VegaType::Quantitative, &rows, None);
+    }
     let panel_fields = facts.panel_fields;
     if facts.chart_type == "bar" && facts.horizontal {
         // A horizontal bar's category never resolves a continuous scale, so the

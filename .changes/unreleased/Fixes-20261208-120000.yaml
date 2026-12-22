@@ -1,5 +1,0 @@
-kind: Fixes
-body: '`dct serve` now serves boards under `/charts/`, so a board named `health`, `templates` or `docs` opens; a root URL such as `/sales/` redirects to `/charts/sales/`.'
-time: 2026-12-08T12:00:00.000000Z
-custom:
-    DbtChartsIssue: "194"

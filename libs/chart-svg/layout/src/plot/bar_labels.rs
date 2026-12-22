@@ -30,7 +30,7 @@ use crate::vega_bounds::Bounds as Ink;
 /// `style` with each run of its value labels, caps and cut-bar texts repainted once `axis`, the value axis beside them,
 /// draws its ladder along `length` px (`value_axis::run_format`); `None` where no run changes. A ranged bar's change still
 /// leads with its sign and any other label prints a bound rather than a bare zero, as bind printed them.
-pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, length: f64) -> Result<Option<bind::bound::BarStyle>, Diagnostic> {
+pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::bound::ValueAxis, length: f64, spacing: d3rs::ticks::Spacing) -> Result<Option<bind::bound::BarStyle>, Diagnostic> {
     let torn = style.torn.as_ref().is_some_and(|torn| torn.run.is_some());
     let off = style.off_chart.as_ref().is_some_and(|off| off.run.is_some());
     if !torn && !off && style.labels.iter().all(|layer| layer.run.is_none()) {
@@ -40,7 +40,7 @@ pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::
     let mut style = style.clone();
     for layer in &mut style.labels {
         let Some(run) = &layer.run else { continue };
-        let format = crate::plot::value_axis::run_format(run, axis, length)?;
+        let format = crate::plot::value_axis::run_format(run, axis, length, spacing)?;
         let paint = |value: f64| format.paint_label(locale, value);
         for site in layer.sites.iter_mut().filter(|site| site.text.is_some()) {
             site.text = Some(match site.span.and_then(|span| span.label().lead()) {
@@ -52,7 +52,7 @@ pub fn with_runs(context: &Context, style: &bind::bound::BarStyle, axis: &bind::
     let ends = [style.torn.as_mut().map(|torn| (&torn.run, &mut torn.texts)), style.off_chart.as_mut().map(|off| (&off.run, &mut off.texts))];
     for (run, texts) in ends.into_iter().flatten() {
         let Some(run) = run else { continue };
-        let format = crate::plot::value_axis::run_format(run, axis, length)?;
+        let format = crate::plot::value_axis::run_format(run, axis, length, spacing)?;
         for (value, text) in texts {
             *text = format.paint_label(locale, *value)?;
         }

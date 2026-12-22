@@ -39,6 +39,13 @@ pub enum ColumnKind {
     Other,
 }
 
+impl ColumnKind {
+    /// Whether every value is a year, so a dimension reads the column as dates.
+    pub fn is_year(self) -> bool {
+        matches!(self, Self::Number { year: true } | Self::Text { year: true, .. })
+    }
+}
+
 /// How a channel reads its column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -234,13 +241,21 @@ pub fn field_kind_in(types: &ColumnTypes, rows: &[Map<String, Value>], field: &s
     Ok(column_kind(field, declared, window_cells(rows, field, window)))
 }
 
-/// The kind of `field` over its first [`SAMPLE`] non-null cells.
+/// The kind of `field` over its first [`SAMPLE`] non-null cells, a year only when every cell is one: a year column has every
+/// row rewritten to a date, so a later cell that is no year leaves it plain numbers or text.
 pub fn field_kind(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str) -> Result<ColumnKind, Diagnostic> {
-    field_kind_in(types, rows, field, Window::NonNull(SAMPLE))
+    let sampled = field_kind_in(types, rows, field, Window::NonNull(SAMPLE))?;
+    if !sampled.is_year() || field_kind_in(types, rows, field, Window::All)?.is_year() {
+        return Ok(sampled);
+    }
+    Ok(match sampled {
+        ColumnKind::Text { dated, date_like, standard, numeric, .. } => ColumnKind::Text { year: false, dated, date_like, standard, numeric },
+        _ => ColumnKind::Number { year: false },
+    })
 }
 
 /// The scale `field` draws on in `role`, read off its declared type and its first
-/// [`SAMPLE`] non-null cells.
+/// [`SAMPLE`] non-null cells, a year verdict off every one.
 pub fn field_channel(types: &ColumnTypes, rows: &[Map<String, Value>], field: &str, role: Role) -> Result<ChannelType, Diagnostic> {
     channel_type(field_kind(types, rows, field)?, role, field)
 }
@@ -345,15 +360,16 @@ mod tests {
         cells.extend(vec![json!(2020); SAMPLE]);
         cells.push(json!(5));
         let (types, rows) = column("integer", cells);
-        // The first SAMPLE non-null cells: the 5 past them is not seen.
-        assert_eq!(field_kind(&types, &rows, "v").unwrap(), year);
+        // The first SAMPLE non-null cells: the 5 past them is not seen, except by a year, which every cell must be.
+        assert_eq!(field_kind_in(&types, &rows, "v", Window::NonNull(SAMPLE)).unwrap(), year);
+        assert_eq!(field_kind(&types, &rows, "v").unwrap(), not_year);
         assert_eq!(field_kind_in(&types, &rows, "v", Window::All).unwrap(), not_year);
         // The first rows, null or not: the first three rows hold a null and two years.
         let (types, rows) = column("integer", vec![json!(2020), Value::Null, json!(2021), json!(5)]);
         assert_eq!(field_kind_in(&types, &rows, "v", Window::Rows(3)).unwrap(), year);
         assert_eq!(field_kind_in(&types, &rows, "v", Window::Rows(4)).unwrap(), not_year);
         let (types, rows) = column("string", vec![json!("2024"); SAMPLE].into_iter().chain([json!("x")]).collect());
-        assert!(matches!(field_kind(&types, &rows, "v").unwrap(), ColumnKind::Text { year: true, .. }));
+        assert!(matches!(field_kind(&types, &rows, "v").unwrap(), ColumnKind::Text { year: false, numeric: true, .. }));
         assert!(matches!(field_kind_in(&types, &rows, "v", Window::All).unwrap(), ColumnKind::Text { year: false, .. }));
     }
 

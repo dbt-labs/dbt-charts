@@ -1,3 +1,0 @@
-kind: Features
-body: Date axes on a board whose fiscal year does not start in January label years as fiscal years, such as `FY27`; their week and day axes name the month beside the day (`2 Feb`) with the fiscal year beneath.
-time: 2026-12-16T14:17:22.300116-08:00

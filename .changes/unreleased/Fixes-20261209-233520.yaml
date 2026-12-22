@@ -1,3 +1,0 @@
-kind: Fixes
-body: Conditional-format glyphs such as `▲`, `▼`, `●`, `■` and `○` now paint in the board's own font instead of a system fallback.
-time: 2026-12-09T23:35:20.011966456Z

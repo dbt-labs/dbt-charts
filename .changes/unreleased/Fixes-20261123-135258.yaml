@@ -1,3 +1,0 @@
-kind: Fixes
-body: Weekly line, area, bar and scatter rows draw, tick and label on their own day, on the right gridlines, whichever weekday they fall on.
-time: 2026-11-23T13:52:58.617365-08:00

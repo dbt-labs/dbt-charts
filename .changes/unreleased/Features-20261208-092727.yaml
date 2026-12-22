@@ -1,5 +1,0 @@
-kind: Features
-body: 'Solid scatter dots stand on a 1px canvas ring that keeps overlapping dots apart; a dot under 4.5px across or with `marks.point.opacity` under 1 draws none, and `marks.point.halo` sets the width of that ring.'
-time: 2026-12-08T09:27:27.157549-08:00
-custom:
-    Feature: chart_scatter

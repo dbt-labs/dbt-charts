@@ -1,5 +1,0 @@
-kind: Features
-body: Line and area value labels print in gray by default; a line drawn as a layer over another mark keeps its own color, and `font.color` still sets either.
-time: 2026-12-09T17:00:00-08:00
-custom:
-    Feature: chart_line

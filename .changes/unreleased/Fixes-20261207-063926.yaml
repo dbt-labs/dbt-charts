@@ -1,3 +1,0 @@
-kind: Fixes
-body: A dot layer over bars now stands each solid dot on a canvas ring, as a plain scatter's dots do, and shows a dot in the legend, not the bars' square. A bar value now clears a layer's dot instead of printing over it.
-time: 2026-12-07T06:39:26.349618-08:00

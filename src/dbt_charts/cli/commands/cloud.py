@@ -39,6 +39,7 @@ import webbrowser
 from collections.abc import Callable, Generator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, NoReturn, TypeVar
@@ -52,7 +53,7 @@ from rich.table import Table
 from dbt_charts.agent_api._paths import find_dct_root
 from dbt_charts.agent_api.project_sources import DeclaredSource, read_project_sources
 from dbt_charts.cli._console import dct_console, is_plain_output
-from dbt_charts.cli._json_output import print_json_result as _print_json_result
+from dbt_charts.cli._json_output import print_json_result
 from dbt_charts.cli._parsing import parse_kv_pairs
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.cloud_client.client import (
@@ -353,19 +354,6 @@ cloud_app.add_typer(comments_app, name="comments")
 # =============================================================================
 
 
-def print_json_result(result: BaseModel) -> None:
-    """``dct cloud``'s one ``--json`` writer: no ``exclude_none``.
-
-    Every model here is ``dbt_charts.cloud_client.contract`` -- the exact
-    shape ``apps/cloud/apps/api/transport.py`` serializes server-side
-    (``model_dump(mode="json")``, no exclusion) -- so the CLI must emit the
-    same keys the HTTP API answers with. Dropping a ``None`` field would let
-    a client's ``--json`` and a direct API call disagree about whether
-    ``last_test_success: null`` (untested) is present at all.
-    """
-    _print_json_result(result, exclude_none=False)
-
-
 @contextmanager
 def _reporting(as_json: bool, error_exit: int = 1) -> Generator[None]:
     """Turn any CloudError raised inside into this CLI's one failure output.
@@ -474,7 +462,7 @@ def _confirm_role_changes(org: str, emails: list[str], change: str, yes: bool) -
 def _fail(exc: CloudError, as_json: bool, exit_code: int = 1) -> NoReturn:
     """Report a failure in the shape the caller asked for, and exit non-zero."""
     if as_json:
-        print_json_result(exc.as_api_error())
+        print_json_result(exc.as_api_error(), exclude_none=False)
     else:
         # soft_wrap: these messages carry paths, URLs, and `--org x --project y`
         # lines a reader copies — console wrapping would break them mid-token.
@@ -601,7 +589,10 @@ def _finish_login(target_host: str, token: OAuthToken, as_json: bool) -> None:
     with client_from_config(new_config, target_host) as client:
         organizations = client.list_orgs().organizations
     if as_json:
-        print_json_result(LoginResult(host=target_host, organizations=organizations))
+        print_json_result(
+            LoginResult(host=target_host, organizations=organizations),
+            exclude_none=False,
+        )
         return
     note = " (replaced the previous credential)" if replaced else ""
     typer.echo(f"Logged in to {target_host}{note}.")
@@ -688,7 +679,8 @@ def login(
                         verification_uri_complete=device.verification_uri_complete,
                         user_code=device.user_code,
                         expires_in=device.expires_in,
-                    )
+                    ),
+                    exclude_none=False,
                 )
                 return
             # Bare stdout, no wrapping prose: an agent captures this with
@@ -748,7 +740,9 @@ def logout(host: HostOption = None, as_json: JsonOption = False) -> None:
             )
     message = f"Logged out of {target_host}."
     if as_json:
-        print_json_result(DeleteResult(deleted=True, message=message))
+        print_json_result(
+            DeleteResult(deleted=True, message=message), exclude_none=False
+        )
         return
     typer.echo(message)
 
@@ -764,7 +758,7 @@ def whoami(host: HostOption = None, as_json: JsonOption = False) -> None:
             organizations=client.list_orgs().organizations,
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     label = (
         "DCT_CLOUD_TOKEN" if result.credential_source == "env" else "the config file"
@@ -1317,7 +1311,7 @@ def status(
     if tie.line:
         _emit([tie.line], as_json)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
     else:
         _print_status(org_slug, result)
     _emit(
@@ -1338,7 +1332,7 @@ def orgs(host: HostOption = None, as_json: JsonOption = False) -> None:
     with _cloud(host, as_json) as (client, _config):
         result = client.list_orgs()
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_orgs(result)
 
@@ -1356,7 +1350,7 @@ def org_create(
     with _cloud(host, as_json) as (client, _config):
         result = client.create_org(name, slug or _slugify(name))
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(f"Created {result.slug} ({result.name}); you are {result.role}.")
     typer.echo(f"Next: {_connect_hint(result.slug)}")
@@ -1375,7 +1369,7 @@ def org_delete(
         _confirm_destructive("organization", org_slug, yes)
         result = client.delete_org(org_slug)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -1388,7 +1382,7 @@ def members(
     with _cloud(host, as_json) as (client, config):
         result = client.list_members(_org(client, config, org))
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_members(result)
 
@@ -1407,7 +1401,7 @@ def member_invite(
     with _cloud(host, as_json) as (client, config):
         result = client.invite_member(_org(client, config, org), email, role)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     if result.already_member:
         typer.echo(f"{result.email} is already a member.")
@@ -1428,7 +1422,7 @@ def member_remove(
             _org(client, config, org, refuse_default=REFUSE_DEFAULT_DESTRUCTIVE), email
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -1445,7 +1439,7 @@ def member_role(
     with _cloud(host, as_json) as (client, config):
         result = client.set_member_role(_org(client, config, org), email, role)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(f"{result.email} is now {result.role}.")
 
@@ -1484,7 +1478,7 @@ def member_role_all(
             _confirm_role_changes(org_slug, emails, f"{from_role} to {role}", yes)
             result = client.set_member_roles(org_slug, emails, role)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
     else:
         _print_role_changes(result, from_role, role, dry_run)
     if result.failed:
@@ -1502,7 +1496,7 @@ def member_show(
     with _cloud(host, as_json) as (client, config):
         result = client.show_member(_org(client, config, org), email)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_member_access(result)
 
@@ -1676,7 +1670,7 @@ def access_list(
             ),
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_access(result)
 
@@ -1700,7 +1694,7 @@ def access_check(
         context = _context(client, config, org, project)
         result = client.check_access(context.org, who, context.project, path)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
     else:
         _print_access_check(result)
     raise typer.Exit(0 if result.allowed else 1)
@@ -1736,7 +1730,7 @@ def _access_change(
             context.org, action, {"project": context.project, **fields}
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -1898,7 +1892,7 @@ def public_list(
     with _cloud(host, as_json) as (client, config):
         result = client.list_public(_org(client, config, org))
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_public(result)
 
@@ -1923,7 +1917,7 @@ def _public_gate(
         org_slug = _org(client, config, org, refuse_default=REFUSE_DEFAULT_DESTRUCTIVE)
         result = client.set_public(org_slug, project, allow=allow)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -1970,7 +1964,7 @@ def _run_org(
             ),
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     show(result)
 
@@ -2254,7 +2248,7 @@ def audit_list(
             },
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_audit(result)
 
@@ -2304,7 +2298,7 @@ def invites(
     with _cloud(host, as_json) as (client, config):
         result = client.list_invitations(_org(client, config, org))
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_invitations(result)
 
@@ -2322,7 +2316,7 @@ def invite_revoke(
             _org(client, config, org, refuse_default=REFUSE_DEFAULT_DESTRUCTIVE), email
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -2338,7 +2332,7 @@ def invite_resend(
     with _cloud(host, as_json) as (client, config):
         result = client.resend_invitation(_org(client, config, org), email)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(f"Resent to {result.email}.")
 
@@ -2351,7 +2345,7 @@ def grants(
     with _cloud(host, as_json) as (client, config):
         result = client.list_grants(_org(client, config, org))
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_grants(result)
 
@@ -2372,7 +2366,7 @@ def grant_revoke(
             grant_id,
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -2386,7 +2380,7 @@ def projects(
         org_slug = _org(client, config, org)
         result = client.list_projects(org_slug)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_projects(org_slug, result)
 
@@ -2556,7 +2550,8 @@ def connect_github(
                 print_json_result(
                     ProjectConnectStarted(
                         org=org_slug, url=begun.url, picked=begun.picked
-                    )
+                    ),
+                    exclude_none=False,
                 )
                 return
             if begun.picked is None:
@@ -2699,7 +2694,7 @@ def _report_connected(
     # The project exists in Cloud from here on: the result is emitted first,
     # so no local bookkeeping can take it away from the caller.
     if as_json:
-        print_json_result(project)
+        print_json_result(project, exclude_none=False)
     else:
         typer.echo(
             f"Connected {project.slug}: {project.repo_label}"
@@ -2912,7 +2907,7 @@ def project_sync(
         context = _context(client, config, org, project)
         result = client.sync_project(context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
     # The ordering the product used to leave the user to discover: a push puts
@@ -2989,7 +2984,7 @@ def project_settings(
         context = _context(client, config, org, project)
         result = client.project_settings(context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_settings(result)
 
@@ -3058,7 +3053,7 @@ def project_set(
         context = _context(client, config, org, project)
         result = client.set_project_settings(context.org, context.project, changes)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_settings(result)
 
@@ -3075,7 +3070,7 @@ def project_scaffold(
         context = _context(client, config, org, project)
         result = client.scaffold_project(context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -3096,7 +3091,7 @@ def project_delete(
         _confirm_destructive("project", f"{context.org}/{context.project}", yes)
         result = client.delete_project(context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -3144,7 +3139,7 @@ def boards(
         context = _context(client, config, org, project)
         result = client.list_boards(context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_boards(result)
 
@@ -3191,7 +3186,7 @@ def _run_project(
         context = _context(client, config, org, project)
         result = call(client, context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     show(result)
 
@@ -3375,7 +3370,7 @@ def connections(
     with _cloud(host, as_json) as (client, config):
         result = client.list_connections(_org(client, config, org))
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_connections(result)
 
@@ -3531,7 +3526,7 @@ def connection_create(
             org_slug = _org(client, config, org)
         result = client.create_connection(org_slug, connection_type, fields, binding)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(f"Created {result.connection.slug} — connection test passed.")
     if binding is not None:
@@ -3600,7 +3595,7 @@ def connection_test(
     with _cloud(host, as_json) as (client, config):
         result = client.test_connection(_org(client, config, org), connection)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(f"{result.connection.slug}: connection test passed.")
 
@@ -3618,7 +3613,7 @@ def connection_schema_refresh(
     with _cloud(host, as_json) as (client, config):
         result = client.refresh_connection_schema(_org(client, config, org), connection)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -3639,7 +3634,7 @@ def connection_delete(
         _confirm_destructive("connection", f"{org_slug}/{connection}", yes)
         result = client.delete_connection(org_slug, connection)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     typer.echo(result.message)
 
@@ -3656,7 +3651,7 @@ def sources(
         context = _context(client, config, org, project)
         result = client.list_sources(context.org, context.project)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_sources(result)
 
@@ -3685,21 +3680,29 @@ def source_map(
             context.org, context.project, source, connection, schema
         )
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     _print_sources(result)
 
 
 @cloud_app.command("render")
 def render(
+    board: Annotated[
+        str | None,
+        typer.Argument(
+            metavar="BOARD",
+            help="Re-render just this board (e.g. finance/revenue) with fresh "
+            "query results: the lever for a board that stays errored after "
+            "its source was mapped or its warehouse fixed. Anyone who may "
+            "refresh the board (a Creator or Admin) can.",
+        ),
+    ] = None,
     force: Annotated[
         bool,
         typer.Option(
             "--force",
             help="Re-render every board with fresh query results, including "
-            "ones that already rendered — the lever for a board that stays "
-            "errored after its source was mapped or its warehouse fixed. "
-            "A project admin's act.",
+            "ones that already rendered. A project admin's act.",
         ),
     ] = False,
     org: OrgOption = None,
@@ -3707,12 +3710,31 @@ def render(
     host: HostOption = None,
     as_json: JsonOption = False,
 ) -> None:
-    """Start renders for the project's boards that have none yet, or all of them."""
+    """Start renders for the project's boards that have none yet, one board, or
+    all of them."""
+    if board is not None:
+        if force:
+            raise typer.BadParameter(
+                "pass BOARD or --force, not both.", param_hint="--force"
+            )
+        _run_project(
+            host,
+            as_json,
+            org,
+            project,
+            lambda client, org_slug, project_slug: client.refresh_board(
+                org_slug, project_slug, board
+            ),
+            lambda result: typer.echo(
+                f"Re-rendering {result.slug}; `dct cloud boards` shows it landing."
+            ),
+        )
+        return
     with _cloud(host, as_json) as (client, config):
         context = _context(client, config, org, project)
         result = client.render_project(context.org, context.project, force=force)
     if as_json:
-        print_json_result(result)
+        print_json_result(result, exclude_none=False)
         return
     if force:
         typer.echo(f"Re-rendering {result.started} board(s).")
@@ -3720,8 +3742,9 @@ def render(
         typer.echo(
             "Nothing to start: no board is waiting for a first render (a sync "
             "starts its own renders). A board whose last render failed is not "
-            "retried here: `dct cloud boards` shows each board's state, and "
-            "`dct cloud render --force` re-renders."
+            "retried here: `dct cloud boards` shows each board's state, "
+            "`dct cloud render BOARD` re-renders one, and a project admin's "
+            "`dct cloud render --force` re-renders them all."
         )
     else:
         typer.echo(
@@ -4155,6 +4178,28 @@ def _print_grants(result: GrantList) -> None:
     dct_console().print(table)
 
 
+def _ago(moment: datetime) -> str:
+    seconds = int((datetime.now(UTC) - moment).total_seconds())
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{seconds // 60}m ago"
+    if seconds < 86400:
+        return f"{seconds // 3600}h ago"
+    return f"{seconds // 86400}d ago"
+
+
+def _last_sync(project: ProjectStatus) -> str:
+    if project.serving_branch is None:
+        return "unknown"
+    if project.last_synced_at is None:
+        return "never"
+    when = _ago(project.last_synced_at)
+    if project.synced_commit is None:
+        return when
+    return f"{when} · {project.synced_commit[:7]}"
+
+
 def _print_status(org: str, status_result: OrgStatus) -> None:
     """The setup state machine, next step first — this is the agent contract."""
     console = dct_console()
@@ -4173,15 +4218,32 @@ def _print_status(org: str, status_result: OrgStatus) -> None:
     if not status_result.projects:
         typer.echo(f"No projects yet. Connect one: {_connect_hint(org)}")
         return
-    table = _table("PROJECT", "STAGE", "SYNCED", "UNMAPPED")
+    table = _table("PROJECT", "STAGE", "SYNCED", "LAST SYNC", "UNMAPPED")
     for project in status_result.projects:
         table.add_row(
             project.slug,
             project.stage.value,
             "yes" if project.synced else "no",
+            _last_sync(project),
             str(project.unmapped_source_count),
         )
     console.print(table)
+    for project in status_result.projects:
+        if project.sync_error:
+            console.print(
+                escape(f"{project.slug}: sync failed: {project.sync_error}"),
+                soft_wrap=True,
+            )
+        if project.sync_requested_at is not None:
+            requested = (
+                f"{project.sync_requested_at.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
+            )
+            state = (
+                f"queued since {requested}"
+                if project.sync_state == "queued"
+                else f"{project.sync_state}, requested {requested}"
+            )
+            console.print(escape(f"{project.slug}: sync {state}"))
     if any(
         project.ready_board_count is None or project.errored_board_count is None
         for project in status_result.projects

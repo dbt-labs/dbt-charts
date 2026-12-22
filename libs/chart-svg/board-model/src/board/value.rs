@@ -5,8 +5,11 @@
 //! none of the arms takes is an error at the node. A size must be positive.
 
 use crate::unit::Px;
+use indexmap::IndexMap;
 use model_core::{
-    build_leaf, Build, Cx, FromNode, Leaf, Merge, Node, ReadScalar, Scalar, Spell, TypeExpr, Unset,
+    build_leaf, merge_map_deep, Build, Cx, DropNulls, Empty, FromNode, Leaf, LeafValues, Lift,
+    Merge, Node, ReadScalar, Scalar, SetLeaves, Slot, Spell, TypeExpr, Unset,
+    Walk,
 };
 use model_derive::Model;
 use yaml::{Kind, Value};
@@ -333,5 +336,139 @@ impl FromNode for Visible {
     }
     fn walk(w: &mut model_core::Walk) {
         <SingleRowBoolProbe as FromNode>::walk(w);
+    }
+}
+
+/// A board's `variables:`. A mapping declares variables; a list names variables declared elsewhere
+/// on the board and draws their controls (normalize refuses one on the root). A read fills one form,
+/// and a layer of the other form replaces it whole, so at most one is ever non-empty.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Variables<V> {
+    pub declared: IndexMap<String, V>,
+    pub listed: Vec<String>,
+}
+
+impl<V> Default for Variables<V> {
+    fn default() -> Self {
+        Self {
+            declared: IndexMap::new(),
+            listed: Vec::new(),
+        }
+    }
+}
+
+impl<V: Leaf> Leaf for Variables<V> {
+    type Whole = Variables<V::Whole>;
+    type Patch = Variables<V::Patch>;
+    const MERGE: Merge = Merge::Deep;
+    const EXPR: TypeExpr = TypeExpr::Either(
+        &TypeExpr::Map(&V::EXPR),
+        &TypeExpr::List(&TypeExpr::Scalar(Scalar::Str)),
+    );
+}
+
+impl<V> Empty for Variables<V> {
+    fn is_empty(&self) -> bool {
+        self.declared.is_empty() && self.listed.is_empty()
+    }
+}
+
+impl<V> SetLeaves for Variables<V> {
+    fn set_leaves(&self, at: &str, f: &mut dyn FnMut(&str)) {
+        self.declared.set_leaves(at, f);
+        if !self.listed.is_empty() {
+            f(at);
+        }
+    }
+}
+
+impl<V: LeafValues> LeafValues for Variables<V> {
+    fn leaf_values(&self, at: &str, f: &mut dyn FnMut(&str, &dyn Spell)) {
+        self.declared.leaf_values(at, f);
+        if !self.listed.is_empty() {
+            f(at, &self.listed);
+        }
+    }
+}
+
+impl<V: Spell> Spell for Variables<V> {
+    fn spell(&self) -> serde_json::Value {
+        match self.listed.is_empty() {
+            true => self.declared.spell(),
+            false => self.listed.spell(),
+        }
+    }
+}
+
+impl<V: Slot> Slot for Variables<V> {
+    /// Two mappings merge by name, each entry field by field; a layer of the other form replaces.
+    fn merge(&mut self, upper: Self) {
+        if upper.is_empty() {
+            return;
+        }
+        if upper.listed.is_empty() && self.listed.is_empty() {
+            merge_map_deep(&mut self.declared, upper.declared);
+        } else {
+            *self = upper;
+        }
+    }
+}
+
+impl<V> Lift for Variables<V> {
+    type Value = Self;
+    fn lift(self) -> Option<Self> {
+        Some(self)
+    }
+    fn put(v: Self) -> Self {
+        v
+    }
+    fn leaves(v: &Self, at: &str, f: &mut dyn FnMut(&str)) {
+        v.set_leaves(at, f);
+    }
+}
+
+impl<P: DropNulls> DropNulls for Variables<P> {
+    fn drop_nulls(&mut self) {
+        self.declared.drop_nulls();
+    }
+}
+
+impl<V: Build> Build for Variables<V> {
+    fn build(slot: Self::Patch, at: &model_core::At<'_>) -> Result<Self, Unset> {
+        Ok(Self {
+            declared: <IndexMap<String, V> as Build>::build(slot.declared, at)?,
+            listed: slot.listed,
+        })
+    }
+}
+
+/// A list reads as names; anything else as the mapping, which refuses what is not one.
+fn read_variables<M>(
+    node: &Node,
+    cx: &mut Cx,
+    map: impl FnOnce(&Node, &mut Cx) -> Option<IndexMap<String, M>>,
+) -> Option<Variables<M>> {
+    Some(match &node.kind {
+        Kind::Seq(_) => Variables {
+            declared: IndexMap::new(),
+            listed: <Vec<String> as FromNode>::whole(node, cx)?,
+        },
+        _ => Variables {
+            declared: map(node, cx)?,
+            listed: Vec::new(),
+        },
+    })
+}
+
+impl<V: FromNode> FromNode for Variables<V> {
+    fn patch(node: &Node, cx: &mut Cx) -> Self::Patch {
+        read_variables(node, cx, |n, cx| Some(IndexMap::<String, V>::patch(n, cx)))
+            .unwrap_or_default()
+    }
+    fn whole(node: &Node, cx: &mut Cx) -> Option<Self::Whole> {
+        read_variables(node, cx, IndexMap::<String, V>::whole)
+    }
+    fn walk(w: &mut Walk) {
+        IndexMap::<String, V>::walk(w);
     }
 }

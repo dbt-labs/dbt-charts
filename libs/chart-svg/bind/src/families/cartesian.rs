@@ -33,7 +33,7 @@ use crate::context::Context;
 use crate::formats::locale::{d3_format, NumberLocale};
 use crate::derived::{DerivedChart, Placed};
 use crate::formats::ruler::RulerConfig;
-use crate::formats::{column_format, Alias, resolve_format_parts, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
+use crate::formats::{Notation, column_format, Alias, resolve_format_parts, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
 use crate::legend::{authored_ends, hides_title, runs_vertical};
 use crate::legend_position::decide;
 use crate::bound::{self, AxisLabeling, AxisStyles, Extent, GradientKey, GutterEstimate, Key, Ladder, Legend, LegendEntry, Pad, Paint, Series, Spelling, SeriesKey, Toggle, ValueAxis, ValueDomain, ValueScale, Zero};
@@ -228,6 +228,14 @@ impl<'a> Prelude<'a> {
         }
         // Only the measure y axis of a line, area, bar or scatter closes a null domain end from the data.
         let chart_type = chart_type(placed.chart)?;
+        // A histogram and a heatmap draw no reversed axis: the chart's own ask is refused, an inherited one is no ask of theirs.
+        if matches!(chart_type, "heatmap" | "histogram") {
+            for (ladder, key) in [(&x_ladder, "axis_x.scale.x_reverse"), (&y_ladder, "axis_y.scale.y_reverse")] {
+                if ladder.own_reverse() {
+                    return Err(diag::err_engine_refused(format!("{chart_type}: chart {:?} sets {key}, which is not supported", placed.public_id)).with_sink_param("raised", serde_json::json!(true)));
+                }
+            }
+        }
         // Only a scatter bends an axis; a line, area, bar or histogram refuses it on its x whatever that resolved to. The y is each family's own call, after its y checks.
         if let Some(bent @ ("pow" | "sqrt" | "symlog")) = x_ladder.continuous_scale().filter(|_| chart_type != "scatter" && chart_type != "heatmap") {
             return Err(diag::err_scale_type_scatter_only(placed.public_id, chart_type, "axis_x", bent));
@@ -241,8 +249,8 @@ impl<'a> Prelude<'a> {
 
     /// A numeric x's tooltip format, voted by `values`: the x twin of [`Self::tooltip_format`], read from `axis_x` and x's declared
     /// format, so a y format never prints an x.
-    pub fn x_tooltip_format(&self, context: &Context, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
-        self.hover_format(context, AxisName::X, self.x_declared.as_ref(), values)
+    pub fn x_tooltip_format(&self, context: &Context, register: Notation, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
+        self.hover_format(context, AxisName::X, self.x_declared.as_ref(), register, values)
     }
 
     /// A numeric x's hover header format, when the query declares one for its column: the chart's own `axis_x.labels.format` merges
@@ -255,15 +263,15 @@ impl<'a> Prelude<'a> {
 
     /// The tooltip's number format, voted by `values`: the board's tooltip format, unless the chart's own `axis_y.labels.format` or the
     /// query's declared format for the y column(s) is set; those two merge field by field.
-    pub fn tooltip_format(&self, context: &Context, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
-        self.hover_format(context, AxisName::Y, self.y_declared.as_ref(), values)
+    pub fn tooltip_format(&self, context: &Context, register: Notation, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
+        self.hover_format(context, AxisName::Y, self.y_declared.as_ref(), register, values)
     }
 
-    fn hover_format(&self, context: &Context, name: AxisName, declared: Option<&AuthoredFormat>, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
+    fn hover_format(&self, context: &Context, name: AxisName, declared: Option<&AuthoredFormat>, register: Notation, values: &[f64]) -> Result<ResolvedFormat, Diagnostic> {
         let board = AuthoredFormat::named(self.style.charts.tooltip.format.as_str());
         let axis = AxisLadder::own_axis_format(name, &self.tiers);
         let tiers = if axis.is_some() || declared.is_some() { Tiers { own: axis.as_ref(), column: declared, ..Tiers::default() } } else { Tiers { own: Some(&board), ..Tiers::default() } };
-        column_format(Kind::Number, tiers, self.formats(context), None, None, values)
+        column_format(Kind::Number, tiers, self.formats(context), None, Some(register), values)
     }
 
     /// How the query says a numeric color column prints: its declared format, voted by the column's
@@ -776,7 +784,7 @@ fn spell(context: &Context, format: &ResolvedFormat, decided: Option<Labeling>, 
         None => return Ok(affix_text(format, locale, ticks, drawn, sub_unit_guarded)?.into_iter().map(Spelling::plain).collect()),
         Some(Labeling::Ruler(choice)) => {
             let ruler = RulerConfig::from_choice(&choice, ruler_rungs, top_baked);
-            let word = crate::formats::suffix_at_register(&context.number_locale, ruler.exponent, ruler.analytic().map_err(diag::err_internal)?).map_err(diag::err_internal)?;
+            let word = crate::formats::suffix_at_register(&context.number_locale, ruler.exponent, ruler.register().map_err(diag::err_internal)?).map_err(diag::err_internal)?;
             return ticks
                 .iter()
                 .map(|tick| {
@@ -926,7 +934,7 @@ fn linear_axis<'a>(ladder: &AxisLadder<'a>, zero: Zero, format: &ResolvedFormat,
 pub fn rail_text(context: &Context, axis: &ValueAxis, anchor: f64) -> Result<String, Diagnostic> {
     // Under a house SI axis format the value reads as a label beside a mark: the format's own digits and the narrative letter, not the ladder's digits (`rail_value_text`).
     if axis.format.is_house_si() {
-        let narrative = ResolvedFormat { notation: None, ..axis.format.clone() };
+        let narrative = ResolvedFormat { notation: None, register: Some(Notation::Narrative), ..axis.format.clone() };
         return crate::value_labels::format_mark_label(context, Some(&narrative), anchor, true).map_err(diag::err_internal);
     }
     let domain = &axis.domain;

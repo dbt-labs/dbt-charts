@@ -279,8 +279,8 @@
     /*{# that window (getAllVariableValues, below) sees the value the user just #}*/
     /*{# replaced. Write it back at the moment of commit so the published state #}*/
     /*{# and the committed state never disagree, and every reader stays a reader. #}*/
-    /*{# A board with a fold draws every control twice (the open strip and the #}*/
-    /*{# folded menu), so each copy is written: a swap shows the same state. #}*/
+    /*{# A variable can draw several controls (a fold's open strip and folded #}*/
+    /*{# menu, each nested board that lists it), so each copy is written. #}*/
     function publishCommitted(name, value) {
         document.querySelectorAll(
             '[data-dbt-variable="' + (window.CSS && CSS.escape ? CSS.escape(name) : name) + '"]'
@@ -426,7 +426,17 @@
     var _MENU_OPEN_KEY = '__dfMenuView_';
 
     function _keepOpenMenu(menus, inst) {
-        menus[inst.trigger.getAttribute('data-dbt-variable')] = inst.view ? inst.view() : null;
+        menus[inst.menuKey] = inst.view ? inst.view() : null;
+    }
+
+    /*{# A variable a nested board lists draws more than one control: its menu #}*/
+    /*{# is kept by name and which of them it is, in document order. #}*/
+    function _menuKey(trigger) {
+        var name = trigger.getAttribute('data-dbt-variable');
+        var drawn = document.querySelectorAll(
+            '[data-dbt-variable="' + (window.CSS && CSS.escape ? CSS.escape(name) : name) + '"]'
+        );
+        return name + '#' + Array.prototype.indexOf.call(drawn, trigger);
     }
 
     function _openMenus() {
@@ -458,10 +468,9 @@
         var menus = _reopenAfterMount;
         _reopenAfterMount = {};
         _popoverInstances.forEach(function(inst) {
-            var name = inst.trigger.getAttribute('data-dbt-variable');
             /*{# A variable may be named `constructor`; `in` would find it on every object. #}*/
-            if (Object.prototype.hasOwnProperty.call(menus, name) && !inst.isOpen()) {
-                inst.open(menus[name]);
+            if (Object.prototype.hasOwnProperty.call(menus, inst.menuKey) && !inst.isOpen()) {
+                inst.open(menus[inst.menuKey]);
             }
         });
     }
@@ -492,6 +501,7 @@
     var _openingTurn = false;
 
     function _registerPopover(inst) {
+        inst.menuKey = _menuKey(inst.trigger);
         _popoverInstances.push(inst);
         inst.trigger.addEventListener('click', function() {
             _openingTurn = true;

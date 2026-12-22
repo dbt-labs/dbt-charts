@@ -69,7 +69,7 @@ use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
 
 use crate::conditional::{named_font, rule_font};
-use crate::formats::{authored_over, column_format, Kind, ResolvedFormat, Tiers};
+use crate::formats::{hover_register, Notation, authored_over, column_format, Kind, ResolvedFormat, Tiers};
 use crate::mark_conditional::{self, MarkPatch, MarkRules, Rule};
 use crate::support_table::SupportStrip;
 use crate::value_labels;
@@ -298,10 +298,11 @@ pub(crate) fn layer_value_labels(context: &Context, of: &LayerLabelsOf<'_>, laye
         .as_ref()
         .map(|authored| {
             let own = authored_over(&[Tri::Value(authored)]).expect("a set `format:` reads as a format");
-            column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(context), None, None, &measures)
+            column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), &measures)
         })
         .transpose()?;
-    let paint = |value: f64| format.as_ref().unwrap_or(layer_format).paint_label(locale, value);
+    let labeled = layer_format.with_register(Notation::Narrative);
+    let paint = |value: f64| format.as_ref().unwrap_or(&labeled).paint_label(locale, value);
     let field_is_text = style.labels.base.field.as_ref().is_some_and(|field| value_labels::field_is_text(rows, field));
     let sites = datums
         .iter()
@@ -3127,7 +3128,18 @@ pub fn bars(
         axis_styles.x.crowding = None;
     }
 
-    let tooltip_format = p.tooltip_format(context, &drawn)?;
+    // The runtime gathers the marks sharing one band's header into a card (`collectMatchingMarks`), so the value's unit prints a
+    // row per series and per layer on the base's format there, a pile's total and a range's start and end. A share is a unit of
+    // its own, and each numeric `tooltip:` column prints one row per gathered series: one row reads as prose, several as a column.
+    let Some(ChartQuery::Hoisted(query)) = &chart.cartesian.shared.base.query else {
+        return Err(diag::err_internal("a cartesian chart reaches bind with its query hoisted"));
+    };
+    let piled_with_series = colors.is_some() && stack.is_some();
+    let gathered = colors.as_ref().map_or(1, |colors| colors.series.len());
+    let base_layers = layers.iter().zip(&declared).filter(|(layer, declared)| !layer_axis::has_own_format(**layer, declared.as_ref())).count();
+    let register = hover_register(gathered + base_layers + usize::from(start_field.is_some()) + usize::from(piled_with_series));
+    let tooltip_format = p.tooltip_format(context, register, &drawn)?;
+    let extras = crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.cartesian.labels.field_labels, board, Some(query), &dataset.rows, p.formats(context), placed.public_id, gathered)?;
     let locale = &context.number_locale;
     // A label's own format, else the measure axis's, voted by the values it paints.
     // Ribboned bars are stages: each label is a datum beside its mark, formatted as a callout's value (`callout_label_format`:
@@ -3144,11 +3156,11 @@ pub fn bars(
             let declared = crate::kpi::declared_column_format(board, chart_query, &[y_field], p.formats(context), false)?;
             let cells: Vec<Option<&serde_json::Number>> = dataset.rows.iter().map(|row| row.get(y_field).and_then(Value::as_number)).collect();
             let tiers = Tiers { own: own.as_ref(), column: declared.as_ref(), inferred: crate::formats::inferred_number_format(y_field, &cells), ..Tiers::default() };
-            return Ok((column_format(Kind::Number, tiers, p.formats(context), None, None, &drawn)?, None));
+            return Ok((column_format(Kind::Number, tiers, p.formats(context), None, Some(Notation::Narrative), &drawn)?, None));
         }
         match &own {
             None => value_format.label_fallback((!normalized).then_some(run.unwrap_or(&drawn)), run.is_some(), axis_labeled),
-            Some(own) => Ok((column_format(Kind::Number, Tiers { own: Some(own), ..Tiers::default() }, p.formats(context), None, None, &drawn)?, None)),
+            Some(own) => Ok((column_format(Kind::Number, Tiers { own: Some(own), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), &drawn)?, None)),
         }
     };
     // A panel's rows lose their facet field, so a bar whose y is one has no value to stand on: the panels draw their axes
@@ -3180,10 +3192,6 @@ pub fn bars(
         crate::links::resolve(&crate::links::row_link(template, &link_fields, &dataset.rows[row])?, run).map(Some)
     };
     // The chart's `tooltip:` columns follow a bar's value row, ahead of a stack's total; a layer's hover carries none.
-    let Some(ChartQuery::Hoisted(query)) = &chart.cartesian.shared.base.query else {
-        return Err(diag::err_internal("a cartesian chart reaches bind with its query hoisted"));
-    };
-    let extras = crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.cartesian.labels.field_labels, board, Some(query), &dataset.rows, p.formats(context), placed.public_id)?;
     let base_name = p.y_name(true)?;
     let datums_of = |values: &[Option<f64>], title: &str, series_of: &dyn Fn(usize) -> usize, span: Option<&Span>, extra: bool| {
         values
@@ -3727,7 +3735,7 @@ pub fn bars(
         for (layer_no, (((((read, rows), of), claimant), time), declared)) in layer_reads.iter().zip(&layer_rows).zip(&claimed.layers).zip(&claimants).zip(layer_time.iter().cloned()).zip(&declared).enumerate() {
             // A layer's own format, voted over its own values, is the format its hover prints in.
             let own_values: Vec<f64> = rows.iter().filter_map(|row| row.y).collect();
-            let own_format = layer_axis::own_format(context, &p, read.layer, declared.as_ref(), &own_values)?;
+            let own_format = layer_axis::own_format(context, &p, read.layer, declared.as_ref(), hover_register(1), &own_values)?;
             let layer_format = own_format.clone().unwrap_or_else(|| tooltip_format.clone());
             // A layer's value labels fall back on the format its axis reads in, as the main mark's do: its own, else the base's.
             let label_format = own_format.unwrap_or_else(|| y_axis.format.clone());
@@ -4452,7 +4460,7 @@ fn plane_of(context: &Context, chart: &BarChart, subtitle_present: bool, mut bar
     .map(|plane| plane.with_export(export))
     .map_err(bound::Invalid::within("bar"))?;
     let locale = &context.number_locale;
-    crate::summary::of_plane(context, plane, &measure, &|value| value_format.paint_prose(locale, value))
+    crate::summary::of_plane(context, plane, &measure, &|value| value_format.with_register(Notation::Narrative).paint_prose(locale, value))
 }
 
 /// A bar's layer as its rows read: the dataset it draws (its own `query:`, else the bars'), its x, y and

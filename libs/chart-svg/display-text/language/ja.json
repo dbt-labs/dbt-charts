@@ -184,8 +184,6 @@
   "tooltip.difference": "差",
   "tooltip.duration": "期間",
   "tooltip.in": "流入",
-  "tooltip.latitude": "緯度",
-  "tooltip.longitude": "経度",
   "tooltip.out": "流出",
   "tooltip.series": "系列",
   "tooltip.share_of": "{node}に占める割合",

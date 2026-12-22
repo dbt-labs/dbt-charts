@@ -40,6 +40,7 @@ use crate::decode::decode;
 use crate::derived::{DerivedChart, Placed};
 use crate::effective_palette;
 use crate::families::cartesian::{self, axis_format, hex, no_data, single_series, value, Prelude};
+use crate::formats::hover_register;
 use crate::formats::locale::d3_format;
 use crate::style::axis::TicksShown;
 use crate::legend::legend_order;
@@ -316,7 +317,6 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     }
 
     let counts: Vec<f64> = bins.iter().map(|bin| bin.members.len() as f64).collect();
-    let tooltip_format = p.tooltip_format(context, &counts)?;
     let derived = placed.derive()?;
     // An authored gradient makes the channel a continuous scale over the column's numbers whatever its type.
     let gradient = crate::channels::style_gradient(placed.chart, placed.own);
@@ -389,6 +389,8 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     };
     let series_of = |row: usize| colored.as_ref().map_or(0, |colored| colored.of_row[row]);
     let series_count = colored.as_ref().map_or(1, |colored| colored.series.len());
+    // A bin's hover card stacks a count per series: one reads as prose, several read down as a column.
+    let tooltip_format = p.tooltip_format(context, hover_register(series_count), &counts)?;
     let drawn = |series: usize| colored.as_ref().is_none_or(|colored| colored.drawn[series]);
     let x_spec = x_format.spec.as_str();
     let link = crate::links::chart_link(chart.cartesian.shared.base.link.as_ref(), crate::links::automatic(run, placed.public_id), board)?;

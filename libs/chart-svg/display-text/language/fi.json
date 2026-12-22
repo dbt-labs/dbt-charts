@@ -195,8 +195,6 @@
   "tooltip.difference": "Erotus",
   "tooltip.duration": "Kesto",
   "tooltip.in": "Sisäänvirtaus",
-  "tooltip.latitude": "Leveysaste",
-  "tooltip.longitude": "Pituusaste",
   "tooltip.out": "Ulosvirtaus",
   "tooltip.series": "Sarja",
   "tooltip.share_of": "Osuus: {node}",

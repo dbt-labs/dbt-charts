@@ -283,7 +283,7 @@ def test_a_pie_slice_uses_the_theta_columns_format() -> None:
     chart = "    type: pie\n    theta: revenue\n    color: month\n"
     svg = render_board_to_svg(_board(chart))
     assert "Revenue: $1,234,567" in svg
-    assert "Σ: $3,580,245" in svg
+    assert "Σ: " not in svg  # a wedge's hover names no total
 
 
 def test_an_axis_of_columns_with_different_formats_uses_number() -> None:

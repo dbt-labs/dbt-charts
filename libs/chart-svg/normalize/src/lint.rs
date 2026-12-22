@@ -159,7 +159,7 @@ fn referenced_queries(
     names.extend(
         patch
             .body
-            .variables
+            .variables.declared
             .values()
             .flat_map(patch_variable_reads)
             .map(|(_, q)| q),

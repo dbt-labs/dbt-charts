@@ -674,11 +674,18 @@ fn paints(card: &PieCard) -> Result<Paints, Diagnostic> {
         Some(pattern) => PatternPlan::new(card.chart_id, Some(pattern.clone()), &pie.canvas)?,
         None => PatternPlan::default(),
     };
+    // The slices take the ladder by size, the largest on its first step; ties keep their order.
+    let mut by_size: Vec<usize> = (0..pie.slices.len()).collect();
+    by_size.sort_by(|&a, &b| pie.slices[b].value.abs().total_cmp(&pie.slices[a].value.abs()));
+    let mut rungs = vec![0; by_size.len()];
+    for (rung, &at) in by_size.iter().enumerate() {
+        rungs[at] = rung;
+    }
     let wedges = pie
         .slices
         .iter()
-        .enumerate()
-        .map(|(rung, slice)| match &slice.patch.fill {
+        .zip(rungs)
+        .map(|(slice, rung)| match &slice.patch.fill {
             Some(color) => Ok(Paint::Color(color.clone())),
             None => plan.category(Some(&slice.category), slice.slot, rung, pie.slices.len(), &slice.fill),
         })

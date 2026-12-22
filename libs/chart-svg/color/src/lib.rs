@@ -521,13 +521,31 @@ fn linear_to_srgb(c: f64) -> f64 {
     }
 }
 
-/// The color whose linear luminance is `(1 - t) * a + t * b`, what the eye averages across a tile: the step of a tint
-/// ramp from `a` toward `b`.
+/// The color whose linear luminance is `(1 - t) * a + t * b`, what the eye averages across a tile: a pattern's flat
+/// tint. A ramp of tints takes [`ink_tint`].
 pub fn lin_mix(a: &str, b: &str, t: f64) -> Result<String, String> {
     let (ar, ag, ab, _) = parse_css_color(a)?;
     let (br, bg, bb, _) = parse_css_color(b)?;
     let mix = |x: f64, y: f64| linear_to_srgb((srgb_to_linear(x) * (1.0 - t) + srgb_to_linear(y) * t).clamp(0.0, 1.0));
     Ok(rgb01_to_hex(mix(ar, br), mix(ag, bg), mix(ab, bb)))
+}
+
+/// The chroma (OKLab) below which an ink has no hue to keep.
+const HUELESS_CHROMA: f64 = 0.01;
+
+/// The tint of `ink` on `canvas` at share `t` (0 the canvas, 1 the ink), the one step every one-ink ramp takes: the lightness
+/// of the straight [`lin_mix`], in the ink's hue, chroma rising from the canvas's to the ink's as the tint darkens. A straight
+/// mix between two hues passes through gray; this keeps the ink's. An ink with no hue is the straight mix.
+pub fn ink_tint(canvas: &str, ink: &str, t: f64) -> Result<String, String> {
+    let straight = lin_mix(canvas, ink, t)?;
+    let oklch = |color: &str| parse_css_color(color).and_then(|(r, g, b, _)| hex_to_oklch(&rgb01_to_hex(r, g, b)));
+    let ((canvas_l, canvas_c, _), (ink_l, ink_c, ink_h)) = (oklch(canvas)?, oklch(ink)?);
+    if ink_c < HUELESS_CHROMA || t <= 0.0 || t >= 1.0 || (canvas_l - ink_l).abs() < 1e-9 {
+        return Ok(straight);
+    }
+    let (l, _, _) = hex_to_oklch(&straight)?;
+    let k = ((canvas_l - l) / (canvas_l - ink_l)).clamp(0.0, 1.0);
+    oklch_to_hex(l, canvas_c + (ink_c - canvas_c) * k, ink_h)
 }
 
 fn cbrt(x: f64) -> f64 {
@@ -949,6 +967,29 @@ pub fn mark_ink(color: &str, canvas: &str, ink: Option<&str>) -> Result<String, 
 
 #[cfg(test)]
 mod tests {
+
+    /// A tint of a hued ink on a canvas of another hue keeps the ink's hue and the straight mix's lightness; a straight mix
+    /// across the two hues goes gray in the middle.
+    #[test]
+    fn a_hued_inks_tint_keeps_its_hue_where_a_straight_mix_goes_gray() {
+        let (canvas, ink) = ("#fefcf9", "#1f3a5f");
+        let (_, ink_c, ink_h) = hex_to_oklch(ink).unwrap();
+        for t in [0.25, 0.5, 0.75] {
+            let (l, c, h) = hex_to_oklch(&ink_tint(canvas, ink, t).unwrap()).unwrap();
+            let (straight_l, straight_c, _) = hex_to_oklch(&lin_mix(canvas, ink, t).unwrap()).unwrap();
+            assert!((l - straight_l).abs() < 0.01, "t={t}: lightness {l} is the straight mix's {straight_l}");
+            assert!((h - ink_h).abs() < 8.0, "t={t}: hue {h} is the ink's {ink_h}");
+            assert!(c > straight_c && c < ink_c, "t={t}: chroma {c} rises past the straight mix's {straight_c}, short of the ink's {ink_c}");
+        }
+        assert_eq!(ink_tint(canvas, ink, 0.0).unwrap(), canvas);
+        assert_eq!(ink_tint(canvas, ink, 1.0).unwrap(), ink);
+    }
+
+    /// An ink with no hue (black, gray) has none to keep: its tints are the straight mix.
+    #[test]
+    fn a_neutral_inks_tint_is_the_straight_mix() {
+        assert_eq!(ink_tint("#fefcf9", "#1a1a1a", 0.4).unwrap(), lin_mix("#fefcf9", "#1a1a1a", 0.4).unwrap());
+    }
 
     /// Pinned against recorded answers of `opacity_for_contrast`.
     #[test]

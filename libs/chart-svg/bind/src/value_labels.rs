@@ -264,7 +264,7 @@ pub fn format_mark_label(context: &Context, fmt: Option<&crate::formats::Resolve
                     return slot.paint_as(&context.number_locale, &sub_unit, None, value).map_err(|e| e.to_string());
                 }
                 return slot
-                    .paint_as(&context.number_locale, spec, Some(slot.notation.unwrap_or(crate::formats::Notation::Narrative)), value)
+                    .paint_as(&context.number_locale, spec, Some(slot.registered().map_err(|e| e.to_string())?), value)
                     .map_err(|e| e.to_string());
             }
             slot.paint(&context.number_locale, value).map_err(|e| e.to_string())

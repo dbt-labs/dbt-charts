@@ -125,7 +125,7 @@ pub(crate) fn variables(
     imported: &std::collections::BTreeSet<String>,
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
-    for (name, var) in &patch.body.variables {
+    for (name, var) in &patch.body.variables.declared {
         if imported.contains(name) {
             continue;
         }
@@ -146,7 +146,7 @@ fn nested<'k>(
     use board_model::ids::{ItemId, Step};
     let board = |body: &'k BoardBodyPatch, at: &mut Vec<Step<'k>>, out: &mut Vec<Diagnostic>| {
         let prefix = dotted(&ItemId::at(at));
-        for (name, var) in &body.variables {
+        for (name, var) in &body.variables.declared {
             if !imported.contains(name) {
                 judge!(var, &format!("{prefix}.variables.{name}"), out);
             }

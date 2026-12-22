@@ -730,6 +730,7 @@ class TestRegistryCredentialLiterals:
             "token",
             "secret",
             "client_secret",
+            "motherduck_token",
         ],
     )
     def test_every_known_secret_field_rejected_as_literal(

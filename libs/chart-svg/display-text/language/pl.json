@@ -217,8 +217,6 @@
   "tooltip.difference": "Różnica",
   "tooltip.duration": "Czas trwania",
   "tooltip.in": "Wejście",
-  "tooltip.latitude": "Szerokość geograficzna",
-  "tooltip.longitude": "Długość geograficzna",
   "tooltip.out": "Wyjście",
   "tooltip.series": "Seria",
   "tooltip.share_of": "Udział w: {node}",

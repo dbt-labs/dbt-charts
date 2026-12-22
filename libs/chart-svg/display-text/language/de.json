@@ -195,8 +195,6 @@
   "tooltip.difference": "Differenz",
   "tooltip.duration": "Dauer",
   "tooltip.in": "Zufluss",
-  "tooltip.latitude": "Breitengrad",
-  "tooltip.longitude": "Längengrad",
   "tooltip.out": "Abfluss",
   "tooltip.series": "Serie",
   "tooltip.share_of": "Anteil an {node}",

@@ -86,7 +86,7 @@ pub(crate) fn inline(
             Ok(())
         }
         LayoutItemPatch::Board(nested) => {
-            let here = declare(scope, nested.body.variables.iter().map(|(n, v)| (n, v.into())));
+            let here = declare(scope, nested.body.variables.declared.iter().map(|(n, v)| (n, v.into())));
             match &mut nested.body.layout {
                 Some(l) => inline(l, &pos, &item_path, &here, chain, external, imports),
                 None => Ok(()),
@@ -117,7 +117,7 @@ pub(crate) fn inline(
             .enumerate()
             .try_for_each(|(i, (label, tab))| {
                 let pane = at.key("tabs").index(i);
-                let here = declare(scope, tab.body.variables.iter().map(|(n, v)| (n, v.into())));
+                let here = declare(scope, tab.body.variables.declared.iter().map(|(n, v)| (n, v.into())));
                 let Some(l) = tab.body.layout.as_mut() else { return Ok(()) };
                 inline(l, &pane, &under(format!("tabs.{label}")), &here, chain, external, imports)
             }),
@@ -207,7 +207,7 @@ fn read(
     imports.board_dirs.insert(at.clone(), dir_of(&path).to_string());
     imports.board_files.insert(at.clone(), path.clone());
     chain.push(path);
-    let here = declare(scope, body.variables.iter().map(|(n, v)| (n, v.into())));
+    let here = declare(scope, body.variables.declared.iter().map(|(n, v)| (n, v.into())));
     let inlined = match &mut body.layout {
         Some(l) => inline(l, at, path_here, &here, chain, external, imports),
         None => Ok(()),

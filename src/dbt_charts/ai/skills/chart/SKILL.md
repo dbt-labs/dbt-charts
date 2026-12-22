@@ -25,7 +25,7 @@ Data files (`.csv`, `.json`, `.parquet`) in the project root and `data/` need no
 | `dct query SOURCE` | With no SQL, a source (duckdb, sqlite, csv, parquet, json; a file path such as ./shop.csv works too) prints a data profile: per table the row count; per column type, nulls, values or range; 3 sample rows. --table NAME (repeatable) profiles those tables in full. |
 | `dct query SOURCE 'SQL'` | In `sh -c`, wrap SQL that has string literals in double quotes, as in "SELECT n FROM t WHERE kind = 'new'" (or use --file). Results print as CSV under the same byte budget as the MCP execute_sql tool; use SQL LIMIT to bound rows. |
 | `dct render BOARDS --format text` | Output format: svg, html, png, pdf, thumbnail (an abstracted SVG preview with no readable text), terminal, json, text, text-data (text plus every query's rows, grouped by query, row-capped), yaml, data, or md (a markdown page with each `charts` fence swapped for an SVG file and an image link) |
-| `dct serve --detach --port 8080` | Serve in the background, print each board's URL, and return. Renders nothing: check boards with dct render. A server already running this project on the port is reused; one for another project is replaced. Stop it with --stop. |
+| `dct serve --detach --port 8080` | Serve in the background, print each board's URL, and return. Renders nothing: check boards with dct render. A server already running this project on the port with the same host and serve settings is reused; any other server --detach started there is replaced. Stop it with --stop. |
 | `dct serve --stop --port 8080` | Stop the server --detach left on --port. |{{/if_surface}}{{#if_surface tool}}| Tool | What it does |
 |---|---|
 | `execute_sql(source=SOURCE, sql=SQL)` | Run SQL on a source; CSV under a byte budget, so use LIMIT. |
@@ -43,7 +43,7 @@ Data files (`.csv`, `.json`, `.parquet`) in the project root and `data/` need no
 - `title`: Heading shown at the top of the board
 - `text`: A Markdown block, as Jinja over query results
 - `source`: Default source name for all queries in this board
-- `variables` (map of mapping|text): Named inputs that parameterize queries
+- `variables` (map of mapping|text|list of text): Named inputs that parameterize queries
 - `queries` (map of mapping|text): Named result sets the charts draw from
 - `charts` (map of mapping|text): Named chart definitions
 - `rows` (list of mapping|text|map of mapping): Vertical stack of charts and nested boards

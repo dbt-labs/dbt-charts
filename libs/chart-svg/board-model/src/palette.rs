@@ -1353,8 +1353,8 @@ pub fn table_palette_list(
     Ok(stops)
 }
 
-/// The tints of `ink` on `canvas` a table column scale shades in place of a named palette: `steps` mixes of the canvas toward
-/// the ink in linear light ([`color::lin_mix`], the mix every one-ink ramp takes), evenly spaced in lightness from one step in
+/// The tints of `ink` on `canvas` a table column scale shades in place of a named palette: `steps` tints of the canvas toward
+/// the ink ([`color::ink_tint`], the step every one-ink ramp takes: the ink's hue at the lightness of the linear-light mix), evenly spaced in lightness from one step in
 /// from the canvas (a cell in the canvas color reads as one with no value) to the ink itself. A number on a tint takes the text
 /// or canvas color, whichever reads more.
 pub fn table_tint_list(canvas: &str, ink: &str, steps: usize) -> Result<Vec<String>, Raised> {
@@ -1367,7 +1367,7 @@ pub fn table_tint_list(canvas: &str, ink: &str, steps: usize) -> Result<Vec<Stri
     (1..=steps)
         .map(|step| {
             let y = color::luminance_of_lightness(l0 + (l1 - l0) * step as f64 / steps as f64);
-            color::lin_mix(canvas, ink, ((y - y0) / (y1 - y0)).clamp(0.0, 1.0)).map_err(failed)
+            color::ink_tint(canvas, ink, ((y - y0) / (y1 - y0)).clamp(0.0, 1.0)).map_err(failed)
         })
         .collect()
 }

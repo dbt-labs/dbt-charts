@@ -142,7 +142,7 @@ pub fn dependencies(
 ) -> Dependencies {
     let mut declared: Vec<(&String, Reads)> = patch
         .body
-        .variables
+        .variables.declared
         .iter()
         .map(|(n, v)| (n, reads_of_patch(v)))
         .collect();

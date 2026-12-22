@@ -775,6 +775,17 @@ class RenderResult(ContractModel):
     )
 
 
+class BoardRefreshResult(ContractModel):
+    """The answer to "re-render this board with fresh query results"."""
+
+    slug: str = Field(
+        description=(
+            "The board's canonical slug. Its render is queued, not finished:"
+            " `dct cloud boards` shows it landing."
+        )
+    )
+
+
 class SetupStage(enum.StrEnum):
     """One step of the org setup state machine, in completion order.
 
@@ -920,6 +931,51 @@ class ProjectStatus(ContractModel):
         description=(
             "Slugs of the boards counted above. ``None`` has the same "
             "meaning as errored_board_count being ``None``, not an empty list."
+        ),
+    )
+    serving_branch: str | None = Field(
+        default=None,
+        description=(
+            "The branch board URLs serve. ``None`` means this Cloud predates"
+            " the sync fields below and does not report them: unknown, not"
+            " absent."
+        ),
+    )
+    last_synced_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the serving branch last synced; ``None`` is never synced,"
+            " or unknown from an older Cloud (``serving_branch`` is ``None``"
+            " there too)."
+        ),
+    )
+    synced_commit: str | None = Field(
+        default=None,
+        description=(
+            "The commit the serving branch last synced to; ``None`` from an"
+            " older Cloud means unknown."
+        ),
+    )
+    sync_error: str | None = Field(
+        default=None,
+        description=(
+            "The stored error of the serving or trunk branch's last failed"
+            " sync; ``None`` is healthy, or unknown from an older Cloud."
+        ),
+    )
+    sync_state: str | None = Field(
+        default=None,
+        description=(
+            "``queued`` (waiting for a worker), ``running``, or ``idle``; a"
+            " plain string so a state added later still parses. ``None`` from"
+            " an older Cloud means unknown."
+        ),
+    )
+    sync_requested_at: datetime | None = Field(
+        default=None,
+        description=(
+            "When the queued or running sync was requested; ``None`` when"
+            " idle, or unknown from an older Cloud."
         ),
     )
 

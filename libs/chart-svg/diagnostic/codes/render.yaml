@@ -286,7 +286,10 @@
     bundled maps or its URL could not be fetched, was larger than the size cap, or did not
     hold a JSON object (TopoJSON or GeoJSON). Every built-in geo source is bundled and needs
     no network; a URL loads only where the host enables remote geometry (`dct` does), and
-    only if it is reachable from there.
+    only if it is reachable from there. Also fired when the name is neither a built-in, a
+    name registered under `geo_sources:` in `dbt_charts.yml`, nor a URL, and when a
+    `geo_sources:` entry lacks a required field (`url`, `format`, `key`, `key_format`,
+    `key_examples`) or sets a `format` other than `topojson` or `json`.
   docs_topic: charts
 - code: ERR-FORMAT-UNSUPPORTED
   level: error
@@ -728,11 +731,14 @@
   level: error
   title: total labels are not supported on a normalized stack
   template: 'Chart {chart_id!r}: total labels are not supported on a normalized (percent) stack,
-    whose columns all total 100%. Hide `style.marks.bar.total_label` or use `style.stack: zero`.'
+    whose columns all total 100%. Hide `style.marks.bar.total_label` and print the raw totals
+    in a support table: `support_table: [{{source: <y column>, aggregate: sum}}]`. That row needs
+    a single `y:` column and no `multiples:`.'
   doc: 'Fired when a bar chart sets `style.stack: normalize` with a visible `style.marks.bar.total_label`.
     A normalized column always totals 100%, so a total label has nothing to say and would be placed
-    at the raw total on the 0-to-1 share scale. Hide the total label, or stack the raw values
-    with `style.stack: zero`.'
+    at the raw total on the 0-to-1 share scale. Hide the total label and print the raw totals in a
+    support table row that sums the `y:` column: `support_table: [{source: <y column>, aggregate: sum}]`.
+    That row needs a single `y:` column and a chart without `multiples:`.'
   summary: Raised when a bar chart asks for total labels on a normalized stack.
   docs_topic: charts
 - code: ERR-ENDPOINT-LABELS-CENTER-STACK

@@ -1,0 +1,6 @@
+kind: Features
+body: A nested board's `variables:` takes a list of variable names declared anywhere on the board and draws their controls there, so one filter can sit beside each section it filters. A tab's own `variables:` now draws its controls in the tab too, and a board without a `width:` grows to fit its controls.
+time: 2026-12-03T15:28:32.427354-08:00
+custom:
+    DbtChartsIssue: "150"
+    Feature: variable_controls

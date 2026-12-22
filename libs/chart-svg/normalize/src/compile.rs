@@ -713,7 +713,7 @@ fn fold<'a>(
     }
     let scope = crate::board_files::declare(
         &Default::default(),
-        patch.body.variables.iter().map(|(n, v)| (n, v.into())),
+        patch.body.variables.declared.iter().map(|(n, v)| (n, v.into())),
     );
     if let Some(layout) = &mut patch.body.layout {
         let external = External {

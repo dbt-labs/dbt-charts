@@ -26,7 +26,7 @@ use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as
 use crate::plot::domain::effective_domain;
 use crate::derived::Placed;
 use crate::families::cartesian::{self, Prelude};
-use crate::formats::{authored_over, column_format, AuthoredFormat, Formats, Kind, ResolvedFormat, Tiers};
+use crate::formats::{Notation, authored_over, column_format, AuthoredFormat, Formats, Kind, ResolvedFormat, Tiers};
 use crate::kpi::declared_column_format;
 use crate::layers::{self, Layer};
 use crate::plot::domain::{self, Count};
@@ -310,16 +310,21 @@ pub fn declared(board: &Board, chart_query: Option<&QueryId>, layer: Layer<'_>, 
     declared_column_format(board, query, &[y], formats, false)
 }
 
+/// Whether `layer` prints in a format of its own (`own_format`): a set of rows apart from the base's, so it adds none to a column of the base's.
+pub fn has_own_format(layer: Layer<'_>, declared: Option<&AuthoredFormat>) -> bool {
+    declared.is_some() || layer.base().axis_y.as_ref().and_then(|axis| axis.labels.as_ref()).is_some_and(|labels| labels.format.is_some())
+}
+
 /// The format a layer prints its values in where it authors its own `axis_y.labels.format` or its query declares one for its `y:`
 /// column (`axis_format`): the authored over the declared, voted over `values` (its hover's `voted`, its axis' none);
 /// neither leaves the base's.
-pub fn own_format(context: &Context, p: &Prelude<'_>, layer: Layer<'_>, declared: Option<&AuthoredFormat>, values: &[f64]) -> Result<Option<ResolvedFormat>, Diagnostic> {
-    let authored = layer.base().axis_y.as_ref().and_then(|axis| axis.labels.as_ref()).and_then(|labels| labels.format.as_ref());
-    let own = authored.map(|spec| authored_over(&[Tri::Value(spec)]).ok_or_else(|| diag::err_internal("a set `format:` reads as a format"))).transpose()?;
-    if own.is_none() && declared.is_none() {
+pub fn own_format(context: &Context, p: &Prelude<'_>, layer: Layer<'_>, declared: Option<&AuthoredFormat>, register: Notation, values: &[f64]) -> Result<Option<ResolvedFormat>, Diagnostic> {
+    if !has_own_format(layer, declared) {
         return Ok(None);
     }
-    column_format(Kind::Number, Tiers { own: own.as_ref(), column: declared, ..Tiers::default() }, p.formats(context), None, None, values).map(Some)
+    let authored = layer.base().axis_y.as_ref().and_then(|axis| axis.labels.as_ref()).and_then(|labels| labels.format.as_ref());
+    let own = authored.map(|spec| authored_over(&[Tri::Value(spec)]).ok_or_else(|| diag::err_internal("a set `format:` reads as a format"))).transpose()?;
+    column_format(Kind::Number, Tiers { own: own.as_ref(), column: declared, ..Tiers::default() }, p.formats(context), None, Some(register), values).map(Some)
 }
 
 /// The side each layer stands on and the side the base moves to (`YSides::of`).
@@ -405,7 +410,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
         (None, Some(Count::N(count))) => count.max(1),
         (None, Some(Count::Auto) | None) => Count::Auto.target(),
     };
-    let own_format = own_format(context, p, own.layer, own.declared, &[])?;
+    let own_format = own_format(context, p, own.layer, own.declared, Notation::Narrative, &[])?;
     // A rung step finer than the format prints would repeat a label (`3% 3%`): the ladder steps no finer than it.
     let min_step = d3rs::numeral_scale::tick_min_step_for_format(&own_format.as_ref().unwrap_or(base_format).spec);
     let domain = authored.and_then(|axis| axis.scale.as_ref()).and_then(|scale| scale.domain.as_ref());

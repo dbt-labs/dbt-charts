@@ -245,11 +245,12 @@ impl LayoutFacts {
         today: Date,
     ) -> Result<Self, FactsError> {
         let body = &board.body;
-        let vars = body.variables.iter().map(|(n, v)| (n, v.visible, v.into()));
+        let vars = body.variables.declared.iter().map(|(n, v)| (n, v.visible, v.into()));
         let (facts, _) = Self::root(
             &body.id,
             &body.title,
             vars.collect(),
+            &body.variables.listed,
             &body.layout,
             file,
             files,
@@ -270,11 +271,12 @@ impl LayoutFacts {
         first_row: usize,
     ) -> Result<Self, FactsError> {
         let body = &board.body;
-        let vars = body.variables.iter().map(|(n, v)| (n, v.visible, v.into()));
+        let vars = body.variables.declared.iter().map(|(n, v)| (n, v.visible, v.into()));
         let (mut facts, order) = Self::root(
             &body.id,
             &body.title,
             vars.collect(),
+            &body.variables.listed,
             &body.layout,
             file,
             files,
@@ -295,6 +297,7 @@ impl LayoutFacts {
         id: &Option<BoardId>,
         title: &Tri<DisplayText>,
         vars: Vec<(&String, Option<bool>, Var<'_>)>,
+        listed: &[String],
         layout: &Option<LayoutPatch>,
         file: &ProjectPath,
         files: &dyn ProjectFiles,
@@ -310,6 +313,8 @@ impl LayoutFacts {
             order: Vec::new(),
             prefix: Some(String::new()),
             declared: BTreeMap::new(),
+            authored: BTreeSet::new(),
+            listed: Vec::new(),
             refused: None,
         };
         let id = match (id, title) {
@@ -323,9 +328,11 @@ impl LayoutFacts {
         let shell = Shell {
             titled: titled(title),
             vars,
+            listed,
             layout: layout.as_ref(),
         };
         w.shell(shell, &id, parent_dir(file), &ItemId::root(), 0)?;
+        w.check_listed();
         match w.refused {
             Some(d) => Err(FactsError::VariableName(Box::new(d))),
             None => Ok((w.facts, w.order)),
@@ -337,6 +344,8 @@ impl LayoutFacts {
 struct Shell<'a> {
     titled: bool,
     vars: Vec<(&'a String, Option<bool>, Var<'a>)>,
+    /// The names its `variables:` list draws.
+    listed: &'a [String],
     layout: Option<&'a LayoutPatch>,
 }
 
@@ -349,10 +358,11 @@ impl<'a> Shell<'a> {
         Shell {
             titled: titled(&body.title),
             vars: body
-                .variables
+                .variables.declared
                 .iter()
                 .map(|(n, v)| (n, v.visible, v.into()))
                 .collect(),
+            listed: &body.variables.listed,
             layout: body.layout.as_ref(),
         }
     }
@@ -383,6 +393,11 @@ struct Walk<'a> {
     prefix: Option<String>,
     /// Where each variable name of the tree was first declared (Python's `declared_at`).
     declared: BTreeMap<String, String>,
+    /// The names the tree's boards declare under `variables:`, without the hidden ones a layout
+    /// generates: the names a `variables:` list may draw.
+    authored: BTreeSet<String>,
+    /// Each name a `variables:` list draws, with where the list is written.
+    listed: Vec<(String, String)>,
     /// The first name declared twice. Python builds its variable registry after every board of the
     /// tree compiled, so it is reported once the walk found nothing else wrong.
     refused: Option<Diagnostic>,
@@ -478,6 +493,35 @@ impl Walk<'_> {
         self.shell(Shell::of(body), id, dir, pos, parent_level)
     }
 
+    /// Records the names the `variables:` list of the board at `pos` draws. The root board declares
+    /// every variable it draws, so a list there is the refusal.
+    fn list(&mut self, names: &[String], pos: &ItemId) {
+        if names.is_empty() {
+            return;
+        }
+        if *pos == ItemId::root() {
+            self.refused.get_or_insert_with(|| diag::err_root_variables_list(names.join(", ")));
+            return;
+        }
+        let location = match under(&self.prefix, "variables") {
+            Some(path) => format!("`{path}`"),
+            None => "An imported board".to_string(),
+        };
+        self.listed.extend(names.iter().map(|name| (location.clone(), name.clone())));
+    }
+
+    /// The first listed name no board of the tree declares is the refusal, once the walk found
+    /// nothing else wrong.
+    fn check_listed(&mut self) {
+        if self.refused.is_some() {
+            return;
+        }
+        if let Some((location, name)) = self.listed.iter().find(|(_, name)| !self.authored.contains(name)) {
+            let available: Vec<&str> = self.authored.iter().map(String::as_str).collect();
+            self.refused = Some(diag::err_unknown_listed_variable(location.as_str(), name.as_str(), available));
+        }
+    }
+
     /// Records the variables of the board being walked: the ones it declares, then the hidden ones
     /// its layout generates, which replace a declared one of the same name (Python's
     /// `local_variables.update`). The first reserved name, hidden ones included, or name met
@@ -528,6 +572,8 @@ impl Walk<'_> {
         let authored: Vec<&String> = shell.vars.iter().map(|(name, _, _)| *name).collect();
         let first = if *pos == ItemId::root() { self.first_row } else { 0 };
         self.declare(&authored, &layout_variables(shell.layout, id, first));
+        self.authored.extend(authored.into_iter().cloned());
+        self.list(shell.listed, pos);
         let mut shown = Vec::new();
         for (name, visible, var) in shell.vars {
             if visible.unwrap_or(true) {

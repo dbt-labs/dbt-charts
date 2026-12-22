@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 
 use crate::derived::Placed;
 use crate::formats::locale::{d3_format};
-use crate::formats::{column_format, resolve_format_parts, AuthoredFormat, Formats, Kind, ResolvedFormat, Tiers};
+use crate::formats::{hover_register, Notation, column_format, resolve_format_parts, AuthoredFormat, Formats, Kind, ResolvedFormat, Tiers};
 use crate::board::declared_query;
 use crate::kpi::{declared_column_format, declared_column_formats};
 use crate::table;
@@ -243,9 +243,11 @@ pub fn bind_pie(
     let aliases = crate::formats::aliases(&placed.style.formats);
     let formats = Formats::new(&context.number_locale, Some(&aliases));
     let declared = declared_column_format(board, query, &[theta], formats, false)?;
-    let tooltip = column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, None, &vote)?;
+    // A slice's card prints its share (a unit of its own) and its value, each alone in its unit, and one row of each `tooltip:` column.
+    let register = hover_register(1);
+    let tooltip = column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, Some(register), &vote)?;
     let locale = &context.number_locale;
-    let extra = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.radial.labels.field_labels, board, query, rows, formats, placed.public_id) {
+    let extra = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.radial.labels.field_labels, board, query, rows, formats, placed.public_id, 1) {
         Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error, table: None })),
         extra => extra?,
     };
@@ -276,7 +278,7 @@ pub fn bind_pie(
     let shares: Vec<f64> = thetas.iter().map(|v| v / shares_total).collect();
     let field_labels = &chart.radial.labels.field_labels;
     // A column's declared format is the author's; otherwise the slices are one set (the law's).
-    let slice_values = if declared.is_some() { thetas.iter().map(|&theta| tooltip.paint_label(locale, theta)).collect::<Result<Vec<_>, _>>()? } else { tooltip.paint_labels(locale, &thetas)? };
+    let slice_values = if declared.is_some() { thetas.iter().map(|&theta| tooltip.with_register(Notation::Narrative).paint_label(locale, theta)).collect::<Result<Vec<_>, _>>()? } else { tooltip.with_register(Notation::Narrative).paint_labels(locale, &thetas)? };
     let parsed_template = Template::parse(&template);
     let template = match parsed_template {
         Ok(template) => Some(template),
@@ -318,12 +320,12 @@ pub fn bind_pie(
         if let Some(field) = identity {
             aria.push(format!("{ROLE_HEADER_SWATCHED}{}", tooltip_name(row, field)));
         }
+        // A pie is read by share, so the share leads. Shares always add to 100%, so the hover names no total.
         aria.extend([
             format!("%: {}", crate::formats::hover_share(&context.number_locale, share)?),
             format!("{MUTED}{value_title}: {}", tooltip.paint_hover(locale, thetas[idx])?),
         ]);
         aria.extend(extra.rows(context, row, &dataset.schema, locale)?);
-        aria.push(format!("{MUTED}{ROLE_TOTAL}Σ: {}", tooltip.paint_hover(locale, total)?));
         let aria = aria.join("; ");
         let scope = Scope { row, theta_field: theta, color_field: identity, percent: share, total };
         // `prepare_label_data`: a slice its `where` rejects gets no label.
@@ -447,7 +449,7 @@ pub fn bind_pie(
         Some(field) => {
             let points = rows.iter().zip(&thetas).map(|(row, theta)| crate::summary::Point { x: tooltip_name(row, field), value: *theta }).collect();
             let facts = crate::summary::Facts { kind: crate::summary::Kind::Pie, ordered: false, measure: value_title, series: vec![crate::summary::Series { name: String::new(), points }] };
-            crate::summary::describe(context, &facts, &|value| tooltip.paint_prose(locale, value))?
+            crate::summary::describe(context, &facts, &|value| tooltip.with_register(Notation::Narrative).paint_prose(locale, value))?
         }
         None => None,
     };

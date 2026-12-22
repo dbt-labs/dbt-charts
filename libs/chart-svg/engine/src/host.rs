@@ -539,16 +539,7 @@ fn auto_links(compiled: &normalize::CompiledBoard, host: &normalize::host_facts:
 /// For each chart, by its public id, the filters that reach it and hold a value: each variable its query or text reads that is not
 /// at its default, as the variable bar's label and the text it displays (`bind::variables::filter_text`), in declaration order.
 fn empty_filters(context: &Context, board: &Board, host: &normalize::host_facts::HostFacts, document: &normalize::document::Document, run: &RunResult) -> Result<IndexMap<String, Vec<(String, String)>>, String> {
-    fn declared<'a>(body: &'a BoardBody, out: &mut BTreeMap<&'a str, &'a board_model::variable::Variable>) {
-        out.extend(body.variables.iter().map(|(n, v)| (n.as_str(), v)));
-        for placement in board_model::board::items(body, &board_model::ids::ItemId::root()) {
-            if let board_model::board::layout::LayoutItem::Board(nested) = placement.item {
-                declared(&nested.body, out);
-            }
-        }
-    }
-    let mut variables = BTreeMap::new();
-    declared(&board.body, &mut variables);
+    let variables: BTreeMap<&str, &board_model::variable::Variable> = board.body.declared_variables().into_iter().collect();
     let depended: BTreeSet<&str> = document.charts.iter().flat_map(|chart| chart.variable_dependencies.iter().map(String::as_str)).collect();
     let mut held: Vec<(&str, String, String)> = Vec::new();
     for variable in &host.variables {
@@ -574,17 +565,7 @@ fn empty_filters(context: &Context, board: &Board, host: &normalize::host_facts:
 /// `run.presets` against the board's declarations: a name that is not a declared daterange, or an
 /// id outside the preset grammar, is the host's bug (`ERR-INTERNAL`).
 pub fn check_presets(board: &Board, run: &RunResult) -> Result<(), Diagnostic> {
-    fn declared<'a>(body: &'a BoardBody, out: &mut Vec<(&'a str, &'a board_model::variable::Variable)>) {
-        out.extend(body.variables.iter().map(|(n, v)| (n.as_str(), v)));
-        for placement in board_model::board::items(body, &board_model::ids::ItemId::root()) {
-            if let board_model::board::layout::LayoutItem::Board(nested) = placement.item {
-                declared(&nested.body, out);
-            }
-        }
-    }
-    let mut all = Vec::new();
-    declared(&board.body, &mut all);
-    normalize::values::check_presets(all, &run.presets).map_err(diag::err_internal)
+    normalize::values::check_presets(board.body.declared_variables(), &run.presets).map_err(diag::err_internal)
 }
 
 /// Each drawn chart's own `<svg>`, printed: the one nested in the chart's `data-chart-id` wrapper,

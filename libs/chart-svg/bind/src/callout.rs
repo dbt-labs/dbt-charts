@@ -30,7 +30,8 @@ pub fn bind_callout(id: &ChartId, chart: &CalloutChart, placed: &Placed, styles:
     let sign = match placed.own.charts.callout.tone {
         Some(Tone::Warning) => Some(CalloutSign::Warning),
         Some(Tone::Info) => Some(CalloutSign::Info),
-        Some(Tone::Positive | Tone::Negative) | None => None,
+        Some(Tone::Negative) => Some(CalloutSign::Negative),
+        Some(Tone::Positive) | None => None,
     };
     Ok(Ok(Family::Callout(Callout { title, message, sign, authored })))
 }

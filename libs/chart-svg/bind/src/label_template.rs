@@ -26,7 +26,7 @@
 //! on `\n` into lines.
 
 use crate::context::Context;
-use crate::formats::{column_format, paint_parts, AuthoredFormat, Formats, Kind as FormatKind, Tiers};
+use crate::formats::{Notation, column_format, paint_parts, AuthoredFormat, Formats, Kind as FormatKind, Tiers};
 use diagnostic::Diagnostic;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
@@ -493,7 +493,7 @@ impl Where {
 
 /// `x` as a value label of format `name` prints it.
 fn format_named(formats: Formats<'_>, name: &str, x: f64) -> Result<String, Diagnostic> {
-    let format = column_format(FormatKind::Number, Tiers { own: Some(&AuthoredFormat::named(name)), ..Tiers::default() }, formats, None, None, &[])?;
+    let format = column_format(FormatKind::Number, Tiers { own: Some(&AuthoredFormat::named(name)), ..Tiers::default() }, formats, None, Some(Notation::Narrative), &[])?;
     if format.is_house_si() {
         return format.paint_house(formats.locale, x);
     }

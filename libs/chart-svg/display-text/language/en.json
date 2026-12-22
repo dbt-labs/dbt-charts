@@ -195,8 +195,6 @@
   "tooltip.difference": "Difference",
   "tooltip.duration": "Duration",
   "tooltip.in": "In",
-  "tooltip.latitude": "Latitude",
-  "tooltip.longitude": "Longitude",
   "tooltip.out": "Out",
   "tooltip.series": "Series",
   "tooltip.share_of": "Share of {node}",

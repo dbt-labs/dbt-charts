@@ -29,6 +29,7 @@ impl ResolvedFormat {
             prefix: &self.prefix,
             suffix: &self.suffix,
             notation: self.notation.map(Notation::as_str),
+            register: self.register.map(Notation::as_str),
             placement: self.placement(),
         }
     }
@@ -126,6 +127,8 @@ pub struct FormatParts<'a> {
     pub prefix: &'a str,
     pub suffix: &'a str,
     pub notation: Option<&'a str>,
+    /// The register the surface decided for the set: spells a house format, or a shared scale, that authors no notation.
+    pub register: Option<&'a str>,
     pub placement: SignPlacement,
 }
 
@@ -243,13 +246,7 @@ pub fn format_kpi_parts(locale: &locale::NumberLocale, value: f64, f: &FormatPar
                 if o.anchored { [locale.currency_front(), String::new()] } else { locale.locale.currency.clone() };
         }
         let format_spec_clean = format_spec.replace('$', "");
-        let effective_notation: Option<String> = f.notation.map(str::to_string).or_else(|| {
-            if is_house {
-                Some("analytic".to_string())
-            } else {
-                None
-            }
-        });
+        let no_register = |what: &str| Diagnostic::refused(format!("format {:?} reached the lanes with {what} and no register decided at bind", f.raw.or(f.spec)));
         if let Some(scale) = &o.shared_scale {
             // The column's one baked magnitude, never the value's own SI
             // letter.
@@ -257,17 +254,17 @@ pub fn format_kpi_parts(locale: &locale::NumberLocale, value: f64, f: &FormatPar
             let cell_spec = scale.cell_spec(value);
             number_str = d3rs::numeral_scale::bounded(scaled, |v| locale::d3_format(locale, &cell_spec, v))?;
             if value != 0.0 {
-                let analytic = match f.notation {
-                    None => !scale.repeat,
-                    Some("analytic") => true,
-                    Some("narrative") => false,
+                let register = match f.notation.or(f.register) {
+                    None => return Err(no_register("a shared scale")),
+                    Some("analytic") => Notation::Analytic,
+                    Some("narrative") => Notation::Narrative,
                     Some(other) => {
                         return Err(Diagnostic::refused(format!(
                             "format notation {other:?} is neither analytic nor narrative"
                         )))
                     }
                 };
-                magnitude_word = suffix_at_register(locale, scale.exponent, analytic)?;
+                magnitude_word = suffix_at_register(locale, scale.exponent, register)?;
             }
         } else if format_spec_clean.ends_with('s') {
             let raw_formatted = locale::d3_format(locale, &format_spec_clean, value)?;
@@ -281,10 +278,14 @@ pub fn format_kpi_parts(locale: &locale::NumberLocale, value: f64, f: &FormatPar
                 // native/notation branch below: an unrecognized char must stay
                 // glued regardless of notation, not just on the native path.
                 number_str = raw_formatted;
-            } else if o.native || effective_notation.is_none() {
-                magnitude_word = si_char.to_string();
             } else {
-                magnitude_word = printed_magnitude_word(locale, si_char, effective_notation.as_deref().unwrap_or(""))?;
+                match (f.notation, f.register) {
+                    _ if o.native => magnitude_word = si_char.to_string(),
+                    (Some(notation), _) => magnitude_word = printed_magnitude_word(locale, si_char, notation)?,
+                    (None, Some(register)) => magnitude_word = printed_magnitude_word(locale, si_char, register)?,
+                    (None, None) if is_house => return Err(no_register("a house SI spec")),
+                    (None, _) => magnitude_word = si_char.to_string(),
+                }
             }
         } else {
             number_str = locale::d3_format(locale, &format_spec_clean, value)?;
@@ -369,7 +370,7 @@ fn sign_into_prefix(
 /// carries its own gap, none for en-US (analytic `"K"`, narrative `"k"`). An
 /// exponent outside the four tiers a shared scale can land on is refused by
 /// name.
-pub fn suffix_at_register(locale: &locale::NumberLocale, exponent: i32, analytic: bool) -> Result<String, String> {
+pub fn suffix_at_register(locale: &locale::NumberLocale, exponent: i32, register: Notation) -> Result<String, String> {
     let letter = match exponent {
         3 => "k",
         6 => "M",
@@ -377,9 +378,8 @@ pub fn suffix_at_register(locale: &locale::NumberLocale, exponent: i32, analytic
         12 => "T",
         _ => return Err(format!("magnitude exponent {exponent} is not a shared-scale tier (3/6/9/12)")),
     };
-    let notation = if analytic { "analytic" } else { "narrative" };
     Ok(locale
-        .magnitude_word(letter, notation)?
+        .magnitude_word(letter, register.as_str())?
         .expect("k, M, G and T are magnitude letters"))
 }
 

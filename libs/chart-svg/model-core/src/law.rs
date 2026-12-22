@@ -118,12 +118,17 @@ fn is_set(c: &Constraint, view: &dyn Keyed, key: &str) -> Result<bool, Unanswera
     if state(view, key)? != State::Set {
         return Ok(false);
     }
-    let (empty, auto) = (c.nonempty.contains(&key), c.auto.contains(&key));
-    if !empty && !auto {
+    let (empty, auto, list) = (
+        c.nonempty.contains(&key),
+        c.auto.contains(&key),
+        c.lists.contains(&key),
+    );
+    if !empty && !auto && !list {
         return Ok(true);
     }
     let v = value(view, key)?.unwrap_or(Json::Null);
-    Ok(!(auto && v == "auto") && (!empty || nonempty(&v)))
+    let listed = !list || matches!(&v, Json::Array(items) if !items.is_empty());
+    Ok(!(auto && v == "auto") && (!empty || nonempty(&v)) && listed)
 }
 
 fn same(v: &Json, want: &Value) -> bool {
@@ -364,6 +369,7 @@ mod tests {
             fields,
             when: &[],
             nonempty: &[],
+            lists: &[],
             auto: &[],
             values: &[],
             pattern: None,
@@ -416,6 +422,17 @@ mod tests {
         assert_eq!(satisfied(&nonempty, &doc(r#"{"a": []}"#)), Ok(true));
         assert_eq!(satisfied(&nonempty, &doc(r#"{"a": [1]}"#)), Ok(false));
         assert_eq!(satisfied(&nonempty, &doc(r#"{"a": ""}"#)), Ok(true));
+    }
+
+    #[test]
+    fn a_list_key_counts_as_set_only_as_a_non_empty_list() {
+        let c = Constraint {
+            lists: &["b"],
+            ..rule(ConstraintKind::AtLeastOneOf, &["a", "b"])
+        };
+        assert_eq!(satisfied(&c, &doc(r#"{"b": ["x"]}"#)), Ok(true));
+        assert_eq!(satisfied(&c, &doc(r#"{"b": []}"#)), Ok(false));
+        assert_eq!(satisfied(&c, &doc(r#"{"b": {"x": 1}}"#)), Ok(false));
     }
 
     #[test]

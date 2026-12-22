@@ -706,7 +706,8 @@ impl PatternPlan {
         };
         let dark = 1.0 - dbt_charts_color::luminance_of_lightness(l_star);
         let flipped = step.inverse != spec.inverse;
-        Ok(self.build(&key, &step.tile, if flipped == step.inverse { dark } else { 1.0 - dark }, &ink, &ground, &outline, flipped)?.in_series(index))
+        let flat = dbt_charts_color::ink_tint(&ground, &ink, if flipped == step.inverse { dark } else { 1.0 - dark })?;
+        Ok(self.build(&key, &step.tile, flat, &ink, &ground, &outline, flipped)?.in_series(index))
     }
 
     fn ramp(&self) -> Result<(&ResolvedPattern, &'static [library::Step]), String> {
@@ -775,7 +776,7 @@ impl PatternPlan {
         Ok(Paint::Pattern(PatternPaint {
             tile,
             key: key_id,
-            flat: dbt_charts_color::lin_mix(ground, ink, share)?,
+            flat: dbt_charts_color::ink_tint(ground, ink, share)?,
             ladder: true,
             flat_fill: false,
             ink_heavy: full.inverse,
@@ -790,7 +791,8 @@ impl PatternPlan {
 
     fn motif_paint(&self, motif: &str, ink: &str, ground: &str, outline: &str, inverse: bool) -> Result<Paint, String> {
         let tile = &self.lib.motifs[motif];
-        self.build(motif, tile, self.nominal_share(tile.coverage, inverse), ink, ground, outline, inverse)
+        let flat = dbt_charts_color::lin_mix(ground, ink, self.nominal_share(tile.coverage, inverse))?;
+        self.build(motif, tile, flat, ink, ground, outline, inverse)
     }
 
     /// The share of a motif tile the ink color covers once rendered: its marks' coverage scaled
@@ -819,9 +821,8 @@ impl PatternPlan {
     /// The pattern paint for `tile` in `ink` on `ground` (swapped when `inverse`), its tile
     /// registered for the chart's `<defs>` the first time it is handed out; a tinted plan's
     /// flat tint.
-    fn build(&self, key: &str, tile: &Tile, ink_share: f64, ink: &str, ground: &str, outline: &str, inverse: bool) -> Result<Paint, String> {
+    fn build(&self, key: &str, tile: &Tile, flat: String, ink: &str, ground: &str, outline: &str, inverse: bool) -> Result<Paint, String> {
         let (marks_color, bed) = if inverse { (ground, ink) } else { (ink, ground) };
-        let flat = dbt_charts_color::lin_mix(ground, ink, ink_share)?;
         if self.flat {
             return Ok(Paint::Color(flat));
         }

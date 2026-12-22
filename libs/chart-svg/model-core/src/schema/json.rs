@@ -375,6 +375,10 @@ fn constraint(c: &Constraint) -> Option<J> {
     let key = c.fields.first().copied().unwrap_or_default();
     Some(match c.kind {
         ConstraintKind::AtLeastOneOf => {
+            let set = |k: &str| match c.lists.contains(&k) {
+                true => at(k, json!({"type": "array", "minItems": 1}), true),
+                false => set(k),
+            };
             json!({"anyOf": c.fields.iter().map(|k| set(k)).collect::<Vec<_>>()})
         }
         ConstraintKind::AtMostOneOf => at_most_one(c.fields, c.nonempty, c.auto),

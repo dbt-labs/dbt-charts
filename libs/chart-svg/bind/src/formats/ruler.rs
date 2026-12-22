@@ -5,7 +5,7 @@
 use serde::Deserialize;
 
 use super::locale::{self, NumberLocale};
-use super::{suffix_at_register, ResolvedFormat, SignPlacement};
+use super::{suffix_at_register, Notation, ResolvedFormat, SignPlacement};
 
 /// Ruler overlay on a continuous axis.
 ///
@@ -61,12 +61,11 @@ impl RulerConfig {
         }
     }
 
-    /// Whether the ruler's words are analytic (`"K"`) or narrative (`"k"`),
-    /// per the baked `register`.
-    pub fn analytic(&self) -> Result<bool, String> {
+    /// The register the ruler's words are spelled in (analytic `"K"`, narrative `"k"`), per the baked `register`.
+    pub fn register(&self) -> Result<Notation, String> {
         match self.register.as_str() {
-            "analytic" => Ok(true),
-            "narrative" => Ok(false),
+            "analytic" => Ok(Notation::Analytic),
+            "narrative" => Ok(Notation::Narrative),
             other => Err(format!(
                 "ruler register {other:?} is neither analytic nor narrative"
             )),
@@ -145,7 +144,7 @@ impl RulerConfig {
         };
         let trail = if carries_prefix { trail } else { String::new() };
         let tail = if carries_prefix { authored_suffix } else { "" };
-        let word = suffix_at_register(locale, self.exponent, self.analytic()?)?;
+        let word = suffix_at_register(locale, self.exponent, self.register()?)?;
         if self.mode == "repeat" {
             // Repeat mode's `suffix_present` is `datum.value !== 0` — every
             // non-zero tick, not just the anchor — at the ruler's own register

@@ -34,7 +34,7 @@ use serde_json::{json, Value};
 use crate::color_scale;
 use crate::column_refs;
 use crate::conditional::{self, card_patch, good_overrides, CardPatch, Signed};
-use crate::formats::{board_sub_unit_specs, format_kpi_parts, PartsOptions, column_format, is_time_format, resolve_format, tier_fields, AuthoredFormat, Formats, Kind, Notation, Tiers, TEXT_NAMES};
+use crate::formats::{board_sub_unit_specs, format_kpi_parts, PartsOptions, column_format, is_time_format, resolve_format, tier_fields, AuthoredFormat, Formats, Kind, Notation, ResolvedFormat, Tiers, TEXT_NAMES};
 use crate::bound::{Family, Failure, Href, Kpi, KpiSupport};
 use crate::derived::Placed;
 use crate::links;
@@ -238,11 +238,10 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             let format = column_format(Kind::Number, tiers, formats, Some(compacted), Some(Notation::Narrative), &[value])?.shared_percent(&[value])?.at_value(value)?;
             // `kpi_format_native`: a literal d3 spec a layer wrote, with no notation of its own, prints d3's
             // raw magnitude letter.
-            let unnotated = column_format(Kind::Number, tiers, formats, Some(compacted), None, &[value])?;
             // `kpi_format_native`'s `not from_default`: some kept tier resolves to a spec. An alias that sets only
             // an affix names a spec and resolves to none, and a time format on a number is no tier at all.
             let wrote_spec = tier_fields(Kind::Number, tiers, formats)?.iter().any(|tier| !tier.spec.is_empty());
-            let native = wrote_spec && unnotated.notation.is_none() && !unnotated.is_house_si();
+            let native = wrote_spec && format.notation.is_none() && !format.is_house_si();
             let sub_unit_specs = board_sub_unit_specs(formats)?;
             let options = PartsOptions { native, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
             let lanes = match format_kpi_parts(&context.number_locale, value, &format.parts(), &options) {
@@ -387,7 +386,11 @@ fn bind_support(context: &Context, id: &ChartId, support: &KpiSupportConfig, pat
             match tier_fields(Kind::Number, tiers, formats)?.into_iter().next() {
                 None => None,
                 Some(fields) if fields.spec.is_empty() => Some(fields),
-                Some(_) => Some(column_format(Kind::Number, tiers, formats, None, None, &numbers)?),
+                Some(_) => {
+                    // A strip's numbers read down as a column; only a house format spells a register, a literal spec keeps d3's letters.
+                    let format = column_format(Kind::Number, tiers, formats, None, None, &numbers)?;
+                    Some(ResolvedFormat { register: format.is_house().then_some(Notation::Analytic), ..format })
+                }
             }
         }
     };

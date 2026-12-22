@@ -413,6 +413,7 @@ fn constraint(span: Span, kind: &str, args: Vec<Item>) -> Result<TokenStream> {
     };
     let variant = Ident::new(variant, span);
     let (mut fields, mut when, mut nonempty, mut auto) = (vec![], vec![], vec![], vec![]);
+    let mut lists = vec![];
     let (mut vals, mut pattern, mut message, mut code) = (vec![], None, None, None);
     let mut bounds = [None, None, None, None];
     for a in &args {
@@ -427,6 +428,7 @@ fn constraint(span: Span, kind: &str, args: Vec<Item>) -> Result<TokenStream> {
             }
             Item::Call(sp, n, inner) if n == "nonempty" => nonempty = strs(inner, *sp)?,
             Item::Call(sp, n, inner) if n == "auto" => auto = strs(inner, *sp)?,
+            Item::Call(sp, n, inner) if n == "list" => lists = strs(inner, *sp)?,
             Item::Eq(n, Lit::Str(s)) if n == "pattern" => pattern = Some(s.value()),
             Item::Eq(n, Lit::Str(s)) if n == "message" => message = Some(s.value()),
             Item::Eq(n, Lit::Str(s)) if n == "code" => code = Some(s.value()),
@@ -503,6 +505,9 @@ fn constraint(span: Span, kind: &str, args: Vec<Item>) -> Result<TokenStream> {
     if !auto.is_empty() && kind != "at_most_one_of" {
         return Err(Error::new(span, "`auto` is for `at_most_one_of`"));
     }
+    if !lists.is_empty() && kind != "at_least_one_of" {
+        return Err(Error::new(span, "`list` is for `at_least_one_of`"));
+    }
     let sets = matches!(
         kind,
         "requires" | "forbids" | "at_least_one_of" | "at_most_one_of"
@@ -517,6 +522,9 @@ fn constraint(span: Span, kind: &str, args: Vec<Item>) -> Result<TokenStream> {
                 format!("`{k}` in `nonempty`/`auto` must also be a key of `{kind}`"),
             ));
         }
+    }
+    if let Some(k) = lists.iter().find(|k| !fields.contains(k)) {
+        return Err(Error::new(span, format!("`{k}` in `list` must also be a key of `{kind}`")));
     }
     if !when.is_empty()
         && !matches!(
@@ -547,7 +555,7 @@ fn constraint(span: Span, kind: &str, args: Vec<Item>) -> Result<TokenStream> {
         ::model_core::Constraint {
             kind: ::model_core::ConstraintKind::#variant,
             fields: &[#(#fields),*], when: &[#(#when),*], nonempty: &[#(#nonempty),*],
-            auto: &[#(#auto),*], values: &[#(#vals),*], pattern: #pat,
+            lists: &[#(#lists),*], auto: &[#(#auto),*], values: &[#(#vals),*], pattern: #pat,
             bounds: ::model_core::Bounds { gt: #gt, ge: #ge, lt: #lt, le: #le },
             message: #msg, code: #code,
         }

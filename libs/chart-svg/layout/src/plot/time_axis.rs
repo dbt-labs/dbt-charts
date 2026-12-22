@@ -77,6 +77,21 @@ use crate::time_ladder::{
 use clock::{Bare, Mark};
 use crate::time_part::{named_label_unit_of, part_default_tick_count, part_min_step_days, part_tick_text};
 
+/// The ticks' labels thin among themselves by Vega's parity rule; an end point shows only where it clears the nearest one
+/// shown, so naming it never costs a tick its label.
+fn thin_around_ends(boxes: &[Bounds], ends: &[bool], min_gap: f64) -> Vec<bool> {
+    let inner: Vec<usize> = (0..boxes.len()).filter(|&i| !ends[i]).collect();
+    let kept = parity_visible(&inner.iter().map(|&i| boxes[i]).collect::<Vec<_>>(), min_gap);
+    let mut shown = vec![false; boxes.len()];
+    for (&i, keep) in inner.iter().zip(kept) {
+        shown[i] = keep;
+    }
+    for i in (0..boxes.len()).filter(|&i| ends[i]) {
+        shown[i] = !inner.iter().any(|&j| shown[j] && crate::plot::label::close(&boxes[i], &boxes[j], min_gap));
+    }
+    shown
+}
+
 /// An x axis' labels as resolved: the face, the width a label is cut at, how far below the axis
 /// line they hang (tick size plus label padding), the least gap Vega's parity rule leaves between
 /// labels (`labelSeparation`), and the two `time_unit` keys as authored: `ticks.time_unit` with
@@ -919,22 +934,11 @@ impl<'a> TimeAxis<'a> {
         // there, and
         // an authored angle skips the overlap ladder (`bare_label_layout`).
         let keeps_all = self.expr.is_some() && self.dropped.is_some_and(|dropped| !dropped.thins) || self.authored_angle.is_some() || self.parted.is_some_and(|parted| !parted.parity);
-        // The ticks' labels thin among themselves; an end point shows only where it clears the nearest one shown, so naming
-        // it never costs a tick its label.
         let ends: Vec<bool> = aligns.iter().map(|(tick, ..)| tick.mark == Mark::EndPoint).collect();
         let shown = if keeps_all {
             vec![true; vega.len()]
         } else {
-            let inner: Vec<usize> = (0..vega.len()).filter(|&i| !ends[i]).collect();
-            let kept = parity_visible(&inner.iter().map(|&i| vega[i]).collect::<Vec<_>>(), self.labels.min_gap);
-            let mut shown = vec![false; vega.len()];
-            for (&i, keep) in inner.iter().zip(kept) {
-                shown[i] = keep;
-            }
-            for i in (0..vega.len()).filter(|&i| ends[i]) {
-                shown[i] = !inner.iter().any(|&j| shown[j] && super::label::close(&vega[i], &vega[j], self.labels.min_gap));
-            }
-            shown
+            thin_around_ends(&vega, &ends, self.labels.min_gap)
         };
         let labels: Vec<PlacedLabel> = aligns
             .into_iter()

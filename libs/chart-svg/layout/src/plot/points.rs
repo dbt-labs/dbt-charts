@@ -62,8 +62,13 @@ pub(crate) fn point_area(plot: &bound::Plane, size: Size) -> Result<f64, Diagnos
     if let Some(authored) = point_style(plot)?.size {
         return Ok(authored);
     }
-    let fullest = plot.layers().first().and_then(|layer| layer.panels.iter().map(|datums| spots(datums)).max()).unwrap_or(0).max(1);
-    Ok((AUTO_POINT_AREA_RATIO * (size.width * size.height / fullest as f64).max(0.0).sqrt()).clamp(AUTO_POINT_MIN_AREA, AUTO_POINT_MAX_AREA))
+    let fullest = plot.layers().first().and_then(|layer| layer.panels.iter().map(|datums| spots(datums)).max()).unwrap_or(0);
+    Ok(auto_area(fullest, size))
+}
+
+/// The scatter rule: `1.6 · √(plot area / spots)` on a plot of `size`, within the auto point's floor and ceiling.
+pub(crate) fn auto_area(spots: usize, size: Size) -> f64 {
+    (AUTO_POINT_AREA_RATIO * (size.width * size.height / spots.max(1) as f64).max(0.0).sqrt()).clamp(AUTO_POINT_MIN_AREA, AUTO_POINT_MAX_AREA)
 }
 
 /// Where a point scale of `padding` places band `slot` of the domain `keys`, on an axis `extent` px long.

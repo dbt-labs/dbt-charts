@@ -9,6 +9,8 @@
 //! The color legend (a symbol legend or a color bar), then the size legend, stack on the right strip a margin apart
 //! (`stack_legends`).
 
+use std::collections::HashSet;
+
 use bind::context::Context;
 use crate::board::cut_marker::CutMarker;
 use bind::bound::{MapKey, PointMap, SizeKey};
@@ -29,6 +31,7 @@ use crate::knockout::placed_scope;
 use crate::plot::legend::right_origin;
 use crate::plot::negotiate::{body, negotiate};
 use crate::plot::legend::SizeLegend;
+use crate::plot::points::auto_area;
 use crate::vega_bounds::Bounds;
 use crate::scene_path::scene_path;
 use crate::title::{chart_title, ChartTitle};
@@ -93,6 +96,8 @@ pub struct Plan {
     plot: Rect,
     /// One per circle, in plot coordinates.
     places: Vec<[f64; 2]>,
+    /// One per circle: its area, an `auto` point's by the scatter rule over this plot.
+    areas: Vec<f64>,
     /// One per basemap feature, in source order; `None` where the projection draws nothing of it.
     paths: Vec<Option<PathData>>,
     /// The projection is fitted to the data, which draws unclipped.
@@ -125,7 +130,7 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
         // `no_results::render`: the plot box is the card inside its padding and under the title.
         let filters = empty.empty.filters.as_deref().map(|line| (&card.placed.charts.title.base.subtitle.font, line));
         let no_results = crate::plot::empty::body(&empty.headline, filters, area, book)?;
-        return Ok(Plan { title, title_at: (pad.0, pad.2), plot: area, places: Vec::new(), paths: Vec::new(), fit: true, notes: Vec::new(), legends: Vec::new(), basemap_tint: None, no_results: Some(no_results) });
+        return Ok(Plan { title, title_at: (pad.0, pad.2), plot: area, places: Vec::new(), areas: Vec::new(), paths: Vec::new(), fit: true, notes: Vec::new(), legends: Vec::new(), basemap_tint: None, no_results: Some(no_results) });
     }
     let (name, params) = vega_projection(&map.projection)?;
     let fit = is_fit(params.as_ref());
@@ -146,6 +151,12 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
         _ => None,
     };
     let key_h = baseline.as_ref().map_or(0.0, |(key, _)| key.height);
+    // The scatter rule counts spots: circles on one coordinate take one circle's room.
+    let spots = map.points.iter().map(|point| point.at.map(|(x, y)| ((x + 0.0).to_bits(), (y + 0.0).to_bits()))).collect::<HashSet<_>>().len();
+    let areas_at = |plot: Size| -> Vec<f64> {
+        let auto = auto_area(spots, plot);
+        map.points.iter().map(|point| point.area.unwrap_or(auto)).collect()
+    };
     let fitted = negotiate(area, |plot| {
         let mut reach = Insets { top: key_h, ..Insets::ZERO };
         if fit && has_basemap {
@@ -157,8 +168,9 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
         // A fitted projection places the circles' centers inside the plot; each circle's radius reaches past it.
         if fit && has_layers {
             let projection = fitter.at((plot.width, plot.height))?;
-            for (point, [x, y]) in map.points.iter().zip(places(map, Some(&projection), plot)) {
-                let r = symbol_radius(point.area);
+            let size = Size { width: plot.width, height: plot.height };
+            for ([x, y], area) in places(map, Some(&projection), size).into_iter().zip(areas_at(size)) {
+                let r = symbol_radius(area);
                 if [x, y, r].iter().all(|v| v.is_finite()) {
                     reach = Insets { top: reach.top.max(r - y), right: reach.right.max(x + r - plot.width), bottom: reach.bottom.max(y + r - plot.height), left: reach.left.max(r - x) };
                 }
@@ -176,6 +188,7 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
     // With nothing to fit (no basemap, no coordinates) no mark needs the projection.
     let projection = if has_layers { Some(fitter.at((plot.width, plot.height))?) } else { None };
     let places = places(map, projection.as_ref(), Size { width: plot.width, height: plot.height });
+    let areas = areas_at(Size { width: plot.width, height: plot.height });
     let paths = match &map.basemap {
         Some(basemap) => {
             let path = fitter.at((plot.width, plot.height))?.into_path((!fit).then_some((plot.width, plot.height)));
@@ -198,7 +211,7 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
     }
     let mut notes = Vec::new();
     if let Some(sizes) = map.size_key.as_ref().filter(|_| map.named > 0) {
-        notes = named_labels(card, sizes, &places, plot, w, book)?;
+        notes = named_labels(card, sizes, (&places, &areas), plot, w, book)?;
     }
     if let Some((key, ink)) = &baseline {
         let face = LabelFace::of(&map.size_key.as_ref().ok_or_else(|| diag::err_internal("a baseline size key keys a size ladder"))?.base)?;
@@ -208,7 +221,7 @@ fn plan(context: &Context, card: &PointMapCard, book: &FontBook, title: Option<C
         (Some(pattern), Some(_)) => Some(Tinted::new(card.chart_id, pattern)?.tint(0)?),
         _ => None,
     };
-    Ok(Plan { title, title_at: (pad.0, pad.2), plot, places, paths, fit, notes, legends: strip, basemap_tint, no_results: None })
+    Ok(Plan { title, title_at: (pad.0, pad.2), plot, places, areas, paths, fit, notes, legends: strip, basemap_tint, no_results: None })
 }
 
 /// Each circle's center in a plot of `plot` size under `projection`.
@@ -270,18 +283,48 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
         // Vega-Lite clips a basemap whose projection the author placed.
         layers.push(group("layer_0_marks", "shape", (!plan.fit).then_some(clip_ids[0].as_str()), "graphics-symbol", shapes)?);
     }
+    // Each dot as drawn: its glyph, and its drawn radius with the radius of what it paints (its edge plus half its own
+    // outline); a dot with no extent has neither. A pole projects to
+    // an infinite position, which Vega writes as `translate(x,Infinity)` and draws nowhere, and the points draw under a clip of
+    // the plot, so a glyph wholly past it paints nothing; left in, one far off the view widens the clipped group past what
+    // resvg draws (see `projection::CLIP_BLEED`). Both are left out.
+    let (plot_w, plot_h) = (plan.plot.width, plan.plot.height);
+    let drawn: Vec<Option<(PathData, Option<(f64, f64)>)>> = map
+        .points
+        .iter()
+        .zip(&plan.places)
+        .zip(&plan.areas)
+        .map(|((point, xy), &area)| {
+            if !xy.iter().all(|c| c.is_finite()) {
+                return None;
+            }
+            let glyph = scene_path(&point.look.shape.draw(area));
+            let reach = point.look.stroke_width;
+            if glyph.bounds().is_some_and(|b| b.x2 + xy[0] + reach < 0.0 || b.y2 + xy[1] + reach < 0.0 || b.x1 + xy[0] - reach > plot_w || b.y1 + xy[1] - reach > plot_h) {
+                return None;
+            }
+            let radius = glyph.bounds().map(|b| (b.x2 - b.x1) / 2.0).filter(|&r| r > 0.0);
+            let painted = radius.map(|r| (r, r + if point.look.stroke.is_some() { point.look.stroke_width / 2.0 } else { 0.0 }));
+            Some((glyph, painted))
+        })
+        .collect();
+    // A dot touches another when their painted edges meet or overlap; only a dot that touches wears a ring.
+    let touches = |i: usize| {
+        let Some((_, Some((_, edge)))) = &drawn[i] else { return false };
+        let at = plan.places[i];
+        drawn.iter().enumerate().any(|(j, other)| {
+            j != i && matches!(other, Some((_, Some((_, reach)))) if (plan.places[j][0] - at[0]).hypot(plan.places[j][1] - at[1]) <= edge + reach)
+        })
+    };
     let mut circles = Vec::new();
     // Circles draw largest first, so a small one sits on top with its whole ring showing.
     let mut order: Vec<usize> = (0..map.points.len()).collect();
-    order.sort_by(|&a, &b| map.points[b].area.total_cmp(&map.points[a].area));
+    order.sort_by(|&a, &b| plan.areas[b].total_cmp(&plan.areas[a]));
     for i in order {
         let (point, xy) = (&map.points[i], &plan.places[i]);
-        // A pole projects to an infinite position, which Vega writes as `translate(x,Infinity)` and draws nowhere; a
-        // coordinate cannot print it, so that circle is left out.
-        if !xy.iter().all(|c| c.is_finite()) {
-            continue;
-        }
-        let attrs = Attrs::new().set("aria-label", point.label.as_str()).set("role", "graphics-symbol").set("aria-roledescription", "circle");
+        let Some((glyph, painted)) = &drawn[i] else { continue };
+        let attrs = if point.label.is_empty() { Attrs::new() } else { Attrs::new().set("aria-label", point.label.as_str()) };
+        let attrs = attrs.set("role", "graphics-symbol").set("aria-roledescription", "circle");
         // A cell the color scale does not know gets no fill attribute.
         let attrs = match &point.fill {
             Some(fill) => attrs.set("fill", fill.as_str()),
@@ -292,19 +335,16 @@ fn draw(card: &PointMapCard, plan: &Plan, (w, h): (f64, f64)) -> Result<Node, Di
             None => attrs,
         };
         let attrs = attrs.num("stroke-width", point.look.stroke_width).num("opacity", point.look.opacity);
-        let glyph = scene_path(&point.look.shape.draw(point.area));
-        // The points draw under a clip of the plot, so a glyph wholly past it paints nothing; left in, one far off the
-        // view widens the clipped group past what resvg draws (see `projection::CLIP_BLEED`).
-        let reach = point.look.stroke_width;
-        let (plot_w, plot_h) = (plan.plot.width, plan.plot.height);
-        if glyph.bounds().is_some_and(|b| b.x2 + xy[0] + reach < 0.0 || b.y2 + xy[1] + reach < 0.0 || b.x1 + xy[0] - reach > plot_w || b.y1 + xy[1] - reach > plot_h) {
-            continue;
+        // A dot that touches another wears the whole ring, in the color the land is painted (its tint, else the theme's land
+        // fill), wholly outside what the dot paints, so the dot's area reads as its value: the same ring over land or water,
+        // with a basemap or none, and never a part of one. The ring is the glyph grown by the halo with the dot's painted extent
+        // cut out (even-odd); a glyph's extent grows with the square root of its area, whatever its shape.
+        if let (Some(halo), Some((radius, edge))) = (map.halo.filter(|&halo| halo > 0.0 && touches(i)), *painted) {
+            let grown = |r: f64| scene_path(&point.look.shape.draw(plan.areas[i] * (r / radius).powi(2)));
+            let ring = PathData([grown(edge + halo).0, grown(edge).0].concat());
+            circles.push(Node::path(Role::Chrome, ring, Attrs::new().set("fill", plan.basemap_tint.as_deref().unwrap_or(map.land.as_str())).set("fill-rule", "evenodd").set("pointer-events", "none")).translate(xy[0], xy[1]));
         }
-        if let Some(halo) = map.halo.filter(|&halo| halo > 0.0) {
-            let ring = Attrs::new().set("fill", map.canvas.as_str()).set("stroke", map.canvas.as_str()).num("stroke-width", 2.0 * halo).set("pointer-events", "none");
-            circles.push(Node::path(Role::Chrome, glyph.clone(), ring).translate(xy[0], xy[1]));
-        }
-        let path = Node::path(Role::Mark { layer: usize::from(layered), series: None, datum: Some(i) }, glyph, attrs).translate(xy[0], xy[1]);
+        let path = Node::path(Role::Mark { layer: usize::from(layered), series: None, datum: Some(i) }, glyph.clone(), attrs).translate(xy[0], xy[1]);
         circles.push(match &point.href {
             Some(url) => crate::contract::link(Attrs::new().set("href", url.as_str()), map.link_open, vec![path]),
             None => path,
@@ -407,14 +447,14 @@ impl BaselineKey {
 
 /// The `named` largest circles' sizes, each right of its dot, else left; a spot past the card or on another dot or label is taken.
 /// When neither side is free the label is left out, as an auto value label is.
-fn named_labels(card: &PointMapCard, sizes: &SizeKey, places: &[[f64; 2]], plot: Rect, card_width: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
+fn named_labels(card: &PointMapCard, sizes: &SizeKey, (places, areas): (&[[f64; 2]], &[f64]), plot: Rect, card_width: f64, book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let map = card.map;
     let face = LabelFace::of(&sizes.base)?;
     let mut ranked: Vec<usize> = (0..map.points.len()).filter(|&i| map.points[i].name.is_some()).collect();
     ranked.sort_by(|&a, &b| map.points[b].value.partial_cmp(&map.points[a].value).unwrap_or(std::cmp::Ordering::Equal));
     ranked.truncate(map.named);
     let size = face.size;
-    let dot_at = |i: usize| (plot.x + places[i][0], plot.y + places[i][1], symbol_radius(map.points[i].area));
+    let dot_at = |i: usize| (plot.x + places[i][0], plot.y + places[i][1], symbol_radius(areas[i]));
     let drawn: Vec<usize> = (0..map.points.len()).filter(|&i| places[i].iter().all(|c| c.is_finite())).collect();
     let mut taken: Vec<Bounds> = Vec::new();
     let named_points: Vec<usize> = ranked.iter().copied().filter(|i| drawn.contains(i)).collect();

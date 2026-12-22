@@ -1407,8 +1407,9 @@ def serve(
             help=(
                 "Serve in the background, print each board's URL, and return. "
                 "Renders nothing: check boards with dct render. A server "
-                "already running this project on the port is reused; one for "
-                "another project is replaced. Stop it with --stop."
+                "already running this project on the port with the same host and "
+                "serve settings is reused; any other server --detach started "
+                "there is replaced. Stop it with --stop."
             ),
         ),
     ] = False,

@@ -195,8 +195,6 @@
   "tooltip.difference": "Skillnad",
   "tooltip.duration": "Varaktighet",
   "tooltip.in": "In",
-  "tooltip.latitude": "Latitud",
-  "tooltip.longitude": "Longitud",
   "tooltip.out": "Ut",
   "tooltip.series": "Serie",
   "tooltip.share_of": "Andel av {node}",

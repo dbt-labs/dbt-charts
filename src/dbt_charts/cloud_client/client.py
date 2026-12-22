@@ -41,6 +41,7 @@ from dbt_charts.cloud_client.contract import (
     AuditList,
     AuthorizationServerMetadata,
     BoardList,
+    BoardRefreshResult,
     CommentList,
     CommentThread,
     ConnectionAccessList,
@@ -113,7 +114,7 @@ CLIENT_ID = "dct"
 # What `dct cloud login` requests. Every verb the CLI can reach needs some
 # atom of this, and the device grant asks once, up front, rather than
 # escalating scope per verb.
-DEVICE_LOGIN_SCOPE: str = "dashboards:read orgs:admin projects:admin connections:admin comments:read comments:write"
+DEVICE_LOGIN_SCOPE: str = "dashboards:read dashboards:refresh orgs:admin projects:admin connections:admin comments:read comments:write"
 # What `dct cloud service-accounts create` asks for when no --scope is given:
 # the sync, render and project verbs (`projects:admin`) and reading boards back.
 # Deliberately not DEVICE_LOGIN_SCOPE: widening a person's login must not widen
@@ -166,13 +167,14 @@ def _seg(value: str) -> str:
     return quote(value, safe="")
 
 
-def _comments_path(org: str, project: str, board: str, *rest: str) -> str:
-    """A board's comments route. A board path keeps its slashes (each part is
-    still one checked segment); the ids after it are single segments."""
+def _board_path(org: str, project: str, board: str, *rest: str) -> str:
+    """A route under one board. A board path keeps its slashes (each part is
+    still one checked segment); the names and ids after it are single
+    segments."""
     board_path = "/".join(_seg(part) for part in board.split("/"))
     return "/".join(
         [
-            f"/orgs/{_seg(org)}/projects/{_seg(project)}/boards/{board_path}/comments",
+            f"/orgs/{_seg(org)}/projects/{_seg(project)}/boards/{board_path}",
             *map(_seg, rest),
         ]
     )
@@ -634,6 +636,11 @@ class CloudClient:
         path = f"/orgs/{_seg(org)}/projects/{_seg(project)}/render"
         return self._request("POST", path + "/all" if force else path, RenderResult)
 
+    def refresh_board(self, org: str, project: str, board: str) -> BoardRefreshResult:
+        return self._post_new_route(
+            _board_path(org, project, board, "refresh"), BoardRefreshResult, {}
+        )
+
     def delete_project(self, org: str, project: str) -> DeleteResult:
         return self._request(
             "DELETE", f"/orgs/{_seg(org)}/projects/{_seg(project)}", DeleteResult
@@ -687,7 +694,7 @@ class CloudClient:
     ) -> CommentList:
         return self._request(
             "GET",
-            _comments_path(org, project, board),
+            _board_path(org, project, board, "comments"),
             CommentList,
             params={
                 "status": status,
@@ -709,7 +716,7 @@ class CloudClient:
     ) -> CommentThread:
         return self._request(
             "POST",
-            _comments_path(org, project, board),
+            _board_path(org, project, board, "comments"),
             CommentThread,
             payload={
                 "owner": owner,
@@ -731,7 +738,7 @@ class CloudClient:
     ) -> CommentThread:
         return self._request(
             "POST",
-            _comments_path(org, project, board, thread, "replies"),
+            _board_path(org, project, board, "comments", thread, "replies"),
             CommentThread,
             payload={"body": body, **({"mentions": mentions} if mentions else {})},
         )
@@ -747,7 +754,7 @@ class CloudClient:
     ) -> CommentThread:
         return self._request(
             "PATCH",
-            _comments_path(org, project, board, comment),
+            _board_path(org, project, board, "comments", comment),
             CommentThread,
             payload={"body": body, **({"mentions": mentions} if mentions else {})},
         )
@@ -757,7 +764,7 @@ class CloudClient:
     ) -> CommentThread:
         return self._request(
             "POST",
-            _comments_path(org, project, board, thread, "resolve"),
+            _board_path(org, project, board, "comments", thread, "resolve"),
             CommentThread,
         )
 
@@ -765,7 +772,9 @@ class CloudClient:
         self, org: str, project: str, board: str, thread: str
     ) -> CommentThread:
         return self._request(
-            "POST", _comments_path(org, project, board, thread, "reopen"), CommentThread
+            "POST",
+            _board_path(org, project, board, "comments", thread, "reopen"),
+            CommentThread,
         )
 
     # --- the GitHub handoff ------------------------------------------------

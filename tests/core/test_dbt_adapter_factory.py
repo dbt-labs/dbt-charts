@@ -1433,6 +1433,42 @@ class TestDatabricksAdapter:
         assert creds.connection_parameters["_socket_timeout"] == 7
         assert creds.connect_timeout is None
 
+    def test_connect_timeout_leaves_room_for_a_session_open_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A 15s connect budget must fit at least one driver retry wait."""
+        from databricks.sql.auth.retry import DatabricksRetryPolicy
+
+        from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
+
+        params = build_adapter(
+            {**self._SOURCE, "connect_timeout": 15}, register_macros=False
+        ).config.credentials.connection_parameters
+        policy = DatabricksRetryPolicy(
+            delay_min=1,
+            delay_max=params["_retry_delay_max"],
+            stop_after_attempts_count=params["_retry_stop_after_attempts_count"],
+            stop_after_attempts_duration=params["_retry_stop_after_attempts_duration"],
+            delay_default=5,
+            force_dangerous_codes=[],
+        )
+        monkeypatch.setattr("databricks.sql.auth.retry.time.sleep", lambda _: None)
+        policy.start_retry_timer()
+        unavailable = MagicMock(status=503)
+        unavailable.headers.get.return_value = None
+
+        assert policy.sleep_for_retry(unavailable)
+
+    def test_without_connect_timeout_the_retry_wait_is_dbt_databricks_own(
+        self,
+    ) -> None:
+        from dbt_charts.core.execute.backends.dbt_adapter_factory import build_adapter
+
+        params = build_adapter(
+            self._SOURCE, register_macros=False
+        ).config.credentials.connection_parameters
+        assert params["_retry_delay_max"] == 60
+
     def test_no_socket_timeout_leaves_driver_default(self) -> None:
         """With no socket_timeout supplied, dbt charts injects nothing; the
         600 seen here is dbt-databricks' own __post_init__ default."""

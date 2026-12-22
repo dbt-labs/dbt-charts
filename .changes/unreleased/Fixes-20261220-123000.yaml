@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heatmap with many x categories now thins its x labels to an even cadence, keeping the first, instead of crowding them. Hovering a heatmap cell that prints its value no longer opens a hover card repeating it.
+time: 2026-12-20T12:30:00.000000-08:00

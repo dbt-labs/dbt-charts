@@ -12,7 +12,7 @@ use crate::board::ChartStyles;
 use crate::category_colors::{color_at, scale_for, CategoryColorScale};
 use crate::bound::{Chart, Custom, CustomLink, Failure, Family};
 use crate::derived::Placed;
-use crate::formats::{column_format, Formats, Kind, Tiers};
+use crate::formats::{column_format, Formats, Kind, Notation, Tiers};
 use crate::kpi::declared_column_format;
 use crate::links;
 use crate::pattern::{self, PatternInput, PatternScale};
@@ -59,7 +59,8 @@ pub fn bind_custom(id: &ChartId, chart: &CustomChart, placed: &Placed, board: &B
     for column in first.into_iter().flat_map(|row| row.keys()) {
         let declared = declared_column_format(board, query, &[column], formats, false)?;
         let tiers = Tiers { column: declared.as_ref(), ..Tiers::default() };
-        column_formats.insert(column.clone(), column_format(Kind::Number, tiers, formats, None, None, &[])?);
+        // A template's `format` filter prints one value per call, so each stands alone: narrative (`$1.2k`).
+        column_formats.insert(column.clone(), column_format(Kind::Number, tiers, formats, None, Some(Notation::Narrative), &[])?);
     }
     let category_pins = scope
         .charts

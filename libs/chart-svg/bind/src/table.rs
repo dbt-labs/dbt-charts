@@ -21,7 +21,7 @@ use crate::board::declared_query;
 use crate::derived::Placed;
 use crate::links;
 use crate::formats::locale::NumberLocale;
-use crate::formats::{board_sub_unit_specs, column_format, format_kpi_parts, ColumnScale, PartsOptions, inferred_number_format, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
+use crate::formats::{Notation, board_sub_unit_specs, column_format, format_kpi_parts, ColumnScale, PartsOptions, inferred_number_format, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
 use crate::kpi::{authored_format, declared_column_formats};
 use indexmap::IndexMap;
 use std::collections::BTreeMap;
@@ -800,7 +800,7 @@ fn column_tips(
         return Err(Diagnostic::raised_by_resolve(format!("{at} names {:?}, which the query result does not return (columns: {})", entry.column.as_str(), columns.join(", "))));
     }
     let field_labels: IndexMap<String, String> = authored.iter().filter_map(|(column, config)| config.label.as_ref().map(|label| (column.clone(), label.as_str().to_string()))).collect();
-    let tooltip = crate::tooltip::resolve(entries, &field_labels, board, query, &dataset.rows, formats, placed.public_id)?;
+    let tooltip = crate::tooltip::resolve(entries, &field_labels, board, query, &dataset.rows, formats, placed.public_id, 1)?;
     let context = placed.context;
     let rows = pivot.map_or(dataset.rows.len(), |wide| wide.rows.len());
     (0..rows)
@@ -1899,6 +1899,13 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
             }
         }
     }
+    // A column's shared magnitude reads as a column (analytic) unless the scale repeats it on every cell, each cell then
+    // standing alone (narrative); with no shared scale only a house format spells a register, a literal spec keeps d3's letters.
+    format.register = match &scale {
+        Some(scale) if scale.repeat => Some(Notation::Narrative),
+        Some(_) => Some(Notation::Analytic),
+        None => format.is_house().then_some(Notation::Analytic),
+    };
     if scale.is_none() {
         format = format.shared_percent(values)?;
     }

@@ -7,7 +7,7 @@ format and palette registries, the Jinja helpers. `skill_pages/allowlist.yml`
 names which keys and sections to show in full; it carries no descriptions,
 types or values, and a name the engine no longer has fails generation.
 
-Run via: just gen-skill-pages     (or: uv run python dbt-charts/scripts/gen_skill_pages.py)
+Run via: uv run python dbt-charts/scripts/gen_skill_pages.py
 Writes:  dbt-charts/src/dbt_charts/ai/skills/<name>/SKILL.md
 See skill_pages/README.md for the allowlist grammar.
 """

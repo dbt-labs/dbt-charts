@@ -76,10 +76,10 @@ pub fn bind(context: &Context, id: &ChartId, chart: &SparkBarChart, style: &Spar
         let label = label(row, y.as_deref(), datetime, i + 1)?;
         let (value, count) = match row.get(&x) {
             Some(Value::Number(n)) => (n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?, count_text(context, n)?),
-            // A tagged non-finite magnitude draws no bar and prints as the float it is; any other null counts `0` (spark_bar.rs:`format_count`).
+            // A tagged non-finite magnitude draws no bar and prints as the float it is; any other null is missing, and prints as a table's null does.
             None | Some(Value::Null) => match non_finite(&dataset, i, &x) {
                 Some(float) => (0.0, d3_format(&context.number_locale, ",.1f", float).map_err(diag::err_internal)?),
-                None => (0.0, "0".to_string()),
+                None => (0.0, d3rs::native::NULL_DISPLAY.to_string()),
             },
             Some(other) => return Err(diag::err_internal(format!("the validated magnitude {other} is not a number"))),
         };

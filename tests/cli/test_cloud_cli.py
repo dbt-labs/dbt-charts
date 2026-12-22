@@ -13,6 +13,7 @@ import json
 import re
 import webbrowser
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -1215,6 +1216,72 @@ class TestStatus:
 
         assert result.exit_code == 0, out(result)
         assert "analytics" in result.output
+
+    def test_shows_the_last_sync_and_what_is_in_flight(self, api: FakeApi) -> None:
+        synced_at = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
+        queued_at = (datetime.now(UTC) - timedelta(minutes=2)).isoformat()
+        api.add(
+            "GET",
+            "/api/orgs/acme-data/status",
+            _status_body(
+                "done",
+                None,
+                serving_branch="main",
+                last_synced_at=synced_at,
+                synced_commit="abc1234def5678",
+                sync_error="fetch failed: bad credentials",
+                sync_state="queued",
+                sync_requested_at=queued_at,
+            ),
+        )
+
+        result = runner.invoke(app, ["cloud", "status", "--org", "acme-data"])
+
+        assert result.exit_code == 0, out(result)
+        assert "LAST SYNC" in result.output
+        assert "5m ago · abc1234" in result.output
+        assert "analytics: sync failed: fetch failed: bad credentials" in result.output
+        assert "analytics: sync queued since " in result.output
+
+    @pytest.mark.parametrize("state", ["running", "a-state-from-a-newer-cloud"])
+    def test_an_in_flight_sync_reads_its_state_and_when_it_was_requested(
+        self, api: FakeApi, state: str
+    ) -> None:
+        api.add(
+            "GET",
+            "/api/orgs/acme-data/status",
+            _status_body(
+                "done",
+                None,
+                serving_branch="main",
+                sync_state=state,
+                sync_requested_at="2026-12-18T09:30:00+00:00",
+            ),
+        )
+
+        result = runner.invoke(app, ["cloud", "status", "--org", "acme-data"])
+
+        assert result.exit_code == 0, out(result)
+        assert (
+            f"analytics: sync {state}, requested 2026-12-18 09:30 UTC" in result.output
+        )
+
+    def test_an_unsynced_project_reads_never(self, api: FakeApi) -> None:
+        api.add(
+            "GET",
+            "/api/orgs/acme-data/status",
+            _status_body("unsynced", None, serving_branch="main", sync_state="idle"),
+        )
+        result = runner.invoke(app, ["cloud", "status", "--org", "acme-data"])
+        assert result.exit_code == 0, out(result)
+        assert "never" in result.output
+        assert "sync queued" not in result.output
+
+    def test_an_older_cloud_reads_unknown(self, api: FakeApi) -> None:
+        api.add("GET", "/api/orgs/acme-data/status", _status_body("done", None))
+        result = runner.invoke(app, ["cloud", "status", "--org", "acme-data"])
+        assert result.exit_code == 0, out(result)
+        assert "unknown" in result.output
 
     def test_a_cloud_behind_the_newest_board_counts_shows_unknown_not_zero(
         self, api: FakeApi
@@ -4508,8 +4575,47 @@ class TestRender:
         assert "Nothing to start" in result.output
         assert "waiting for a first render" in result.output
         assert "already rendered" not in result.output
+        assert "dct cloud render BOARD" in result.output
         assert "render --force" in result.output
         assert "still unrendered" not in result.output
+
+    def test_a_board_rerenders_on_its_own_refresh_path(self, api: FakeApi) -> None:
+        path = "/api/orgs/acme-data/projects/analytics/boards/finance/revenue/refresh"
+        api.add("POST", path, {"slug": "finance/revenue"})
+        result = runner.invoke(
+            app,
+            [
+                "cloud",
+                "render",
+                "finance/revenue",
+                "--org",
+                "acme-data",
+                "--project",
+                "analytics",
+            ],
+        )
+        assert result.exit_code == 0, out(result)
+        assert [c[1] for c in api.calls if c[0] == "POST"] == [path]
+        assert "finance/revenue" in result.output
+        assert "dct cloud boards" in result.output
+
+    def test_a_board_with_force_is_a_usage_error(self, api: FakeApi) -> None:
+        result = runner.invoke(
+            app,
+            [
+                "cloud",
+                "render",
+                "finance/revenue",
+                "--force",
+                "--org",
+                "acme-data",
+                "--project",
+                "analytics",
+            ],
+        )
+        assert result.exit_code == 2, out(result)
+        assert "--force" in out(result)
+        assert api.calls == []
 
     def test_json_is_the_contract_model(self, api: FakeApi) -> None:
         api.add(

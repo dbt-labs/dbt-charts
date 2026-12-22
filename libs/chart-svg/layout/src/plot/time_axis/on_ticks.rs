@@ -13,10 +13,10 @@ use d3rs::calendar::{civil_from_days, days_from_civil, MS_PER_DAY};
 use diagnostic::{diag, Diagnostic};
 use scene::{Bounds, Transform};
 
-use super::{gutter_of, Grained, PlacedLabel, Placement};
+use super::{gutter_of, thin_around_ends, Grained, PlacedLabel, Placement};
 use crate::geom::Size;
 use crate::plot::label::{
-    flush_align, parity_advance, parity_visible, vega_space, Align, Baseline,
+    close, flush_align, parity_advance, parity_visible, vega_space, Align, Baseline,
 };
 use crate::plot::time_axis::TimeAxis;
 use crate::plot::time_cadence::{
@@ -411,6 +411,7 @@ impl TimeAxis<'_> {
         let line = self.ascent + self.descent;
         let mut placed = Vec::new();
         let mut vega = Vec::new();
+        let mut painted = Vec::new();
         for slot in slots {
             let (row1, row2) = &slot.rows;
             let inline = || match cadence.format {
@@ -455,6 +456,9 @@ impl TimeAxis<'_> {
             };
             let boxes = tilted(anchor, angle, x, (offset, plot.height), (font.size, line), rows, (ink_width, verdict_width));
             vega.push(boxes.vega);
+            // A second row stands under its neighbors' first, so only the first row's paint can meet theirs.
+            let first = self.advance(&row1)?.min(limit);
+            painted.push(tilted(anchor, angle, x, (offset, plot.height), (font.size, line), rows, (first, first)).vega);
             placed.push(PlacedLabel {
                 text,
                 day: slot.day,
@@ -476,10 +480,21 @@ impl TimeAxis<'_> {
             || self.dropped.is_some()
                 && cadence.collision.is_some()
                 && self.labels.crowding.skip;
-        if thin {
-            for (label, keep) in placed.iter_mut().zip(parity_visible(&vega, min_gap)) {
-                label.visible = keep;
-            }
+        // A dropped grain's ticks are not the ladder's, so its verdict says nothing about them: flat labels also thin
+        // where their paint overlaps. A turned label's box overlaps its neighbor's where the text does not.
+        let touching = self.dropped.is_some()
+            && self.labels.crowding.skip
+            && angle == 0.0
+            && painted.windows(2).any(|pair| close(&pair[0], &pair[1], 0.0));
+        let shown = if thin {
+            parity_visible(&vega, min_gap)
+        } else if touching {
+            thin_around_ends(&painted, &slots.iter().map(|slot| slot.edge).collect::<Vec<_>>(), min_gap)
+        } else {
+            vec![true; placed.len()]
+        };
+        for (label, keep) in placed.iter_mut().zip(shown) {
+            label.visible = keep;
         }
         for label in &mut placed {
             label.visible &= self.is_listed(label.day);

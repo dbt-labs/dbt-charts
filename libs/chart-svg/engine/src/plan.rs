@@ -717,7 +717,7 @@ impl Walk<'_> {
             let outer = self.live;
             for (i, tab) in tabs.values().enumerate() {
                 self.live = outer && self.shows(at, i)?;
-                for (name, var) in &tab.body.variables {
+                for (name, var) in &tab.body.variables.declared {
                     if needed.is_none_or(|names| names.contains(name)) {
                         self.variable(name, var)?;
                     }
@@ -942,7 +942,7 @@ impl Walk<'_> {
         at: &ItemId,
         needed: &std::collections::BTreeSet<String>,
     ) -> Result<(), Diagnostic> {
-        for (name, var) in &body.variables {
+        for (name, var) in &body.variables.declared {
             if needed.contains(name) {
                 self.variable(name, var)?;
             }
@@ -966,7 +966,7 @@ impl Walk<'_> {
         {
             self.text(text, Kind::Markdown);
         }
-        for (name, var) in &body.variables {
+        for (name, var) in &body.variables.declared {
             self.variable(name, var)?;
         }
         self.tab_variables(&body.layout, at, None)?;

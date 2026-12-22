@@ -200,7 +200,7 @@ pub(crate) fn fill_nested(patch: Stage<Queried>, ceiling: HtmlPolicy) -> Result<
     let root = patch.body.html_policy.map(|p| cap(p, ceiling));
     patch.body.html_policy = root;
     let mut auto = BTreeSet::new();
-    for (name, var) in patch.body.variables.iter_mut() {
+    for (name, var) in patch.body.variables.declared.iter_mut() {
         settle_input!(&mut auto, name, var);
     }
     if let Some(layout) = patch.body.layout.as_mut() {
@@ -256,7 +256,7 @@ fn inherit_board(
     }
     let own = body.html_policy.or(parent);
     body.html_policy = own.map(|p| cap(p, ceiling));
-    for (name, var) in body.variables.iter_mut() {
+    for (name, var) in body.variables.declared.iter_mut() {
         settle_input!(&mut *auto, name, var);
     }
     match body.layout.as_mut() {

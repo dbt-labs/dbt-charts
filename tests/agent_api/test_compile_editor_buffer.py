@@ -149,3 +149,44 @@ def test_falsy_non_mapping_dbt_charts_yml_buffer_raises_not_silently_accepted(
     diagnostics = _diagnostics(buffer, config)
 
     assert [d.code for d in diagnostics] == ["ERR-PROJECT-CONFIG-SCHEMA"]
+
+
+def test_the_buffer_reports_what_dct_validate_rejects(tmp_path: Path) -> None:
+    """A board `dct validate` rejects is rejected in the editor too: one check set."""
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  s:\n    type: duckdb\n    path: x.duckdb\n"
+    )
+    (tmp_path / "charts").mkdir()
+    source = (
+        "queries:\n  q:\n    sql: select 'a' as a, 2 as b\n    source: s\n"
+        "charts:\n  c:\n    type: bar\n    query: q\n    y: b\n"
+        "rows:\n  - c\n"
+    )
+    board = tmp_path / "charts" / "board.yml"
+    board.write_text(source)
+
+    out = compile_editor_buffer(source, board)
+
+    assert [e.code for e in out.result.errors] == ["ERR-CHART-CHANNELS-INCOMPLETE"]
+
+
+def test_a_ref_board_beside_a_config_whose_sources_fail_reports_a_config_error(
+    tmp_path: Path,
+) -> None:
+    """The buffer's findings and a config_error come back together: the project
+    checks do not re-read a config the probe already found broken."""
+    (tmp_path / "dbt_charts.yml").write_text(
+        "sources:\n  default: db\n  db:\n    type: duckdb\n    path: a.duckdb\n"
+    )
+    source = (
+        "queries:\n  q:\n    sql: select * from {{ ref('orders') }}\n"
+        "charts:\n  c:\n    type: bar\n    query: q\n    y: b\n"
+        "rows:\n  - c\n"
+    )
+    board = tmp_path / "b.yml"
+    board.write_text(source)
+
+    out = compile_editor_buffer(source, board)
+
+    assert out.config_error is not None
+    assert out.result.errors

@@ -16,7 +16,7 @@ use template::environment::{environment, Kind};
 
 use crate::bound::AnnotationScalar;
 use crate::display_text::temporal_text;
-use crate::formats::{column_format, format_value, paint_parts, is_predefined_name, resolve_format, AuthoredFormat, Formats, Kind as FormatKind, ResolvedFormat, Tiers};
+use crate::formats::{Notation, column_format, format_value, paint_parts, is_predefined_name, resolve_format, AuthoredFormat, Formats, Kind as FormatKind, ResolvedFormat, Tiers};
 
 /// Why a text does not render: the engine's `AnnotationTextError` reason, or a diagnostic of its own (a format raising
 /// its code from inside the filter).
@@ -106,10 +106,10 @@ fn format_filter(context: &Context, value: &Value, spec: Option<&str>, number_fo
         Some(authored) => format_value(number, &authored, formats, locale),
         // An axis with no format of its own prints the default number's (`resolve_format_parts(None)`).
         None if *number_format == ResolvedFormat::default() => {
-            let parts = column_format(FormatKind::Number, Tiers::default(), formats, None, None, &[]).map_err(diagnostic)?;
+            let parts = column_format(FormatKind::Number, Tiers::default(), formats, None, Some(Notation::Analytic), &[]).map_err(diagnostic)?;
             paint_parts(number, &parts, formats, locale)
         }
-        None => paint_parts(number, &number_format.shared_percent(&[number]).and_then(|shared| shared.at_value(number)).map_err(diagnostic)?, formats, locale),
+        None => paint_parts(number, &number_format.with_register(Notation::Analytic).shared_percent(&[number]).and_then(|shared| shared.at_value(number)).map_err(diagnostic)?, formats, locale),
     }
     .map_err(diagnostic)
 }

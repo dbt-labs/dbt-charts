@@ -10,8 +10,8 @@ backend-path = ["build_backend"]
 # Keep this scoped to exactly what dbt-charts/tests and mod.just use.
 [dependency-groups]
 dev = [
-    "pytest>=7.0.0,<9.2",  # 9.2 drops xdist's @group node-id suffix, silently breaking --dist=loadgroup (pytest-dev/pytest-xdist#1407); lift with the xdist release that fixes it
-    "pytest-xdist>=3.5.0",  # Parallel test execution; `test` recipe runs -n auto
+    "pytest>=7.0.0",
+    "pytest-xdist>=3.9.0",  # Parallel test execution; `test` recipe runs -n auto
     "pytest-timeout>=2.2.0",  # Kill hung tests
     "pytest-postgresql>=9.0.0",  # tests only: throwaway Postgres cluster
     "psycopg>=3.1",  # tests only
@@ -20,7 +20,7 @@ dev = [
     "filelock>=3.0",  # FileLock for xdist fixture TOCTOU guard (tests/integration/conftest.py)
     "dbt-core==1.12.7",  # Match the monorepo lock for the dbt-internal-API canaries
     "dbt-adapters==1.24.6",  # Match the monorepo adapter API surface
-    "dbt-duckdb==1.10.0",  # Match the monorepo DuckDB adapter
+    "dbt-duckdb==1.11.1",  # Match the monorepo DuckDB adapter
     "dbt-databricks==1.13.1",  # Databricks credential-isolation tests
     "dbt-bigquery==1.12.4",  # BigQuery profile and adapter tests
     "dbt-postgres==1.11.0",  # PostgreSQL adapter tests

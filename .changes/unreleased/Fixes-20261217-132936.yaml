@@ -1,3 +1,3 @@
 kind: Fixes
-body: A hover tooltip and a chart summary spell every magnitude, such as `$150K`, in one letter case.
+body: A hover card spells a value's magnitude as prose (`$150k`) unless other rows on the card share its unit, which read as a column in capitals (`$150K`); a chart summary reads as prose.
 time: 2026-12-17T13:29:36.892306-08:00

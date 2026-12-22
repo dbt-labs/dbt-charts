@@ -127,7 +127,7 @@ macro_rules! cannot_vouch {
 fn unvouched(patch: &Patch) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = patch
         .body
-        .variables
+        .variables.declared
         .iter()
         .map(|(name, var)| (name.clone(), cannot_vouch!(var)))
         .collect();

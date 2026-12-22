@@ -43,6 +43,24 @@ impl ResolvedFormat {
         self.carried().find(|&key| key == "repeat" && !repeat_painted)
     }
 
+    /// The register a painter spells magnitude letters in: the authored `notation`, else the register the surface
+    /// decided for its set of numbers. `None` leaves d3's own letters.
+    pub fn spelled(&self) -> Option<Notation> {
+        self.notation.or(self.register)
+    }
+
+    /// [`Self::spelled`] for a painter whose surface always names a register: a format reaching it with none is a bind bug.
+    pub fn registered(&self) -> Result<Notation, Diagnostic> {
+        self.spelled().ok_or_else(|| {
+            Diagnostic::refused(format!("format {:?} reached a painter that spells its magnitude letters in a register, and its surface decided none", self.raw.as_deref().unwrap_or(&self.spec)))
+        })
+    }
+
+    /// This format with `register` as its surface's, an authored `notation` still winning.
+    pub fn with_register(&self, register: Notation) -> ResolvedFormat {
+        ResolvedFormat { register: Some(register), ..self.clone() }
+    }
+
     /// `ResolvedFormat.placement`: the authored placement, else the prefix's default.
     pub fn placement(&self) -> SignPlacement {
         self.sign_placement.unwrap_or_else(|| default_placement(&self.prefix))
@@ -93,25 +111,26 @@ impl ResolvedFormat {
     /// label with its own letter, a house percent each with its own sign, and a house fixed-point one at the places its
     /// values need (`shared_places`).
     pub fn label_fallback(&self, set: Option<&[f64]>, run: bool, axis_shown: bool) -> Result<(ResolvedFormat, Option<LabelRun>), Diagnostic> {
-        let percent = self.is_house() && self.spec.ends_with('%');
+        let me = &self.with_register(Notation::Narrative);
+        let percent = me.is_house() && me.spec.ends_with('%');
         let joins = run && axis_shown;
         if let Some(values) = set.filter(|_| joins && percent) {
-            let precision = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision;
+            let precision = d3rs::format::parse_parts(&me.spec).map_err(Diagnostic::refused)?.precision;
             if let Some(d3rs::numeral_scale::SetPlaces { decimals, ordinary_digits, pad }) = d3rs::numeral_scale::set_places(values, -2, d3rs::numeral_scale::Ceiling::Percent(precision), false) {
-                return Ok((self.bare_run(Some(BareRun { exponent: -2, decimals, ordinary_digits, pad }))?, None));
+                return Ok((me.bare_run(Some(BareRun { exponent: -2, decimals, ordinary_digits, pad }))?, None));
             }
-            return Ok((self.clone(), None));
+            return Ok((me.clone(), None));
         }
-        if self.is_house_si() {
+        if me.is_house_si() {
             return match set {
-                Some(values) if run && axis_shown => Ok((self.clone(), Some(LabelRun { format: self.clone(), values: values.to_vec() }))),
-                Some(values) => Ok((self.suffixed_run(values)?, None)),
-                None => Ok((self.clone(), None)),
+                Some(values) if run && axis_shown => Ok((me.clone(), Some(LabelRun { format: me.clone(), values: values.to_vec() }))),
+                Some(values) => Ok((me.suffixed_run(values)?, None)),
+                None => Ok((me.clone(), None)),
             };
         }
         match set {
-            Some(values) if self.is_house() => Ok((self.shared_places(values)?, None)),
-            _ => Ok((self.trimmed_house_percent().unwrap_or_else(|| self.clone()), None)),
+            Some(values) if me.is_house() => Ok((me.shared_places(values)?, None)),
+            _ => Ok((me.trimmed_house_percent().unwrap_or_else(|| me.clone()), None)),
         }
     }
 
@@ -131,13 +150,14 @@ impl ResolvedFormat {
     /// The format a line's end values print in, the set `values`: a house SI format reads at the `compact` format's
     /// figures and the set shares its places (`suffixed_run`); any other is [`Self::label_fallback`]'s.
     pub fn end_values(&self, values: &[f64], axis_shown: bool) -> Result<ResolvedFormat, Diagnostic> {
-        if !self.is_house_si() {
-            return Ok(self.label_fallback(Some(values), false, axis_shown)?.0);
+        let me = &self.with_register(Notation::Narrative);
+        if !me.is_house_si() {
+            return Ok(me.label_fallback(Some(values), false, axis_shown)?.0);
         }
         let compact = d3rs::format::predefined_spec("compact").ok_or_else(|| Diagnostic::refused("no `compact` format".to_string()))?;
         let figures = d3rs::format::parse_parts(compact.d3).map_err(Diagnostic::refused)?.precision.ok_or_else(|| Diagnostic::refused("`compact` has no figures".to_string()))?;
-        let spec = d3rs::format::with_precision(&self.spec, figures).map_err(Diagnostic::refused)?;
-        ResolvedFormat { spec, keeps_integers: true, ..self.clone() }.suffixed_run(values)
+        let spec = d3rs::format::with_precision(&me.spec, figures).map_err(Diagnostic::refused)?;
+        ResolvedFormat { spec, keeps_integers: true, ..me.clone() }.suffixed_run(values)
     }
 
     /// This percent or fixed-point format at the places `values` share (`set_places`), each label printing them only
@@ -283,30 +303,23 @@ impl ResolvedFormat {
     /// axis or a value label and never pads a value past the digits it carries (`80`, not `80.0`). A spec with no
     /// precision, a currency spec (money reads to its cents) or a native one paints as [`Self::paint`].
     pub fn paint_hover(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
-        self.paint_as(locale, &self.hover_spec(value)?, Some(self.hover_notation()), value)
+        self.paint_as(locale, &self.hover_spec(value)?, Some(self.registered()?), value)
     }
 
-    /// A hover is one surface in one letter case: with no authored notation its magnitudes read in the analytic
-    /// register, never d3's own mix of `k` and `M`.
-    fn hover_notation(&self) -> Notation {
-        self.notation.unwrap_or(Notation::Analytic)
-    }
-
-    /// A chart's summary sentence: a hover's digits, read as prose in the narrative register unless the format
-    /// names its own.
+    /// A chart's summary sentence: a hover's digits, read as prose in the register the format decided.
     pub fn paint_prose(&self, locale: &NumberLocale, value: f64) -> Result<String, Diagnostic> {
-        self.paint_as(locale, &self.hover_spec(value)?, Some(self.notation.unwrap_or(Notation::Narrative)), value)
+        self.paint_as(locale, &self.hover_spec(value)?, Some(self.registered()?), value)
     }
 
     /// A scale's rungs each spelled whole at the places the ladder's step needs (`set_places`): a house SI rung with its
     /// own letter at `notation` (`10.25k`, never `10.3k`), a house fixed-point or percent rung at the step's places (`40%`,
     /// never `40.0%`). Zero, a ladder with no step and any other format print as [`Self::paint_house`].
-    pub fn paint_rungs(&self, locale: &NumberLocale, rungs: &[f64], notation: Option<Notation>) -> Result<Vec<String>, Diagnostic> {
+    pub fn paint_rungs(&self, locale: &NumberLocale, rungs: &[f64]) -> Result<Vec<String>, Diagnostic> {
         let parts = (self.is_house() && !d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&self.spec.as_str())).then(|| d3rs::format::parse_parts(&self.spec)).transpose().map_err(Diagnostic::refused)?;
         if rungs.len() > 1 && parts.as_ref().is_some_and(|parts| matches!(parts.type_, 'f' | '%') && parts.precision.is_some_and(|precision| precision > 0)) {
             let (prefix, digit_spec, _) = d3rs::numeral_scale::non_compacting_tick_format(&self.spec, rungs).map_err(Diagnostic::refused)?;
             let spec = if prefix.is_empty() { digit_spec } else { d3rs::format::with_symbol(&digit_spec, &prefix) };
-            return rungs.iter().map(|&value| self.paint_as(locale, &spec, self.notation, value)).collect();
+            return rungs.iter().map(|&value| self.paint_as(locale, &spec, self.spelled(), value)).collect();
         }
         let Some(parts) = parts.filter(|parts| parts.type_ == 's') else {
             return rungs.iter().map(|&value| self.paint_house(locale, value)).collect();
@@ -318,7 +331,7 @@ impl ResolvedFormat {
             .map(|&value| match d3rs::numeral_scale::rung_places(rungs, value) {
                 Some((tier, places)) if value.abs() >= 1.0 => {
                     let figures = d3rs::numeral_scale::integer_digit_count(value / 10f64.powi(tier)) + places;
-                    self.paint_as(locale, &d3rs::format::with_precision(&self.spec, figures as usize).map_err(Diagnostic::refused)?, notation, value)
+                    self.paint_as(locale, &d3rs::format::with_precision(&self.spec, figures as usize).map_err(Diagnostic::refused)?, self.spelled(), value)
                 }
                 // Under 1, the places as significant digits (`r`), so house money still prints its cents.
                 Some((_, places)) if value != 0.0 => self.paint_as(locale, &format!("{lead}.{}~r", (places as i32 + value.abs().log10().floor() as i32 + 1).max(1)), None, value),
@@ -349,7 +362,7 @@ impl ResolvedFormat {
                 return self.paint_as(locale, &format!("{sign}{},.{places}f", if parts.symbol { "$" } else { "" }), None, value);
             }
             let spec = format!("{sign}{}{}.{precision}{}s", if parts.symbol { "$" } else { "" }, if parts.comma { "," } else { "" }, if trim { "~" } else { "" });
-            return self.paint_as(locale, &spec, Some(self.notation.unwrap_or(Notation::Narrative)), value);
+            return self.paint_as(locale, &spec, Some(self.registered()?), value);
         }
         if value.abs() < 1.0 {
             return self.paint_as(locale, &self.sub_unit_band(value)?, None, value);
@@ -360,7 +373,7 @@ impl ResolvedFormat {
         } else {
             self.spec.clone()
         };
-        self.paint_as(locale, &spec, Some(self.notation.unwrap_or(Notation::Narrative)), value)
+        self.paint_as(locale, &spec, Some(self.registered()?), value)
     }
 
     /// The spec a house SI format prints `value` in (`sub_unit_guarded_format`): its own from 1 up,
@@ -396,7 +409,7 @@ impl ResolvedFormat {
         if rises_only {
             return self.paint_hover(locale, magnitude);
         }
-        let digits = self.digits(locale, &self.hover_spec(magnitude)?, Some(self.hover_notation()), magnitude)?;
+        let digits = self.digits(locale, &self.hover_spec(magnitude)?, Some(self.registered()?), magnitude)?;
         Ok(self.wear(self.placement(), if end >= start { "+" } else { "\u{2212}" }, &digits))
     }
 
@@ -470,7 +483,7 @@ impl ResolvedFormat {
     /// house SI axis with no `labels.expr` spells each rung with its own letter ([`Self::paint_rungs`]: `2k`, not a shared
     /// tier); any other axis paints [`Self::paint_tick`].
     pub fn counted_rungs(&self, locale: &NumberLocale, ticks: Vec<f64>, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
-        let texts = if self.is_house_si() && !labeling.label_expr { self.paint_rungs(locale, &ticks, self.notation)? } else { ticks.iter().map(|&value| self.paint_tick(locale, value)).collect::<Result<_, _>>()? };
+        let texts = if self.is_house_si() && !labeling.label_expr { self.paint_rungs(locale, &ticks)? } else { ticks.iter().map(|&value| self.paint_tick(locale, value)).collect::<Result<_, _>>()? };
         Ok(ticks.into_iter().zip(texts).map(|(value, text)| Rung::spelled(value, Spelling::plain(text))).collect())
     }
 
@@ -642,9 +655,9 @@ pub fn split_si_suffix(s: &str) -> (&str, &str) {
     }
 }
 
-/// A hover's share of its whole (`%: 49.5%`): the `.0%` a share's axis reads, at a hover's digits ([`ResolvedFormat::paint_hover`]).
+/// A hover's share of its whole (`%: 49.5%`), a card printing the share beside its value: the `.0%` a share's axis reads, at a hover's digits ([`ResolvedFormat::paint_hover`]).
 pub fn hover_share(locale: &NumberLocale, share: f64) -> Result<String, Diagnostic> {
-    ResolvedFormat { spec: ".0%".into(), ..ResolvedFormat::default() }.paint_hover(locale, share)
+    ResolvedFormat { spec: ".0%".into(), register: Some(super::hover_register(2)), ..ResolvedFormat::default() }.paint_hover(locale, share)
 }
 
 impl ResolvedFormat {
@@ -688,7 +701,7 @@ mod suffixed_run_tests {
     const DAILY30: [f64; 6] = [4920.0, 5100.0, 5700.0, 10830.0, 11010.0, 9990.0];
 
     fn house(spec: &str) -> ResolvedFormat {
-        ResolvedFormat { spec: spec.to_string(), raw: Some("number".to_string()), ..ResolvedFormat::default() }
+        ResolvedFormat { spec: spec.to_string(), raw: Some("number".to_string()), register: Some(Notation::Narrative), ..ResolvedFormat::default() }
     }
 
     fn painted(format: &ResolvedFormat, values: &[f64]) -> Vec<String> {

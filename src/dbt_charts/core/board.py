@@ -52,6 +52,7 @@ from dbt_charts.core.engine.compile import (
     refusal_diagnostics,
     wire_diagnostic,
 )
+from dbt_charts.core.engine.document import parse_document
 from dbt_charts.core.engine.host_facts import parse_host_facts
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.execute import ExecutionError
@@ -105,6 +106,8 @@ class BoardRenderResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     status: RenderStatus
+    # The board's title as the compile decided it; set on a successful render.
+    title: str | None = None
     # bytes for binary formats (png/pdf); str for text-based; dict for json.
     # MCP callers should not request binary formats — `model_dump_json()` /
     # `json.dumps()` in the MCP dispatcher will fail on bytes at the wire
@@ -835,6 +838,7 @@ def render_dashboard(
     )
     return BoardRenderResult(
         status="partial" if render_result.chart_errors else "ok",
+        title=parse_document(planned.compiled.document_json())["title"],
         data=data,
         chart_errors=render_result.chart_errors,
         payload_errors=render_result.payload_errors,

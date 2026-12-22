@@ -261,7 +261,7 @@ impl AxisStyle {
             if choice.reserve {
                 rescaled.reservation = measure::reservation::compose_suffix_reservation(
                     &*fonts.measurer(family)?,
-                    &suffix_at_register(&context.number_locale, choice.exponent, rescaled.analytic()?)?,
+                    &suffix_at_register(&context.number_locale, choice.exponent, rescaled.register()?)?,
                     family,
                     &self.labels.font.features,
                 )?;
@@ -324,7 +324,7 @@ fn decimal_pad_table(context: &Context, digit_spec: &str, precision: usize, valu
 /// `affix` is `Some(anchored)` to wear the authored `labels.format` prefix and suffix on a
 /// nonzero tick (`anchored`: the ladder baked an anchor, which fixes the sign placement), and
 /// `None` for the bare digits.
-pub fn sub_unit_guarded_format(context: &Context, 
+pub fn sub_unit_guarded_format(context: &Context,
     value: f64,
     format_spec: &str,
     si_format: &str,
@@ -354,7 +354,7 @@ pub fn sub_unit_guarded_format(context: &Context,
 }
 
 
-pub fn format_y_label(context: &Context, 
+pub fn format_y_label(context: &Context,
     value: f64,
     ruler: Option<&RulerConfig>,
     tick_label: Option<&TickLabelConfig>,

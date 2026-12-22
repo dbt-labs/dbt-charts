@@ -11,9 +11,9 @@
 //! `Style`: a `by_tone` color takes the tone's palette role, and stacks carry the emoji family. The card
 //! rectangle is [`failed`](super::failed)'s.
 //!
-//! A callout whose own style marks it `warning` or `info` (bind's [`CalloutSign`]) draws a sign in its first text's ink before
-//! that text, which wraps in what the sign leaves: the cut marker's warning triangle, or an "i" in a circle. A warning also
-//! draws a band of the pattern ladder's diagonal hatch inside its left border. A theme's tone draws neither.
+//! A callout whose own style marks it `warning`, `negative` or `info` (bind's [`CalloutSign`]) draws a sign in its first text's ink before
+//! that text, which wraps in what the sign leaves: the cut marker's warning triangle, an "i" in a circle, or a filled "no entry" octagon with a bar cut out. A warning also
+//! draws a band of the pattern ladder's diagonal hatch inside its left border, a negative callout the same band around all four sides. A theme's tone draws neither.
 
 use bind::bound::{Callout, CalloutSign};
 use board_model::palette;
@@ -26,7 +26,7 @@ use crate::legacy;
 use mdsvg::renderer::SVGRenderer;
 use mdsvg::style::Style as MdsvgStyle;
 use measure::shaped::FontBook;
-use scene::{Attrs, Extent, Node, Role, Shape};
+use scene::{Attrs, Extent, Node, PathData, Role, Shape};
 
 use super::failed::{card_rect, code_family, Border, Face, Padding, Weight, LINE_HEIGHT_RATIO, MAX_MESSAGE_LINES, MIN_HEIGHT, MIN_WIDTH};
 
@@ -39,9 +39,9 @@ const CAP_HEIGHT: f64 = 0.72;
 const CAP_BASELINE: f64 = 0.9;
 /// The gap after a toned callout's sign, as a share of its first text's size.
 const SIGN_GAP: f64 = 0.4;
-/// The width of a warning's band of hatch inside its left border.
+/// The width of a band of hatch inside a border.
 const BAND_W: f64 = 6.0;
-/// The pattern ladder rung a warning's band draws: the `one-ink` ladder's first step of four, its diagonal hatch.
+/// The pattern ladder rung a band draws: the `one-ink` ladder's first step of four, its diagonal hatch.
 const BAND_LADDER: (&str, &str) = ("one-ink", "4");
 
 /// A title or message: its face and where it sits from its anchor.
@@ -364,8 +364,13 @@ pub fn draw(card: &CalloutCard, plan: Plan, height: f64) -> Vec<Node> {
     let content_width = plan.content_width;
     let clip = |prefix: &str, block: &Block, width: f64, drawn: f64| (block.height > drawn).then(|| (format!("{prefix}-clip-{hash}"), width, drawn));
     let mut children = vec![card_rect(&style.background, &style.border, plan.width, 0.0, h)];
-    if card.callout.sign == Some(CalloutSign::Warning) {
-        children.extend(hatch_band(style, plan.width, h, &hash));
+    let band = match card.callout.sign {
+        Some(CalloutSign::Warning) => Some(("warning", false)),
+        Some(CalloutSign::Negative) => Some(("negative", true)),
+        Some(CalloutSign::Info) | None => None,
+    };
+    if let Some((tone, all_sides)) = band {
+        children.extend(hatch_band(style, plan.width, h, &hash, tone, all_sides));
     }
     let mut body = Vec::new();
     let mut current_y = pad.top;
@@ -394,11 +399,12 @@ pub fn draw(card: &CalloutCard, plan: Plan, height: f64) -> Vec<Node> {
 }
 
 /// A toned callout's sign in `ink` on its text's first line, `size` its text's size, its left at `at`: the warning triangle for a
-/// warning, an "i" in a circle for info.
+/// warning, an "i" in a circle for info, a filled octagon with a bar cut out of it for negative.
 fn sign_node(kind: CalloutSign, size: f64, ink: &str, at: (f64, f64)) -> Node {
     let top = (size * LINE_HEIGHT_RATIO - size) / 2.0;
     let (tone, mark) = match kind {
         CalloutSign::Warning => ("warning", vec![crate::board::cut_marker::warning_triangle((0.0, top + size * CAP_BASELINE), size * CAP_HEIGHT, Attrs::new().set("fill", ink))]),
+        CalloutSign::Negative => ("negative", vec![negative_octagon((0.0, (top + size * CAP_BASELINE).round()), (size * CAP_HEIGHT).ceil(), Attrs::new().set("fill", ink))]),
         CalloutSign::Info => {
             let line = (size / 12.0).max(1.0);
             let stem = size * 0.14;
@@ -411,9 +417,32 @@ fn sign_node(kind: CalloutSign, size: f64, ink: &str, at: (f64, f64)) -> Node {
     Node::group(Role::Chrome, Attrs::new().set("data-dbt-callout-sign", tone), mark).translate(at.0, at.1)
 }
 
-/// A warning's band of the pattern ladder's diagonal hatch, inside the card's border along its left edge, in the border's
-/// ink on the card's ground, clipped to the card's inside.
-fn hatch_band(style: &CalloutStyle, w: f64, h: f64, hash: &str) -> Vec<Node> {
+/// The negative sign, "no entry": a regular octagon `side` wide and tall standing on `baseline` from `x0`, with a bar cut out of its
+/// middle (even-odd), so the ground shows through. The octagon's straight sides and the bar's edges sit on whole pixels: the bar is
+/// 3/5 of the side wide and 1/5 tall, each nudged to the side's parity so it centers on a pixel edge.
+fn negative_octagon((x0, baseline): (f64, f64), side: f64, attrs: Attrs) -> Node {
+    let y0 = baseline - side;
+    let cut = side / (2.0 + std::f64::consts::SQRT_2);
+    let (x1, y1) = (x0 + side, baseline);
+    let octagon = [(x0 + cut, y0), (x1 - cut, y0), (x1, y0 + cut), (x1, y1 - cut), (x1 - cut, y1), (x0 + cut, y1), (x0, y1 - cut), (x0, y0 + cut)];
+    let centered = |share: f64| {
+        let size = (side * share).round();
+        if (side - size) % 2.0 == 0.0 { size } else { size + 1.0 }
+    };
+    let (w, h) = (centered(0.6), centered(0.2));
+    let (bx, by) = (x0 + (side - w) / 2.0, y0 + (side - h) / 2.0);
+    let outline = |path: PathData, points: &[(f64, f64)]| {
+        let path = points.iter().enumerate().fold(path, |path, (i, &(x, y))| if i == 0 { path.move_to(x, y) } else { path.line_to(x, y) });
+        path.close()
+    };
+    let path = outline(outline(PathData::new(), &octagon), &[(bx, by), (bx + w, by), (bx + w, by + h), (bx, by + h)]);
+    Node::path(Role::Chrome, path, attrs.set("fill-rule", "evenodd"))
+}
+
+/// A toned callout's band of the pattern ladder's diagonal hatch, inside the card's border, in the border's ink on the card's
+/// ground, clipped to the card's inside: along the left edge, or, `all_sides`, one frame around all four, a single shape so the
+/// stripes run straight through the corners.
+fn hatch_band(style: &CalloutStyle, w: f64, h: f64, hash: &str, tone: &str, all_sides: bool) -> Vec<Node> {
     let (ladder, count) = BAND_LADDER;
     let step = &crate::pattern::library::shipped().ladders[ladder][count][0];
     let (ink, ground) = (style.border.color.as_str(), style.background.as_str());
@@ -424,8 +453,15 @@ fn hatch_band(style: &CalloutStyle, w: f64, h: f64, hash: &str) -> Vec<Node> {
     let rx = (style.border.radius - inner).max(0.0);
     let clip = Node::new(Role::Chrome, Attrs::new().quick("id", &clip_id), Shape::ClipPath(vec![Node::new(Role::Chrome, Attrs::new(), Shape::Rect { x: inner, y: inner, w: w - 2.0 * inner, h: h - 2.0 * inner, rx })]));
     let band = (inner, inner, BAND_W, h - 2.0 * inner);
-    let attrs = Attrs::new().set("fill", format!("url(#{tile_id})")).set("clip-path", format!("url(#{clip_id})")).set("data-dbt-callout-band", "warning");
-    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![tile, clip])), Node::rect(Role::Chrome, band, attrs)]
+    let attrs = Attrs::new().set("fill", format!("url(#{tile_id})")).set("clip-path", format!("url(#{clip_id})")).set("data-dbt-callout-band", tone);
+    let band = if all_sides {
+        let rect = |path: PathData, (x, y, w, h): (f64, f64, f64, f64)| path.move_to(x, y).line_to(x + w, y).line_to(x + w, y + h).line_to(x, y + h).close();
+        let (outer, hole) = ((inner, inner, w - 2.0 * inner, h - 2.0 * inner), (inner + BAND_W, inner + BAND_W, w - 2.0 * (inner + BAND_W), h - 2.0 * (inner + BAND_W)));
+        Node::path(Role::Chrome, rect(rect(PathData::new(), outer), hole), attrs.set("fill-rule", "evenodd"))
+    } else {
+        Node::rect(Role::Chrome, band, attrs)
+    };
+    vec![Node::new(Role::Chrome, Attrs::new(), Shape::Defs(vec![tile, clip])), band]
 }
 
 impl Family for CalloutCard<'_> {

@@ -56,7 +56,7 @@ use crate::legend::legend_order;
 use crate::legend_position::{decide, placed_edge, Placement};
 use crate::families::cartesian::{self, Prelude};
 use crate::plot::time::MAX_ORDINAL_BUCKETS;
-use crate::formats::{authored_over, resolve_format_parts, column_format, AuthoredFormat, Kind, Tiers};
+use crate::formats::{hover_register, Notation, authored_over, resolve_format_parts, column_format, AuthoredFormat, Kind, Tiers};
 use crate::pie::field_display_text;
 use crate::rows::{category_domain, dimension_sort_domain, first_appearance, row_num, row_str, ChartSort, SortAggregate, NULL_CATEGORY};
 use crate::run::RunResult;
@@ -293,7 +293,9 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     }
     // `CellMarks::of` refuses anchors: a heatmap's cells are not a series' marks.
     let labels = &chart.style.marks.rect.labels;
-    let drawn = labels_drawn(&labels.base.visible);
+    let authored = labels_drawn(&labels.base.visible);
+    let labels_xray = (p.style.charts.hover_emphasis.details.visible && !authored).then_some(run.env.page_runtime);
+    let drawn = authored || labels_xray.is_some();
     if let Engine::Value(LabelVisible::Anchors(_)) = &labels.base.visible {
         return Err(diag::err_labels_anchor_unsupported(placed.public_id, format!("charts.{}.style.marks.rect.labels.visible", placed.public_id), "a heatmap"));
     }
@@ -406,7 +408,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     // series paints in the pattern's one ink (`inked_palette`).
     // A date color's labels read as the legend spells its dates, which no number format reshapes.
     let date_color = !flat && field_channel(&dataset.schema, &dataset.rows, color_field, Role::Dimension).is_ok_and(|channel| channel == ChannelType::Temporal);
-    if drawn && date_color && labels.base.format.is_some() {
+    if authored && date_color && labels.base.format.is_some() {
         let text = format!("ValueError: style.marks.rect.labels.format does not apply to the date color {}: its labels print as the legend spells its dates.", pyrepr::py_str_repr(color_field));
         return Ok(failed(Diagnostic::raised_by_resolve(text)));
     }
@@ -527,20 +529,20 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let domains = [band_domain(p.x_field, x_sort)?, band_domain(p.y_field, y_sort)?];
     let values: Vec<f64> = dataset.rows.iter().filter_map(|row| row_num(row, color_field)).collect();
     let board_format = AuthoredFormat::named(p.style.charts.tooltip.format.as_str());
-    let format = column_format(Kind::Number, Tiers { own: declared_color.is_none().then_some(&board_format), column: declared_color.as_ref(), ..Tiers::default() }, p.formats(context), None, None, &values)?;
+    let format = column_format(Kind::Number, Tiers { own: declared_color.is_none().then_some(&board_format), column: declared_color.as_ref(), ..Tiers::default() }, p.formats(context), None, Some(hover_register(1)), &values)?;
     // `reject_native(tooltip_format)`: a native formatter has no d3 spec the legend, hover or cell labels could print with.
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
         return Ok(failed(diag::err_format_native_in_chart_slot(format.spec.clone(), "style.tooltip.format", crate::formats::non_native_names())));
     }
     // An authored `labels.format` resolves over the color values, else the labels take the tooltip's
     // format, a house percent trimming its trailing zero.
-    let label_format = match (drawn, &labels.base.format) {
+    let label_format = match (drawn, labels.base.format.as_ref().filter(|_| !date_color)) {
         (false, _) => None,
         (true, Some(spec)) => {
             let own = authored_over(&[Tri::Value(spec)]).expect("a set `format:` reads as a format");
-            Some(column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(context), None, None, &values)?)
+            Some(column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), &values)?)
         }
-        (true, None) => Some(format.trimmed_house_percent().unwrap_or_else(|| format.clone())),
+        (true, None) => Some(format.trimmed_house_percent().unwrap_or_else(|| format.clone()).with_register(Notation::Narrative)),
     };
     let (label_face, label_ink) = match drawn.then(|| cell_label_face(chart, placed)).transpose()? {
         Some((face, ink)) => (Some(face), ink),
@@ -673,7 +675,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         };
         let cells: Vec<Option<&serde_json::Number>> = dataset.rows.iter().map(|row| row.get(color_field).and_then(Value::as_number)).collect();
         let tiers = Tiers { column: declared_color.as_ref(), inferred: crate::formats::inferred_number_format(color_field, &cells), ..Tiers::default() };
-        let datum = column_format(Kind::Number, tiers, p.formats(context), None, None, &values)?;
+        let datum = column_format(Kind::Number, tiers, p.formats(context), None, Some(Notation::Narrative), &values)?;
         let end = |value: f64| crate::value_labels::format_mark_label(context, Some(&datum), value, datum.is_house_si()).map_err(diag::err_internal);
         Some([end(*min)?, end(*max)?])
     } else {
@@ -783,7 +785,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                     // `labels.field`'s column prints whatever the cell's own color, a blank cell nothing.
                     (Some(field), _) => field_text(row.get(field), field, label_is_text, |number| format.paint_label(locale, number).map_err(String::from)).map_err(Diagnostic::refused)?.map(LabelText::Text),
                 }
-                .map(|text| CellLabel { text, names_series: labels.base.field.is_none() && matches!(coloring, HeatColoring::Categories { .. }), ink: patch.label_color.clone().or_else(|| label_ink.clone()), weight: patch.label_weight.clone() }),
+                .map(|text| CellLabel { text, names_series: labels.base.field.is_none() && matches!(coloring, HeatColoring::Categories { .. }), states_value: labels.base.field.is_none(), ink: patch.label_color.clone().or_else(|| label_ink.clone()), weight: patch.label_weight.clone() }),
             };
             Ok(HeatCell { x: x_index[&x_band], y: y_index[&y_band], panel: panel_of[at], fill, value: number, slot: cell_slot, tooltip, native_aria, href, patch, label })
         })
@@ -838,6 +840,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         legend_title: measures.is_none().then(|| value_title.clone()),
         rect: chart.style.marks.rect.clone(),
         labels: label_face,
+        labels_xray,
         x_label_fills,
         link_open: link.map_or(LinkOpen::Page, |(_, open)| open),
         axes,

@@ -97,3 +97,22 @@ class TestBoardRenderResultRejectsUnknownFields:
         assert result.chart_errors == []
         assert result.warnings == []
         assert result.suppressed_warnings == []
+
+
+def test_render_result_carries_the_boards_title(
+    tmp_path: Path,
+    in_memory_project: Callable[[Path, dict[str, str]], Project],
+) -> None:
+    from dbt_charts.core.execute.env import build_exec_env
+
+    project = in_memory_project(tmp_path, {"sales.yml": _MARKER_BOARD})
+
+    result = render_dashboard(
+        board=project.path("sales.yml").read_board(),
+        project=project,
+        env=build_exec_env(project, read_only=False),
+        result_cache=None,
+        format="html",
+    )
+
+    assert result.title == "Marker"

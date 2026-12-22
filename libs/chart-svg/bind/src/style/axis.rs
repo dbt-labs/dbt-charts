@@ -150,6 +150,14 @@ pub(super) enum AxisPatch {
 }
 
 impl AxisPatch {
+    /// The axis's own reversal: `x_reverse` on an x axis, `y_reverse` on a y axis.
+    fn reverse(&self) -> Option<&bool> {
+        match self {
+            Self::X(p) => tri_value(then(p.scale.as_ref(), |s| s.x_reverse.as_ref())),
+            Self::Y(p) => tri_value(then(p.scale.as_ref(), |s| s.y_reverse.as_ref())),
+        }
+    }
+
     /// A shared rung in `axis`'s shape. An x axis's tick cadence reads its own `ticks.step` alone: a measure axis rejects
     /// one on `axis`.
     fn lift(axis: AxisName, base: Patch<BaseAxisStyle>) -> Self {
@@ -429,12 +437,8 @@ impl Merged {
         self.scaled(|s| s.include.as_ref())
     }
 
-    /// The axis's own reversal: `x_reverse` on an x axis, `y_reverse` on a y axis.
     fn reverse(&self) -> Option<&bool> {
-        match &self.axis {
-            AxisPatch::X(p) => tri_value(then(p.scale.as_ref(), |s| s.x_reverse.as_ref())),
-            AxisPatch::Y(p) => tri_value(then(p.scale.as_ref(), |s| s.y_reverse.as_ref())),
-        }
+        self.axis.reverse()
     }
 
     pub(super) fn position_x(&self) -> Option<&XAxisPosition> {
@@ -813,6 +817,11 @@ impl<'a> AxisLadder<'a> {
     /// This axis's own `scale.x_reverse` or `scale.y_reverse`: the value axis runs from its high end.
     pub fn reverse(&self) -> bool {
         self.merged.reverse().is_some_and(|reversed| *reversed)
+    }
+
+    /// Whether the chart's own style reverses this axis, whatever a theme or board says.
+    pub fn own_reverse(&self) -> bool {
+        self.rungs.find_map(|layer| if layer.own { layer.rung.lifted(self.axis)?.0.reverse().copied() } else { None }) == Some(true)
     }
 
     /// `scale.nice`: an authored bool forces the scale's rounding on or off.

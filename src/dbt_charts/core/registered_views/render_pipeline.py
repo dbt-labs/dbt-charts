@@ -232,8 +232,6 @@ def render_registered_view(
     import json
 
     from dbt_charts.core.board import render_dashboard
-    from dbt_charts.core.engine.compile import engine_compile_board
-    from dbt_charts.core.engine.document import parse_document
     from dbt_charts.core.project import InMemoryBoard
 
     rendered_yaml = _compile_registered_view(request_path, env, result_cache)
@@ -269,9 +267,6 @@ def render_registered_view(
         output = json.dumps(data)
     else:
         output = str(data)
-    title = parse_document(engine_compile_board(board, project).document_json())[
-        "title"
-    ]
-    if title is None:
+    if result.title is None:
         return RenderSuccess(output=output)
-    return RenderSuccess(output=output, title=title)
+    return RenderSuccess(output=output, title=result.title)

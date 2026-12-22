@@ -217,8 +217,6 @@
   "tooltip.difference": "Rozdíl",
   "tooltip.duration": "Doba trvání",
   "tooltip.in": "Příchozí",
-  "tooltip.latitude": "Zeměpisná šířka",
-  "tooltip.longitude": "Zeměpisná délka",
   "tooltip.out": "Odchozí",
   "tooltip.series": "Řada",
   "tooltip.share_of": "Podíl z {node}",

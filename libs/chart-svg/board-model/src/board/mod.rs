@@ -37,7 +37,9 @@ use crate::variable::Variable;
 use indexmap::IndexMap;
 pub use layout::{items, GridItem, GridLayout, Layout, LayoutItem, NestedBoard, Placement};
 use model_derive::Model;
-pub use value::{Extends, HorizontalCap, Length, SingleRowBoolProbe, VerticalCap, Visible, Width};
+pub use value::{
+    Extends, HorizontalCap, Length, SingleRowBoolProbe, Variables, VerticalCap, Visible, Width,
+};
 
 string_enum!(
     /// How HTML in a board's body text renders.
@@ -81,7 +83,9 @@ pub struct BoardDetails {
         text,
         charts,
         title,
+        variables,
         nonempty(charts, title),
+        list(variables),
         message = "Board must have at least one layout type, text, title, or chart"
     ))
 )]
@@ -109,9 +113,10 @@ pub struct BoardBody {
     #[model(absent = "a full refresh")]
     pub incremental: Option<Incremental>,
     /// Named inputs that parameterize queries; each renders as a control unless it sets
-    /// `visible: false`.
+    /// `visible: false`. On a nested board or a tab, a list of variable names declared anywhere on
+    /// the board draws their controls here and declares nothing.
     #[model(fill = fill_empty, merge = deep)]
-    pub variables: IndexMap<String, Variable>,
+    pub variables: Variables<Variable>,
     /// Named result sets the charts draw from. Normalize hoists every inline query, and every
     /// nested board's, into this map.
     #[model(fill = fill_empty, role = content)]
@@ -144,6 +149,30 @@ pub struct BoardBody {
     /// Built-in theme name; shorthand for `extends: <name>`. Both is an error.
     #[model(directive, role = extends_shorthand, absent = "no theme named")]
     pub theme: Option<ThemeName>,
+}
+
+impl BoardBody {
+    /// Every variable the board declares: its own, then each nested board's and tab's, in
+    /// authored order. A board has one variable namespace, so a name appears once.
+    pub fn declared_variables(&self) -> Vec<(&str, &Variable)> {
+        let mut out = Vec::new();
+        self.declared_into(&mut out);
+        out
+    }
+
+    fn declared_into<'a>(&'a self, out: &mut Vec<(&'a str, &'a Variable)>) {
+        out.extend(self.variables.declared.iter().map(|(n, v)| (n.as_str(), v)));
+        let mut below = |item: &'a LayoutItem| {
+            if let LayoutItem::Board(nested) = item {
+                nested.body.declared_into(out);
+            }
+        };
+        match &self.layout {
+            Layout::Rows(items) | Layout::Cols(items) => items.iter().for_each(below),
+            Layout::Grid(g) => g.items.iter().for_each(|cell| below(&cell.item)),
+            Layout::Tabs(tabs) => tabs.values().for_each(|tab| tab.body.declared_into(out)),
+        }
+    }
 }
 
 /// The root board: a body, and what only the file's own board says.

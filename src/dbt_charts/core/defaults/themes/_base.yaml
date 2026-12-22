@@ -1325,9 +1325,10 @@ style:
           # bake_point_companions can detect an authored ring on the families
           # that do track a line.
           stroke_width: 2.5
-          # A thin canvas-color ring keeps overlapping bubbles apart on any
-          # theme background; the engine paints the largest first so small
-          # bubbles sit on top.
+          # A thin ring in the land's color, outside the edge of each dot that
+          # touches another, keeps overlapping bubbles apart without eating into
+          # a dot's area; a dot standing alone wears none. The engine paints the
+          # largest first so small bubbles sit on top.
           halo: 1
           # No opacity override: point maps inherit the global point mark's
           # opacity: 1, the same as scatter. A translucent default would make

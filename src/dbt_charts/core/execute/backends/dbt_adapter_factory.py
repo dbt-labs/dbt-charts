@@ -323,6 +323,9 @@ def build_adapter(
         connect_timeout = creds_kwargs.pop("connect_timeout", None)
         if connect_timeout is not None:
             params["_retry_stop_after_attempts_duration"] = connect_timeout
+            # The driver waits at least _retry_delay_max before each retry; 5 (its
+            # minimum) keeps a short budget from allowing none.
+            params["_retry_delay_max"] = 5
         if params:
             creds_kwargs["connection_parameters"] = params
     creds_kwargs = creds_cls.translate_aliases(creds_kwargs)

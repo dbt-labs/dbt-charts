@@ -1397,7 +1397,7 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
             (dated.texts.as_slice(), Some(dated.angle), dated.periods.as_ref(), dated.parity, dated.ticks.clone().map(|ticks| (ticks, dated.marks || stepped)), dated.blanks || dated.texts.iter().any(String::is_empty), (dated.keep.clone(), dated.column_centers.clone()))
         }
         Some(_) => return Err(diag::err_internal("a dated band reached a beside axis")),
-        None => (text, frozen, None, false, stepped.then(|| ((0..text.len()).map(|band| band as f64 + 0.5).collect(), true)), false, (None, None)),
+        None => (text, frozen, None, kind == DateAxis::Grid && matches!(side, Side::Bottom | Side::Top), stepped.then(|| ((0..text.len()).map(|band| band as f64 + 0.5).collect(), true)), false, (None, None)),
     };
     let held: Vec<String>;
     let text = match within {
@@ -2906,7 +2906,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let xray_rungs = match numbers {
         None => None,
         Some((format, rungs)) => {
-            let texts = format.paint_rungs(&context.number_locale, &rungs.iter().map(|rung| rung.value).collect::<Vec<_>>(), Some(format.notation.unwrap_or(bind::formats::Notation::Narrative)))?;
+            let texts = format.with_register(bind::formats::Notation::Narrative).paint_rungs(&context.number_locale, &rungs.iter().map(|rung| rung.value).collect::<Vec<_>>())?;
             Some(rungs.into_iter().zip(texts).map(|(rung, text)| crate::plot::value_axis::PlacedRung { text, ..rung }).collect())
         }
     };

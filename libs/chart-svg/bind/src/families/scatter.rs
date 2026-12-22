@@ -106,7 +106,7 @@ use crate::legend_view::{present_series, Variable};
 use crate::effective_palette;
 use board_model::primitives::LinkOpen;
 use crate::links::{LinkField, LinkFields, LinkText};
-use crate::formats::{column_format, resolve_format_parts, Kind, ResolvedFormat, Tiers};
+use crate::formats::{hover_register, column_format, resolve_format_parts, Kind, ResolvedFormat, Tiers};
 use crate::bound::{self, AuthoredLegend, Panels, Sharing, TimeDomain, AxisLabeling, LegendEntry, SizeScale,
     Baselines,  Bounds, BoundsReason, Extent, Datum, GutterEstimate, Key, Legend, Mark, MarkLayer, MarkStyle, Naming, Orient,
     FixedLadder, Ladder, PlaneParts, Pos, RowRef, Scale, ScaleKind, Shape,
@@ -1367,11 +1367,17 @@ pub fn bind(
     let domain_values: Vec<f64> = y_fitted.iter().chain(&annotated_ys).copied().chain(layered_values.iter().copied()).collect();
     // The zero rule's gate reads the rows' own values: an annotation widens the axis after `BaselineFeature` has decided.
     let gate_values: Vec<f64> = y_values.iter().copied().chain(layered_values).collect();
-    let y_tooltip = p.tooltip_format(context, &y_values)?;
+    // Only a dot plot's marks carry a shared header (the category) that the runtime gathers across series into one card
+    // (`collectMatchingMarks`); every other scatter's mark is a card of its own (no header, or a header naming its own series),
+    // and its layers' marks carry none. The measure's unit prints a row per gathered series, an x of numbers is a unit of its
+    // own, and each numeric `tooltip:` column prints one row per gathered series: one row reads as prose, several as a column.
+    let dot_plot = color_field.is_some() && x_nominal != y_nominal && !temporal && wide.is_none();
+    let gathered = if dot_plot { color_domain_of(&dataset.rows, color_field.expect("a dot plot has a color field")).len().max(1) } else { 1 };
+    let y_tooltip = p.tooltip_format(context, hover_register(gathered), &y_values)?;
     if wide.is_some() && y_tooltip.spec.is_empty() {
         return Err(diag::err_internal("a wide scatter's tooltip format resolves to a spec (the engine paints no hover text without one)"));
     }
-    let x_tooltip = p.x_tooltip_format(context, &x_values)?;
+    let x_tooltip = p.x_tooltip_format(context, hover_register(1), &x_values)?;
     let locale = &context.number_locale;
     let y_zero = cartesian::zero_on(p.y_scale, zero::verdict(Family::Scatter, p.y_ladder.zero_setting(), &y_whole.iter().chain(&annotated_ys).copied().collect::<Vec<_>>()));
     let (y_percent, x_percent) = (cartesian::is_percent(&y_format), cartesian::is_percent(&x_format));
@@ -1590,7 +1596,7 @@ pub fn bind(
     let Some(board_model::chart::ChartQuery::Hoisted(query)) = &chart.cartesian.shared.base.query else {
         return Err(diag::err_internal("a cartesian chart reaches bind with its query hoisted"));
     };
-    let extras = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.cartesian.labels.field_labels, board, Some(query), &dataset.rows, p.formats(context), placed.public_id) {
+    let extras = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.cartesian.labels.field_labels, board, Some(query), &dataset.rows, p.formats(context), placed.public_id, gathered) {
         Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(failure_card(id, error)),
         extras => extras?,
     };
@@ -1763,9 +1769,9 @@ pub fn bind(
             .iter()
             .zip(&layer_values)
             .zip(&declared)
-            .map(|((layer, values), declared)| layer_axis::own_format(context, &p, layer.layer, declared.as_ref(), &values.iter().flatten().copied().collect::<Vec<_>>()))
+            .map(|((layer, values), declared)| layer_axis::own_format(context, &p, layer.layer, declared.as_ref(), hover_register(1), &values.iter().flatten().copied().collect::<Vec<_>>()))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        let layer_formats: Vec<ResolvedFormat> = own_formats.iter().map(|own| own.clone().unwrap_or_else(|| y_tooltip.clone())).collect();
+        let layer_formats: Vec<ResolvedFormat> = own_formats.iter().map(|own| own.clone().unwrap_or_else(|| y_tooltip.with_register(hover_register(1)))).collect();
         // A layer's value labels fall back on the format its axis reads in, as the main mark's do: its own, else the base's.
         let base_format = match &y_kinds[0] {
             ScaleKind::Linear(axis) => axis.format.clone(),

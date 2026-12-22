@@ -21,7 +21,7 @@ use board_model::ids::QueryId;
 
 use crate::formats::locale::NumberLocale;
 use crate::derived::Placed;
-use crate::formats::{column_format, is_time_format, resolve_format, Formats, Kind, ResolvedFormat, Tiers, TEXT_NAMES};
+use crate::formats::{hover_register, column_format, is_time_format, resolve_format, Formats, Kind, ResolvedFormat, Tiers, TEXT_NAMES};
 use crate::kpi::{authored_format, declared_column_format, declared_named_format};
 use crate::table_text_format;
 use crate::table_dates::{parse_temporal, strftime, TemporalError};
@@ -64,8 +64,9 @@ fn kind_of(values: &[&Value]) -> Option<Kind> {
     }
 }
 
-/// `resolve_tooltip`: each of `entries` against the chart's `field_labels`, the query `query`'s
+/// `resolve_tooltip`: each of `entries` (a numeric column printing `rows_per_column` rows on its card: one per gathered mark) against the chart's `field_labels`, the query `query`'s
 /// declared `formats:` on `board`, the board's format table `formats`, and the rows it draws.
+#[allow(clippy::too_many_arguments)]
 pub fn resolve(
     entries: &[TooltipField],
     field_labels: &IndexMap<String, String>,
@@ -74,6 +75,7 @@ pub fn resolve(
     rows: &[Map<String, Value>],
     formats: Formats,
     chart_id: &str,
+    rows_per_column: usize,
 ) -> Result<Tooltip, Diagnostic> {
     let fields = entries
         .iter()
@@ -97,7 +99,7 @@ pub fn resolve(
                     let declared = declared_column_format(board, query, &[column], formats, kind == Kind::Time)?;
                     let values: Vec<f64> = present.iter().filter_map(|v| v.as_f64()).collect();
                     let tiers = Tiers { own: own.as_ref(), column: declared.as_ref(), ..Tiers::default() };
-                    Some(column_format(kind, tiers, formats, None, None, if kind == Kind::Number { &values } else { &[] })?)
+                    Some(column_format(kind, tiers, formats, None, (kind == Kind::Number).then_some(hover_register(rows_per_column)), if kind == Kind::Number { &values } else { &[] })?)
                 }
                 None if link.is_none() && !present.is_empty() && (own.is_some() || declared_column_format(board, query, &[column], formats, false)?.is_some() || declared_column_format(board, query, &[column], formats, true)?.is_some()) => {
                     return Err(Diagnostic::raised_by_resolve(format!(

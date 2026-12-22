@@ -71,8 +71,8 @@ _BASE_RESOURCES = [
     (
         "dct://boards",
         "application/json",
-        "Dashboard List",
-        "List of all dashboards in the project with metadata",
+        "Board List",
+        "List of all boards in the project with metadata",
     ),
     (
         "dct://guide/chart",
@@ -182,8 +182,8 @@ def create_server(context: DbtChartsAIContext) -> Any:
         return [
             ResourceTemplate(
                 uriTemplate="dct://board/{path}",
-                name="Dashboard Content",
-                description="YAML content and compiled structure of a specific dashboard",
+                name="Board Content",
+                description="One board's YAML, its versioned board document, and any errors or warnings",
                 mimeType="application/json",
             ),
         ]

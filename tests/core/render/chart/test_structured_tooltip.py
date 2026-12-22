@@ -72,28 +72,27 @@ def test_pie_header_before_value():
     assert row.index(ROLE_HEADER_SWATCHED) < row.index("User count")
 
 
-def test_pie_carries_percent_and_grand_total():
-    """Pie/donut: % leads, raw beneath, grand total footer (always -- pie
-    values are inherently one commensurable unit)."""
+def test_pie_reads_share_then_value_and_no_total():
+    """Pie/donut: the share leads, the raw value beneath. Shares always add to 100%,
+    so the hover names no grand total."""
     chart = {"type": "pie", "theta": "user_count", "color": "plan"}
     labels = _render_pie(chart, _PIE_DATA)
     row = next(lb for lb in labels if f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb)
     assert "%: 72%" in row, row
     assert "User count: 8.5" in row, row
-    assert f"{ROLE_TOTAL}Σ: 11.8" in row, row
-    assert row.index("%: ") < row.index("User count") < row.index(f"{ROLE_TOTAL}Σ")
+    assert ROLE_TOTAL not in row, row
+    assert "Σ" not in row, row
+    assert row.index("%: ") < row.index("User count")
 
 
-def test_pie_mutes_raw_count_and_total_but_not_the_share_lead():
-    """On a pie the share % is the lead; the raw slice count and the grand
-    total are context, so both carry the MUTED marker (rendered low-contrast)
-    while the share % and swatched header do not."""
+def test_pie_mutes_raw_count_but_not_the_share():
+    """On a pie the raw slice count is context, so it carries the MUTED
+    marker (rendered low-contrast) while the share % and swatched header
+    do not."""
     chart = {"type": "pie", "theta": "user_count", "color": "plan"}
     labels = _render_pie(chart, _PIE_DATA)
     row = next(lb for lb in labels if f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb)
-    # raw count and total are muted (MUTED prepended, composing with ROLE_TOTAL)
     assert f"{MUTED}User count: 8.5" in row, row
-    assert f"{MUTED}{ROLE_TOTAL}Σ: 11.8" in row, row
     # the share % lead and the header are NOT muted
     assert f"{MUTED}%: " not in row, row
     assert f"{MUTED}{ROLE_HEADER_SWATCHED}" not in row, row

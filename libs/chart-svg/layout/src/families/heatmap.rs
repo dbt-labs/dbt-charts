@@ -261,7 +261,8 @@ fn strip_key(heat: &Heatmap, plan: &PatternPlan, title: Option<&str>, width: f64
 
 /// The cells on a plot of `plot`: a rect per cell on the band grid, each described by its hover text. A mirrored y
 /// axis adds a ghost layer after them, an invisible rule per cell from its center back to the plot's origin, stroked in
-/// its fill and described as the cell is (`heatmap.rs::cell_nodes`). A linked cell's rect and rule stand in its link.
+/// its fill and described as the cell is (`heatmap.rs::cell_nodes`). A linked cell's rect and rule stand in its link. A rect
+/// whose own value prints in its cell carries `data-dbt-printed`.
 pub(crate) fn cell_nodes<'c>(context: &Context, heat: &Heatmap, bands: (&[String], &[String]), cells: impl Iterator<Item = (&'c HeatCell, &'c PatternPaint)>, plot: Size, marks: &CellMarks, mirrored: bool, (canvas, book): (&str, &FontBook)) -> Result<Vec<Node>, Diagnostic> {
     // A panel that narrows its bands stands each cell on its band's place among the panel's own.
     let place = |own: &[String], shared: &[String], at: usize| -> Result<usize, Diagnostic> {
@@ -301,7 +302,6 @@ pub(crate) fn cell_nodes<'c>(context: &Context, heat: &Heatmap, bands: (&[String
         if heat.gap > 0.0 {
             rect.attrs = rect.attrs.quick("shape-rendering", "crispEdges");
         }
-        nodes.push(described(linked(rect), aria.as_deref()).map_err(diag::err_internal)?);
         if let (Some(face), Some(label)) = (&heat.labels, &cell.label) {
             let (ink, ground) = cell_label_ink(label.ink.as_deref(), &face.neutral, canvas, cell_paint.color(), &mark.label_on, label.names_series)?;
             let text = match &label.text {
@@ -312,14 +312,23 @@ pub(crate) fn cell_nodes<'c>(context: &Context, heat: &Heatmap, bands: (&[String
                 described_label |= aria.is_some();
                 labels.extend(cell_label_ground(ground.as_deref(), &text, (cx, cy, x.bandwidth, y.bandwidth), face.size));
                 labels.push(linked(text));
+                // The x-ray shows whenever the pointer is on its card, so its value counts as printed too.
+                if label.states_value {
+                    rect.attrs = rect.attrs.quick("data-dbt-printed", "");
+                }
             }
         }
+        nodes.push(described(linked(rect), aria.as_deref()).map_err(diag::err_internal)?);
         if mirrored {
             let rule = GhostRule { aria: aria.as_deref(), x: cx + x.bandwidth / 2.0, y: cy + y.bandwidth / 2.0, stroke: cell_paint.color() };
             rules.push(linked(ghost_rule(&rule, GhostRun::ToOrigin).map_err(diag::err_internal)?));
         }
     }
-    nodes.extend(value_label_layer(labels, described_label).map_err(diag::err_internal)?);
+    let labels = value_label_layer(labels, described_label).map_err(diag::err_internal)?;
+    match heat.labels_xray {
+        Some(on_hover) => nodes.push(crate::plot::xray::values(labels, on_hover)),
+        None => nodes.extend(labels),
+    }
     if !rules.is_empty() {
         nodes.push(ghost_layer(rules).map_err(diag::err_internal)?);
     }
@@ -546,6 +555,15 @@ impl HeatmapCard<'_> {
         let x_side = if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom };
         let mut x_axis = band_axis(Bands::Grid { text: &x_text, grain: heat.x_grain, fiscal: heat.x_fiscal, frozen: x_frozen, format: heat.x_format.as_deref(), within: None, pad_over: None }, &x_style, &x_parts, x_side, (width, width), false, &env)?;
         x_axis.geometry.at_start = heat.label_divides;
+        // A tilted axis on the divides that parity thins lies level if level keeps at least as many labels.
+        if heat.label_divides && x_frozen.is_none() && x_axis.axis.parity() && x_axis.axis.angle() != 0.0 {
+            let mut level = band_axis(Bands::Grid { text: &x_text, grain: heat.x_grain, fiscal: heat.x_fiscal, frozen: Some(0.0), format: heat.x_format.as_deref(), within: None, pad_over: None }, &x_style, &x_parts, x_side, (width, width), false, &env)?;
+            level.geometry.at_start = true;
+            let shown = |plan: &crate::plot::band_axis::BandPlan<'_>| plan.axis.place(&plan.geometry, width).labels.iter().filter(|label| label.visible).count();
+            if shown(&level) >= shown(&x_axis) {
+                x_axis = level;
+            }
+        }
         let y_side = match y_parts.edge {
             Edge::Left => Side::Left,
             Edge::Right => Side::RightAway,
@@ -717,6 +735,7 @@ impl HeatmapCard<'_> {
 
         let mut x_planned = band_planned(x_axis.place(at)?, &x_parts, ("X", true), (&heat.x.domain, x_axis.blanks), (x_axis.axis.angle().rem_euclid(360.0), &heat.x_label_fills));
         x_planned.boundaries = x_axis.boundary_xs(at.width);
+        x_planned.parity = x_axis.axis.parity();
         x_planned.above = x_side == Side::Top;
         x_planned.unpainted = x_parts.labels_unpainted;
         let mut y_planned = band_planned(y_axis.place(at)?, &y_parts, ("Y", false), (&heat.y.domain, y_text.iter().any(String::is_empty)), (y_axis.axis.angle().rem_euclid(360.0), &[]));

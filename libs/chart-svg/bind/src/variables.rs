@@ -160,8 +160,9 @@ pub struct Segment {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Control {
     pub name: String,
-    /// A `variables:` ref brought the variable in from another file: its control is no authored handle here.
-    pub imported: bool,
+    /// Declared elsewhere: a `variables:` ref brought it in from another file, or the band only lists
+    /// it. Its control is no authored handle here.
+    pub elsewhere: bool,
     pub widget: Widget,
     pub label: String,
     /// The text the field draws; a checkbox draws none.
@@ -273,14 +274,41 @@ fn controls_language() -> Result<String, Diagnostic> {
     Ok(format!("{{{}}}", entries.join(", ")))
 }
 
-/// Settles every visible variable of `body` over the values `run` resolved. `style` is the
-/// body's total style.
-pub fn controls(context: &Context, body: &BoardBody, run: &RunResult, style: &Style, styles: &ChartStyles) -> Result<Controls, Diagnostic> {
-    let list = body
+/// What a band draws: the variables its board declares visible, or each one its list names.
+pub struct Drawn<'a> {
+    pub variables: Vec<(&'a str, &'a Variable)>,
+    /// The band lists its variables: they are declared, and edited, elsewhere.
+    pub listed: bool,
+}
+
+/// What `body`'s band draws. A listed name is the variable as `board` (the root body) declares it
+/// anywhere in its tree, whatever its `visible`.
+pub fn drawn<'a>(body: &'a BoardBody, board: &'a BoardBody) -> Result<Drawn<'a>, Diagnostic> {
+    if body.variables.listed.is_empty() {
+        let variables = body.variables.declared.iter().filter(|(_, v)| v.visible).map(|(n, v)| (n.as_str(), v)).collect();
+        return Ok(Drawn { variables, listed: false });
+    }
+    let declared = board.declared_variables();
+    let variables = body
+        .variables
+        .listed
+        .iter()
+        .map(|name| {
+            declared.iter().find(|(n, _)| n == name).copied().ok_or_else(|| {
+                diag::err_internal(format!("the listed variable `{name}` is declared by no board, which compile refuses"))
+            })
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(Drawn { variables, listed: true })
+}
+
+/// Settles each variable a band draws over the values `run` resolved. `style` is the band's
+/// board's total style.
+pub fn controls(context: &Context, drawn: &Drawn, run: &RunResult, style: &Style, styles: &ChartStyles) -> Result<Controls, Diagnostic> {
+    let list = drawn
         .variables
         .iter()
-        .filter(|(_, variable)| variable.visible)
-        .map(|(name, variable)| control(context, name, variable, run, style, styles))
+        .map(|(name, variable)| control(context, name, variable, drawn.listed, run, style, styles))
         .collect::<Result<Vec<_>, _>>()?;
     // `render_variables_strip_svg`: any control's name, or any legend view, among the caller's.
     let reset_enabled = list.iter().any(|c| run.overridden.contains(&c.name))
@@ -305,6 +333,7 @@ pub fn controls(context: &Context, body: &BoardBody, run: &RunResult, style: &St
 fn control(context: &Context,
     name: &str,
     variable: &Variable,
+    elsewhere_listed: bool,
     run: &RunResult,
     style: &Style,
     styles: &ChartStyles,
@@ -416,7 +445,7 @@ fn control(context: &Context,
     };
     let mut control = Control {
         name: name.to_string(),
-        imported: styles.imported_variables.contains(name),
+        elsewhere: elsewhere_listed || styles.imported_variables.contains(name),
         widget,
         label,
         value: String::new(),

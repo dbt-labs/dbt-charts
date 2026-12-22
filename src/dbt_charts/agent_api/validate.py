@@ -16,6 +16,7 @@ from dbt_charts.agent_api._paths import (
     resolution_error_diagnostic,
     resolve_board_path,
 )
+from dbt_charts.agent_api.board_checks import check_compiled
 from dbt_charts.core.board import partition_compile_warnings
 from dbt_charts.core.diagnostics import (
     ERR_FILE_NOT_FOUND,
@@ -237,10 +238,6 @@ def _validate_resolved(
 
     *named* is true for a path the user typed, false for one a folder listed.
     """
-    from dbt_charts.core.dbt_model_columns import check_model_columns
-    from dbt_charts.core.dbt_ref_check import check_manifest_refs
-    from dbt_charts.core.link_targets import check_link_targets
-
     if not resolved.exists():
         return ValidateResult(
             success=False,
@@ -322,21 +319,8 @@ def _validate_resolved(
         )
 
     facts = parse_host_facts(compiled.host_facts_json())
-    found = [
-        wire_diagnostic(wire)
-        for wire in (*compiled.diagnostics(), *compiled.validate_findings())
-    ]
-    errors = [*lock_errors, *(d for d in found if d.level == "error")]
-    warnings = [d for d in found if d.level == "warning"]
-    # A board declares no sources of its own; the project's are the registry.
-    for diagnostic in check_manifest_refs(facts["queries"], project):
-        (errors if diagnostic.level == "error" else warnings).append(diagnostic)
-    for diagnostic in check_model_columns(facts["queries"], project):
-        if diagnostic.level == "warning":
-            warnings.append(diagnostic)
-        elif diagnostic not in errors:
-            errors.append(diagnostic)
-    warnings += check_link_targets(facts["links"], project, resolved.relpath)
+    found_errors, warnings = check_compiled(compiled, project, resolved.relpath)
+    errors = [*lock_errors, *found_errors]
 
     # The warehouse tier runs last and only on a board that already compiled —
     # it appends to the stateless findings rather than standing in for them.

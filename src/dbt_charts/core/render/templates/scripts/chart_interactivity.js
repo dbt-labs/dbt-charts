@@ -2309,36 +2309,7 @@
 
     /*{# dependent value row (today's label -> value shape); the footer total #}*/
     /*{# reuses it with a top border + heavier weight instead of a new layout. #}*/
-    /*{# Splits a number-shaped display value around its decimal point so a #}*/
-    /*{# column of them lines up on it: prefix + integer part, then the point, #}*/
-    /*{# fraction and suffix. null when the value isn't number-shaped (a date). #}*/
-    const DECIMAL_SHAPE = /^([^\d]*[\d,]*\d)(\.\d+)?([^\d]*)$/;
-    function decimalParts(value) {
-        const m = DECIMAL_SHAPE.exec(String(value));
-        return m ? { whole: m[1], tail: (m[2] || '') + m[3] } : null;
-    }
-
-    /*{# The widest tail (point, fraction, suffix) among a tooltip's numbers, #}*/
-    /*{# `tooltip:` rows included, in ch: every tail cell takes this width, so #}*/
-    /*{# the points share one x. #}*/
-    function decimalTailWidth(entries) {
-        let widest = 0;
-        entries.forEach(function (e) {
-            const parts = e.role === 'value' || (e.role === 'extra' && !e.link) ? decimalParts(e.value) : null;
-            if (parts) widest = Math.max(widest, parts.tail.length);
-        });
-        return widest;
-    }
-
-    function alignedValue(value, tailWidth) {
-        const parts = tailWidth ? decimalParts(value) : null;
-        if (!parts) return formatValue(value);
-        return escapeHtml(parts.whole) +
-            '<span style="display:inline-block;white-space:pre;text-align:left;min-width:' + tailWidth + 'ch;">' +
-            escapeHtml(parts.tail) + '</span>';
-    }
-
-    function valueRow(entry, ts, isTotal, tailWidth, dividerAbove) {
+    function valueRow(entry, ts, isTotal, dividerAbove) {
         const ruled = isTotal || dividerAbove;
         const rowStyle = ruled
             ? 'display:flex;justify-content:space-between;gap:' + ts.gap + 'px;margin-top:4px;padding-top:4px;border-top:' + DIVIDER_WIDTH + 'px solid ' + ts.border.color + ';'
@@ -2351,7 +2322,7 @@
         return (
             '<div style="' + rowStyle + '">' +
                 '<span style="display:flex;align-items:center;color:' + ts.label.font.color + ';font-weight:' + labelWeight + ';">' + (entry.swatch ? seriesSwatch(entry.swatch) : '') + escapeHtml(entry.label) + '</span>' +
-                '<span style="color:' + valueColor + ';font-weight:' + ts.value.font.weight + ';text-align:right;font-variant-numeric:tabular-nums lining-nums;' + (entry.link ? 'min-width:0;' : '') + '">' + (entry.link ? extraValueHtml(entry, ts) : alignedValue(entry.value, tailWidth)) + '</span>' +
+                '<span style="color:' + valueColor + ';font-weight:' + ts.value.font.weight + ';text-align:right;font-variant-numeric:tabular-nums lining-nums;' + (entry.link ? 'min-width:0;' : '') + '">' + (entry.link ? extraValueHtml(entry, ts) : formatValue(entry.value)) + '</span>' +
             '</div>'
         );
     }
@@ -2367,7 +2338,6 @@
     /*{# A value row with nothing to say (an optional second line, like a #}*/
     /*{# duration's other unit when it matches the first) is left out. #}*/
     function singleMarkHtml(entries, seriesColor, ts, glyph) {
-        const tailWidth = decimalTailWidth(entries);
         let dividerDrawn = false;
         return entries.map(function (entry) {
             if (entry.role === 'header') return headerRow(entry, seriesColor, ts, glyph);
@@ -2377,9 +2347,9 @@
             if (entry.role === 'extra') {
                 const ruled = !dividerDrawn;
                 dividerDrawn = true;
-                return valueRow(entry, ts, false, tailWidth, ruled);
+                return valueRow(entry, ts, false, ruled);
             }
-            return valueRow(entry, ts, entry.role === 'total', tailWidth, false);
+            return valueRow(entry, ts, entry.role === 'total', false);
         }).join('');
     }
 
@@ -2739,6 +2709,16 @@
                 : singleMarkHtml(lone.entries, markSeriesColor(lone.mark), ts, glyphSwatch(lone.mark))) + linkHint;
             syncChildren(state.tooltip, tooltipTemplate.content);
         };
+        /*{# Each fact once: a mark whose value prints on it (`data-dbt-printed`: #}*/
+        /*{# its label, or the x-ray its hovered card shows) draws no card, only #}*/
+        /*{# its emphasis. A heatmap cell's label shares its description and #}*/
+        /*{# follows it, so the one match is the cell whichever is hovered. #}*/
+        if (!useXUnified && matches.length === 1 && matches[0].mark.hasAttribute('data-dbt-printed')) {
+            state.tooltip.style.display = 'none';
+            applyHoverEmphasis(state, mark, { [lone.mark.getAttribute('aria-label')]: true });
+            applyHoverMarkers(state, mark, [{ mark: lone.mark }]);
+            return;
+        }
         draw(matches.length);
         state.tooltip.style.display = 'block';
         if (useXUnified && matches.length > 3) {

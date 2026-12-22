@@ -99,7 +99,15 @@ _SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # refresh_token, access_token, private_key_passphrase, sslkey, and bigquery
 # credentials_base64 — are not yet covered here.
 KNOWN_SECRET_FIELDS: frozenset[str] = frozenset(
-    {"password", "private_key", "keyfile_json", "token", "secret", "client_secret"}
+    {
+        "password",
+        "private_key",
+        "keyfile_json",
+        "token",
+        "secret",
+        "client_secret",
+        "motherduck_token",
+    }
 )
 
 

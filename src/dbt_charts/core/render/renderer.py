@@ -34,7 +34,6 @@ from typing import Any
 from dbt_charts import _engine
 from dbt_charts.core.config import (
     get_geo_sources,
-    get_rendering_config,
     resolve_max_workers,
 )
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
@@ -65,7 +64,7 @@ from dbt_charts.core.render.controls import (
     interactive_controls,
     page_runtime,
 )
-from dbt_charts.core.render.converters import to_html, to_pdf, to_png
+from dbt_charts.core.render.converters import export_svg, to_html
 from dbt_charts.core.render.dir_context import engine_values
 from dbt_charts.core.render.engine import query_truncations
 from dbt_charts.core.render.engine_cell import (
@@ -735,13 +734,10 @@ def _render(
         )
 
     elif format == "png":
-        png_scale = options.get("scale")
-        if png_scale is None:
-            png_scale = get_rendering_config().png.scale
         return RenderResult(
             query_ms=query_ms,
             prefetch_query_names=prefetch_query_names,
-            output=to_png(strip_pagination_chrome(svg_content), png_scale),
+            output=export_svg(svg_content, "png", options.get("scale")),
             chart_errors=error_collector,
             payload_errors=error_collector,
             warnings=render_warnings,
@@ -752,7 +748,7 @@ def _render(
         return RenderResult(
             query_ms=query_ms,
             prefetch_query_names=prefetch_query_names,
-            output=to_pdf(strip_pagination_chrome(svg_content)),
+            output=export_svg(svg_content, "pdf"),
             chart_errors=error_collector,
             payload_errors=error_collector,
             warnings=render_warnings,

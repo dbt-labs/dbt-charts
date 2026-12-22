@@ -65,7 +65,7 @@ pub(crate) fn focus(
             unset => *unset = Tri::Value(Box::new(style)),
         }
     }
-    patch.body.variables.retain(|name, _| needed.contains(name));
+    patch.body.variables.declared.retain(|name, _| needed.contains(name));
     keep_declared(&mut patch, elsewhere, |name| needed.contains(name));
     patch.body.layout = Some(LayoutPatch::Rows(vec![LayoutItemPatch::Chart(key.clone())]));
     patch.body.title = Tri::Unset;
@@ -95,8 +95,17 @@ pub(crate) fn focus_item(patch: Stage<Filled>, at: usize, all: &Dependencies) ->
     let mut placed = Vec::new();
     placed_charts_of_item(&item, &mut placed);
     let needed: std::collections::BTreeSet<&String> = placed.iter().filter_map(|id| all.charts.get(id.as_str())).flatten().collect();
-    patch.body.variables.retain(|name, _| needed.contains(name));
-    keep_declared(&mut patch, elsewhere, |name| needed.contains(name));
+    // A variable the item lists stays declared too, hidden where no chart reads it: the list draws it.
+    let mut listed = Vec::new();
+    listed_variables(&item, &mut listed);
+    let kept = |name: &String| needed.contains(name) || listed.contains(name);
+    patch.body.variables.declared.retain(|name, _| kept(name));
+    for (name, variable) in patch.body.variables.declared.iter_mut() {
+        if !needed.contains(name) {
+            variable.visible = Some(false);
+        }
+    }
+    keep_declared(&mut patch, elsewhere, kept);
     patch.body.layout = Some(LayoutPatch::Rows(vec![item]));
     patch.body.title = Tri::Unset;
     patch.width = Tri::Unset;
@@ -106,18 +115,40 @@ pub(crate) fn focus_item(patch: Stage<Filled>, at: usize, all: &Dependencies) ->
 /// Declares hidden, on the focused board, each of `elsewhere` that `needed` names and it does not declare itself.
 fn keep_declared(patch: &mut Patch, elsewhere: Vec<(String, <Variable as Leaf>::Patch)>, needed: impl Fn(&String) -> bool) {
     for (name, variable) in elsewhere {
-        if needed(&name) && !patch.body.variables.contains_key(&name) {
+        if needed(&name) && !patch.body.variables.declared.contains_key(&name) {
             let mut hidden = variable;
             hidden.visible = Some(false);
-            patch.body.variables.insert(name, hidden);
+            patch.body.variables.declared.insert(name, hidden);
         }
+    }
+}
+
+/// The names the boards nested in `item` list under `variables:`.
+fn listed_variables(item: &LayoutItemPatch, out: &mut Vec<String>) {
+    let LayoutItemPatch::Board(board) = item else { return };
+    let mut boards = vec![&board.body];
+    while let Some(body) = boards.pop() {
+        out.extend(body.variables.listed.iter().cloned());
+        let Some(layout) = &body.layout else { continue };
+        match layout {
+            LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => boards.extend(items.iter().filter_map(nested_body)),
+            LayoutPatch::Grid(grid) => boards.extend(grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).filter_map(nested_body)),
+            LayoutPatch::Tabs(tabs) => boards.extend(tabs.values().map(|tab| &tab.body)),
+        }
+    }
+}
+
+fn nested_body(item: &LayoutItemPatch) -> Option<&board_model::board::BoardBodyPatch> {
+    match item {
+        LayoutItemPatch::Board(board) => Some(&board.body),
+        _ => None,
     }
 }
 
 /// The variables the boards nested in `item` declare.
 fn declared_variables(item: &LayoutItemPatch, out: &mut Vec<(String, <Variable as Leaf>::Patch)>) {
     if let LayoutItemPatch::Board(board) = item {
-        out.extend(board.body.variables.iter().map(|(name, variable)| (name.clone(), variable.clone())));
+        out.extend(board.body.variables.declared.iter().map(|(name, variable)| (name.clone(), variable.clone())));
         board.body.layout.iter().for_each(|layout| declared_in_layout(layout, out));
     }
 }
@@ -128,7 +159,7 @@ fn declared_in_layout(layout: &LayoutPatch, out: &mut Vec<(String, <Variable as 
         LayoutPatch::Grid(grid) => grid.items.iter().flatten().filter_map(|c| c.item.as_ref()).for_each(|i| declared_variables(i, out)),
         LayoutPatch::Tabs(tabs) => {
             for tab in tabs.values() {
-                out.extend(tab.body.variables.iter().map(|(name, variable)| (name.clone(), variable.clone())));
+                out.extend(tab.body.variables.declared.iter().map(|(name, variable)| (name.clone(), variable.clone())));
                 tab.body.layout.iter().for_each(|layout| declared_in_layout(layout, out));
             }
         }

@@ -54,18 +54,17 @@ pub(super) fn marks(mark: &SparkMark, (width, height): (f64, f64), theme: &Spark
             ]
         }
         SparkMark::Line { values, color, last_visible, min_max_visible } => {
-            let points = points(values, (width, height), theme);
+            let (points, _) = points(values, (width, height), theme, false);
             let mut nodes = Vec::new();
             line(&mut nodes, values, &points, color, (*last_visible, *min_max_visible), row);
             nodes
         }
         SparkMark::Area { values, color, fill_opacity, last_visible } => {
-            let points = points(values, (width, height), theme);
+            let (points, zero_y) = points(values, (width, height), theme, true);
             let padding = &theme.padding;
-            let bottom_y = height - padding.bottom;
             let first_x = padding.left;
             let last_x = padding.left + (width - (padding.left + padding.right));
-            let outline = std::iter::once((first_x, bottom_y)).chain(points.iter().copied()).chain([(last_x, bottom_y)]).collect();
+            let outline = std::iter::once((first_x, zero_y)).chain(points.iter().copied()).chain([(last_x, zero_y)]).collect();
             let mut nodes = vec![Node::poly(role(row), outline, true, Attrs::new().quick("fill", color.as_str()).num("fill-opacity", *fill_opacity))];
             line(&mut nodes, values, &points, color, (*last_visible, false), row);
             nodes
@@ -112,38 +111,29 @@ fn column(value: f64, max: f64, (width, height): (f64, f64), color: &str, radius
     if fill_height > 0.0 { vec![rounded(row, (0.0, tenth(fill_y), width, tenth(fill_height)), radius, color)] } else { Vec::new() }
 }
 
-/// `render_spark_columns`: laid out from the array's own values, min-rebased when every value is non-negative and
-/// about a zero midline the moment any is negative. A non-finite value keeps its slot and draws no bar.
+/// `render_spark_columns`: bars from zero, on the floor when no value is negative and about a midline the moment any is,
+/// scaled to the array's largest magnitude. A non-finite value keeps its slot and draws no bar.
 fn columns(values: &[f64], (width, height): (f64, f64), color: &str, negative: Option<&str>, theme: &SparkStyle, row: usize) -> Vec<Node> {
     let style = &theme.columns;
     let plot_height = height - 2.0 * style.padding;
     let bar_width = (width - style.gap * (values.len() as f64 - 1.0)) / values.len() as f64;
-    let finite: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
-    let has_negative = finite.iter().any(|v| *v < 0.0);
-    let mut nodes = Vec::new();
-    let mut bar = |x: f64, y: f64, bar_height: f64, fill: &str| nodes.push(rounded(row, (tenth(x), tenth(y), tenth(bar_width), tenth(bar_height)), style.border.radius, fill));
-    if has_negative {
-        let max_abs = finite.iter().fold(0.0_f64, |acc, v| acc.max(v.abs()));
-        let half = plot_height / 2.0;
-        let mid_y = style.padding + half;
-        for (i, &val) in values.iter().enumerate().filter(|(_, v)| v.is_finite()) {
+    let finite = || values.iter().copied().filter(|v| v.is_finite());
+    let signed = finite().any(|v| v < 0.0);
+    let max_abs = finite().fold(0.0_f64, |acc, v| acc.max(v.abs()));
+    let extent = if signed { plot_height / 2.0 } else { plot_height };
+    let zero_y = style.padding + extent;
+    values
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_finite())
+        .map(|(i, &val)| {
             let x = i as f64 * (bar_width + style.gap);
-            let (fraction, is_negative) = signed_fraction(val, max_abs, true);
-            let bar_height = style.min_bar_height.max(fraction * half);
-            let (y, fill) = if is_negative { (mid_y, negative.unwrap_or(color)) } else { (mid_y - bar_height, color) };
-            bar(x, y, bar_height, fill);
-        }
-    } else {
-        let min_val = finite.iter().copied().fold(f64::INFINITY, f64::min);
-        let max_val = finite.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let value_range = max_val - min_val;
-        for (i, &val) in values.iter().enumerate().filter(|(_, v)| v.is_finite()) {
-            let x = i as f64 * (bar_width + style.gap);
-            let bar_height = if value_range > 0.0 { style.min_bar_height.max(((val - min_val) / value_range) * plot_height) } else { plot_height / 2.0 };
-            bar(x, height - style.padding - bar_height, bar_height, color);
-        }
-    }
-    nodes
+            let (fraction, is_negative) = signed_fraction(val, max_abs, signed);
+            let bar_height = style.min_bar_height.max(fraction * extent);
+            let (y, fill) = if is_negative { (zero_y, negative.unwrap_or(color)) } else { (zero_y - bar_height, color) };
+            rounded(row, (tenth(x), tenth(y), tenth(bar_width), tenth(bar_height)), style.border.radius, fill)
+        })
+        .collect()
 }
 
 /// `render_empty_spark`: a dashed rule across the vertical middle, for a `line` or `columns` cell over no value.
@@ -157,25 +147,28 @@ fn empty(width: f64, height: f64, theme: &SparkStyle, row: usize) -> Result<Node
     Ok(Node::line(role(row), (inset, height / 2.0), (width - inset, height / 2.0), attrs))
 }
 
-/// For a series of two or more values: x is `padding.left + i/(n-1) * plot_width`, y maps
-/// `[min, max]` onto the plot height (a flat series sits on `padding.top + plot_height/2`), both snapped to a tenth.
-fn points(values: &[f64], (width, height): (f64, f64), theme: &SparkStyle) -> Vec<(f64, f64)> {
+/// For a series of two or more values: x is `padding.left + i/(n-1) * plot_width`, and y maps the domain onto the plot
+/// height, both snapped to a tenth. A line's domain is `[min, max]`, a flat one on the midline; `from_zero` (an area)
+/// stretches it to hold zero, an all-zero one on the floor. Also returns zero's y, which an area fills to.
+fn points(values: &[f64], (width, height): (f64, f64), theme: &SparkStyle, from_zero: bool) -> (Vec<(f64, f64)>, f64) {
     let padding = &theme.padding;
     let min_val = values.iter().cloned().fold(f64::INFINITY, f64::min);
     let max_val = values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let value_range = max_val - min_val;
+    let (low, high) = if from_zero { (min_val.min(0.0), max_val.max(0.0)) } else { (min_val, max_val) };
     let plot_width = width - (padding.left + padding.right);
     let plot_height = height - (padding.top + padding.bottom);
+    let y_of = |val: f64| {
+        if high > low {
+            padding.top + (1.0 - (val - low) / (high - low)) * plot_height
+        } else if from_zero {
+            padding.top + plot_height
+        } else {
+            padding.top + plot_height / 2.0
+        }
+    };
     let last_index = (values.len() - 1) as f64;
-    values
-        .iter()
-        .enumerate()
-        .map(|(i, &val)| {
-            let x = padding.left + (i as f64 / last_index) * plot_width;
-            let y = if value_range > 0.0 { padding.top + (1.0 - (val - min_val) / value_range) * plot_height } else { padding.top + plot_height / 2.0 };
-            (tenth(x), tenth(y))
-        })
-        .collect()
+    let points = values.iter().enumerate().map(|(i, &val)| (tenth(padding.left + (i as f64 / last_index) * plot_width), tenth(y_of(val)))).collect();
+    (points, y_of(0.0))
 }
 
 /// `emit_spark_line`: the polyline through `points`, then the optional dots: the last point with `r="2.5"`, then the

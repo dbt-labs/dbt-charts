@@ -217,8 +217,6 @@
   "tooltip.difference": "Разница",
   "tooltip.duration": "Длительность",
   "tooltip.in": "Вход",
-  "tooltip.latitude": "Широта",
-  "tooltip.longitude": "Долгота",
   "tooltip.out": "Выход",
   "tooltip.series": "Серия",
   "tooltip.share_of": "Доля от {node}",

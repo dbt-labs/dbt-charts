@@ -10,7 +10,7 @@ use model_core::{At, Build};
 type Patch = <board_model::board::Board as model_core::Leaf>::Patch;
 
 pub(crate) fn check(patch: &Patch) -> Result<(), CompileError> {
-    for (name, var) in &patch.body.variables {
+    for (name, var) in &patch.body.variables.declared {
         let var = Variable::build(var.clone(), &At::ROOT).map_err(|e| CompileError::internal(format!("{e:?}")))?;
         crate::values::check_declaration(name, &var).map_err(|d| CompileError::Invalid(vec![d]))?;
     }

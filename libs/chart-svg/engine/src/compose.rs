@@ -1353,7 +1353,8 @@ pub(crate) fn board<F: EngineFacts>(
         spacing: RefCell::new(Vec::new()),
     };
     let content_width = (laid.width - 2.0 * page_padding).max(0.0);
-    let controls = bind::variables::controls(&slots.styles.context, body, run, total, slots.styles)?;
+    let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None, live: run.env.interactive_controls };
+    let controls = slots.controls.get(&ItemId::root()).unwrap_or(&none);
     // The root's layout keeps the items it hides and then draws as an empty rectangle
     // with the gap before it: a layout "has items" when it authors any, hidden ones included.
     let has_items = crate::slot::authored_items(body);
@@ -1381,7 +1382,7 @@ pub(crate) fn board<F: EngineFacts>(
         &words,
         &frame,
         book,
-        &controls,
+        controls,
         content_width,
         root_canvas.as_deref(),
         HeaderProse {

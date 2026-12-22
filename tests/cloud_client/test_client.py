@@ -13,6 +13,7 @@ from dbt_charts.cloud_client.client import CloudClient
 from dbt_charts.cloud_client.contract import ErrorCode, OrgSummary, SetupStage
 from dbt_charts.cloud_client.errors import (
     ApiFailed,
+    CloudTooOld,
     CredentialMissing,
     InvalidCredential,
     InvalidPathSegment,
@@ -98,6 +99,42 @@ def test_status_parses_the_state_machine() -> None:
 
     assert status.stage is SetupStage.UNMAPPED_SOURCES
     assert status.next_step == "Map source `db` to a connection."
+
+
+def test_a_status_without_the_sync_fields_reads_them_as_unknown() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "stage": "done",
+                "next_step": None,
+                "connection_count": 1,
+                "tested_connection_count": 1,
+                "projects": [
+                    {
+                        "slug": "analytics",
+                        "stage": "done",
+                        "synced": True,
+                        "unmapped_source_count": 0,
+                        "board_count": 1,
+                        "unrendered_board_count": 0,
+                        "rendering_board_count": 0,
+                        "failed_board_count": 0,
+                        "failed_board_slugs": [],
+                    }
+                ],
+            },
+        )
+
+    with client(handler) as cloud:
+        project = cloud.org_status("acme-data").projects[0]
+
+    assert project.serving_branch is None
+    assert project.last_synced_at is None
+    assert project.synced_commit is None
+    assert project.sync_error is None
+    assert project.sync_state is None
+    assert project.sync_requested_at is None
 
 
 def test_api_error_payload_becomes_a_typed_failure() -> None:
@@ -733,6 +770,30 @@ def test_comment_calls_hit_the_board_scoped_routes_with_their_payloads() -> None
         ("POST", f"{base}/c-1/resolve", "", {}),
         ("POST", f"{base}/c-1/reopen", "", {}),
     ]
+
+
+def test_a_board_refresh_keeps_the_board_path() -> None:
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        return httpx.Response(200, json={"slug": "finance/revenue"})
+
+    with client(handler) as cloud:
+        result = cloud.refresh_board("acme", "an", "finance/revenue")
+
+    assert result.slug == "finance/revenue"
+    assert seen == [
+        ("POST", "/api/orgs/acme/projects/an/boards/finance/revenue/refresh")
+    ]
+
+
+def test_a_board_refresh_against_an_older_cloud_says_it_predates_the_call() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, text="Not Found")
+
+    with client(handler) as cloud, pytest.raises(CloudTooOld):
+        cloud.refresh_board("acme", "an", "revenue")
 
 
 def test_a_board_path_cannot_escape_its_route() -> None:

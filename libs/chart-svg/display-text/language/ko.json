@@ -184,8 +184,6 @@
   "tooltip.difference": "차이",
   "tooltip.duration": "기간",
   "tooltip.in": "유입",
-  "tooltip.latitude": "위도",
-  "tooltip.longitude": "경도",
   "tooltip.out": "유출",
   "tooltip.series": "시리즈",
   "tooltip.share_of": "{node} 대비 비중",

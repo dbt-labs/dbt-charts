@@ -148,12 +148,20 @@ fn section(schema: &Schema, model: &SchemaModel, required: &BTreeSet<&str>) -> S
                 .unwrap_or_default(),
             _ => String::new(),
         };
-        let ty = match (p.ty, reference_model(p.key)) {
-            (Ty::Map(values), Some(reference)) => format!(
+        let sugared = |values: &Ty, reference: &str| {
+            format!(
                 "dict[str, {} \\| str \\| [{reference}](#{})]",
                 cell(schema, values),
                 anchor(reference)
-            ),
+            )
+        };
+        let ty = match (p.ty, reference_model(p.key)) {
+            (Ty::Map(values), Some(reference)) => sugared(values, reference),
+            // `variables` is also a list of names.
+            (Ty::Accept(map, other), Some(reference)) => match &**map {
+                Ty::Map(values) => format!("{} \\| {}", sugared(values, reference), cell(schema, other)),
+                _ => cell(schema, p.ty),
+            },
             _ => cell(schema, p.ty),
         };
         rows.push(Row {

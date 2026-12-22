@@ -59,7 +59,7 @@ use diagnostic::{codes, diag, Diagnostic};
 use pyrepr::py_str_repr;
 use board_model::rule::Auto;
 use model_core::{Engine, Tri};
-use crate::formats::{authored_over, column_format, Kind as FormatKind, Tiers};
+use crate::formats::{hover_register, Notation, authored_over, column_format, Kind as FormatKind, Tiers};
 
 use std::borrow::Cow;
 
@@ -512,7 +512,7 @@ fn label_format(context: &Context, own: Option<&board_model::primitives::NumberT
         None => axis_format.label_fallback(Some(painted), run, axis_shown)?,
         Some(authored) => {
             let authored = authored_over(&[Tri::Value(authored)]).expect("a set `format:` reads as a format");
-            (column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(context), None, None, painted)?, None)
+            (column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), painted)?, None)
         }
     })
 }
@@ -764,10 +764,11 @@ pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &P
         .as_ref()
         .map(|authored| {
             let authored = authored_over(&[Tri::Value(authored)]).expect("a set `format:` reads as a format");
-            column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(context), None, None, &painted)
+            column_format(FormatKind::Number, Tiers { own: Some(&authored), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), &painted)
         })
         .transpose()?;
-    let paint = |value: f64| format.as_ref().unwrap_or(layer_format).paint_label(locale, value).map_err(String::from);
+    let labeled = layer_format.with_register(Notation::Narrative);
+    let paint = |value: f64| format.as_ref().unwrap_or(&labeled).paint_label(locale, value).map_err(String::from);
     let field_is_text = base.field.as_ref().is_some_and(|field| crate::value_labels::field_is_text(rows, field));
     let mut held = vec![0; panel_count];
     let mut sites = Vec::new();
@@ -2171,16 +2172,23 @@ pub(crate) fn plotted(
     }
     // Panels' grid draws their ghost (`facets::mirrors`); a plot alone draws its own.
     axis_styles.y[0].mirror &= matches!(partition.layout, bound::Panels::Single);
-    let tooltip_format = p.tooltip_format(context, &drawn)?;
+    let Some(board_model::chart::ChartQuery::Hoisted(query)) = &fields.shared.base.query else {
+        return Err(diag::err_internal("a cartesian chart reaches bind with its query hoisted"));
+    };
+    // The runtime gathers the marks sharing one x header into a card (`collectMatchingMarks`), so the value's unit prints a row
+    // per series and per layer on the base's format there, and a pile's total; a panel's marks carry no header and each stands
+    // alone. A share is a unit of its own, and each numeric `tooltip:` column prints one row per gathered series: one row reads
+    // as prose, several as a column.
+    let gathered = if fields.multiples.is_some() { 1 } else { seated.len().max(1) };
+    let base_layers = if fields.multiples.is_some() { 0 } else { layers.iter().zip(&declared).filter(|(layer, declared)| !layer_axis::has_own_format(**layer, declared.as_ref())).count() };
+    let register = hover_register(gathered + base_layers + usize::from(piled.is_some() && fields.multiples.is_none()));
+    let tooltip_format = p.tooltip_format(context, register, &drawn)?;
     if tooltip_format.spec.is_empty() {
         return Err(diag::err_internal("a plotted chart's tooltip format resolves to a spec (the engine paints no hover text without one)"));
     }
     let locale = &context.number_locale;
     // The chart's `tooltip:` columns follow a value row of the hover, ahead of a pile's share and total.
-    let Some(board_model::chart::ChartQuery::Hoisted(query)) = &fields.shared.base.query else {
-        return Err(diag::err_internal("a cartesian chart reaches bind with its query hoisted"));
-    };
-    let extras = crate::tooltip::resolve(tooltip, &fields.labels.field_labels, board, Some(query), &dataset.rows, p.formats(context), placed.public_id)?;
+    let extras = crate::tooltip::resolve(tooltip, &fields.labels.field_labels, board, Some(query), &dataset.rows, p.formats(context), placed.public_id, gathered)?;
     // A hover names its series and ranks it only among several; one series is just the chart's.
     let name_of = |slot: usize| seat_name(seated[slot]).filter(|_| seated.len() > 1);
     // The legend and the hover rank list a pile top first, a wide chart's measures in `y:` order, and every other series by the value
@@ -2487,7 +2495,7 @@ pub(crate) fn plotted(
             let color_field = layer.base().color.as_ref().map(ColorColumn::as_str);
             // A layer's own format, voted over its own values, is the format its hover prints in.
             let own_values: Vec<f64> = values.iter().flatten().copied().collect();
-            let own_format = layer_axis::own_format(context, &p, *layer, declared[layer_no].as_ref(), &own_values)?;
+            let own_format = layer_axis::own_format(context, &p, *layer, declared[layer_no].as_ref(), hover_register(1), &own_values)?;
             let layer_format = own_format.clone().unwrap_or_else(|| tooltip_format.clone());
             // A layer's value labels fall back on the format its axis reads in, as the main mark's do: its own, else the base's.
             let label_format = own_format.unwrap_or_else(|| y_axis.format.clone());
@@ -3595,7 +3603,7 @@ pub(crate) fn bind_plotted(
         .with_view_width(lines.view_width, lines.preferred_width)
         .with_overlay_x(lines.overlay_x.clone());
         let locale = &context.number_locale;
-        let plane = crate::summary::of_plane(context, plane, &lines.measure, &|value| lines.value_format.paint_prose(locale, value))?;
+        let plane = crate::summary::of_plane(context, plane, &lines.measure, &|value| lines.value_format.with_register(Notation::Narrative).paint_prose(locale, value))?;
         Ok(Ok((plane, frame)))
     };
     // A negative segment breaks the rail's cumulative midpoints: the engine raises that above the tiny tier, where the rail

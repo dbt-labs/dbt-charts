@@ -195,8 +195,6 @@
   "tooltip.difference": "Differanse",
   "tooltip.duration": "Varighet",
   "tooltip.in": "Inn",
-  "tooltip.latitude": "Breddegrad",
-  "tooltip.longitude": "Lengdegrad",
   "tooltip.out": "Ut",
   "tooltip.series": "Serie",
   "tooltip.share_of": "Andel av {node}",

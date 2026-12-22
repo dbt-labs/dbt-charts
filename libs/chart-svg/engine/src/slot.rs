@@ -182,11 +182,11 @@ pub(crate) struct Slots<'a> {
     pub styles: &'a ChartStyles,
     /// Each tab pane, by the pane's position: a pane has no body, its own text is its tab's.
     pub panes: BTreeMap<ItemId, Pane<'a>>,
-    /// Whether the root authors its `width:`; an unauthored one hugs its title's and text's width.
+    /// Whether the root authors its `width:`; an unauthored one hugs its title, text and controls.
     width_authored: bool,
     /// Each board whose authored title or text reads query data, which sizing reads from its template.
     reads_data: &'a BTreeMap<ItemId, ReadsData>,
-    /// The controls of each drawn nested board with variables, by where it sits.
+    /// The controls of the root and of each drawn nested board with variables, by where it sits.
     pub controls: BTreeMap<ItemId, Controls>,
 }
 
@@ -226,6 +226,10 @@ pub(crate) fn total_style(body: &BoardBody) -> Result<&Style, Diagnostic> {
 
 pub(crate) fn plan<'a>(board: &'a Board, styles: &'a ChartStyles, bound: &'a bound::Board, reads_data: &'a BTreeMap<ItemId, ReadsData>, run: &RunResult, facts: &impl EngineFacts) -> Result<Slots<'a>, Diagnostic> {
     let mut slots = Slots { by_placement: BTreeMap::new(), boards: BTreeMap::from([(ItemId::root(), &board.body)]), levels: BTreeMap::new(), drawn: bound.drawn(), closed: BTreeMap::new(), closed_titled: BTreeMap::new(), panes: BTreeMap::new(), styles, width_authored: board.width.is_some(), reads_data, controls: BTreeMap::new(), draws: layout::families::plot::DrawMemo::default() };
+    let root = bind::variables::controls(&styles.context, &bind::variables::drawn(&board.body, &board.body)?, run, total_style(&board.body)?, styles)?;
+    if !root.list.is_empty() {
+        slots.controls.insert(ItemId::root(), root);
+    }
     Walk { board, styles, bound, run, facts }.walk(&board.body, &ItemId::root(), 0, false, &mut slots)?;
     Ok(slots)
 }
@@ -286,6 +290,20 @@ fn walk(&self, body: &'a BoardBody, at: &ItemId, parent_level: u32, closed: bool
         return Ok(());
     }
     register_panes(&body.layout, &Owner { body, body_at: at, id: &body.id, path: &[], at }, level, out)?;
+    // An open tab pane draws its own variables band, as a nested board does.
+    let open: Vec<(ItemId, &BoardBody, &Style)> = out
+        .panes
+        .iter()
+        .filter(|(_, pane)| !closed && pane.body_at == *at && bound.drawn().in_open_tab(&body.id, &pane.path))
+        .map(|(pane_at, pane)| (pane_at.clone(), &pane.tab.body, pane.total))
+        .collect();
+    for (pane_at, tab, total) in open {
+        let drawn = bind::variables::drawn(tab, &board.body)?;
+        let controls = bind::variables::controls(context, &drawn, run, total, styles)?;
+        if !controls.list.is_empty() {
+            out.controls.insert(pane_at, controls);
+        }
+    }
     for placement in items(body, at) {
         // A closed tab is walked for its width only: the board hugs the widest of all its tabs. The run
         // records nothing in it (`bind::board::hide` reads its `visible:` only on a hugged board).
@@ -297,8 +315,9 @@ fn walk(&self, body: &'a BoardBody, at: &ItemId, parent_level: u32, closed: bool
             LayoutItem::Board(nested) => {
                 out.boards.insert(placement.id.clone(), &nested.body);
                 // Closed panes feed width only, so a closed tab's nested board builds no controls.
-                if !closed && !nested.body.variables.is_empty() {
-                    let controls = bind::variables::controls(context, &nested.body, run, total_style(&nested.body)?, styles)?;
+                if !closed && !model_core::Empty::is_empty(&nested.body.variables) {
+                    let drawn = bind::variables::drawn(&nested.body, &board.body)?;
+                    let controls = bind::variables::controls(context, &drawn, run, total_style(&nested.body)?, styles)?;
                     if !controls.list.is_empty() {
                         out.controls.insert(placement.id.clone(), controls);
                     }
@@ -923,13 +942,14 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
     fn nested_band(&mut self, at: &ItemId, content_width: f64, has_items: bool, prose: &ProsePlans) -> Result<NestedBand, Diagnostic> {
         if let Some(pane) = self.slots.panes.get(at) {
             let (title, text) = (title_text(&pane.tab.body), prose::board_text(&pane.tab.body));
-            if title.is_none() && text.is_none() {
+            let controls = self.slots.controls.get(at);
+            if title.is_none() && text.is_none() && controls.is_none() {
                 return Ok(NestedBand::NONE);
             }
             let geometry = board_geometry(self.facts.pane_style(&pane.id)?)?;
             let frame = HeaderFrame::nested(&geometry, self.slots.card_gap()?, has_items, self.slots.opens_with_text(at), self.slots.title_kind(at, false)?, TitleShift::default(), HeaderPath::Root);
             let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None, live: true };
-            let header = Header::of(&Words { title, text, total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, &none, content_width, None, HeaderProse { plan: prose.get(at), pictures: self.pictures, scope: &mut mdsvg::StyleScope::default() })?;
+            let header = Header::of(&Words { title, text, total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, controls.unwrap_or(&none), content_width, None, HeaderProse { plan: prose.get(at), pictures: self.pictures, scope: &mut mdsvg::StyleScope::default() })?;
             return Ok(NestedBand { band: header.band(), title: Title::None });
         }
         let Some(body) = self.slots.boards.get(at) else { return Ok(NestedBand::NONE) };
@@ -1165,12 +1185,17 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
     /// What the title and text of the board or pane at `at` measure to, over its own band.
     fn own_of(&self, at: &ItemId, total: &Style, title: Option<Reading>, text: Option<Reading>, root: bool) -> Result<Own, Diagnostic> {
         let own = bands::own(&self.slots.styles.context, root, total, self.book)?;
-        // An authored `width:` ignores a board's own content; a hugged board takes its title's and text's.
-        if self.slots.width_authored || (title.is_none() && text.is_none()) {
+        let controls = self.slots.controls.get(at);
+        // An authored `width:` ignores a board's own content; a hugged board takes its title's, text's and controls'.
+        if self.slots.width_authored || (title.is_none() && text.is_none() && controls.is_none()) {
             return Ok(own);
         }
+        let band = match controls {
+            Some(controls) => layout::board::variables::intrinsic(controls, title.is_some(), total.frame.card_padding, total, self.book)?,
+            None => IntrinsicWidth::NONE,
+        };
         let ask = prose::own_width(total, title, self.slots.title_kind(at, root)?, text, self.book, self.pictures, self.slots.trusts_raw_html(at)?)?;
-        Ok(Own { width: own.width.combine_max(ask) })
+        Ok(Own { width: own.width.combine_max(ask).combine_max(band) })
     }
 
     fn natural_of(&mut self, chart: &Chart, width: f64, tier: f64) -> Result<NaturalPlan, Diagnostic> {

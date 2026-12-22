@@ -15,7 +15,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 
 /// The codes whose generator is ported.
-pub const PORTED: [&str; 16] = [
+pub const PORTED: [&str; 17] = [
     "ERR-DBT-REF-UNKNOWN-NODE",
     "ERR-DBT-MODEL-COLUMN-MISSING",
     "ERR-DBT-SOURCE-UNKNOWN-TABLE",
@@ -30,6 +30,7 @@ pub const PORTED: [&str; 16] = [
     "ERR-SOURCE-NOT-FOUND",
     "ERR-FORMAT-INVALID",
     "ERR-UNKNOWN-VARIABLE-OVERRIDE",
+    "ERR-UNKNOWN-LISTED-VARIABLE",
     "ERR-PALETTE-UNKNOWN",
     "ERR-INVALID-DEFAULT-THEME",
 ];
@@ -363,7 +364,9 @@ pub fn generate(code: &str, params: &BTreeMap<&'static str, Value>) -> Option<St
         }
         "ERR-QUERY-FORMAT-UNKNOWN" => close_format(text(params, "spec")?, &available),
         "ERR-FORMAT-INVALID" => close_format(text(params, "spec")?, &available),
-        "ERR-UNKNOWN-VARIABLE-OVERRIDE" => close_match(text(params, "variable")?, &available),
+        "ERR-UNKNOWN-VARIABLE-OVERRIDE" | "ERR-UNKNOWN-LISTED-VARIABLE" => {
+            close_match(text(params, "variable")?, &available)
+        }
         "ERR-UNKNOWN-CHART" => close_match(text(params, "chart")?, &available),
         "ERR-UNKNOWN-THEME" => close_match(text(params, "theme")?, &available),
         "ERR-EXTENDS-UNRESOLVED" => close_match(text(params, "entry")?, &available),

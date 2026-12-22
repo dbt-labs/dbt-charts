@@ -46,6 +46,28 @@ def test_bundled_source_loads_without_network(name: str, objects: set[str]) -> N
     assert objects <= set(document["objects"])
 
 
+@pytest.mark.parametrize(
+    ("name", "obj", "feature_id", "expected"),
+    [
+        ("us-10m.json", "states", 6, "California"),
+        ("world-110m.json", "countries", 826, "UK"),
+        ("world-110m.json", "countries", 180, "Congo - Kinshasa"),
+        ("world-50m.json", "countries", 76, "Brazil"),
+    ],
+)
+def test_bundled_states_and_countries_carry_their_names(
+    name: str, obj: str, feature_id: int, expected: str
+) -> None:
+    with geometry_fetcher_scope(_forbid):
+        document = json.loads(load_geometry_text(f"bundled:{name}"))
+
+    features = document["objects"][obj]["geometries"]
+    names = {f["id"]: f.get("properties", {}).get("name") for f in features}
+    assert names[feature_id] == expected
+    # Only a feature with no ISO or FIPS code (Natural Earth's -99) goes unnamed.
+    assert all(n for i, n in names.items() if i != -99)
+
+
 def test_unknown_bundled_name_is_an_error_card() -> None:
     with pytest.raises(ChartDataError, match="bundled:nope.json"):
         load_geometry_text("bundled:nope.json")

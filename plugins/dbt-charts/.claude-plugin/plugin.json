@@ -15,5 +15,7 @@
       "type": "http",
       "url": "https://dbtcharts.com/mcp"
     }
-  }
+  },
+  "icon": "./assets/icon.png",
+  "privacyPolicyUrl": "https://www.fivetran.com/legal/privacy"
 }

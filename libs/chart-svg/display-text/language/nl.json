@@ -195,8 +195,6 @@
   "tooltip.difference": "Verschil",
   "tooltip.duration": "Duur",
   "tooltip.in": "In",
-  "tooltip.latitude": "Breedtegraad",
-  "tooltip.longitude": "Lengtegraad",
   "tooltip.out": "Uit",
   "tooltip.series": "Reeks",
   "tooltip.share_of": "Aandeel van {node}",

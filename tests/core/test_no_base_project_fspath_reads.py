@@ -100,13 +100,13 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("agent_api/_paths.py", 430): (
         "_relpath_for_fs_location: isinstance(project, FilesystemProject)-guarded"
     ),
-    ("agent_api/_paths.py", 656): (
+    ("agent_api/_paths.py", 658): (
         "compile_editor_buffer: project = FilesystemProject(root) constructed above"
     ),
-    ("agent_api/_paths.py", 685): (
+    ("agent_api/_paths.py", 687): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
-    ("agent_api/_paths.py", 663): (
+    ("agent_api/_paths.py", 665): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
     ("agent_api/project_session.py", 301): (

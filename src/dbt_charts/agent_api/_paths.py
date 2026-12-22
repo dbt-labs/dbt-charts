@@ -601,10 +601,14 @@ class EditorCompileResult:
 
 
 def _engine_findings(
-    path: ProjectPath, content: str, sources: ProjectSourcesConfig | None
+    project: Project,
+    path: ProjectPath,
+    content: str,
+    sources: ProjectSourcesConfig | None,
 ) -> tuple[list[Diagnostic], list[Diagnostic]]:
     """The errors and warnings of the engine's compile of *path* with *content* as its text."""
     from dbt_charts import _engine
+    from dbt_charts.agent_api.board_checks import check_compiled
     from dbt_charts.core.engine.compile import (
         engine_compile,
         refusal_diagnostics,
@@ -618,10 +622,8 @@ def _engine_findings(
             refusal_diagnostics(refusal),
             [wire_diagnostic(w) for w in refusal.warnings],
         )
-    found = [wire_diagnostic(w) for w in compiled.diagnostics()]
-    return (
-        [d for d in found if d.level == "error"],
-        [d for d in found if d.level == "warning"],
+    return check_compiled(
+        compiled, project, path.relpath, project_checks=sources is None
     )
 
 
@@ -684,7 +686,7 @@ def compile_editor_buffer(content: str, file: Path) -> EditorCompileResult:
             project = FilesystemProject(file.parent)
             board_path = project.path_for_fspath(file)
             sources = no_sources
-    errors, warnings = _engine_findings(board_path, content, sources)
+    errors, warnings = _engine_findings(project, board_path, content, sources)
     return EditorCompileResult(
         EditorFindings(errors, warnings), board_path.relpath, config_error
     )

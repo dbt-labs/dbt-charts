@@ -471,6 +471,9 @@ pub struct Heatmap {
     /// The face the cells' value labels paint in, none where `marks.rect.labels` draws none; a cell's own text and ink are
     /// [`HeatCell::label`].
     pub labels: Option<CellLabelFace>,
+    /// `Some(on_hover)` where the cells' value labels are the x-ray's: hidden until the card is hovered on a page that ships
+    /// the hover runtime, else drawn at rest. `None` where the labels are the chart's own or the theme keeps the x-ray off.
+    pub labels_xray: Option<bool>,
     /// The warnings the chart's own style raised at its bind.
     pub diagnostics: Vec<Diagnostic>,
 }
@@ -512,6 +515,8 @@ pub struct CellLabel {
     pub text: LabelText,
     /// The text is the cell's category: a series' name, not a value.
     pub names_series: bool,
+    /// The text is the value the cell's hover states, not a `labels.field` column's.
+    pub states_value: bool,
     /// The matched rule's font color, else the labels' own; none leaves layout to pick the ink that reads on the cell's paint.
     pub ink: Option<String>,
     /// A conditional rule's weight, over the labels' own.
@@ -961,8 +966,10 @@ pub struct PointMap {
     pub baseline_key: Option<String>,
     /// `key.visible`: false hides the color and size legends and the baseline key; `named` sizes still print.
     pub key_visible: bool,
-    /// `style.marks.point.halo`: the width of the canvas-colored ring each circle draws under itself, largest circle first.
+    /// `style.marks.point.halo`: the width of the ring a dot that touches another draws outside its edge, in `land`.
     pub halo: Option<f64>,
+    /// `style.basemap.fill`: the land's color. Every dot's ring wears it, or the basemap's tint when one paints the land.
+    pub land: String,
     /// `style.named`: how many of the largest circles name their size beside them.
     pub named: usize,
     /// The author asked for `named` (`Placed::asks_labels`), so a name left out is told.
@@ -996,11 +1003,11 @@ pub struct Basemap {
 pub struct Point {
     /// Longitude and latitude; `None` for a map with no coordinate fields, drawn at the view's center.
     pub at: Option<(f64, f64)>,
-    /// Vega's mark `size`: the circle's area.
-    pub area: f64,
+    /// Vega's mark `size`: the circle's area; `None` is an `auto` point, which layout sizes by the scatter rule.
+    pub area: Option<f64>,
     /// None where the color scale gives the cell no color.
     pub fill: Option<String>,
-    /// Vega-Lite's description of the mark.
+    /// The mark's hover: its name behind `ROLE_HEADER`, then the values of the channels it encodes.
     pub label: String,
     pub href: Option<Href>,
     pub look: Look,
@@ -1592,6 +1599,7 @@ pub struct Callout {
 pub enum CalloutSign {
     Warning,
     Info,
+    Negative,
 }
 
 /// A callout's text before its templates filled.

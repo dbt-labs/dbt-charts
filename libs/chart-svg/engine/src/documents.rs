@@ -128,7 +128,7 @@ fn y_range(context: &Context, chart: &bind::bound::Chart, column: YColumn<'_>) -
         Some(rungs) => bind::families::cartesian::tick_label_spec(&axis.format, &axis.labeling, rungs)?.map(|(prefix, spec)| bind::formats::ResolvedFormat { prefix: format!("{prefix}{}", axis.format.prefix), raw: Some(spec.clone()), spec, ..axis.format.clone() }),
         None => None,
     };
-    let format = ticked.as_ref().unwrap_or(&axis.format);
+    let format = &ticked.as_ref().unwrap_or(&axis.format).with_register(bind::formats::Notation::Analytic);
     let paint = |value| bind::formats::paint_parts(value, format, formats, locale);
     Ok(Some(format!("{}–{}", paint(lo)?, paint(hi)?)))
 }
@@ -601,7 +601,7 @@ impl<'a> Built<'a> {
                     shown.insert("default".to_string(), default.clone());
                 }
                 // The options as the author declared them: a static list, or the query (or column) they come from, whose rows ride along.
-                let options = self.compiled.structure.patch().body.variables.get(&v.name).map(|var| var.spell()).and_then(|var| var.get("options").cloned()).filter(|o| o.as_object().is_some_and(|o| !o.is_empty()));
+                let options = self.compiled.structure.patch().body.variables.declared.get(&v.name).map(|var| var.spell()).and_then(|var| var.get("options").cloned()).filter(|o| o.as_object().is_some_and(|o| !o.is_empty()));
                 if let Some(options) = options {
                     if let Some(query) = options.get("query").and_then(Value::as_str) {
                         let name = query.strip_prefix("queries.").unwrap_or(query);

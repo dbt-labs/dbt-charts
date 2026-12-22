@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 #[serde(rename_all = "lowercase")]
 enum Format {
     Topojson,
-    Geojson,
     Json,
 }
 
@@ -18,7 +17,6 @@ impl Format {
     fn name(&self) -> &'static str {
         match self {
             Format::Topojson => "topojson",
-            Format::Geojson => "geojson",
             Format::Json => "json",
         }
     }

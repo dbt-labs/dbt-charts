@@ -564,7 +564,7 @@ impl StripNumerals {
             return Ok(full_digits());
         };
         let plus = if matches!(parts.sign, '+' | ' ') { parts.sign.to_string() } else { String::new() };
-        let unit = currency.into_iter().chain([crate::formats::suffix_at_register(&context.number_locale, majority, true)?]).collect();
+        let unit = currency.into_iter().chain([crate::formats::suffix_at_register(&context.number_locale, majority, crate::formats::Notation::Analytic)?]).collect();
         Ok(StripNumerals { digit_spec: ",f".to_string(), percent: String::new(), plus, grid: Some((majority, row_places(&voters, 10f64.powi(majority), significant))), shared: None, exact: None, figures: significant, unit, set: values.len() > 1 })
     }
 

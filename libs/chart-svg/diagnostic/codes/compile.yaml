@@ -46,6 +46,27 @@
   template: "Variable name '{name}' is reserved. It conflicts with a dbt charts helper or dbt Jinja builtin. Choose a different name."
   doc: 'Fired when a board declares a variable named like a helper the template context provides: filter, filter_date_range, queries, glob_boards or glob_folders.'
   docs_topic: variables
+- code: ERR-ROOT-VARIABLES-LIST
+  level: error
+  title: The root board lists variables instead of declaring them
+  template: "The root board's `variables:` is a list ({names}). The root board declares its
+    variables as a mapping of name to settings; a list of names draws controls for variables
+    declared elsewhere, on a nested board or a tab."
+  doc: Fired when the root board writes `variables:` as a list of names. A list places the
+    controls of variables the board declares; the root declares them, so its `variables:` is a
+    mapping.
+  docs_topic: variables
+- code: ERR-UNKNOWN-LISTED-VARIABLE
+  level: error
+  title: A board lists a variable no board declares
+  template: '{location} lists variable {variable!r}, which no board declares. Declared variables:
+    {available}.'
+  fix: Declare the variable under `variables:` on the root board or a nested board, or fix the
+    name in the list.
+  doc: Fired when a nested board or a tab writes `variables:` as a list of names and one names
+    a variable that neither the root board nor any nested board declares.
+  docs_topic: variables
+  hint: suggest_close_variable
 - code: ERR-DUPLICATE-QUERY-NAME
   level: error
   title: Two queries share one name
@@ -996,13 +1017,13 @@
 - code: ERR-AREA-STACKED-LOG-SCALE-NOT-SUPPORTED
   level: error
   title: Stacked area and log scale are incompatible
-  template: 'Chart {chart_id!r} (area): `style.stack: {stack}` with axis_y.scale.type: log
-    is not supported: a stacked band''s top encodes a cumulative sum, which a log scale can''t
-    represent (the baked domain would be computed from unstacked values and clip the real
-    stacked extent). Use `stack: none`, or drop the log scale.'
+  template: 'Chart {chart_id!r} (area): `style.stack: {stack}` with `axis_y.scale.continuous.type: log`
+    is not supported: a stacked band''s thickness shows an amount, and on a log scale it would
+    show a ratio. Draw a line chart instead, with one line per series plus a line for the total.'
   doc: 'Fired when a stacked area chart (`style.stack: zero/normalize/center`) is combined
-    with `axis_y.scale.type: log`. A cumulative stack top is meaningless on a log scale. Use
-    `stack: none`, or drop the log scale.'
+    with `axis_y.scale.continuous.type: log`. A stacked band''s thickness shows an amount, and
+    on a log scale it would show a ratio. Draw a `type: line` chart on the log scale instead,
+    with one line per series plus a line for the total, which the query returns as one more series.'
   summary: Fired when a stacked area chart is combined with a log y-axis scale.
   docs_topic: charts
 - code: ERR-AREA-LOG-SCALE-INDEPENDENT-MULTIPLES
@@ -1013,7 +1034,7 @@
     it would apply the same domain to every panel regardless of scale: independent. Use multiples
     scale: shared, or drop the log scale.'
   doc: 'Fired when an area chart authors both `axis_y.scale.type: log` and `multiples: {scale:
-    independent}`. Area on a log scale needs an explicit baked domain to avoid a degenerate rendering (see ERR-AREA-STACKED-LOG-SCALE-NOT-SUPPORTED''s sibling note), but
+    independent}`. Area on a log scale needs an explicit baked domain to avoid a degenerate rendering, but
     that domain is necessarily one shared value; baking it would contradict `scale: independent`''s
     promise of a per-panel domain, and suppressing it would silently reintroduce the degenerate
     rendering. Use `scale: shared`, or drop the log scale.'

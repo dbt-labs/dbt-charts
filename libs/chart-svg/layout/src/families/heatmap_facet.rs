@@ -78,6 +78,7 @@ impl PanelX<'_> {
         let mut planned = band_planned(self.axis.place(at)?, self.parts, ("X", true), (self.domain, self.axis.blanks), (self.axis.axis.angle().rem_euclid(360.0), &[]));
         // Only the labels the ladder keeps stand over a tick, as in a single heatmap.
         planned.boundaries = self.axis.boundary_xs(plot_w);
+        planned.parity = self.axis.axis.parity();
         planned.above = self.above();
         Ok(planned)
     }

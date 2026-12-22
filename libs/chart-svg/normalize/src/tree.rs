@@ -45,7 +45,7 @@ fn board<'a>(
             Tri::Value(r) => Some(r),
             _ => None,
         },
-        variables: Some(&body.variables),
+        variables: Some(&body.variables.declared),
     });
     if let Some(inner) = &body.layout {
         walk(inner, out);

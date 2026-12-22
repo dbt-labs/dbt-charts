@@ -393,18 +393,13 @@ struct Entry {
     width: f64,
 }
 
-/// The set filters as one row of text no wider than `limit`: the filters that fit whole, then "+N" for the
-/// rest, down to "+N" alone, centered on `mid` (its y). `at` is the row's left edge under `Align::Start`, its right edge under
-/// `Align::End`. Returns the row's group and how many filters it names.
-fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: f64) -> Result<(Element, usize), Diagnostic> {
+fn entries(ink: &Ink, set: &[&Control]) -> Result<Vec<Entry>, Diagnostic> {
     let vars = ink.vars();
-    let size = ink.font_size;
-    let item_gap = 2.0 * vars.gap;
     let mut items = Vec::with_capacity(set.len() + 1);
     for control in set {
         let name = label_text(&control.label)?;
-        let name_width = text_width(ink.book, &name, size, &vars.label.font)? + vars.control_gap;
-        let value_width = weighted_width(ink.book, &control.readout, size, &vars.value.font, 500.0)?;
+        let name_width = text_width(ink.book, &name, ink.font_size, &vars.label.font)? + vars.control_gap;
+        let value_width = weighted_width(ink.book, &control.readout, ink.font_size, &vars.value.font, 500.0)?;
         items.push(Entry {
             variable: Some(control.name.clone()),
             name,
@@ -413,6 +408,25 @@ fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: 
             width: name_width + value_width,
         });
     }
+    Ok(items)
+}
+
+/// How wide [`export_bar`]'s row is when it names every filter.
+pub fn export_width(controls: &Controls, style: &Style, book: &FontBook) -> Result<f64, Diagnostic> {
+    let ink = ink_of(style, book);
+    let every: Vec<&Control> = controls.list.iter().collect();
+    let items = entries(&ink, &every)?;
+    Ok(items.iter().map(|e| e.width).sum::<f64>() + 2.0 * style.variables.gap * items.len().saturating_sub(1) as f64)
+}
+
+/// The set filters as one row of text no wider than `limit`: the filters that fit whole, then "+N" for the
+/// rest, down to "+N" alone, centered on `mid` (its y). `at` is the row's left edge under `Align::Start`, its right edge under
+/// `Align::End`. Returns the row's group and how many filters it names.
+fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: f64) -> Result<(Element, usize), Diagnostic> {
+    let vars = ink.vars();
+    let size = ink.font_size;
+    let item_gap = 2.0 * vars.gap;
+    let mut items = entries(ink, set)?;
     // The most filters that fit whole beside a "+N" for the others, down to "+N" alone.
     let total = items.len();
     let mut kept = total;

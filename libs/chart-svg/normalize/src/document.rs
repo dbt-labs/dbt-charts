@@ -328,7 +328,7 @@ impl Structure {
             .collect::<Result<Vec<_>, _>>()?;
         let generated = self.generated_variables();
         let mut variables = Vec::new();
-        for (name, var) in &body.variables {
+        for (name, var) in &body.variables.declared {
             // The root layout's generated variables replace a declared one of the same name.
             if generated.iter().any(|g| &g.name == name) {
                 continue;

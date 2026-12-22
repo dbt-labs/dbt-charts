@@ -318,10 +318,10 @@ pub fn hoist_charts(
     if let Some(l) = &mut patch.body.layout {
         layout(l, &mut Vec::new(), &mut found, &mut here)?;
     }
-    for (name, v) in patch.body.variables.iter_mut() {
+    for (name, v) in patch.body.variables.declared.iter_mut() {
         promote_column!(name, v, &mut found, &here)?;
     }
-    let mut root_vars = patch.body.variables.iter_mut().map(|(n, v)| {
+    let mut root_vars = patch.body.variables.declared.iter_mut().map(|(n, v)| {
         let (options_slot, query_slot) = patch_query_slots(v);
         (n, options_slot, query_slot)
     });
@@ -750,7 +750,7 @@ fn unknown_variable_queries(patch: &Patch) -> Vec<Diagnostic> {
             ));
         }
     };
-    for (name, var) in &patch.body.variables {
+    for (name, var) in &patch.body.variables.declared {
         for (field, query) in crate::lint::patch_variable_reads(var) {
             check(name, field, &query);
         }
@@ -1394,8 +1394,9 @@ fn list<'a>(
 pub const NO_CONTENT: &str =
     "Value error, Board must have at least one layout type, text, title, or chart";
 
-/// Python's at-least-one rule: a layout, a text, a non-empty title or a chart. A macro because the
-/// root's body is a patch and a nested board's is authored, with the same fields.
+/// Python's at-least-one rule: a layout, a text, a non-empty title or a chart, or a list of
+/// variables to draw. A macro because the root's body is a patch and a nested board's is
+/// authored, with the same fields.
 macro_rules! has_content {
     ($body:expr) => {{
         let body = &$body;
@@ -1403,6 +1404,7 @@ macro_rules! has_content {
             || matches!(body.text, Tri::Value(_))
             || !body.charts.is_empty()
             || matches!(&body.title, Tri::Value(t) if !t.as_str().is_empty())
+            || !body.variables.listed.is_empty()
     }};
 }
 pub(crate) use has_content;
@@ -1549,14 +1551,14 @@ fn nested_board<'a>(
     }
     found.variable_boards.extend(
         body
-            .variables
+            .variables.declared
             .keys()
             .map(|name| (name.clone(), here.board.clone())),
     );
-    for (name, v) in body.variables.iter_mut() {
+    for (name, v) in body.variables.declared.iter_mut() {
         promote_column!(name, v, found, here)?;
     }
-    let mut vars = body.variables.iter_mut().map(|(n, v)| {
+    let mut vars = body.variables.declared.iter_mut().map(|(n, v)| {
         let (options_slot, query_slot) = authored_query_slots(v);
         (n, options_slot, query_slot)
     });

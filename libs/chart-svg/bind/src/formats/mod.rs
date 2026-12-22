@@ -43,6 +43,12 @@ pub enum Notation {
     Narrative,
 }
 
+/// The register a hover card spells its magnitudes in, from how many numbers the card prints: one reads as prose
+/// (narrative `$33.2k`), several read down as a column (analytic `$33.2K`).
+pub fn hover_register(numbers: usize) -> Notation {
+    if numbers > 1 { Notation::Analytic } else { Notation::Narrative }
+}
+
 /// Where a leading sign sits against the prefix: `−US$500` or `US$−500`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -317,6 +323,11 @@ pub struct ResolvedFormat {
     pub prefix: String,
     pub suffix: String,
     pub notation: Option<Notation>,
+    /// The register the format's surface spells its magnitude letters in when `notation` names none, decided at bind
+    /// from the shape of the set the surface prints (an isolated value reads narrative, a column of numbers analytic).
+    /// Kept apart from the authored `notation`, which `has_affix`, `trimmed_house_percent`, `carried` and `digits`
+    /// read as "the author asked for this". Set only by [`column_format`], never authored.
+    pub register: Option<Notation>,
     pub sign_placement: Option<SignPlacement>,
     pub repeat: Option<Repeat>,
     pub raw: Option<String>,
@@ -498,6 +509,7 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         notation: option(input.notation, input, formats, |c| c.notation, |name| {
             ANALYTIC_NAMES.contains(&name).then_some(Notation::Analytic)
         }),
+        register: None,
         sign_placement: option(input.sign_placement, input, formats, |c| c.sign_placement, |_| None),
         repeat: option(input.repeat, input, formats, |c| c.repeat, |_| None),
         raw,
@@ -700,6 +712,7 @@ fn merge_tiers(
         prefix: text(|f| &f.prefix),
         suffix: text(|f| &f.suffix),
         notation: resolved.iter().find_map(|f| f.notation),
+        register: None,
         sign_placement: resolved.iter().find_map(|f| f.sign_placement),
         repeat: resolved.iter().find_map(|f| f.repeat),
         bare: None,
@@ -714,18 +727,18 @@ fn merge_tiers(
 /// board's default for the kind (`number` or `date_short` through `formats`, so a name
 /// the board redefined supplies spec, affix and notation together). `engine_default` is
 /// a destination's policy for the engine's own default (a donut total says `integer`);
-/// it never replaces a board's redefinition of the default. `notation` is the
-/// destination's register when the format sets none. The spec is then voted over `values`.
+/// it never replaces a board's redefinition of the default. `register` is the destination's register when the format
+/// sets no `notation`. The spec is then voted over `values`.
 pub fn column_format(
     kind: Kind,
     tiers: Tiers<'_>,
     formats: Formats<'_>,
     engine_default: Option<&str>,
-    notation: Option<Notation>,
+    register: Option<Notation>,
     values: &[f64],
 ) -> Result<ResolvedFormat, Diagnostic> {
     let mut format = merge_tiers(kind, tiers, formats, engine_default)?;
-    format.notation = format.notation.or(notation);
+    format.register = register;
     vote_sub_unit(&mut format, formats, values)?;
     Ok(format)
 }
@@ -753,8 +766,7 @@ const PERCENT_RANGE_THRESHOLD: f64 = 10.0;
 
 /// `format_value`: one number through `format` over the board's default for a
 /// number: an engine native as its own digits and unit, else the d3 spec the value
-/// takes (its sub-unit sibling below 1), in the format's notation or, for an engine
-/// house format, the analytic register. A non-delta percent of 10 or more is
+/// takes (its sub-unit sibling below 1), in the format's register (a house format always has one). A non-delta percent of 10 or more is
 /// `ERR-PERCENT-RANGE`.
 pub fn format_value(
     value: f64,
@@ -762,7 +774,7 @@ pub fn format_value(
     formats: Formats<'_>,
     locale: &locale::NumberLocale,
 ) -> Result<String, Diagnostic> {
-    let parts = column_format(Kind::Number, Tiers { own: Some(format), ..Tiers::default() }, formats, None, None, &[])?;
+    let parts = column_format(Kind::Number, Tiers { own: Some(format), ..Tiers::default() }, formats, None, Some(Notation::Analytic), &[])?;
     paint_parts(value, &parts, formats, locale)
 }
 
@@ -780,6 +792,6 @@ pub fn paint_parts(
     if spec.ends_with('%') && !spec.starts_with('+') && value >= PERCENT_RANGE_THRESHOLD {
         return Err(diag::err_percent_range(value, spec));
     }
-    let notation = parts.notation.or(parts.is_house().then_some(Notation::Analytic));
+    let notation = if parts.is_house() { Some(parts.registered()?) } else { parts.notation };
     parts.paint_as(locale, &spec, notation, value)
 }

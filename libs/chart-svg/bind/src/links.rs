@@ -376,7 +376,7 @@ pub fn date_text(cell: Option<&serde_json::Value>) -> String {
 /// The select, radio or multiselect variable `name` that `body` or a board nested in it, in any tab, declares: the
 /// variables whose options a linked legend lists whole.
 pub fn choice_variable<'a>(body: &'a BoardBody, name: &str) -> Option<&'a board_model::variable::Variable> {
-    body.variables
+    body.variables.declared
         .get(name)
         .filter(|variable| matches!(variable.input, Engine::Value(InputType::Select | InputType::Radio | InputType::Multiselect)))
         .or_else(|| {

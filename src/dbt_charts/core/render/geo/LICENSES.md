@@ -1,6 +1,6 @@
 # Bundled map geometry
 
-`us-10m.json` and `world-110m.json` are copied unmodified from the `vega-datasets` 3.2.1 release
+`us-10m.json` and `world-110m.json` are copied from the `vega-datasets` 3.2.1 release
 (`data/us-10m.json`, `data/world-110m.json`). The `vega-datasets` repository code is
 BSD-3-Clause; each dataset keeps the license of its source, recorded in that
 release's `datapackage.json`:
@@ -25,6 +25,13 @@ export was the SF Planning ArcGIS feature service
 `world-50m.json` is World Atlas 1.1.4's `world/50m.json` with each country `id` stored as
 a number rather than a zero-padded string, matching `world-110m.json`.
 
+Each state in `us-10m.json` and each country in `world-110m.json` and `world-50m.json` carries a
+`name` property that `dbt-charts/scripts/gen_geo_feature_names.py` writes from its code: a state's
+FIPS code from the Census Bureau's state table (`https://www2.census.gov/geo/docs/reference/state.txt`,
+a US government work), a country's ISO 3166-1 numeric code with Unicode CLDR 49's English territory name
+(`cldr-json` 49.0.0: its short form where CLDR has one, else its standard name; Unicode License v3). A country with no code (Natural Earth's
+-99) has no name. Nothing else in those files changes.
+
 The ISC License below covers the two vega-datasets files and `world-50m.json`.
 
 ISC License
@@ -42,3 +49,47 @@ INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
 OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
 TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
+
+The Unicode License V3 below covers the country names written from Unicode CLDR.
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 2015-2024 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+SPDX-License-Identifier: Unicode-3.0

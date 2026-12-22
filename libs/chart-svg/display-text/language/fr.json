@@ -206,8 +206,6 @@
   "tooltip.difference": "Écart",
   "tooltip.duration": "Durée",
   "tooltip.in": "Entrée",
-  "tooltip.latitude": "Latitude",
-  "tooltip.longitude": "Longitude",
   "tooltip.out": "Sortie",
   "tooltip.series": "Série",
   "tooltip.share_of": "Part de {node}",

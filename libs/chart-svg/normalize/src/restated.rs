@@ -130,7 +130,7 @@ pub(crate) fn tree(
     };
     let body = &structure.patch.body;
     let labels = body
-        .variables
+        .variables.declared
         .iter()
         .filter_map(|(name, var)| match &var.label {
             Tri::Value(label) if !structure.imported_variables.contains(name) => {
@@ -207,7 +207,7 @@ impl Walk<'_> {
         let prefix = format!("{}.", dotted(&position));
         let resolved = scope_of(self.root, self.nested, Some(key))?;
         let labels = body
-            .variables
+            .variables.declared
             .iter()
             .filter_map(|(name, var)| match &var.label {
                 Tri::Value(label) if !self.structure.imported_variables.contains(name) => {

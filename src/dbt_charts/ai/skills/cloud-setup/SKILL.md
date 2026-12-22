@@ -413,9 +413,13 @@ boards are live while `status` still names a next step.
 `dct cloud render` starts only boards that have no render yet. If a board
 stays `errored` after its source is mapped and its query is right — the
 warehouse opened a firewall, a credential was rotated on the connection —
-`dct cloud render --force` re-renders every board with fresh query results.
-It is a project admin's act: a Creator or Viewer gets the same not-found
-answer any admin-only verb gives them.
+`dct cloud render <board>` re-renders that one board with fresh query results.
+A Creator or Admin who may refresh the board can run it; anyone else gets
+not-found for the board. A token without the `dashboards:refresh` scope gets
+a 403 naming it: run `dct cloud login` again.
+`dct cloud render --force` re-renders every board, and is a project admin's
+act: a Creator or Viewer gets the same not-found answer any admin-only verb
+gives them.
 
 `dct cloud boards` reports `blocked` when a connection the project's sources
 map to has not passed its last test — it failed, or nobody has run it. Neither

@@ -178,10 +178,11 @@ pub(crate) fn secondary_ink(style: &Style) -> Result<String, Diagnostic> {
 /// A theme sets them for every chart, and one a chart cannot draw stays off; one the author sets is that chart's error.
 pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
     use model_core::IsAuthored;
-    let (heatmap, geoshape, scatter) = (&patch.charts.heatmap, &patch.charts.geoshape, &patch.charts.scatter);
+    let (heatmap, geoshape, point_map, scatter) = (&patch.charts.heatmap, &patch.charts.geoshape, &patch.charts.point_map, &patch.charts.scatter);
     let looks: Vec<(&'static str, bool)> = match slot {
         "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored())],
         "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored()), ("canvas_borders", geoshape.canvas_borders.is_authored())],
+        "point_map" => vec![("tints", point_map.tints.is_authored()), ("named", point_map.named.is_authored()), ("size_key", point_map.size_key.is_authored())],
         "scatter" => vec![("frame", scatter.frame.is_authored())],
         "bar" => vec![("preferred_labels", patch.charts.marks.bar.labels.preferred.is_authored() || patch.charts.bar.marks.bar.labels.preferred.is_authored())],
         "line" => vec![("line_labels", patch.charts.marks.line.labels.base.visible.is_authored() || patch.charts.line.marks.line.labels.base.visible.is_authored())],

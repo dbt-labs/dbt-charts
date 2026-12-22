@@ -40,8 +40,8 @@ def test_title_case_is_the_languages_own_rule(
         ("de", "series.count", 3, "3 Serien"),
         ("de", "series.count", 1, "1 Serie"),
         ("de", "tooltip.series", None, "Serie"),
-        ("de", "tooltip.latitude", None, "Breitengrad"),
-        ("ja", "tooltip.longitude", None, "経度"),
+        ("de", "tooltip.difference", None, "Differenz"),
+        ("ja", "tooltip.duration", None, "期間"),
     ],
 )
 def test_generated_words_speak_the_board_language(
@@ -133,31 +133,6 @@ def test_a_wide_scatter_names_its_series_in_the_board_language() -> None:
 def test_an_image_error_reads_in_the_board_language() -> None:
     svg = _rendered_svg("regional:\n  language: de\ntext: '![l](missing.svg)'\n")
     assert "Bildfehler" in svg and "Image error" not in svg
-
-
-def test_point_map_tooltip_titles_read_in_the_board_language() -> None:
-    svg = _rendered_svg(
-        """regional:
-  language: de
-queries:
-  q:
-    type: values
-    rows:
-      - {lat: 34.05, lng: -118.25}
-      - {lat: 40.71, lng: -74.01}
-charts:
-  c:
-    query: q
-    type: point_map
-    latitude: lat
-    longitude: lng
-    projection: mercator
-rows:
-  - c
-"""
-    )
-    assert "Breitengrad" in svg and "Längengrad" in svg
-    assert "Latitude" not in svg
 
 
 def test_an_overlay_legend_with_comma_series_counts_them_in_the_board_language() -> (

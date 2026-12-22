@@ -331,6 +331,8 @@ pub struct Constraint {
     pub when: &'static [Condition],
     /// Keys that must also be non-empty to count as set.
     pub nonempty: &'static [&'static str],
+    /// `at_least_one_of`: keys that count as set only as a non-empty list.
+    pub lists: &'static [&'static str],
     /// `at_most_one_of`: keys that count as unset while they read `auto`.
     pub auto: &'static [&'static str],
     pub values: &'static [Value],

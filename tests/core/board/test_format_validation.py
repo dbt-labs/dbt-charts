@@ -302,8 +302,8 @@ def test_affix_with_native_dollar_prefix_compiles_clean_on_an_si_axis() -> None:
     svg = render_board_to_svg(board)
     assert "US $5m" in svg
     assert "US −$5m" in svg
-    assert "US $12.4M" in svg
-    assert "US −$3.1M" in svg
+    assert "Revenue ($): US $12.4m" in svg  # the hover of a lone value reads as prose
+    assert "Revenue ($): US −$3.1m" in svg
     assert "US $196k" in svg
     assert "$US" not in svg
 

@@ -10,14 +10,15 @@
 //! A strip text is measured shaped, in the slot's painted family and weight, and a baseline centers
 //! on the font it is painted in (`centered_baseline_offset`).
 //!
-//! [`standalone`] is the band's width and packing edge; [`band`] places the controls in the grid and
-//! draws them as `render_variables_strip_svg` does; [`inline`] is the band beside the title under
-//! `style.variables.position: inline`: `resolve_title_variables_inline_widths`' column split,
+//! [`standalone`] is the band's width and packing edge, [`intrinsic`] the width it asks of a hugged board; [`band`]
+//! places the controls in the grid and draws them as `render_variables_strip_svg` does; [`inline`] is the band beside
+//! the title under `style.variables.position: inline`: `resolve_title_variables_inline_widths`' column split,
 //! `should_use_title_inline_band`'s fit (at most two rows, none wider than the column; else `None` and
 //! the strip stacks under the title via [`standalone`]) and
 //! `compute_title_variables_inline_baseline_layout`'s shared baseline, the title's on the first row of
 //! fields.
 
+use crate::board::width::IntrinsicWidth;
 use bind::variables::{Bounds, Control, Controls, Ornament, Sizing, Widget};
 use board_model::facet::FontWeightValue;
 use board_model::style::font::FontStyle;
@@ -68,11 +69,40 @@ pub fn standalone(
     style: &Style,
     float: bool,
 ) -> (f64, Align) {
-    if float || (!titled && style.variables.position == VariablesPosition::Inline) {
-        ((content_width - 2.0 * card_padding).max(0.0), Align::End)
-    } else {
-        ((content_width - card_padding).max(0.0), Align::Start)
+    let align = if float || (!titled && style.variables.position == VariablesPosition::Inline) { Align::End } else { Align::Start };
+    ((content_width - strip_inset(align, card_padding)).max(0.0), align)
+}
+
+/// What a band on its own line leaves of its board's content width.
+fn strip_inset(align: Align, card_padding: f64) -> f64 {
+    match align {
+        Align::End => 2.0 * card_padding,
+        Align::Start => card_padding,
     }
+}
+
+/// The content width a board's filters ask of it, in the form they draw: a live strip every control on one
+/// row and at least its widest drawn whole, an export its read-out naming every filter, a float chip nothing.
+pub fn intrinsic(controls: &Controls, titled: bool, card_padding: f64, style: &Style, book: &FontBook) -> Result<IntrinsicWidth, Diagnostic> {
+    // A float chip takes no room in the board.
+    if controls.list.is_empty() || style.variables.position == VariablesPosition::Float {
+        return Ok(IntrinsicWidth::NONE);
+    }
+    let (_, align) = standalone(titled, 0.0, card_padding, style, false);
+    // An export draws one line of read-out, which folds what does not fit into "+N".
+    if !controls.live {
+        let read_out = folded::export_width(controls, style, book)?;
+        return Ok(IntrinsicWidth { min: None, preferred: Some(read_out) }.inset(strip_inset(align, card_padding)));
+    }
+    let extent = |layout: Layout| layout.boxes.iter().map(|b| b.x + b.width).fold(0.0, f64::max);
+    // The strip holds back the caret's slot and "Reset all" at its trailing edge.
+    let held = -grid_room(controls, 0.0, style, book)?;
+    let one_row = extent(lay_out(&controls.list, f64::INFINITY, style, book)?) + held;
+    let mut widest = 0.0_f64;
+    for control in &controls.list {
+        widest = widest.max(extent(lay_out(std::slice::from_ref(control), f64::INFINITY, style, book)?) + held);
+    }
+    Ok(IntrinsicWidth { min: Some(widest), preferred: Some(one_row) }.inset(strip_inset(align, card_padding)))
 }
 
 /// The title column never collapses below this.
@@ -740,8 +770,8 @@ fn draw_control(
     let field_y = placed.y + band + (row_height - field_height) / 2.0;
     let centered = ink.centered(vars.label.font.family.as_str())?;
     let baseline = if band > 0.0 { placed.y + band / 2.0 + centered } else { placed.y + row_height / 2.0 + centered };
-    // A control authored in another file has no path, so neither it nor its label is a handle.
-    let authored = !path.is_empty() && !control.imported;
+    // A control declared elsewhere has no path here, so neither it nor its label is a handle.
+    let authored = !path.is_empty() && !control.elsewhere;
     let label = text_el(
         Attrs::new()
             .set_if(authored, "data-authored-kind", "label")

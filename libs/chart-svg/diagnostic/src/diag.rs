@@ -1286,6 +1286,10 @@ pub fn err_ribbon_labels_funnel_only(chart_id: impl Into<Value>, field_path: imp
     Diagnostic::new(&codes::ERR_RIBBON_LABELS_FUNNEL_ONLY, [("chart_id", chart_id.into()), ("field_path", field_path.into())])
 }
 
+pub fn err_root_variables_list(names: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_ROOT_VARIABLES_LIST, [("names", names.into())])
+}
+
 pub fn err_scale_domain_requires_continuous_x(chart_id: impl Into<Value>, vl_type: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_SCALE_DOMAIN_REQUIRES_CONTINUOUS_X, [("chart_id", chart_id.into()), ("vl_type", vl_type.into())])
 }
@@ -1668,6 +1672,10 @@ pub fn err_torn_outlier_unsupported(chart_id: impl Into<Value>, reason: impl Int
 
 pub fn err_unknown_chart(chart: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::ERR_UNKNOWN_CHART, [("chart", chart.into()), ("available", available.into())])
+}
+
+pub fn err_unknown_listed_variable(location: impl Into<Value>, variable: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::ERR_UNKNOWN_LISTED_VARIABLE, [("location", location.into()), ("variable", variable.into()), ("available", available.into())])
 }
 
 pub fn err_unknown_query(chart_name: impl Into<Value>, query_name: impl Into<Value>, available: impl Into<Value>) -> Diagnostic {

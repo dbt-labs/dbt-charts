@@ -302,11 +302,17 @@ fn sugar(board: &mut Value) {
             "charts" => ChartRefPath::PATTERN,
             _ => VariableRefPath::PATTERN,
         };
-        let Some(values) = board
-            .get_mut("properties")
-            .and_then(|p| p.get_mut(key))
-            .and_then(|p| p.get_mut("additionalProperties"))
-        else {
+        let Some(field) = board.get_mut("properties").and_then(|p| p.get_mut(key)) else {
+            continue;
+        };
+        // `variables` is also a list of names: its mapping is one arm of an `anyOf`.
+        let map = match field.get("anyOf").is_some() {
+            true => field["anyOf"]
+                .as_array_mut()
+                .and_then(|arms| arms.iter_mut().find(|arm| arm.get("additionalProperties").is_some())),
+            false => Some(field),
+        };
+        let Some(values) = map.and_then(|m| m.get_mut("additionalProperties")) else {
             continue;
         };
         let bare = match key {

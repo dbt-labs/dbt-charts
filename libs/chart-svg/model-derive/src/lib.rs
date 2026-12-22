@@ -28,7 +28,7 @@
 //! composes a mixin. A struct or enum takes `#[model(constraint(kind(key, ..)))]`
 //! with kind `requires | forbids | value_in | items_match | range | unique |
 //! at_least_one_of | at_most_one_of | not_null`, and optional `when(set(k), is_in(k, ..), ..)`,
-//! `nonempty(..)`, `auto(..)`, `pattern = ".."`, `gt/ge/lt/le = n`; an enum takes
+//! `nonempty(..)`, `auto(..)`, `list(..)` (a key that counts as set only as a non-empty list), `pattern = ".."`, `gt/ge/lt/le = n`; an enum takes
 //! `tag = "type"` to read its variants by a tag key, and with `fill = fn` an `explicit = "a, b"` naming the
 //! variants whose tag `fn` never infers, which the schema requires of a document. A struct takes `shorthand = "key"`: a bare
 //! string where the struct is expected reads as `{key: string}`, and the schema offers it as a

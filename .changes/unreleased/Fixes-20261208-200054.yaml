@@ -1,0 +1,3 @@
+kind: Fixes
+body: The editor now reports the same errors that `dct validate` does.
+time: 2026-12-08T20:00:54.887284504Z

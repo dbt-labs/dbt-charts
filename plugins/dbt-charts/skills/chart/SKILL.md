@@ -32,7 +32,7 @@ These are every tool a board needs.
 - `title`: Heading shown at the top of the board
 - `text`: A Markdown block, as Jinja over query results
 - `source`: Default source name for all queries in this board
-- `variables` (map of mapping|text): Named inputs that parameterize queries
+- `variables` (map of mapping|text|list of text): Named inputs that parameterize queries
 - `queries` (map of mapping|text): Named result sets the charts draw from
 - `charts` (map of mapping|text): Named chart definitions
 - `rows` (list of mapping|text|map of mapping): Vertical stack of charts and nested boards

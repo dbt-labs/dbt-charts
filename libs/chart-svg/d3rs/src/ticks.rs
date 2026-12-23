@@ -17,12 +17,31 @@ use crate::js_math::{js_max, js_round, pow};
 /// one of its rungs lands inside `[lo, hi]`; otherwise the unfloored pick
 /// stands.
 pub fn nice_tick_values(lo: f64, hi: f64, count: usize, min_step: Option<f64>) -> Vec<f64> {
-    nice_tick_values_from(lo, hi, count, min_step, AXIS_K_TIER)
+    count_ladder(lo, hi, count, min_step, |lo, hi| count_step(lo, hi, count, min_step, AXIS_K_TIER, &[1.0, 2.0, 2.5, 5.0, 10.0]))
 }
 
-/// [`nice_tick_values`] for labels that print in k from `k_from`: an axis prints full digits until [`AXIS_K_TIER`], a gradient's strip
-/// key always reads compact (1.4k) from 1,000.
-pub fn nice_tick_values_from(lo: f64, hi: f64, count: usize, min_step: Option<f64>, k_from: f64) -> Vec<f64> {
+/// [`nice_tick_values`] as a niced color bar takes it: the pick is among 1, 2 and 5, and a 2.5 step only stands in for a picked 2
+/// step, where it lands on both ends the bar draws, so it never adds a label (0 to 92 rounds out to 100 and reads 25s; 0 to 1.42B and
+/// 0 to 1,150 do not). Labels print in k from `k_from`: a gradient's strip key always reads compact (1.4k) from 1,000.
+pub fn key_tick_values(lo: f64, hi: f64, count: usize, min_step: Option<f64>, k_from: f64) -> Vec<f64> {
+    count_ladder(lo, hi, count, min_step, |lo, hi| {
+        let step = count_step(lo, hi, count, min_step, k_from, &[1.0, 2.0, 5.0, 10.0]);
+        let drawn = [(lo / step + 1e-9).floor() * step, (hi / step - 1e-9).ceil() * step];
+        half_for_two(step, drawn, min_step, k_from)
+    })
+}
+
+/// A 2.5 step in place of a 2 `step`, where it lands on both ends of the range the key draws and every label prints with no decimal.
+fn half_for_two(step: f64, [lo, hi]: [f64; 2], min_step: Option<f64>, k_from: f64) -> f64 {
+    let half = step * 1.25;
+    let is_two = (step / 10f64.powf(step.log10().floor()) - 2.0).abs() < 1e-9;
+    let lands = |end: f64| (end / half - (end / half).round()).abs() < 1e-9;
+    let prints = prints_whole_compact(half, min_step.unwrap_or(1.0), lo.abs().max(hi.abs()), k_from);
+    if is_two && prints && lands(lo) && lands(hi) { half } else { step }
+}
+
+/// The ladder of the step `pick` takes over the ordered domain, rounded out to it and floored at `min_step`.
+fn count_ladder(lo: f64, hi: f64, count: usize, min_step: Option<f64>, pick: impl Fn(f64, f64) -> f64) -> Vec<f64> {
     if count <= 1 || lo == hi {
         return vec![round10(lo)];
     }
@@ -33,7 +52,7 @@ pub fn nice_tick_values_from(lo: f64, hi: f64, count: usize, min_step: Option<f6
         (false, lo, hi)
     };
 
-    let natural_step = count_step(domain_min, domain_max, count, min_step, k_from);
+    let natural_step = pick(domain_min, domain_max);
 
     let mut ticks = ticks_at_step(domain_min, domain_max, natural_step);
     if let Some(floor) = min_step.filter(|floor| natural_step < *floor) {
@@ -49,8 +68,8 @@ pub fn nice_tick_values_from(lo: f64, hi: f64, count: usize, min_step: Option<f6
     ticks
 }
 
-/// The step nearest `count - 1` drawn ticks among the nice steps that draw at most `count`: an authored `ticks.count`'s pick.
-fn count_step(domain_min: f64, domain_max: f64, count: usize, min_step: Option<f64>, k_from: f64) -> f64 {
+/// The step nearest `count - 1` drawn ticks among the `mults` x 10^k steps that draw at most `count`.
+fn count_step(domain_min: f64, domain_max: f64, count: usize, min_step: Option<f64>, k_from: f64, mults: &[f64]) -> f64 {
     let span = domain_max - domain_min;
     let raw_step = span / (count - 1) as f64;
     let exp = if raw_step > 0.0 { raw_step.log10().floor() as i32 } else { 0 };
@@ -59,9 +78,9 @@ fn count_step(domain_min: f64, domain_max: f64, count: usize, min_step: Option<f
     let unit = min_step.unwrap_or(1.0);
     // A line labels at least two values for a relative scale, so the target never falls under two drawn ticks.
     let target = (count as i64 - 1).max(2);
-    [1.0, 2.0, 2.5, 5.0, 10.0]
+    mults
+        .iter()
         .map(|m| m * mag)
-        .into_iter()
         .filter(|&s| drawn_count(domain_min, domain_max, s) <= count)
         .filter(|&s| s / mag != 2.5 || prints_whole_compact(s, unit, domain_min.abs().max(domain_max.abs()), k_from))
         .min_by_key(|&s| {
@@ -82,6 +101,12 @@ pub fn ticks_at_step(lo: f64, hi: f64, step: f64) -> Vec<f64> {
         ticks.reverse();
     }
     ticks
+}
+
+/// The ladder that splits `[lo, hi]` into `intervals` equal steps, ending exactly on both: a step derived from the span can miss by
+/// float noise, and [`ticks_at_step`] would round it out to a rung past the end.
+pub fn even_ticks(lo: f64, hi: f64, intervals: u32) -> Vec<f64> {
+    (0..=intervals).map(|i| round10(lo + (hi - lo) * f64::from(i) / f64::from(intervals))).collect()
 }
 
 /// How a value axis picks its step: the gap its gridlines aim for, and whether the lines' reach across the domain decides among the
@@ -131,7 +156,7 @@ pub fn candidate_steps(lo: f64, hi: f64, min_step: Option<f64>, unit: f64, k_fro
         steps.retain(|&step| whole(step) || !is_half(step));
     }
     if steps.is_empty() {
-        steps.push(count_step(domain_min, domain_max, 6, min_step, k_from).max(min_step.unwrap_or(0.0)));
+        steps.push(count_step(domain_min, domain_max, 6, min_step, k_from, &[1.0, 2.0, 2.5, 5.0, 10.0]).max(min_step.unwrap_or(0.0)));
     }
     steps
 }
@@ -143,11 +168,17 @@ const LEAST_LINES: usize = 2;
 const CROWDED_LINES: usize = 7;
 const UNCROWDED_LINES: usize = 4;
 
+/// Whether `step` is a 2 whose decade's 2.5 step draws `least` lines or more: the 2 is then no choice (0 to 100 gets 25s, never 20s).
+fn gives_way_to_half(choices: &[(f64, usize, f64)], step: f64, least: usize) -> bool {
+    choices.iter().any(|&(half, lines, _)| lines >= least && (half - step * 1.25).abs() < step * 1e-9)
+}
+
 /// The index of the choice (a step and the lines it draws) whose gridlines sit nearest the spacing's target px apart on a plot `length` px
 /// long over a domain `span` wide: choices closer than [`SPACING_FLOOR`] are dropped, the choices drawing the most lines up to three
 /// are preferred (two beat one, so a line axis labels two values where it can), and the least `|ln(spacing / target)|` wins.
-/// A 2 step is not a choice where the 2.5 step of its decade draws three or more lines over the drawn domain (0 to 100 gets 25s, never 20s).
-/// A horizontal pick drawing [`CROWDED_LINES`] or more gives way to the nearest coarser step drawing [`UNCROWDED_LINES`].
+/// A 2 step is not a choice where the 2.5 step of its decade draws three or more lines over the drawn domain (0 to 100 gets 25s, never 20s)
+/// on a vertical axis, and on a horizontal axis only in the crowded fallback below (where the 2.5 step must draw four): its coverage pick keeps the 2 step (-30 to 70 over 600 px
+/// reads 20s). A horizontal pick drawing [`CROWDED_LINES`] or more gives way to the nearest coarser step drawing [`UNCROWDED_LINES`].
 /// When every choice is closer than the floor, the widest spacing stands. A choice drawing fewer than [`LEAST_LINES`] is dropped first
 /// (every value axis keeps a second labeled value for scale, under the floor too), unless none draws that many.
 pub fn pick_by_spacing(choices: &[(f64, usize, f64)], length: f64, span: f64, spacing: Spacing) -> Option<usize> {
@@ -157,13 +188,14 @@ pub fn pick_by_spacing(choices: &[(f64, usize, f64)], length: f64, span: f64, sp
         let furthest = near.iter().map(|c| c.2).fold(f64::MIN, f64::max);
         let off = |gap: f64| (gap / target).ln().abs();
         if let Some(&(at, ..)) = near.iter().filter(|c| c.2 >= furthest - 1e-9).min_by(|a, b| off(a.1).total_cmp(&off(b.1))) {
-            // A step that crowds the axis (seven lines or more) gives way to the nearest coarser step that still draws four, band or no band.
+            // A step that crowds the axis (seven lines or more) gives way to the nearest coarser step that still draws four, band or no band,
+            // a 2 step standing aside for its decade's 2.5 where that draws four, so the fallback always has a step to take.
             let picked = choices.get(at).copied().filter(|c| c.1 >= CROWDED_LINES);
-            let coarser = picked.and_then(|(step, ..)| choices.iter().enumerate().filter(|&(_, &(other, lines, _))| other > step && lines >= UNCROWDED_LINES).min_by(|a, b| a.1 .0.total_cmp(&b.1 .0)).map(|c| c.0));
+            let coarser = picked.and_then(|(step, ..)| choices.iter().enumerate().filter(|&(_, &(other, lines, _))| other > step && lines >= UNCROWDED_LINES && !gives_way_to_half(choices, other, UNCROWDED_LINES)).min_by(|a, b| a.1 .0.total_cmp(&b.1 .0)).map(|c| c.0));
             return Some(coarser.unwrap_or(at));
         }
     }
-    let replaced = |step: f64| !spacing.coverage && choices.iter().any(|&(half, lines, _)| lines >= 3 && (half - step * 1.25).abs() < step * 1e-9);
+    let replaced = |step: f64| !spacing.coverage && gives_way_to_half(choices, step, 3);
     let spaced: Vec<(usize, f64, usize)> = choices.iter().enumerate().filter(|&(_, &(step, ..))| !replaced(step)).map(|(at, &(step, lines, _))| (at, length * step / span, lines)).collect();
     // An axis keeps its two labeled lines even where they sit under the floor: a step drawing fewer is no choice, unless none draws enough.
     let enough: Vec<(usize, f64, usize)> = spaced.iter().copied().filter(|c| c.2 >= LEAST_LINES).collect();
@@ -337,9 +369,22 @@ pub fn d3_tick_step(start: f64, stop: f64, count: usize) -> f64 {
     (if reverse { -1.0 } else { 1.0 }) * if inc < 0.0 { 1.0 / -inc } else { inc }
 }
 
-/// d3's ticks over `(start, stop)` at `count` and the step they stand at: what a legend lays out and spells its labels by.
-pub fn legend_ticks(start: f64, stop: f64, count: usize) -> (Vec<f64>, f64) {
-    (d3_ticks(start, stop, count), d3_tick_step(start, stop, count))
+/// The rungs a legend draws inside `(start, stop)`, aiming at `count` of them: the step picker as [`key_tick_values`] takes it, the
+/// drawn range being `(start, stop)` itself (its count caps the rungs and aims one under) and none of the rest of the axis law. An empty extent has none.
+pub fn legend_ticks(start: f64, stop: f64, count: usize, min_step: Option<f64>) -> Vec<f64> {
+    if !start.is_finite() || !stop.is_finite() {
+        return Vec::new();
+    }
+    let ladder = count_ladder(start, stop, count + 1, min_step, |lo, hi| {
+        let step = count_step(lo, hi, count + 1, min_step, AXIS_K_TIER, &[1.0, 2.0, 5.0, 10.0]);
+        half_for_two(step, [lo, hi], min_step, AXIS_K_TIER)
+    });
+    let slack = match ladder.as_slice() {
+        &[first, second, ..] => (second - first).abs() * 1e-9,
+        _ => 0.0,
+    };
+    let (lo, hi) = (start.min(stop) - slack, start.max(stop) + slack);
+    ladder.into_iter().filter(|tick| (lo..=hi).contains(tick)).collect()
 }
 
 /// d3-array `nice(start, stop, count)` — the domain extension Vega's linear
@@ -415,6 +460,25 @@ mod tests {
     }
 
     /// d3-array `ticks(5.03, 5.6, 0.57)`: a count under 1 retries at double.
+    /// RJ's L7 ruling (2026-12-18): a legend takes the axis's step picker, 2.5 included, and none of the rest of its law.
+    #[test]
+    fn a_legend_ladder_is_the_step_pickers() {
+        assert!(approx_eq(&legend_ticks(0.0, 100.0, 5, None), &[0.0, 25.0, 50.0, 75.0, 100.0]));
+        assert!(approx_eq(&legend_ticks(0.0, 1000.0, 4, None), &[0.0, 500.0, 1000.0]), "2.5 never replaces 5");
+        assert!(approx_eq(&legend_ticks(0.0, 92.0, 5, None), &[0.0, 20.0, 40.0, 60.0, 80.0]), "only the rungs inside the domain");
+        assert!(approx_eq(&legend_ticks(0.0, 10000.0, 5, None), &[0.0, 2000.0, 4000.0, 6000.0, 8000.0, 10000.0]), "no 2.5k");
+        assert!(approx_eq(&legend_ticks(7.0, 7.0, 5, None), &[7.0]));
+        assert!(legend_ticks(f64::INFINITY, f64::NEG_INFINITY, 5, None).is_empty(), "an empty extent has no rung");
+        // A count's key steps by whole numbers.
+        let counts = |max| legend_ticks(0.0, max, 5, Some(1.0));
+        assert!(approx_eq(&counts(1.0), &[0.0, 1.0]));
+        assert!(approx_eq(&counts(3.0), &[0.0, 1.0, 2.0, 3.0]));
+        assert!(approx_eq(&counts(7.0), &[0.0, 2.0, 4.0, 6.0]));
+        assert!(approx_eq(&counts(11.0), &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0]));
+        assert!(approx_eq(&counts(60.0), &[0.0, 20.0, 40.0, 60.0]));
+        assert!(approx_eq(&counts(1700.0), &[0.0, 500.0, 1000.0, 1500.0]));
+    }
+
     #[test]
     fn a_fractional_count_retries_at_double_and_a_non_positive_one_is_empty() {
         assert!(approx_eq(&d3_ticks_fractional(5.03, 5.6, 0.57), &[5.5]));
@@ -481,6 +545,18 @@ mod tests {
         assert!(approx_eq(&spacing_ticks(0.0, 67.6, None, 478.0, HORIZONTAL), &[0.0, 20.0, 40.0, 60.0]), "four lines are not crowded");
     }
 
+    /// The crowded fallback skips a 2 step where the 2.5 step of its decade draws three or more lines, as every other pick does: a wide
+    /// horizontal 0 to 100 reads 0, 25, 50, 75, 100 (never 20s), 0 to 1,000 reads 250s, 0 to 180 stays on 50s, and where the 2.5 step is
+    /// not whole (0 to 10,800 reads in k) the 2 step stays.
+    #[test]
+    fn the_crowded_fallback_prefers_the_two_and_a_half_step_to_the_two() {
+        assert!(approx_eq(&spacing_ticks(0.0, 100.0, None, 1075.0, HORIZONTAL), &[0.0, 25.0, 50.0, 75.0, 100.0]));
+        assert!(approx_eq(&spacing_ticks(0.0, 1000.0, None, 1075.0, HORIZONTAL), &[0.0, 250.0, 500.0, 750.0, 1000.0]));
+        assert!(approx_eq(&spacing_ticks(0.0, 180.0, None, 707.0, HORIZONTAL), &[0.0, 50.0, 100.0, 150.0]));
+        assert!(approx_eq(&spacing_ticks(0.0, 60.0, None, 600.0, HORIZONTAL), &[0.0, 20.0, 40.0, 60.0]), "a 2.5 step drawing three lines cannot replace a 2 step drawing four");
+        assert!(approx_eq(&spacing_ticks(0.0, 10_800.0, None, 1200.0, HORIZONTAL), &[0.0, 2000.0, 4000.0, 6000.0, 8000.0, 10_000.0]));
+    }
+
     /// A 2.5 step drawing three lines over the drawn domain replaces the 2 step; drawing two, it does not.
     #[test]
     fn a_two_and_a_half_step_of_three_lines_replaces_the_two() {
@@ -524,6 +600,16 @@ mod tests {
         assert!(steps.iter().any(|s| (s - 0.25).abs() < 1e-9));
         let choices: Vec<(f64, usize, f64)> = steps.iter().map(|&step| choice(0.0, 1.0, step)).collect();
         assert!((choices[pick_by_spacing(&choices, 300.0, 1.0, VERTICAL).unwrap()].0 - 0.25).abs() < 1e-9);
+    }
+
+    /// RJ 2026-12-21: on a key, a 2.5 step stands in for a 2 step only, where it lands on both ends that step rounds out to.
+    #[test]
+    fn a_keys_half_step_replaces_only_a_two_step_on_its_ends() {
+        let strip = |hi| key_tick_values(0.0, hi, 6, None, 1e3);
+        assert_eq!(strip(92.0), [0.0, 25.0, 50.0, 75.0, 100.0]);
+        assert_eq!(strip(1.42e9), [0.0, 5e8, 1e9, 1.5e9]);
+        assert_eq!(strip(1150.0), [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0]);
+        assert_eq!(strip(2.3e7), [0.0, 5e6, 1e7, 1.5e7, 2e7, 2.5e7]);
     }
 
     /// RJ's cadence ladder (2026-12-18): steps 1, 2, 2.5, 5 × 10^k; 2.5 only where every label prints with no decimal in

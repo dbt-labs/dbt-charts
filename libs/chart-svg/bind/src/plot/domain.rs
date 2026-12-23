@@ -780,6 +780,8 @@ pub enum End {
     NormalizedStack,
     /// An axis with no value.
     Empty,
+    /// Equal values, zero dropped: the value padded by its own size.
+    AllEqual,
     /// d3's nice at count 10.
     Niced,
     /// d3's nice at the tick count, a step past a value on the edge (`nice_clear_of_data`).
@@ -788,8 +790,6 @@ pub enum End {
     Data,
     /// The first rung of the baked ladder.
     FirstRung,
-    /// A zero stack's top, flush with its tallest total.
-    Flush,
     /// A log axis rounded out to powers of its base.
     LogPower,
 }
@@ -807,7 +807,8 @@ impl End {
             End::Authored => 22,
             End::NormalizedStack => 23,
             End::Empty => 24,
-            End::Niced | End::ClearOfData | End::Data | End::FirstRung | End::Flush | End::LogPower => return None,
+            End::AllEqual => 20,
+            End::Niced | End::ClearOfData | End::Data | End::FirstRung | End::LogPower => return None,
         })
     }
 }
@@ -870,8 +871,8 @@ pub fn decided(domain: &ValueDomain) -> Decided {
     };
     let pinned = |pin: Option<Pin>, value: f64| pin.filter(|pin| pin.value == value && !matches!(domain.bounds.reason, BoundsReason::Authored | BoundsReason::Niced | BoundsReason::LayerNiced));
     let low = match pinned(domain.min, lo) {
+        Some(_) if spans && !quartiles => End::SpansZero,
         Some(Pin { reason: PinReason::FormatFloor, .. }) => End::FirstRung,
-        Some(Pin { reason: PinReason::FlushTop, .. }) => End::Flush,
         Some(_) if quartiles => End::NormalizedStack,
         Some(_) if spans => End::SpansZero,
         Some(_) if anchored => End::Headroom,
@@ -882,7 +883,6 @@ pub fn decided(domain: &ValueDomain) -> Decided {
     let high = match pinned(domain.max, hi) {
         _ if hi == 0.0 && anchored && domain.bounds.reason != BoundsReason::Authored => End::Zero,
         Some(_) if quartiles => End::NormalizedStack,
-        Some(Pin { reason: PinReason::FlushTop, .. }) => End::Flush,
         Some(Pin { reason: PinReason::FormatFloor, .. }) => End::FirstRung,
         Some(_) if hi == 1.0 && data.lo() >= 0.0 && d3rs::measure_axis::apply_headroom(data.hi(), Some(domain.headroom)) > 1.0 => End::PercentCap,
         Some(_) if domain.bounds.reason == BoundsReason::Stacked => End::StackTop,
@@ -890,6 +890,8 @@ pub fn decided(domain: &ValueDomain) -> Decided {
         Some(_) => End::Headroom,
         None => unpinned(hi, data.hi()),
     };
+    let equal = data.lo() == data.hi() && data.lo() != 0.0 && !anchored && matches!(domain.bounds.reason, BoundsReason::Fitted | BoundsReason::Pinned);
+    let (low, high) = if equal { (End::AllEqual, End::AllEqual) } else { (low, high) };
     let step = match &domain.ladder {
         Ladder::Authored(_) => StepBy::Authored,
         Ladder::Fixed(_) if quartiles => StepBy::Quartiles,
@@ -1154,8 +1156,8 @@ mod tests {
     }
 
     #[test]
-    fn an_unpinned_axis_nices_its_extent_at_count_ten() {
-        let axis = Axis { headroom: 0.08, ..axis(Zero::Anchored) };
+    fn an_unpinned_axis_without_headroom_nices_its_extent_at_count_ten() {
+        let axis = axis(Zero::Anchored);
         let domain = linear(&axis, &[3.0, 92.0], &digits).unwrap().unwrap();
         assert_eq!(bounds(&domain), (0.0, 100.0, BoundsReason::Niced));
         let zoomed = Axis { zero: Zero::Free, ..axis };
@@ -1164,10 +1166,17 @@ mod tests {
     }
 
     #[test]
-    fn a_vertical_bar_over_mixed_signs_floors_at_its_first_rung() {
+    fn an_axis_with_headroom_ends_on_its_extreme_plus_it_whatever_its_ladder() {
+        let axis = Axis { headroom: 0.08, ..axis(Zero::Anchored) };
+        let domain = linear(&axis, &[3.0, 92.0], &digits).unwrap().unwrap();
+        assert_eq!(bounds(&domain), (0.0, 99.36000000000001, BoundsReason::Pinned));
+    }
+
+    #[test]
+    fn a_vertical_bar_over_mixed_signs_ends_past_each_extreme_by_the_spans_headroom() {
         let bar = Axis { mark: Mark::VerticalBar, count: Some(Count::Auto), headroom: 0.08, ..axis(Zero::Anchored) };
         let domain = linear(&bar, &[-5.0, 40.0], &digits).unwrap().unwrap();
-        assert_eq!(bounds(&domain), (-10.0, 43.2, BoundsReason::Pinned));
+        assert_eq!(bounds(&domain), (-8.6, 43.6, BoundsReason::Pinned));
         let positive = linear(&bar, &[5.0, 40.0], &digits).unwrap().unwrap();
         assert_eq!(bounds(&positive), (0.0, 43.2, BoundsReason::Pinned));
     }
@@ -1208,9 +1217,9 @@ mod tests {
 
     #[test]
     fn a_flat_unpinned_line_takes_headroom_instead_of_rounding() {
-        let line = Axis { mark: Mark::Plotted, headroom: 0.08, ..axis(Zero::Free) };
+        let line = Axis { mark: Mark::Plotted, headroom: 0.08, nice: Some(false), ..axis(Zero::Free) };
         let domain = linear(&line, &[120.0, 120.0], &digits).unwrap().unwrap();
-        assert_eq!(bounds(&domain), (120.0, 120.0 * 1.08, BoundsReason::Fitted));
+        assert_eq!(bounds(&domain), (120.0 - 120.0 * 0.08, 120.0 + 120.0 * 0.08, BoundsReason::Pinned));
     }
 
     #[test]
@@ -1354,7 +1363,7 @@ mod tests {
     #[test]
     fn each_end_names_the_rule_that_set_it() {
         let niced = linear(&Axis { headroom: 0.08, ..axis(Zero::Anchored) }, &[3.0, 92.0], &digits).unwrap().unwrap();
-        assert_eq!(ends(&niced), (End::Zero, End::Niced));
+        assert_eq!(ends(&niced), (End::Zero, End::Headroom));
         let pinned = linear(&Axis { headroom: 0.08, count: Some(Count::N(5)), ..axis(Zero::Anchored) }, &[3.0, 92.0], &digits).unwrap().unwrap();
         assert_eq!(ends(&pinned), (End::Zero, End::Headroom));
         let zoomed = linear(&Axis { count: Some(Count::Auto), headroom: 0.1, ..axis(Zero::Free) }, &[100.0, 200.0], &digits).unwrap().unwrap();
@@ -1364,7 +1373,7 @@ mod tests {
         let negative = linear(&Axis { count: Some(Count::N(5)), headroom: 0.1, ..axis(Zero::Anchored) }, &[-100.0, -20.0], &digits).unwrap().unwrap();
         assert_eq!(ends(&negative), (End::Headroom, End::Zero));
         let mixed = linear(&Axis { count: Some(Count::Auto), headroom: 0.08, mark: Mark::VerticalBar, ..axis(Zero::Anchored) }, &[-5.0, 40.0], &digits).unwrap().unwrap();
-        assert_eq!(ends(&mixed), (End::FirstRung, End::SpansZero));
+        assert_eq!(ends(&mixed), (End::SpansZero, End::SpansZero));
         let authored = linear(&Axis { domain: Some((90.0, 3.5)), ..axis(Zero::Anchored) }, &[3.0, 92.0], &digits).unwrap().unwrap();
         assert_eq!(ends(&authored), (End::Authored, End::Authored));
         let authored_to_zero = linear(&Axis { domain: Some((-10.0, 0.0)), ..axis(Zero::Anchored) }, &[-8.0, -2.0], &digits).unwrap().unwrap();
@@ -1377,8 +1386,8 @@ mod tests {
 
     #[test]
     fn a_rule_names_the_law_clause_it_implements_and_a_legacy_rule_none() {
-        assert_eq!([End::Zero, End::Mirror, End::Headroom, End::StackTop, End::PercentCap, End::SpansZero, End::Authored, End::NormalizedStack, End::Empty].map(End::clause), [14, 15, 16, 17, 18, 19, 22, 23, 24].map(Some));
-        assert_eq!([End::Niced, End::ClearOfData, End::Data, End::FirstRung, End::Flush, End::LogPower].map(End::clause), [None; 6]);
+        assert_eq!([End::Zero, End::Mirror, End::Headroom, End::StackTop, End::PercentCap, End::SpansZero, End::Authored, End::NormalizedStack, End::Empty, End::AllEqual].map(End::clause), [14, 15, 16, 17, 18, 19, 22, 23, 24, 20].map(Some));
+        assert_eq!([End::Niced, End::ClearOfData, End::Data, End::FirstRung, End::LogPower].map(End::clause), [None; 5]);
         assert_eq!([StepBy::Log, StepBy::BySize].map(StepBy::clause), [Some(11), Some(4)]);
         assert_eq!([StepBy::Baked, StepBy::Counted, StepBy::Quartiles, StepBy::Authored].map(StepBy::clause), [Some(4), None, None, None]);
     }

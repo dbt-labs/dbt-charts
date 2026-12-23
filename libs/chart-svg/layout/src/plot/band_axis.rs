@@ -178,6 +178,48 @@ pub struct PlacedLabel {
     pub visible: bool,
 }
 
+/// How a beside axis drops labels its rows are too short for: a dropped label is painted at no opacity and reserves nothing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Thin {
+    /// Vega's `labelOverlap: greedy` at this `labelSeparation`: a date y axis whose ladder left its labels crowded.
+    Greedy(f64),
+    /// The parity pass the axis below the plot thins by, over labels that overlap: names keep an even cadence.
+    Parity,
+}
+
+impl Thin {
+    /// Which of a beside axis's `labels` show, each its text, its advance and its row's y. Labels turned `angle` degrees run
+    /// parallel, so their unturned boxes are compared in the text's own frame, where they meet exactly when the drawn ones do.
+    /// A label that prints nothing crowds no other.
+    pub(crate) fn shown<'t>(self, labels: impl Iterator<Item = (&'t str, f64, f64)>, size: f64, angle: f64, align: Align) -> Vec<bool> {
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let labels: Vec<_> = labels.collect();
+        let named: Vec<usize> = (0..labels.len()).filter(|&index| !labels[index].0.is_empty()).collect();
+        let boxes: Vec<Bounds> = named
+            .iter()
+            .map(|&index| {
+                let (text, advance, y) = labels[index];
+                let start = y * sin
+                    - match align {
+                        Align::Left => 0.0,
+                        Align::Center => advance / 2.0,
+                        Align::Right => advance,
+                    };
+                vega_space((start, start + advance), (0.0, y * cos), Baseline::Middle, size, text.matches(LINE_SEP).count() + 1, 0.0)
+            })
+            .collect();
+        let kept = match self {
+            Self::Greedy(separation) => greedy_visible(&boxes, separation),
+            Self::Parity => parity_visible(&boxes, 0.0),
+        };
+        let mut shown = vec![true; labels.len()];
+        for (&index, kept) in named.iter().zip(kept) {
+            shown[index] = kept;
+        }
+        shown
+    }
+}
+
 /// The labels placed for one plot width, and how far their ink reaches past the plot.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placement {
@@ -447,9 +489,8 @@ pub struct BandPlan<'a> {
     pub shown: Vec<String>,
     /// The width a name is cut at (`labels.max_width`).
     pub limit: f64,
-    /// A beside axis whose labels Vega's `labelOverlap: greedy` thins at this `labelSeparation` (a date y axis whose ladder
-    /// left its labels crowded): a hidden label is painted at no opacity and reserves nothing.
-    pub greedy: Option<f64>,
+    /// How a beside axis thins its labels; `None` draws every one.
+    pub thin: Option<Thin>,
     /// A beside axis whose turned labels keep the plot's own side as their anchor, where any other takes the angle's
     /// (`heatmap/layout.rs`, `y_ink_align`).
     pub own_side: bool,
@@ -506,8 +547,7 @@ impl BandPlan<'_> {
         (left, right)
     }
 
-    /// The axis on a plot of `plot`: the labels as value-axis rungs (a band label is always kept:
-    /// a crowded axis was refused when its tilt was decided) and the title beyond them, with the
+    /// The axis on a plot of `plot`: the labels as value-axis rungs and the title beyond them, with the
     /// gutter the labels' room and the title's band make, as [`ValueAxis::place`] counts it.
     pub fn place(&self, plot: Size) -> Result<ValuePlacement, Diagnostic> {
         let this = self.at(plot.height);
@@ -519,35 +559,27 @@ impl BandPlan<'_> {
     }
 
     /// A left or right axis: every label centered on its band's row and flat, the widest one (its full
-    /// text capped at the limit) setting the gutter beside the plot, and the title turned past it. A band
-    /// axis hides no label.
+    /// text capped at the limit) setting the gutter beside the plot, and the title turned past it. `thin`
+    /// hides the labels its rows have no room for.
     fn place_beside(&self, plot: Size, clear: f64) -> Result<ValuePlacement, Diagnostic> {
         let left = self.side == Side::Left;
+        let ends = self.side == Side::Right;
         // A plain right axis ends its labels at the gutter's far edge, past the widest label and the gutter pad
         // (`horizontal.rs`: `Side::Right`); one moved to the right by a reversed axis starts them past the tick.
         let count = self.axis.drawn.len();
-        // Vega's greedy overlap pass runs over the labels that print text, on boxes a row high plus a row per extra line.
-        let shown = match self.greedy {
-            Some(separation) => {
-                let named: Vec<usize> = (0..count).filter(|&index| !self.axis.drawn[index].0.is_empty()).collect();
-                let boxes: Vec<Bounds> = named
-                    .iter()
-                    .map(|&index| {
-                        let (text, advance, _) = &self.axis.drawn[index];
-                        let y = self.geometry.center(count, index, plot.height);
-                        vega_space((0.0, *advance), (0.0, y), Baseline::Middle, self.axis.font_size, text.matches(LINE_SEP).count() + 1, 0.0)
-                    })
-                    .collect();
-                let mut shown = vec![true; count];
-                for (&index, kept) in named.iter().zip(greedy_visible(&boxes, separation)) {
-                    shown[index] = kept;
-                }
-                shown
-            }
+        let angle = self.axis.angle();
+        // A turned label anchors where Vega-Lite's default puts a label of its angle, unless it keeps the plot's own side.
+        let turn = (angle != 0.0).then(|| tilted_y_anchor(angle.rem_euclid(360.0), left));
+        let flat_align = if self.centered.is_some() { Align::Center } else if ends || left != self.flip { Align::Right } else { Align::Left };
+        let (align, baseline) = match turn {
+            Some((turned, baseline)) => (if self.own_side { flat_align } else { turned }, baseline),
+            None => (flat_align, Baseline::Middle),
+        };
+        let shown = match self.thin {
+            Some(thin) => thin.shown(self.axis.drawn.iter().enumerate().map(|(index, (text, advance, _))| (text.as_str(), *advance, self.geometry.center(count, index, plot.height))), self.axis.font_size, angle, align),
             None => vec![true; count],
         };
         let widest = if self.unmeasured { 0.0 } else { self.axis.drawn.iter().zip(&shown).filter(|(_, shown)| **shown).map(|((.., full), _)| *full).fold(0.0, f64::max) };
-        let ends = self.side == Side::Right;
         let distance = if left {
             -(self.offset + clear)
         } else if let Some(half) = self.centered.filter(|_| ends) {
@@ -558,10 +590,6 @@ impl BandPlan<'_> {
             plot.width + self.offset + clear
         };
         let height = self.axis.ascent + self.axis.descent;
-        let angle = self.axis.angle();
-        // A turned label anchors where Vega-Lite's default puts a label of its angle, unless it keeps the plot's own side.
-        let turn = (angle != 0.0).then(|| tilted_y_anchor(angle.rem_euclid(360.0), left));
-        let flat_align = if self.centered.is_some() { Align::Center } else if ends || left != self.flip { Align::Right } else { Align::Left };
         let rungs: Vec<PlacedRung> = self
             .axis
             .drawn
@@ -569,10 +597,6 @@ impl BandPlan<'_> {
             .enumerate()
             .map(|(index, (text, advance, full))| {
                 let y = self.geometry.center(self.axis.drawn.len(), index, plot.height);
-                let (align, baseline) = match turn {
-                    Some((turned, baseline)) => (if self.own_side { flat_align } else { turned }, baseline),
-                    None => (flat_align, Baseline::Middle),
-                };
                 let across = |width: f64| match align {
                     Align::Left => (distance, distance + width),
                     Align::Right => (distance - width, distance),

@@ -320,7 +320,7 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             .zip(&names)
             .enumerate()
             .map(|(owner, (anchor, name))| {
-                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0 })
+                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, authored: false, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         // The frame's lines, ticks, labels and gridlines drawn so far, in the plot's own coordinates, then the points.

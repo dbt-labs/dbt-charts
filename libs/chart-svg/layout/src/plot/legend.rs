@@ -53,6 +53,7 @@
 
 use bind::context::Context;
 use bind::legend_view::Press;
+use bind::legend_numerals::LegendNumeral;
 use bind::legend::{hides_title, runs_vertical, SYMBOL_LIMIT};
 use bind::legend_position::{decide, placed_edge, Placement};
 use super::cartesian::Env;
@@ -1796,18 +1797,18 @@ impl SideLegend {
     /// stroke, measured as Vega shapes them (`vega_legend`). Every entry is drawn, past the symbol limit and taller than
     /// the card, and none at all under an authored empty `values` (the title alone); any symbol but
     /// the automatic one is refused.
-    pub fn squares(placement: Placement, flow: Flow, entries: &[(String, String)], title: Option<&str>, base: &LegendStyleBase, book: &FontBook) -> Result<Self, Unfit> {
+    pub fn squares<L: AsRef<str>>(placement: Placement, flow: Flow, entries: &[(L, String)], title: Option<&str>, base: &LegendStyleBase, book: &FontBook) -> Result<Self, Unfit> {
         Self::grid_of(placement, flow, entries, title, base, Swatch::SQUARE, book)
     }
 
     /// A mirrored heatmap's numeric legend (`heatmap/bind.rs::symbol_ladder` drawn as `LegendSymbol::Circle`): one disc
     /// per rung of the color ladder, stroked in its own fill, laid out as [`SideLegend::squares`] lays its squares.
-    pub fn discs(placement: Placement, flow: Flow, entries: &[(String, String)], title: Option<&str>, base: &LegendStyleBase, book: &FontBook) -> Result<Self, Unfit> {
+    pub fn discs(placement: Placement, flow: Flow, entries: &[(LegendNumeral, String)], title: Option<&str>, base: &LegendStyleBase, book: &FontBook) -> Result<Self, Unfit> {
         Self::grid_of(placement, flow, entries, title, base, Swatch { own_stroke: true, ..Swatch::DISC }, book)
     }
 
-    fn grid_of(placement: Placement, flow: Flow, entries: &[(String, String)], title: Option<&str>, base: &LegendStyleBase, swatch: Swatch, book: &FontBook) -> Result<Self, Unfit> {
-        let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_str()).collect();
+    fn grid_of<L: AsRef<str>>(placement: Placement, flow: Flow, entries: &[(L, String)], title: Option<&str>, base: &LegendStyleBase, swatch: Swatch, book: &FontBook) -> Result<Self, Unfit> {
+        let labels: Vec<&str> = entries.iter().map(|(label, _)| label.as_ref()).collect();
         let fills = || Ok(entries.iter().map(|(_, fill)| fill.clone()).collect());
         Self::build(placement, &labels, title, base, book, f64::INFINITY, (swatch, None), Vec::new(), flow, Cut::Nothing, Note::None, Vec::new(), false, false, true, None, &[], fills)
     }
@@ -2417,11 +2418,11 @@ pub fn size_legend_row(sizes: &[f64], label_ws: &[f64], font_size: f64, label_of
 
 /// A size legend before layout: what a scatter's plane and authored legend resolve to, and what bind hands a point map as its
 /// [`SizeKey`]. `entries` are each tick's label and symbol area, bottom of the domain first; `row` lays them in one horizontal
-/// row; `floats` is a legend over the marks, which pads its box.
+/// row, small to big, and a column draws them biggest on top; `floats` is a legend over the marks, which pads its box.
 struct SizeInput<'a> {
     title: Option<(Ink, String)>,
     labels: Ink,
-    entries: Vec<(String, f64)>,
+    entries: Vec<(LegendNumeral, f64)>,
     symbol: VegaSymbol,
     paint: SizePaint,
     opacity: f64,
@@ -2435,6 +2436,10 @@ struct SizeInput<'a> {
 impl SizeInput<'_> {
     fn lay_out(self, book: &FontBook) -> Result<SizeLegend, Diagnostic> {
         let Self { title, labels, entries, symbol, paint, opacity, footnote, label_offset, row, base, floats } = self;
+        let mut entries: Vec<(String, f64)> = entries.into_iter().map(|(label, area)| (label.as_ref().to_string(), area)).collect();
+        if !row {
+            entries.reverse();
+        }
         // Vega measures a legend's text by family and size alone, whatever weight it paints at.
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: None, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
         let widths = entries.iter().map(|(label, _)| advance(label, &labels)).collect::<Result<Vec<_>, _>>()?;
@@ -2498,11 +2503,8 @@ impl SizeLegend {
             }
         };
         let labels = ink(&base.label.element.font)?;
-        let (ticks, spec) = bind::bound::size_ticks(scale.domain);
-        let entries = ticks
-            .iter()
-            .map(|&tick| Ok((bind::formats::locale::d3_format(&context.number_locale, &spec, tick).map_err(diag::err_internal)?, scale.area(tick))))
-            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        let (ticks, names) = scale.ladder(context)?;
+        let entries = names.into_iter().zip(ticks.iter().map(|&tick| scale.area(tick))).collect();
         // A top row drops its title unless the title is authored visible.
         let shown = match base.title.visible {
             Engine::Value(visible) => visible,
@@ -3295,7 +3297,8 @@ mod tests {
     fn key(areas: &[f64]) -> SizeKey {
         let mut base = board_model::fixtures::resolved_style("clarity").unwrap().charts.key.legend.base.clone();
         base.label.element.font.size = 11.0;
-        SizeKey { title: "Population".into(), labels: areas.iter().map(|area| area.to_string()).collect(), areas: areas.to_vec(), base, paint: bind::bound::SizePaint::Fill("#4c78a8".into()), footnote: None }
+        let labels = bind::legend_numerals::legend_numerals(&Context::default(), &bind::formats::ResolvedFormat::default(), areas).unwrap();
+        SizeKey { title: "Population".into(), labels, areas: areas.to_vec(), base, paint: bind::bound::SizePaint::Fill("#4c78a8".into()), footnote: None }
     }
 
     fn book() -> FontBook {
@@ -3307,7 +3310,15 @@ mod tests {
     fn a_point_maps_size_key_pitches_its_rows_as_a_scatter_legend_does() {
         let laid = SizeLegend::keyed(&key(&[4.0, 93.25, 182.5, 271.75, 361.0]), 1.0, &book()).unwrap();
         let centers: Vec<f64> = laid.rows.iter().map(|row| row.cell.y + row.cell.c).collect();
-        assert_eq!(centers, vec![5.5, 20.0, 38.0, 59.0, 82.5]);
+        assert_eq!(centers, vec![10.5, 34.0, 55.0, 73.0, 88.5]);
+    }
+
+    /// RJ 2026-12-21: a vertical size key reads biggest first, so the entry that carries the unit leads.
+    #[test]
+    fn a_vertical_size_key_puts_the_biggest_on_top() {
+        let laid = SizeLegend::keyed(&key(&[4.0, 361.0]), 1.0, &book()).unwrap();
+        assert_eq!(laid.rows.iter().map(|row| row.area).collect::<Vec<_>>(), [361.0, 4.0]);
+        assert!(laid.rows[0].cell.y < laid.rows[1].cell.y);
     }
 
     /// A key with no entries (no drawn row left its domain) keeps its title alone.

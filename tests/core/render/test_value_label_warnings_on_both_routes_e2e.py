@@ -6,7 +6,7 @@ import pytest
 
 from .._svg_render import render_board_svg_result
 
-_CROWDED = [f"{{c: cat{i:02d}, v: 7.46761}}" for i in range(40)]
+_CROWDED = [f"{{c: cat{i:03d}, v: 7.46761}}" for i in range(150)]
 _SERIES = [
     f"{{c: c{i:02d}, s: s{s}, v: {10 + i + s}}}" for i in range(6) for s in range(2)
 ]

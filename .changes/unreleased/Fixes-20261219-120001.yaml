@@ -1,0 +1,3 @@
+kind: Fixes
+body: Value axes end on the data's extreme plus the theme's headroom, with no rounding. This covers stacks, right-axis layers, scatter, data that spans zero and equal values, and a right-axis layer or an all-negative line drops zero by the same smart-zero rule as the base.
+time: 2026-12-19T12:00:01.000000-09:00

@@ -1,0 +1,3 @@
+kind: Fixes
+body: Smooth color bars now end on a labeled round number, and vertical size keys list the biggest circle first.
+time: 2026-12-22T06:14:33.409877-08:00

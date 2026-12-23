@@ -1,0 +1,5 @@
+kind: Fixes
+body: A patterned bar under 6 px thick draws a 1 px outline, so a thin hollow bar no longer reads as solid.
+time: 2026-12-22T18:05:00.000000-08:00
+custom:
+    Issue: ""

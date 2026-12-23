@@ -225,10 +225,11 @@ def _contrast(a: str, b: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
-def test_failed_tile_draws_its_warning_glyph_from_primitives() -> None:
+def test_failed_tile_draws_the_no_entry_octagon_from_primitives() -> None:
     svg = _failed_tile_svg("clarity", "Revenue by region")
 
-    assert "<circle" in svg and 'stroke-linejoin="round"' in svg
+    assert 'fill-rule="evenodd"' in svg
+    assert "<circle" not in svg and 'stroke-linejoin="round"' not in svg
     assert "\u26a0" not in svg
 
 

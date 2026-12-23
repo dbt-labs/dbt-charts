@@ -61,6 +61,12 @@ impl ResolvedFormat {
         ResolvedFormat { register: Some(register), ..self.clone() }
     }
 
+    /// This format's digits alone, as a heat map's color bar prints them: no affix, and no `notation` or register to
+    /// respell the spec's magnitude letters.
+    pub fn digits_only(&self) -> ResolvedFormat {
+        ResolvedFormat { prefix: String::new(), suffix: String::new(), notation: None, register: None, ..self.clone() }
+    }
+
     /// `ResolvedFormat.placement`: the authored placement, else the prefix's default.
     pub fn placement(&self) -> SignPlacement {
         self.sign_placement.unwrap_or_else(|| default_placement(&self.prefix))
@@ -355,25 +361,48 @@ impl ResolvedFormat {
         if !self.is_house_si() {
             return self.paint(locale, value);
         }
-        if let Some((run, (precision, trim))) = self.suffixed.and_then(|run| Some((run, run.precision(value)?))) {
-            let parts = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?;
-            let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
-            if let Some(places) = run.unsuffixed_places(value, precision) {
-                return self.paint_as(locale, &format!("{sign}{},.{places}f", if parts.symbol { "$" } else { "" }), None, value);
-            }
-            let spec = format!("{sign}{}{}.{precision}{}s", if parts.symbol { "$" } else { "" }, if parts.comma { "," } else { "" }, if trim { "~" } else { "" });
+        if let Some(spec) = self.run_spec(value)? {
             return self.paint_as(locale, &spec, Some(self.registered()?), value);
         }
         if value.abs() < 1.0 {
             return self.paint_as(locale, &self.sub_unit_band(value)?, None, value);
         }
-        let spec = if self.keeps_integers {
-            let figures = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision.ok_or_else(|| Diagnostic::refused(format!("{:?} has no figures", self.spec)))?;
-            d3rs::format::with_precision(&self.spec, d3rs::numeral_scale::whole_figures(value, figures)).map_err(Diagnostic::refused)?
-        } else {
-            self.spec.clone()
-        };
+        let spec = if self.keeps_integers { self.whole_spec(value)? } else { self.spec.clone() };
         self.paint_as(locale, &spec, Some(self.registered()?), value)
+    }
+
+    /// The spec a label of this [`Self::suffixed_run`] prints `value` at ([`d3rs::numeral_scale::SuffixedRun::precision`]),
+    /// `None` for a format with no run or a value outside its tier.
+    fn run_spec(&self, value: f64) -> Result<Option<String>, Diagnostic> {
+        let Some((run, (precision, trim))) = self.suffixed.and_then(|run| Some((run, run.precision(value)?))) else {
+            return Ok(None);
+        };
+        let parts = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?;
+        let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
+        let symbol = if parts.symbol { "$" } else { "" };
+        Ok(Some(match run.unsuffixed_places(value, precision) {
+            Some(places) => format!("{sign}{symbol},.{places}f"),
+            None => format!("{sign}{symbol}{}.{precision}{}s", if parts.comma { "," } else { "" }, if trim { "~" } else { "" }),
+        }))
+    }
+
+    /// This SI spec at the figures that keep every integer digit of `value` ([`d3rs::numeral_scale::whole_figures`]).
+    fn whole_spec(&self, value: f64) -> Result<String, Diagnostic> {
+        let figures = d3rs::format::parse_parts(&self.spec).map_err(Diagnostic::refused)?.precision.ok_or_else(|| Diagnostic::refused(format!("{:?} has no figures", self.spec)))?;
+        d3rs::format::with_precision(&self.spec, d3rs::numeral_scale::whole_figures(value, figures)).map_err(Diagnostic::refused)
+    }
+
+    /// This SI format as `value` prints it alone, a set of one ([`Self::suffixed_run`]): `1.0k` for 1,002, `1k` for 1,000,
+    /// `132k` for 132,400, `996k` for 996,400. Any other format is unchanged.
+    pub fn run_of_one(&self, value: f64) -> Result<ResolvedFormat, Diagnostic> {
+        if !d3rs::format::parse_parts(&self.spec).is_ok_and(|parts| parts.type_ == 's') {
+            return Ok(self.clone());
+        }
+        let spec = match self.suffixed_run(&[value])?.run_spec(value)? {
+            Some(spec) => spec,
+            None => self.whole_spec(value)?,
+        };
+        Ok(ResolvedFormat { spec, ..self.clone() })
     }
 
     /// The spec a house SI format prints `value` in (`sub_unit_guarded_format`): its own from 1 up,

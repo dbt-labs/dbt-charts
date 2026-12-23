@@ -104,7 +104,7 @@ pub struct Placed<'a> {
     pub inks_labels: bool,
     /// The author asked for the chart's stack totals (`ChartStyles::asks_totals`): one left out is told.
     pub asks_totals: bool,
-    /// The theme looks the author set (`authored_looks`): a look a chart cannot draw is its error only when the author asked for it.
+    /// The looks the author set (`authored_looks`), as against a theme: a heat map key reads an authored `tooltip_format`.
     pub authored_looks: &'a [&'static str],
     /// The family label `visible`s a board above the chart sets (`ChartStyles::board_layer_labels`): they label its layers too.
     pub board_layer_labels: &'a [&'static str],
@@ -175,15 +175,18 @@ pub(crate) fn secondary_ink(style: &Style) -> Result<String, Diagnostic> {
 /// The looks some charts of a family cannot draw (a heatmap's `label_divides` on a date x, a map's `tints` over a category value, a
 /// scatter's `frame: range` over dots sized by a value),
 /// as the ones `patch`, a tier an author wrote (a chart's own `style:` or a board's), sets for a chart in the family slot `slot`.
+/// Also a heat map's `tooltip_format`, which its color bar reads only when written.
 /// A theme sets them for every chart, and one a chart cannot draw stays off; one the author sets is that chart's error.
+/// A KPI's `compact_spec` is here too: the theme's takes the numeral law, an author's prints as written.
 pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
     use model_core::IsAuthored;
     let (heatmap, geoshape, point_map, scatter) = (&patch.charts.heatmap, &patch.charts.geoshape, &patch.charts.point_map, &patch.charts.scatter);
     let looks: Vec<(&'static str, bool)> = match slot {
-        "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored())],
+        "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored()), ("tooltip_format", patch.charts.tooltip.format.is_authored())],
         "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored()), ("canvas_borders", geoshape.canvas_borders.is_authored())],
         "point_map" => vec![("tints", point_map.tints.is_authored()), ("named", point_map.named.is_authored()), ("size_key", point_map.size_key.is_authored())],
         "scatter" => vec![("frame", scatter.frame.is_authored())],
+        "kpi" => vec![("compact_spec", patch.charts.kpi.value.compact.spec.is_authored())],
         "bar" => vec![("preferred_labels", patch.charts.marks.bar.labels.preferred.is_authored() || patch.charts.bar.marks.bar.labels.preferred.is_authored())],
         "line" => vec![("line_labels", patch.charts.marks.line.labels.base.visible.is_authored() || patch.charts.line.marks.line.labels.base.visible.is_authored())],
         _ => Vec::new(),
@@ -192,7 +195,7 @@ pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
 }
 
 impl<'a> Placed<'a> {
-    /// Whether the author set `look` (`authored_looks`), so a chart that cannot draw it is that chart's error.
+    /// Whether the author set `look` (`authored_looks`), as against a theme setting it.
     pub fn authored(&self, look: &str) -> bool {
         self.authored_looks.contains(&look)
     }
@@ -268,11 +271,19 @@ impl<'a> Placed<'a> {
     pub fn rail_wanted(&self) -> Result<bool, Diagnostic> {
         Ok(match self.key_asks()? {
             Some(asked) => asked,
-            None => {
-                let position = self.legend()?.position;
-                matches!(position.edge, Engine::Rule(_)) && matches!(position.leaves.align, Engine::Rule(_)) && matches!(position.leaves.overlay, Engine::Rule(_))
-            }
+            None => self.legend_unplaced()?,
         })
+    }
+
+    /// The author wrote nothing about the legend itself: a key `type` left on `auto` and a position with no edge, align or overlay.
+    pub fn legend_is_automatic(&self) -> Result<bool, Diagnostic> {
+        Ok(self.key_asks()?.is_none() && self.legend_unplaced()?)
+    }
+
+    /// No edge, align or overlay of the legend's position is written.
+    fn legend_unplaced(&self) -> Result<bool, Diagnostic> {
+        let position = self.legend()?.position;
+        Ok(matches!(position.edge, Engine::Rule(_)) && matches!(position.leaves.align, Engine::Rule(_)) && matches!(position.leaves.overlay, Engine::Rule(_)))
     }
 
     /// What the visible key's `type` asks of the rail: `Some(true)` for `direct`, `Some(false)` for a hidden key or `legend`, none for `auto`.

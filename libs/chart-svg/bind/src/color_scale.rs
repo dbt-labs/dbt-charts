@@ -2,6 +2,7 @@
 //! and the stop interpolation. Error wording is included, since the engine's card prints it.
 
 use crate::context::Context;
+use crate::legend_numerals::{legend_numerals, LegendNumeral};
 use board_model::primitives::{ScalePalette, ScaleTargetConfig, ScaleTargetRest};
 use d3rs::color::{byte, format_hex, format_rgb, interpolate_hcl_color, interpolate_rgb, piecewise, rgb_text, Color, Rgb};
 use d3rs::scale::linear_range;
@@ -29,7 +30,13 @@ pub fn scale_domain(values: impl IntoIterator<Item = f64>, min: Option<f64>, max
 /// The nice tick ladder over a data extent: the one rounding law every gradient consumer
 /// (heatmap, channel colors, maps, table columns) shares.
 pub fn nice_ticks(lo: f64, hi: f64) -> Vec<f64> {
-    d3rs::ticks::nice_tick_values_from(lo, hi, GRADIENT_NICE_TICK_COUNT, None, 1e3)
+    d3rs::ticks::key_tick_values(lo, hi, GRADIENT_NICE_TICK_COUNT, None, 1e3)
+}
+
+/// The steps between the rungs of `ticks`, when its ends are the domain's.
+fn intervals_of(ticks: &[f64], (lo, hi): (f64, f64)) -> u32 {
+    let spans = ticks.first() == Some(&lo) && ticks.last() == Some(&hi);
+    if spans { u32::try_from(ticks.len() - 1).unwrap_or(0) } else { 0 }
 }
 
 /// A gradient's color domain over the data extent `(lo, hi)`: widened to `nice_ticks`' round ends when
@@ -63,14 +70,6 @@ pub fn expand_hex(c: &str) -> String {
 /// when it is anything else.
 fn parse_stop(c: &str) -> Result<Rgb, Diagnostic> {
     d3rs::color::parse_hex(&expand_hex(c)).ok_or_else(|| diag::err_scale_palette_unresolved(format!("stop {c:?} is not a #rgb or #rrggbb color")))
-}
-
-/// A lerp along the whole of `stops` (the palette, or one diverging arm) at `t`: the engine's
-/// `segment = t * n_segments; i = min(int(segment), n_segments - 1)` is d3's `piecewise(interpolateRgb)`, and its
-/// `int(a + (b - a) * t + 0.5)` is `Math.round` for the non-negative channels here.
-fn lerp_stops(stops: &[Rgb], t: f64) -> Result<String, Diagnostic> {
-    let mixed = piecewise(interpolate_rgb, stops, t).map_err(|e| diag::err_internal(e.to_string()))?;
-    Ok(format_hex(Color::opaque(mixed)))
 }
 
 /// The Vega schemes `gradient_hinge_mismatch._family` sorts by role; every other Vega scheme is cyclical or categorical.
@@ -166,52 +165,6 @@ pub fn arm_denominators(pivot: f64, (lo, hi): (f64, f64), asymmetric: bool) -> (
     (neg.max(1e-12), pos.max(1e-12))
 }
 
-/// `interpolate_scale_color`: sequential (`hinge: None`) linearly
-/// interpolates the whole palette across `[min_val, max_val]`; diverging
-/// splits the (odd-length, >= 3 stop) palette at its middle stop and maps
-/// each side of `hinge` onto its own arm, `arm_mode` deciding whether the
-/// two arms share one intensity unit (`asymmetric`, the longer arm) or each
-/// stretches fully to its own extreme (`symmetric`).
-pub fn interpolate_scale_color(
-    value: f64,
-    min_val: f64,
-    max_val: f64,
-    palette: &[String],
-    hinge: Option<f64>,
-    arm_mode: &str,
-) -> Result<String, Diagnostic> {
-    if palette.is_empty() {
-        return Err(diag::err_scale_palette_unresolved("is empty"));
-    }
-    let palette: Vec<Rgb> = palette.iter().map(|c| parse_stop(c)).collect::<Result<_, _>>()?;
-    let Some(hinge) = hinge else {
-        if min_val == max_val {
-            return Ok(format_hex(Color::opaque(palette[palette.len() / 2])));
-        }
-        if palette.len() < 2 {
-            return Err(diag::err_scale_palette_unresolved(format!("needs two or more stops; it has {}", palette.len())));
-        }
-        let t = ((value - min_val) / (max_val - min_val)).clamp(0.0, 1.0);
-        return lerp_stops(&palette, t);
-    };
-    if palette.len() < 3 || palette.len().is_multiple_of(2) {
-        return Err(diag::err_scale_palette_unresolved(format!("must have an odd number of stops, at least 3, to diverge; it has {}", palette.len())));
-    }
-    let hinge = hinge.clamp(min_val, max_val);
-    let (neg_denom, pos_denom) =
-        arm_denominators(hinge, (min_val, max_val), arm_mode == "asymmetric");
-    let mid = palette.len() / 2;
-    let mut neg_stops: Vec<Rgb> = palette[..=mid].to_vec();
-    neg_stops.reverse();
-    let pos_stops: Vec<Rgb> = palette[mid..].to_vec();
-    let clamped = value.clamp(min_val, max_val);
-    if clamped <= hinge {
-        lerp_stops(&neg_stops, ((hinge - clamped) / neg_denom).clamp(0.0, 1.0))
-    } else {
-        lerp_stops(&pos_stops, ((clamped - hinge) / pos_denom).clamp(0.0, 1.0))
-    }
-}
-
 /// A gradient scale's authored target (`ResolvedScaleTarget`): the palette, its bounds and the diverging pivot.
 /// Steps a textured diverging scale draws on each side of its hinge: the ramp it draws in has twice as many.
 pub const DIVERGING_SIDE_STEPS: usize = 3;
@@ -294,6 +247,11 @@ enum Ramp {
     /// spans half the ramp, clamped. A categorical scheme's array is a range
     /// list, mixed in HCL (`hcl`); a continuous scheme is sampled by position.
     Halved { ramp: &'static [Rgb], pivot: f64, hcl: bool },
+    /// A named palette's baked stops (`texts`), mixed piecewise in sRGB: a heatmap's.
+    Baked { texts: Vec<String>, colors: Vec<Rgb> },
+    /// A table column's or KPI's hex stops, mixed piecewise in sRGB and printed as hex; a `hinge` puts the middle stop there
+    /// and each side of it on its own arm.
+    Table { colors: Vec<Rgb>, hinge: Option<f64>, asymmetric: bool },
 }
 
 /// What d3 gives a NaN position: `unknown`, undefined, which an SVG fill paints black.
@@ -315,43 +273,6 @@ fn hcl_ramp(colors: &[Color], t: f64) -> String {
         [only] => format_rgb(*only),
         _ if t.is_nan() => rgb_text(UNKNOWN),
         _ => format_rgb(piecewise(interpolate_hcl_color, colors, t).expect("two or more colors")),
-    }
-}
-
-/// The resolved stops interpolated piecewise in sRGB (`d3.interpolateRgb`), printed the way d3 formats
-/// a color: a heatmap's baked named palette.
-pub fn interp_color(stops: &[String], domain_min: f64, domain_max: f64, value: f64) -> Result<String, String> {
-    let colors = stops
-        .iter()
-        .map(|stop| d3rs::color::parse_hex(stop).ok_or_else(|| format!("heatmap: gradient stop {stop:?} is not a #rrggbb color")))
-        .collect::<Result<Vec<_>, _>>()?;
-    let t = unit_position(value, domain_min, domain_max).clamp(0.0, 1.0);
-    let mixed = piecewise(interpolate_rgb, &colors, t).map_err(|e| format!("heatmap: gradient {e}"))?;
-    Ok(rgb_text(mixed))
-}
-
-/// What colors a heatmap cell or its legend bar: a named palette's baked stops, or the scale an authored
-/// palette, a Vega scheme or a hinge builds.
-#[derive(Debug, Clone)]
-pub enum GradientColors {
-    Stops(Vec<String>),
-    Scale(ContinuousColor),
-}
-
-impl GradientColors {
-    /// A pivoted scale's `(pivot, lo, hi)`, which labels the pivot on the legend ([`legend_labels`]).
-    pub fn pivot_span(&self) -> Option<(f64, f64, f64)> {
-        match self {
-            Self::Scale(scale) => scale.pivot.map(|pivot| (pivot, scale.lo, scale.hi)),
-            Self::Stops(_) => None,
-        }
-    }
-
-    pub fn at(&self, min: f64, max: f64, value: f64) -> Result<String, String> {
-        match self {
-            Self::Stops(stops) => interp_color(stops, min, max, value),
-            Self::Scale(scale) => Ok(scale.fill(value)),
-        }
     }
 }
 
@@ -392,7 +313,12 @@ pub fn gradient_ladder<'a>(
 /// A diverging heatmap's ladder over its scale's `[lo, hi]`: the ticks a collapsed ladder (its two ends)
 /// or a nice one lays out, with the `pivot` labeled beside them.
 pub fn pivot_ticks(ticks: &[f64], (lo, hi): (f64, f64), pivot: f64) -> Vec<f64> {
-    let mut ticks = if ticks.len() == 2 { vec![lo, hi] } else { d3rs::ticks::legend_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT).0 };
+    let spans = ticks.first() == Some(&lo) && ticks.last() == Some(&hi);
+    let mut ticks = match ticks.len() {
+        2 => vec![lo, hi],
+        _ if spans => ticks.to_vec(),
+        _ => d3rs::ticks::legend_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT, None),
+    };
     if !ticks.contains(&pivot) {
         ticks.push(pivot);
         ticks.sort_by(f64::total_cmp);
@@ -402,14 +328,14 @@ pub fn pivot_ticks(ticks: &[f64], (lo, hi): (f64, f64), pivot: f64) -> Vec<f64> 
 
 /// A heatmap gradient's colors and ladder:
 /// a named palette's baked stops (`bake_scale_target_stops`: any palette name that is no Vega scheme) paint
-/// by `interp_color` unless the scale is pivoted, any other by the scale `target` builds. The ticks of a
+/// evenly in sRGB unless the scale is pivoted, any other by the scale `target` builds. The ticks of a
 /// pivoted scale run over its own bounds.
 pub fn heatmap_ladder<'a>(
     rows: impl IntoIterator<Item = &'a serde_json::Map<String, Value>> + Clone,
     field: &str,
     target: &ScaleTarget,
     legend_drawn: bool,
-) -> Result<(f64, f64, Vec<f64>, GradientColors), diagnostic::Diagnostic> {
+) -> Result<(f64, f64, Vec<f64>, ContinuousColor), diagnostic::Diagnostic> {
     let (min, max, ticks) = gradient_ladder(rows.clone(), field, (target.min, target.max), target.nice, legend_drawn)?;
     let named = match &target.palette {
         ScalePalette::Name(name) if d3rs::vega_schemes::scheme(name.as_str()).is_none() => {
@@ -418,35 +344,13 @@ pub fn heatmap_ladder<'a>(
         _ => None,
     };
     if let (Some(stops), None) = (named.filter(|stops| stops.len() >= 2), &target.hinge) {
-        return Ok((min, max, ticks, GradientColors::Stops(stops)));
+        return Ok((min, max, ticks, ContinuousColor::baked(stops, min, max)?));
     }
     let all = rows.into_iter().filter_map(|row| crate::rows::row_num(row, field)).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(v), hi.max(v)));
     let scale = ContinuousColor::gradient(target, Some(all), all, legend_drawn).map_err(diagnostic::Diagnostic::refused)?;
-    let Some(pivot) = scale.pivot else { return Ok((min, max, ticks, GradientColors::Scale(scale))) };
+    let Some(pivot) = scale.pivot else { return Ok((min, max, ticks, scale)) };
     let ticks = pivot_ticks(&ticks, (scale.lo, scale.hi), pivot);
-    Ok((scale.lo, scale.hi, ticks, GradientColors::Scale(scale)))
-}
-
-/// The gradient legend's labels, each tick through the tooltip format's `spec` (comma-integer without
-/// one). Vega labels a diverging `pivot` that is no tick at the ladder's tick precision, whatever the
-/// format; `pivot` is `(pivot, lo, hi)` of a pivoted scale.
-pub fn legend_labels(context: &Context, ticks: &[f64], spec: Option<&str>, pivot: Option<(f64, f64, f64)>) -> Result<Vec<String>, String> {
-    let ladder = pivot.map(|(at, lo, hi)| (at, d3rs::ticks::legend_ticks(lo, hi, GRADIENT_NICE_TICK_COUNT)));
-    ticks
-        .iter()
-        .map(|&v| match &ladder {
-            Some((at, (ladder, step))) if *at == v && !ladder.contains(&v) => {
-                crate::formats::locale::d3_format(&context.number_locale, &crate::formats::locale::vega_tick_spec(*step), v)
-            }
-            _ => format_legend_value(context, v, spec),
-        })
-        .collect()
-}
-
-/// A legend value through the tooltip format's d3 `spec`, or comma-integer without one.
-pub fn format_legend_value(context: &Context, v: f64, spec: Option<&str>) -> Result<String, String> {
-    let spec = spec.unwrap_or(",d");
-    crate::formats::locale::d3_format(&context.number_locale, spec, v).map_err(|e| format!("heatmap legend format {spec:?}: {e}"))
+    Ok((scale.lo, scale.hi, ticks, scale))
 }
 
 /// A color scale over the data extent `[lo, hi]`.
@@ -461,6 +365,8 @@ pub struct ContinuousColor {
     aware: bool,
     /// The diverging scale's pivot; Vega labels it on the legend beside the ticks.
     pub pivot: Option<f64>,
+    /// How many equal steps the round ladder over `lo..hi` takes, which the scale's key labels; 0 when the domain is not niced.
+    intervals: u32,
 }
 
 impl ContinuousColor {
@@ -472,27 +378,72 @@ impl ContinuousColor {
 
     #[cfg(test)]
     pub fn stops(colors: Vec<Rgb>, lo: f64, hi: f64) -> Self {
-        Self { ramp: Ramp::Stops(colors.into_iter().map(Color::opaque).collect()), lo, hi, dates: false, aware: false, pivot: None }
+        Self { ramp: Ramp::Stops(colors.into_iter().map(Color::opaque).collect()), lo, hi, dates: false, aware: false, pivot: None, intervals: 0 }
+    }
+
+    /// The scale a table column's cell or a KPI background reads: hex `palette` over `[lo, hi]`, diverging about `hinge`
+    /// (an odd number of stops, at least 3) with `arm_mode` deciding whether the two arms share one intensity unit
+    /// (`asymmetric`, the longer arm) or each stretches to its own extreme (`symmetric`).
+    pub fn table(palette: &[String], (lo, hi): (f64, f64), hinge: Option<f64>, arm_mode: &str) -> Result<Self, Diagnostic> {
+        if palette.is_empty() {
+            return Err(diag::err_scale_palette_unresolved("is empty"));
+        }
+        let colors: Vec<Rgb> = palette.iter().map(|c| parse_stop(c)).collect::<Result<_, _>>()?;
+        match hinge {
+            None if lo != hi && colors.len() < 2 => return Err(diag::err_scale_palette_unresolved(format!("needs two or more stops; it has {}", colors.len()))),
+            Some(_) if colors.len() < 3 || colors.len().is_multiple_of(2) => {
+                return Err(diag::err_scale_palette_unresolved(format!("must have an odd number of stops, at least 3, to diverge; it has {}", colors.len())))
+            }
+            _ => {}
+        }
+        let hinge = hinge.map(|hinge| hinge.clamp(lo, hi));
+        let ramp = Ramp::Table { colors, hinge, asymmetric: arm_mode == "asymmetric" };
+        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None, intervals: 0 })
+    }
+
+    /// The stop texts of a named palette's baked ramp, which a legend bar spaces evenly.
+    pub fn baked_stops(&self) -> Option<&[String]> {
+        match &self.ramp {
+            Ramp::Baked { texts, .. } => Some(texts),
+            _ => None,
+        }
+    }
+
+    /// A named palette's `texts` over `[lo, hi]`.
+    fn baked(texts: Vec<String>, lo: f64, hi: f64) -> Result<Self, diagnostic::Diagnostic> {
+        let colors = texts
+            .iter()
+            .map(|stop| d3rs::color::parse_hex(stop).ok_or_else(|| diag::err_internal(format!("heatmap: gradient stop {stop:?} is not a #rrggbb color"))))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Self { ramp: Ramp::Baked { texts, colors }, lo, hi, dates: false, aware: false, pivot: None, intervals: 0 })
     }
 
     /// Vega-Lite's default ramp, the Blues scheme, over the extent `[lo, hi]` of the values drawn.
     #[cfg(test)]
     pub fn blues(lo: f64, hi: f64) -> Self {
-        Self { ramp: Ramp::Rgb(&d3rs::vega_schemes::BLUES), lo, hi, dates: false, aware: false, pivot: None }
+        Self { ramp: Ramp::Rgb(&d3rs::vega_schemes::BLUES), lo, hi, dates: false, aware: false, pivot: None, intervals: 0 }
     }
 
     /// The theme's default ramp for a number `color:` with no authored gradient: its `sequence` palette over the drawn extent `[lo, hi]`.
-    pub fn sequence(style: &board_model::style::style::Style, lo: f64, hi: f64) -> Result<Self, diagnostic::Diagnostic> {
+    pub fn sequence(style: &board_model::style::style::Style, lo: f64, hi: f64, legend_drawn: bool) -> Result<Self, diagnostic::Diagnostic> {
         let name = style.palettes.get("sequence").ok_or_else(|| diagnostic::diag::err_internal("the theme binds no `sequence` palette"))?;
         let scheme = board_model::facet::SchemeName::try_from(name.as_str().to_string()).map_err(diagnostic::diag::err_internal)?;
-        let target = ScaleTarget { palette: ScalePalette::Name(scheme), min: None, max: None, nice: Some(false), hinge: None, arm_mode: "asymmetric".to_string() };
-        Self::gradient(&target, Some((lo, hi)), (lo, hi), false).map_err(diagnostic::diag::err_internal)
+        let target = ScaleTarget { palette: ScalePalette::Name(scheme), min: None, max: None, nice: None, hinge: None, arm_mode: "asymmetric".to_string() };
+        Self::gradient(&target, Some((lo, hi)), (lo, hi), legend_drawn).map_err(diagnostic::diag::err_internal)
     }
 
     /// A time scale over `[lo, hi]` days colored from `scheme` (Vega's Blues, a heatmap's `yellowgreenblue`) sampled at a third and two thirds and mixed in HCL
     /// (`quantize(scheme, 2)`); `aware` when its dates are instants the board zone reads.
     pub fn dates(scheme: &'static [Rgb], lo: f64, hi: f64, aware: bool) -> Self {
-        Self { ramp: Ramp::DatePair(scheme), lo, hi, dates: true, aware, pivot: None }
+        Self { ramp: Ramp::DatePair(scheme), lo, hi, dates: true, aware, pivot: None, intervals: 0 }
+    }
+
+    /// The round ladder whose ends are `lo` and `hi`; empty when the domain is not niced.
+    pub fn rungs(&self) -> Vec<f64> {
+        match self.intervals {
+            0 => Vec::new(),
+            intervals => d3rs::ticks::even_ticks(self.lo, self.hi, intervals),
+        }
     }
 
     pub fn is_dated(&self) -> bool {
@@ -513,6 +464,12 @@ impl ContinuousColor {
     pub fn gradient(scale: &ScaleTarget, all: Option<(f64, f64)>, kept: (f64, f64), legend_drawn: bool) -> Result<Self, String> {
         let nice = scale.nice.unwrap_or(legend_drawn);
         let palette = Palette::of(scale)?;
+        // The ladder over the data whose ends the domain takes; a pivot past them leaves it unlabeled by its ends.
+        let unbounded = nice && scale.min.is_none() && scale.max.is_none();
+        let intervals_within = |lo: f64, hi: f64| match all.filter(|_| unbounded) {
+            Some(extent) => intervals_of(&nice_ticks(extent.0, extent.1), (lo, hi)),
+            None => 0,
+        };
         if let Some(hinge) = &scale.hinge {
             if let Some(bounds) = diverging_bounds(scale, all, nice) {
                 let raw = raw_bounds(scale, all).expect("bounds resolve only from raw bounds");
@@ -534,10 +491,11 @@ impl ContinuousColor {
                         Palette::Array(stops) if asymmetric => Ramp::Stops(stops.iter().copied().map(Color::opaque).collect()),
                         Palette::Array(colors) => Ramp::Halved { ramp: colors, pivot, hcl: true },
                     };
-                    return Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: Some(pivot) });
+                    return Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: Some(pivot), intervals: intervals_within(lo, hi) });
                 }
             }
         }
+        let data = (unbounded && kept.0.is_finite() && kept.1.is_finite()).then(|| nice_ticks(kept.0, kept.1));
         let kept = nice_domain(scale.min, scale.max, nice, kept);
         let (lo, hi) = (scale.min.unwrap_or(kept.0), scale.max.unwrap_or(kept.1));
         let ramp = match palette {
@@ -545,12 +503,14 @@ impl ContinuousColor {
             Palette::Ramp(ramp) => Ramp::Rgb(ramp),
             Palette::Array(colors) => Ramp::Stops(colors.iter().copied().map(Color::opaque).collect()),
         };
-        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None })
+        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None, intervals: data.map_or(0, |ticks| intervals_of(&ticks, (lo, hi))) })
     }
 
-    /// The color at `v`, printed the way d3 formats an `rgb()`. A one-value
-    /// domain maps everything to the middle of the ramp.
+    /// The color at `v`, printed the way d3 formats an `rgb()` (a table scale's as hex). A value past either end takes that
+    /// end's color; a one-value domain maps everything to the middle of the ramp.
     pub fn fill(&self, v: f64) -> String {
+        // `max`/`min` skip the `NaN` ends of an empty domain; a `NaN` value stays `NaN`.
+        let v = if v.is_nan() { v } else { v.max(self.lo.min(self.hi)).min(self.lo.max(self.hi)) };
         match &self.ramp {
             Ramp::Diverging { domain, colors } => {
                 // d3 pairs a one-point domain with no second stop, so every value takes the lone color.
@@ -563,7 +523,7 @@ impl ContinuousColor {
                 }
             }
             Ramp::Windowed { ramp, extent: (a, b) } => {
-                let t = unit_position(v.clamp(self.lo, self.hi), self.lo, self.hi);
+                let t = unit_position(v, self.lo, self.hi);
                 rgb_ramp(ramp, a + t * (b - a))
             }
             Ramp::Halved { ramp, pivot, hcl } => {
@@ -575,6 +535,23 @@ impl ContinuousColor {
                     rgb_ramp(ramp, t)
                 }
             }
+            Ramp::Baked { colors, .. } => rgb_ramp(colors, unit_position(v, self.lo, self.hi)),
+            Ramp::Table { colors, hinge, asymmetric } => {
+                let mid = colors.len() / 2;
+                let (stops, t) = match *hinge {
+                    None if self.lo == self.hi => return format_hex(Color::opaque(colors[mid])),
+                    None => (colors.clone(), (v - self.lo) / (self.hi - self.lo)),
+                    Some(hinge) => {
+                        let (below, above) = arm_denominators(hinge, (self.lo, self.hi), *asymmetric);
+                        if v <= hinge {
+                            (colors[..=mid].iter().rev().copied().collect(), (hinge - v) / below)
+                        } else {
+                            (colors[mid..].to_vec(), (v - hinge) / above)
+                        }
+                    }
+                };
+                format_hex(Color::opaque(piecewise(interpolate_rgb, &stops, t.clamp(0.0, 1.0)).expect("the constructor holds two or more stops")))
+            }
             _ if self.dates => self.fill_at(unit_position(v, self.lo, self.hi)),
             _ => match Sequential::new([self.lo, self.hi], false).position(v) {
                 Some(t) => self.fill_at(t),
@@ -585,6 +562,7 @@ impl ContinuousColor {
 
     /// The color a sequential ramp takes at position `t` of its domain.
     pub fn fill_at(&self, t: f64) -> String {
+        let t = t.clamp(0.0, 1.0);
         // A pivoted scale is positioned by value; only its collapsed legend
         // (`lo == hi`) asks by fraction, and every fraction is that one value.
         if matches!(self.ramp, Ramp::Diverging { .. } | Ramp::Windowed { .. } | Ramp::Halved { .. }) {
@@ -595,7 +573,8 @@ impl ContinuousColor {
             Ramp::Rgb(colors) => rgb_ramp(colors, t),
             Ramp::DatePair(scheme) => rgb_text(d3rs::color::quantized_pair_hcl(scheme, t)),
             Ramp::Stops(colors) => hcl_ramp(colors, t),
-            Ramp::Diverging { .. } | Ramp::Windowed { .. } | Ramp::Halved { .. } => unreachable!("handled above"),
+            Ramp::Baked { colors, .. } => rgb_ramp(colors, t),
+            Ramp::Diverging { .. } | Ramp::Windowed { .. } | Ramp::Halved { .. } | Ramp::Table { .. } => unreachable!("handled above, or never asked by fraction"),
         }
     }
 }
@@ -603,27 +582,13 @@ impl ContinuousColor {
 /// How many ticks a symbol legend over a continuous scale draws (`legend.tickCount`'s default).
 const SYMBOL_LEGEND_TICKS: usize = 5;
 
-/// The ticks of a symbol legend over the extent `[lo, hi]` (Vega's `legend.tickCount` of 5), with the d3 format spec that labels them.
-pub fn symbol_ticks(lo: f64, hi: f64) -> (Vec<f64>, String) {
-    let spec = crate::formats::locale::vega_tick_spec(d3rs::ticks::d3_tick_step(lo, hi, SYMBOL_LEGEND_TICKS));
-    (d3rs::ticks::d3_ticks(lo, hi, SYMBOL_LEGEND_TICKS), spec)
-}
-
 impl ContinuousColor {
-    /// A symbol legend's entries over this scale: each tick's text and color. A column's declared format prints each tick as a plain
-    /// axis tick (`legend_ladder`'s `paint_tick`).
-    pub fn symbol_ladder(&self, context: &Context, format: Option<&crate::formats::ResolvedFormat>) -> Result<Vec<(String, String)>, String> {
-        let (ticks, spec) = symbol_ticks(self.lo, self.hi);
-        ticks
-            .into_iter()
-            .map(|v| {
-                let text = match format {
-                    Some(format) => format.paint_tick(&context.number_locale, v).map_err(|diagnostic| diagnostic.to_string())?,
-                    None => crate::formats::locale::d3_format(&context.number_locale, &spec, v)?,
-                };
-                Ok((text, self.fill(v)))
-            })
-            .collect()
+    /// A symbol legend's entries over this scale: each tick's text and color.
+    pub fn symbol_ladder(&self, context: &Context, format: &crate::formats::ResolvedFormat) -> Result<Vec<(LegendNumeral, String)>, Diagnostic> {
+        let rungs = self.rungs();
+        let ticks = if rungs.is_empty() { d3rs::ticks::legend_ticks(self.lo, self.hi, SYMBOL_LEGEND_TICKS, None) } else { rungs };
+        let labels = legend_numerals(context, format, &ticks)?;
+        Ok(labels.into_iter().zip(ticks.into_iter().map(|v| self.fill(v))).collect())
     }
 }
 
@@ -808,6 +773,18 @@ fn breakpoints_truncated(
 mod tests {
     use super::*;
 
+    /// The theme's sequence ends on round numbers when its bar is drawn, and on the data when no key is.
+    #[test]
+    fn a_keyed_sequence_ends_on_round_numbers() {
+        let style = board_model::fixtures::resolved_style("clarity").unwrap();
+        let ends = |drawn| {
+            let scale = ContinuousColor::sequence(&style, 44.0, 1022.0, drawn).unwrap();
+            (scale.lo, scale.hi)
+        };
+        assert_eq!(ends(true), (0.0, 1200.0));
+        assert_eq!(ends(false), (44.0, 1022.0));
+    }
+
     fn color_rows(cells: &[serde_json::Value]) -> Vec<serde_json::Map<String, serde_json::Value>> {
         cells.iter().map(|cell| serde_json::json!({"c": cell}).as_object().unwrap().clone()).collect()
     }
@@ -838,17 +815,15 @@ mod tests {
         assert!(gradient_ladder(&color_rows(&[true.into()]), "c", bounds, Some(true), true).is_ok());
     }
 
-    /// The stops interpolate piecewise in sRGB and print the way d3 formats a
+    /// A named palette's stops interpolate piecewise in sRGB and print the way d3 formats a
     /// color; a stop that is not `#rrggbb` is an error, not black.
     #[test]
-    fn a_gradient_interpolates_its_stops_piecewise_in_srgb() {
-        let stops = ["#000000".to_string(), "#ff0000".to_string(), "#ffffff".to_string()];
-        assert_eq!(interp_color(&stops, 0.0, 10.0, 0.0).unwrap(), "rgb(0, 0, 0)");
-        assert_eq!(interp_color(&stops, 0.0, 10.0, 2.5).unwrap(), "rgb(128, 0, 0)");
-        assert_eq!(interp_color(&stops, 0.0, 10.0, 7.5).unwrap(), "rgb(255, 128, 128)");
-        assert_eq!(interp_color(&stops, 0.0, 10.0, 99.0).unwrap(), "rgb(255, 255, 255)");
-        let err = interp_color(&["red".to_string(), "#fff".to_string()], 0.0, 1.0, 0.5).unwrap_err();
-        assert!(err.contains("\"red\""), "{err}");
+    fn a_baked_gradient_interpolates_its_stops_piecewise_in_srgb() {
+        let stops = hexes(&["#000000", "#ff0000", "#ffffff"]);
+        let scale = ContinuousColor::baked(stops, 0.0, 10.0).unwrap();
+        assert_eq!(fills(&scale, &[0.0, 2.5, 7.5, 99.0]), ["rgb(0, 0, 0)", "rgb(128, 0, 0)", "rgb(255, 128, 128)", "rgb(255, 255, 255)"]);
+        let err = ContinuousColor::baked(hexes(&["red", "#fff"]), 0.0, 1.0).unwrap_err();
+        assert!(err.to_string().contains("red"), "{err}");
     }
 
     /// A target from the JSON a scale authors: `palette` (a scheme name or a color list), `min`, `max`, `nice`, `hinge`, `arm_mode`.
@@ -1106,8 +1081,26 @@ mod tests {
         assert!(python_color("hsl(0 80% 50% / 50%)").is_some_and(|c| c.a == 0.5));
     }
 
+    /// A value past either end takes that end's color, never an extrapolated one (RJ 2026-12-17: clamp to the end color).
+    #[test]
+    fn a_value_past_the_domain_takes_the_end_color() {
+        for scale in [ContinuousColor::blues(10.0, 20.0), gradient(serde_json::json!("blues"), serde_json::json!({"min": 10, "max": 20}))] {
+            assert_eq!(scale.fill(500.0), scale.fill(20.0));
+            assert_eq!(scale.fill(-500.0), scale.fill(10.0));
+        }
+        let stops = hexes(&["#000000", "#808080", "#ffffff"]);
+        for scale in [ContinuousColor::table(&stops, (10.0, 20.0), None, "asymmetric").unwrap(), ContinuousColor::table(&stops, (10.0, 20.0), Some(15.0), "symmetric").unwrap(), ContinuousColor::baked(stops.clone(), 10.0, 20.0).unwrap()] {
+            assert_eq!(scale.fill(500.0), scale.fill(20.0));
+            assert_eq!(scale.fill(-500.0), scale.fill(10.0));
+        }
+    }
+
     fn hexes(stops: &[&str]) -> Vec<String> {
         stops.iter().map(|stop| stop.to_string()).collect()
+    }
+
+    fn interpolate_scale_color(value: f64, lo: f64, hi: f64, palette: &[String], hinge: Option<f64>, arm_mode: &str) -> Result<String, Diagnostic> {
+        Ok(ContinuousColor::table(palette, (lo, hi), hinge, arm_mode)?.fill(value))
     }
 
     /// A table column's sequential scale over the `bookings_share` domain of the dundersign accounts table on the 11-stop amber ramp.

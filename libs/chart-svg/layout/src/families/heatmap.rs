@@ -45,6 +45,7 @@ use crate::geom::{Insets, Rect, Size};
 use crate::knockout::placed_scope;
 use crate::pattern::{Paint as PatternPaint, PatternPlan, OUTLINE_W};
 use board_model::palette::PatternKind;
+use crate::plot::band_axis::Thin;
 use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, y_baseline, axis_items, band_axis, date_labels_y, Bands, discrete_description, heading_block, databox_rect, marks_background, parts, Env, Heading, Parts, Planned};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::strip_key::{Face as StripFace, StripKey};
@@ -189,11 +190,11 @@ impl CellMarks {
 
 /// The paint of `value` on a pattern ramp over `[min, max]`: its step, inked in the end of the gradient the value leans to. A textured
 /// diverging ramp steps by distance from its hinge, and a value at the hinge is plain canvas.
-fn ramp_paint(plan: &PatternPlan, heat: &Heatmap, (min, max, colors): (f64, f64, &bind::color_scale::GradientColors), value: f64) -> Result<PatternPaint, Diagnostic> {
+fn ramp_paint(plan: &PatternPlan, heat: &Heatmap, (min, max, colors): (f64, f64, &bind::color_scale::ContinuousColor), value: f64) -> Result<PatternPaint, Diagnostic> {
     let diverging = plan.spec().is_some_and(|spec| spec.scale == PatternKind::Diverging);
     let hinge = heat.texture.as_ref().map_or(0.0, |texture| texture.hinge);
     let end = if diverging && value < hinge { min } else { max };
-    let hue = colors.at(min, max, end).map_err(diag::err_internal)?;
+    let hue = colors.fill(end);
     match &heat.texture {
         Some(texture) => match bind::color_scale::diverging_step(value, texture.hinge, (min, max), texture.shared_arm) {
             Some(step) => Ok(plan.step(step, &hue)?),
@@ -586,10 +587,10 @@ impl HeatmapCard<'_> {
             y_title_warnings.extend(crate::plot::cartesian::hidden_title_warning(y_style, "y_label", (extent, 1.0), &env)?);
         }
         let y_text_at = |height: f64| match heat.y_grain {
-            Some(grain) => date_labels_y(context, &heat.y.domain, (grain, heat.y_format.as_deref()), &x_style, y_style, &y_parts, height),
-            None => y_parts.band_texts(context, "y", &heat.y.domain).map(|texts| (texts, None)),
+            Some(grain) => date_labels_y(context, &heat.y.domain, (grain, heat.y_format.as_deref()), &x_style, y_style, &y_parts, height).map(|(texts, greedy)| (texts, greedy.map(Thin::Greedy))),
+            None => y_parts.band_texts(context, "y", &heat.y.domain).map(|texts| (texts, Some(Thin::Parity))),
         };
-        let attempt = |(y_text, greedy): &(Vec<String>, Option<f64>)| -> Result<Result<Layout<Decisions>, (Vec<String>, Option<f64>)>, Diagnostic> {
+        let attempt = |(y_text, greedy): &(Vec<String>, Option<Thin>)| -> Result<Result<Layout<Decisions>, (Vec<String>, Option<Thin>)>, Diagnostic> {
         let own_side = y_style.labels.as_ref().is_some_and(|labels| y_parts.labels_own_side(&labels.align, heat.y_grain.is_some()));
         let mut y_axis = band_axis(Bands::Grid { text: y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, &y_parts, y_side, (width, width), own_side, &env)?;
         // A verbatim mirror repeats the y labels on the far edge, with no title (`mirror_axis.py` nulls it).
@@ -599,10 +600,10 @@ impl HeatmapCard<'_> {
         if let (Some(ghost), true) = (ghost_parts.as_mut(), own_side) {
             ghost.padding = y_parts.own_side_padding(y_text, book)?;
         }
-        y_axis.greedy = *greedy;
+        y_axis.thin = *greedy;
         let mut ghost_axis = ghost_parts.as_ref().map(|ghost| band_axis(Bands::Grid { text: y_text, grain: None, fiscal: None, frozen: None, format: None, within: None, pad_over: None }, y_style, ghost, ghost_side, (width, width), false, &env)).transpose()?;
         if let Some(ghost) = ghost_axis.as_mut() {
-            ghost.greedy = *greedy;
+            ghost.thin = *greedy;
             ghost.own_side = own_side;
         }
         // A y title longer than the plot hangs past its ends, which the fit counts (the ink union) and the least height does not.
@@ -656,7 +657,7 @@ impl HeatmapCard<'_> {
                         // A pattern ramp stands for the gradient: a stepped swatch per rung.
                         let fill = match ramp {
                             true => ramp_paint(&plan, heat, (*min, *max, colors), tick)?.swatch("none", 0.0).fill,
-                            false => colors.at(*min, *max, tick).map_err(diag::err_internal)?,
+                            false => colors.fill(tick),
                         };
                         Ok((label.clone(), fill))
                     })
@@ -668,7 +669,7 @@ impl HeatmapCard<'_> {
             // A mirror's ghost rules stroke the cells' colors, so a date bar is a disc per rung of its ladder as well.
             HeatColoring::Dates { scale, ends } if y_style.mirror => {
                 let (days, labels) = crate::plot::gradient_legend::ladder_at(context, scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
-                let entries: Vec<(String, String)> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
+                let entries: Vec<_> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
                 Some(SideLegend::discs(placement, flow(&[])?, &entries, legend_title, &heat.legend.style.base, book).map_err(Unfit::side)?)
             }
             HeatColoring::Gradient { .. } | HeatColoring::Dates { .. } => None,
@@ -816,6 +817,7 @@ impl HeatmapCard<'_> {
             title: block.as_ref().map(|(title, _)| title.metrics),
             decisions: Decisions { x_angle: x_axis.axis.angle() },
             diagnostics,
+            wheel: None,
         }))
         };
         let mut y_labels = y_text_at(natural)?;

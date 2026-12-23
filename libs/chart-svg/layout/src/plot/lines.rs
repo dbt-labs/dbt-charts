@@ -447,9 +447,14 @@ fn in_style_order(plot: &bound::Plane, pool: &mut [(usize, usize)]) {
     pool.sort_by_key(|&(layer, series)| if layer == 0 { (0, ranks[series]) } else { (1, 0) });
 }
 
+/// Whether the base layer's series draw in the line palette: a line's do, an area's edge under line layers does not.
+fn styles_base(plot: &bound::Plane) -> bool {
+    matches!(plot.layers()[0].mark, Mark::Lines(_))
+}
+
 /// A series a stop pin seats takes the style of its step, wrapped past the palette's end, so it draws the same on every chart.
 fn seated_styles(plot: &bound::Plane, by_layer: &mut [Vec<usize>]) {
-    for (series, drawn) in plot.series().iter().enumerate() {
+    for (series, drawn) in plot.series().iter().enumerate().filter(|_| styles_base(plot)) {
         if let Some((step, _)) = drawn.rung {
             by_layer[0][series] = step % plot.line_palette().len();
         }
@@ -458,7 +463,8 @@ fn seated_styles(plot: &bound::Plane, by_layer: &mut [Vec<usize>]) {
 
 /// The slot of the line palette's styles each series of each line layer draws in panel 0, by layer then series: the base's series,
 /// then each line layer's, in plain order for a few lines, then sharing between lines that stay apart, over the plot's own pixels
-/// (`layer_pool_key`: a layer's series are its own, whatever a base series is called).
+/// (`layer_pool_key`: a layer's series are its own, whatever a base series is called). A base that draws no line
+/// (`styles_base`) takes no slot and its entry is empty.
 pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<Vec<Vec<usize>>, Diagnostic> {
     // Under `multiples:` the composer chooses one slot per series across every panel, so a series draws the same style in each (`line_slots` of the facet).
     if let bound::Panels::Grid(_) = plot.panels() {
@@ -467,7 +473,7 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
         // panel first shows them (each
         // panel's own order, first seen, is joined): a series absent from a panel has no trace
         // there.
-        let mut pool: Vec<(usize, usize)> = (0..plot.series().len()).filter(|series| plot.layers()[0].panels.iter().flatten().any(|datum| datum.series == *series)).map(|series| (0, series)).collect();
+        let mut pool: Vec<(usize, usize)> = (0..plot.series().len()).filter(|series| styles_base(plot) && plot.layers()[0].panels.iter().flatten().any(|datum| datum.series == *series)).map(|series| (0, series)).collect();
         for panel in 0..panel_count {
             for (index, marks) in plot.layers().iter().enumerate().skip(1).filter(|(_, marks)| matches!(marks.mark, Mark::Lines(_))) {
                 for datum in marks.panels.get(panel).into_iter().flatten() {
@@ -495,11 +501,14 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
             by_layer[layer][series] = slot;
         }
         seated_styles(plot, &mut by_layer);
+        if !styles_base(plot) {
+            by_layer[0].clear();
+        }
         return Ok(by_layer);
     }
     let mut traces: std::collections::HashMap<(usize, usize), crate::plot::line_styles::Trace> = std::collections::HashMap::new();
     let mut pool: Vec<(usize, usize)> = Vec::new();
-    let mut base: Vec<usize> = plot.layers()[0].panels.first().into_iter().flatten().map(|datum| datum.series).collect();
+    let mut base: Vec<usize> = plot.layers()[0].panels.first().into_iter().flatten().filter(|_| styles_base(plot)).map(|datum| datum.series).collect();
     base.sort_unstable();
     base.dedup();
     pool.extend(base.into_iter().map(|series| (0, series)));
@@ -526,6 +535,9 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
         by_layer[layer][series] = slot;
     }
     seated_styles(plot, &mut by_layer);
+    if !styles_base(plot) {
+        by_layer[0].clear();
+    }
     Ok(by_layer)
 }
 

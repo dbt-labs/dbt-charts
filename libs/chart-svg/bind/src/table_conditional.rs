@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
 use crate::bound::{CellPaint, RowRole};
-use crate::color_scale::{self, interpolate_scale_color, nice_domain, resolve_hinge, scale_domain};
+use crate::color_scale::{self, nice_domain, ContinuousColor, resolve_hinge, scale_domain};
 use crate::table::{sanitized_color, VALID_FONT_WEIGHTS};
 use diagnostic::{diag, Diagnostic};
 use pyrepr::py_repr;
@@ -356,9 +356,9 @@ impl ScaleTarget {
                         let step = crate::color_scale::diverging_step(*number, hinge, (lo, hi), target.arm_mode == "asymmetric");
                         Ok(Some((canvas.clone(), step.map(|step| (step, ink.clone())))))
                     }
-                    // `resolve_palette_stops` and `interpolate_scale_color` raise as the first numeric cell paints, so a column with no
+                    // `resolve_palette_stops` and `ContinuousColor::table` raise as the first numeric cell paints, so a column with no
                     // number paints whatever palette it was given.
-                    _ => interpolate_scale_color(*number, lo, hi, &self.stops, hinge, &target.arm_mode).map(|color| Some((color, None))),
+                    _ => ContinuousColor::table(&self.stops, (lo, hi), hinge, &target.arm_mode).map(|scale| Some((scale.fill(*number), None))),
                 },
             })
             .collect()

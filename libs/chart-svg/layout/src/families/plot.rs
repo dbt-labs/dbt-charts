@@ -404,6 +404,6 @@ impl PlotCard<'_> {
         if plane.support().is_some() {
             return Layout::boxed(nodes, |_| plot, min_height, planned.title(), decisions, diagnostics).map(|laid| (laid, drawn.unnamed));
         }
-        Ok((Layout { nodes, data_box: plot, insets, min_height, title: planned.title(), decisions, diagnostics }, drawn.unnamed))
+        Ok((Layout { nodes, data_box: plot, insets, min_height, title: planned.title(), decisions, diagnostics, wheel: None }, drawn.unnamed))
     }
 }

@@ -16,7 +16,7 @@ use crate::contract::{linked, value_label_group};
 use crate::geom::Size;
 use crate::plot::bar_labels::{label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{
-    grid_rows, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, repeats_axis_in, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
+    grid_rows, label_budget, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, repeats_axis_in, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
 };
 use crate::text_ink::{numeral_shift, text_ink};
 use crate::vega_bounds::Bounds;
@@ -51,6 +51,8 @@ fn axis_channel(ticks: &[Tick]) -> Option<(f64, &'static str, f64)> {
 
 /// One label before it is placed: its datum's pixel, what it prints and measures, and the hover text it announces.
 struct Site {
+    /// Its place among the labels, which draw in this order.
+    at: usize,
     /// The datum it labels, by its place among the panel's datums.
     datum: usize,
     anchor: (f64, f64),
@@ -121,6 +123,8 @@ pub struct Late {
     auto: bool,
     /// The author asked for the labels: one left out is told.
     asked: bool,
+    /// The labels name their points (`LineLabels::names`).
+    named: bool,
     /// Each series' name in that warning.
     names: Vec<Option<String>>,
     /// The facet panel the labels sit in: each panel's left-out labels are told apart, then summed for the chart.
@@ -160,11 +164,11 @@ pub struct Late {
     spill: f64,
 }
 
-/// The plot width each label past a series' first two takes in its budget at rest: two plus one per this many pixels.
+/// The plot width each label past a series' first two takes in its budget at rest (`label_budget`).
 const LABEL_WIDTH: f64 = 150.0;
 
 /// The labels of `labels` in panel `panel`, over its `datums`, on a plot of `size`: `at` is a datum's pixel. A turn picked by no
-/// other anchor prints only within its series' budget (two plus one per [`LABEL_WIDTH`]) less the series' other anchors, the
+/// other anchor prints only within its series' budget (`label_budget` per [`LABEL_WIDTH`]) less the series' other anchors, the
 /// most prominent first.
 ///
 /// `axis` is the value axis the labels stand beside, which repaints a run of them (`value_axis::run_format`); a
@@ -185,7 +189,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
     }
     let starting: std::collections::HashSet<usize> = datums.iter().filter(|datum| at(datum).is_ok_and(|(x, _)| Some(x) == first_x)).map(|datum| datum.series).collect();
     let mut sites = Vec::with_capacity(labels.sites.len());
-    let budget = 2 + (size.width / LABEL_WIDTH).floor() as usize;
+    let budget = label_budget(size.width, LABEL_WIDTH);
     let mut anchors: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for site in labels.sites.iter().filter(|site| site.panel == panel && site.turn.is_none()) {
         *anchors.entry(datums[site.datum].series).or_default() += 1;
@@ -213,7 +217,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
             _ => 0.0,
         };
         let anchor = at(datum)?;
-        sites.push(Site { datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
+        sites.push(Site { at: sites.len(), datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
     }
     let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for site in &sites {
@@ -229,6 +233,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         spot,
         auto: labels.auto,
         asked: labels.asked,
+        named: labels.names,
         names: marks.names,
         panel,
         right: labels.right,
@@ -358,6 +363,21 @@ impl Late {
             let keep = top_of_each_cluster(&points, &ranks);
             kept = kept.into_iter().zip(keep).filter(|(_, keep)| *keep).map(|(site, _)| site).collect();
         }
+        // A scatter's labels are placed left to right, whatever order its rows came in. Names of points on one exact spot tell neither
+        // from the other, so none is drawn; a value they share at an authored position prints once.
+        let mut nameless: Vec<&Site> = Vec::new();
+        // A point its author left unlabeled keeps its empty text and takes no seat.
+        let mut blank: Vec<&Site> = Vec::new();
+        if !line {
+            (blank, kept) = kept.into_iter().partition(|site| site.text.as_deref().unwrap_or("").is_empty());
+            kept.sort_by(|a, b| a.anchor.0.total_cmp(&b.anchor.0).then(a.anchor.1.total_cmp(&b.anchor.1)).then_with(|| a.text.cmp(&b.text)).then_with(|| a.aria.cmp(&b.aria)));
+            if self.named {
+                let (shared, alone): (Vec<_>, Vec<_>) = kept.chunk_by(|a, b| a.anchor == b.anchor).partition(|spot| spot.len() > 1);
+                (nameless, kept) = (shared.concat(), alone.concat());
+            } else if !self.auto {
+                kept.dedup_by(|a, b| a.anchor == b.anchor && a.text == b.text);
+            }
+        }
         // An end point beside the value axis may read in that axis' label gutter when the plot has no room for it.
         let channel = axis_channel(axis).filter(|_| self.auto && line);
         let gutter_at = |site: &Site| {
@@ -418,7 +438,7 @@ impl Late {
             let told_at: Vec<(f64, f64)> = sole.iter().map(|entry| entry.2).collect();
             self.sites.iter().map(|site| site.anchor).filter(|at| !drawn.contains(at) && !told_at.contains(at)).chain(self.unbudgeted.iter().copied()).collect()
         };
-        if kept.is_empty() {
+        if kept.is_empty() && nameless.is_empty() && blank.is_empty() {
             return Ok(Placed { nodes: Vec::new(), gone: dots_of(&[]) });
         }
         let mut owners: Vec<usize> = Vec::new();
@@ -446,25 +466,26 @@ impl Late {
                 });
                 paths[owner].push(site.anchor);
                 let outside = self.auto && line && self.right && self.several_starts && site.first;
-                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: self.auto, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter_at(site) } else { None }, shift: site.shift }
+                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: self.auto || !line, authored: !self.auto, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter_at(site) } else { None }, shift: site.shift }
             })
             .collect();
+        // A point that draws no name is still one a name could be read as belonging to.
+        paths.extend(blank.iter().chain(&nameless).map(|site| vec![site.anchor]));
         let beside: Vec<crate::plot::placement::Frame<'_>> = rail.into_iter().collect();
         let mut field = Field { plot: (plot_w, plot_h), obstacles: obstacles(plot, &beside, canvas)?.into_iter().chain(axis.iter().map(|tick| Obstacle::mark(tick.ink))).collect(), paths };
         let values: Vec<f64> = kept.iter().map(|site| site.value).collect();
         let series_ix: Vec<usize> = reqs.iter().map(|req| req.owner).collect();
-        // A scatter places its labels in point order.
         let priority = if line { priority_order(&series_ix, &values) } else { Priority::in_order(reqs.len()) };
         let placed = place_slid(&reqs, &priority, self.font_size, &mut field);
         let spots: Vec<Option<CaptionSpot>> = placed.iter().map(|p| p.map(slid_spot)).collect();
         let face = LabelFace { family: &self.family, features: &self.features, size: self.font_size, weight: &self.weight, slant: self.slant };
         let mut nodes = Vec::new();
         let drawn: Vec<(f64, f64)> = kept.iter().zip(&spots).filter(|(_, spot)| spot.is_some()).map(|(site, _)| site.anchor).collect();
-        for ((site, req), spot) in kept.iter().zip(&reqs).zip(&spots) {
-            let Some(spot) = spot else { continue };
-            let ink = self.ink(req.anchor, req.width, spot);
+        let seats = kept.iter().zip(&spots).filter_map(|(site, spot)| Some((*site, (*spot)?)));
+        for (site, spot) in seats.chain(blank.iter().map(|site| (*site, self.preferred(site)))) {
+            let ink = self.ink(site.anchor, site.width, &spot);
             let drop = if spot.baseline == "middle" { self.optical } else { 0.0 };
-            let at = LabelSpot { x: req.anchor.0 + spot.dx, y: req.anchor.1 + spot.dy + drop, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
+            let at = LabelSpot { x: site.anchor.0 + spot.dx, y: site.anchor.1 + spot.dy + drop, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
             // No authored color: the label takes its series' ink beside several, the neutral ink alone.
             let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
             let painted = LabelFace { weight: site.patch.as_ref().and_then(|(_, weight)| weight.as_deref()).unwrap_or(face.weight), ..face };
@@ -475,16 +496,18 @@ impl Late {
             };
             let fill = site.patch.as_ref().and_then(|(color, _)| color.as_deref()).unwrap_or(picked);
             let label = label_node(&at, (0.0, 0.0), &painted, fill, Some(&site.aria), true, Some(site.text.as_deref().unwrap_or("")), Some(ink.into())).map_err(diag::err_internal)?;
-            nodes.push(linked(site.href.as_ref(), self.open, label));
+            nodes.push((site.at, linked(site.href.as_ref(), self.open, label)));
         }
+        nodes.sort_by_key(|(at, _)| *at);
         let mut left_out: Vec<bind::value_labels::LeftOut> = Vec::new();
-        for ((site, _), spot) in kept.iter().zip(&reqs).zip(&spots).filter(|((_, req), _)| req.movable) {
+        let seated = kept.iter().zip(&reqs).zip(&spots).filter(|((_, req), _)| req.movable).map(|((site, _), spot)| (site, spot.is_some()));
+        for (site, drawn) in seated.chain(nameless.iter().map(|site| (site, false))) {
             let name = &self.names[site.series];
             let at = left_out.iter().position(|(held, ..)| held == name).unwrap_or_else(|| {
                 left_out.push((name.clone(), 0, 0));
                 left_out.len() - 1
             });
-            left_out[at].1 += usize::from(spot.is_none());
+            left_out[at].1 += usize::from(!drawn);
             left_out[at].2 += 1;
         }
         left_out.retain(|(_, out, _)| *out > 0);
@@ -498,7 +521,7 @@ impl Late {
             Law::Line { .. } => "layer_4_marks",
             Law::Points { group } => group,
         };
-        Ok(Placed { nodes: vec![value_label_group(group, nodes).map_err(diag::err_internal)?], gone: dots_of(&drawn) })
+        Ok(Placed { nodes: vec![value_label_group(group, nodes.into_iter().map(|(_, label)| label).collect()).map_err(diag::err_internal)?], gone: dots_of(&drawn) })
     }
 }
 
@@ -507,12 +530,13 @@ mod tests {
     use super::*;
 
     fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
-        let sites = anchors.iter().map(|&anchor| Site { datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
+        let sites = anchors.iter().enumerate().map(|(at, &anchor)| Site { at, datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
         Late {
             sites,
             spot: CaptionSpot::top(),
             auto,
             asked: true,
+            named: false,
             names: vec![None],
             panel: 0,
             right: false,

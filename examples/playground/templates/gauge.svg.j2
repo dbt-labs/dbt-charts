@@ -1,5 +1,5 @@
 {#---
-description: Half-circle gauge for one value against a range, from a one-row query. An optional target draws a tick; optional bands shade the track.
+description: Half-circle gauge for one value against a range, from a one-row query, with numbered ticks around the arc. An optional target draws a labeled tick.
 channels:
   value:
     description: Column holding the value to show.
@@ -13,11 +13,11 @@ options:
   target:
     type: column
     default: null
-    description: Optional column holding a target, drawn as a tick across the arc.
+    description: Optional column holding a target, drawn as a bold tick outside the arc labeled "Target".
   bands:
     type: string
     default: null
-    description: Optional comma-separated thresholds that split the track into negative, warning, and positive zones, for example "60,85".
+    description: Optional comma-separated thresholds that color the value arc negative, warning, or positive by the zone it reaches, for example "60,85".
   value_format:
     type: string
     default: ',.0f'
@@ -33,36 +33,149 @@ options:
 {% set v = row[value_col] | float %}
 {% set span = p.max - p.min %}
 {% if span <= 0 %}{{ raise_error("max must be greater than min.") }}{% endif %}
-{% set r = [width / 2, height - 30] | min - 4 %}
-{% set ri = r * 0.74 %}
-{% set cx = width / 2 %}
-{% set cy = r + 4 %}
 {# Fraction 0..1 of the range sweeps the arc from 9 o'clock to 3 o'clock. #}
 {% macro band(f0, f1, color, opacity=1) %}
   <path transform="translate({{ cx }},{{ cy }})" d="{{ d3.arc(ri, r, math.pi * (f0 - 0.5), math.pi * (f1 - 0.5)) }}" fill="{{ color }}" fill-opacity="{{ opacity }}"/>
 {% endmacro %}
 {% set frac = [[(v - p.min) / span, 0] | max, 1] | min %}
+{# Ticks fall on quarters of the range when those are whole numbers, else on d3's round steps between the two ends; a step crowding an end gives way to it. #}
+{% set step = span / 4 %}
+{% set scale = namespace(ticks=[p.min, p.min + step, p.min + 2 * step, p.min + 3 * step, p.max]) %}
+{% if step != step | int %}
+  {% set round = d3.scale_linear([p.min, p.max], [0, 1]).ticks(4) %}
+  {% set gap = (round[1] - round[0]) / 2 %}
+  {% set scale.ticks = [p.min] %}
+  {% for t in round if t - p.min >= gap and p.max - t >= gap %}{% set scale.ticks = scale.ticks + [t] %}{% endfor %}
+  {% set scale.ticks = scale.ticks + [p.max] %}
+{% endif %}
+{# The numbers and ticks are a quantitative axis's, the target an annotation rule and its label. #}
+{% set label = style.charts.axis.labels.font %}
+{% set number = style.charts.axis_quantitative.labels.font %}
+{% set small = number.size or label.size %}
+{% set number_weight = number.weight or label.weight %}
+{% set number_ink = number.color or label.color %}
+{% set tick = style.charts.axis.ticks %}
+{% set tick_width = style.charts.axis_quantitative.ticks.width %}
+{% set rule = style.annotations.rule.marks.rule.stroke %}
+{% set rule_ink = style.fonts.secondary.color if rule.color in ["auto", "muted"] else rule.color %}
+{% set target_font = style.annotations.rule.marks.text.font %}
+{% set target_ink = rule_ink if target_font.color == "line" else target_font.color %}
+{# A theme that patterns its bars in one ink has no hue or light gray to set parts apart: the rest of the arc is hollow, outlined like a bar, and the target's tick reaches further. #}
+{% set ink = style.charts.bar.pattern.color %}
+{% set outline = style.charts.bar.marks.bar.border.width %}
+{% set target_reach = tick.length * 3 if ink else tick.length %}
+{# One entry per outside label: the ticks, then the target, styled as an annotation. #}
+{% set ns = namespace(marks=[], r=0) %}
+{% for t in scale.ticks %}
+  {# Zero is bare: no decimal places. #}
+  {% set word = t | format(p.value_format) %}
+  {% set word = (word | split(".") | first) ~ ("%" if "%" in word else "") if t == 0 and "." in word else word %}
+  {% set ns.marks = ns.marks + [{"at": t, "text": word, "size": small, "weight": number_weight, "reach": tick.length, "end": loop.first or loop.last, "under": false}] %}
+{% endfor %}
+{% macro angle(t) %}{{ math.pi * (1 - [[(t - p.min) / span, 0] | max, 1] | min) }}{% endmacro %}
+{% set top = style.font.size + 16 %}
+{% set inner = 0.76 if ink else 0.8 %}
+{% if p.target %}{% set tv = row[p.target] | float %}{% endif %}
+{# Where a card is too narrow for every outside label they give way in turn: the word "Target" (the tooltip keeps it), the numbers between the ends, the ends' places beside the arc (they move under it), and last the target's number. The first step that leaves the center value readable at the chart's text size wins, else the one with the widest arc. #}
+{% set min_r = style.font.size / 0.34 %}
+{% set steps = [{"word": "Target ", "between": true, "under": false}, {"word": "", "between": true, "under": false}, {"word": "", "between": false, "under": false}, {"word": "", "between": false, "under": true}, {"word": none, "between": false, "under": true}] %}
+{% set fit = namespace(marks=[], r=none, bottom=0, under=false) %}
+{% for step in steps %}
+  {% if fit.r is none or fit.r < min_r %}
+    {% set try = namespace(marks=[], r=0) %}
+    {% for m in ns.marks %}
+      {% set try.marks = try.marks + [{"at": m.at, "text": m.text if step.between or m.end else "", "size": m.size, "weight": m.weight, "reach": m.reach, "under": step.under and m.end}] %}
+    {% endfor %}
+    {% if p.target %}
+      {% set words = "" if step.word is none else step.word ~ (tv | format(p.value_format)) %}
+      {% set try.marks = try.marks + [{"at": tv, "text": words, "size": target_font.size, "weight": target_font.weight, "reach": target_reach, "under": false}] %}
+    {% endif %}
+    {# Numbers under the arc take a line below it, and push a caption down a line. #}
+    {% set bottom = (16 + small + (style.font.size if p.label else 0)) if step.under else (26 if p.label else small) %}
+    {% set try.r = height - top - bottom %}
+    {% for m in try.marks %}
+      {% set c = math.cos(angle(m.at) | float) | abs %}
+      {% set w = text_width(m.text, m.size, m.weight) %}
+      {% if m.under %}
+        {% set try.r = [try.r, (width - w) / (1 + inner)] | min %}
+      {% elif c > 0.01 %}
+        {% set room = width / 2 if not m.text else width / 2 - (w if c > 0.2 else w / 2) %}
+        {% set try.r = [try.r, room / c - m.reach - (4 if m.text else 0)] | min %}
+      {% endif %}
+    {% endfor %}
+    {% if fit.r is none or try.r > fit.r %}
+      {% set fit.marks = try.marks %}{% set fit.r = try.r %}{% set fit.bottom = bottom %}{% set fit.under = step.under %}
+    {% endif %}
+  {% endif %}
+{% endfor %}
+{% set ns.marks = fit.marks %}
+{% set bottom = fit.bottom %}
+{% set r = fit.r %}
+{# On a card where even the numbers under the arc would meet or clip, every outside number goes and the arc stays. #}
+{% set below = namespace(w=0) %}
+{% for m in ns.marks if m.under %}{% set below.w = below.w + text_width(m.text, m.size, m.weight) %}{% endfor %}
+{% if r < min_r / 2 or r * (1 + inner) < below.w / 2 + 4 %}
+  {% set ns.marks = [] %}
+  {% for m in fit.marks %}{% set ns.marks = ns.marks + [{"at": m.at, "text": "", "size": m.size, "weight": m.weight, "reach": m.reach, "under": false}] %}{% endfor %}
+  {% set fit.under = false %}
+  {% set r = [[width / 2 - target_reach, height - top - bottom] | min, 1] | max %}
+{% endif %}
+{% set ri = r * inner %}
+{% set cx = width / 2 %}
+{% set cy = top + r + (height - top - r - bottom) / 2 %}
+{# Label anchor point and text box [left, right, top, bottom] just past a mark's tick. #}
+{% set placed = namespace(list=[]) %}
+{% for m in ns.marks %}
+  {% set a = angle(m.at) | float %}
+  {% set co = math.cos(a) %}{% set si = math.sin(a) %}
+  {% set x = cx + (r + m.reach + 4) * co %}
+  {% set y = cy - (r + m.reach + 4) * si + m.size * 0.35 * (1 - si) %}
+  {% set w = text_width(m.text, m.size, m.weight) %}
+  {% set anchor = "start" if co > 0.2 else ("end" if co < -0.2 else "middle") %}
+  {% if m.under %}
+    {% set x = cx + (r + ri) / 2 * co %}{% set y = cy + 16 %}{% set anchor = "middle" %}
+  {% endif %}
+  {% set left = x if anchor == "start" else (x - w if anchor == "end" else x - w / 2) %}
+  {% set placed.list = placed.list + [{"x": x, "y": y, "co": co, "si": si, "anchor": anchor, "box": [left, left + w, y - m.size * 0.8, y + m.size * 0.2]}] %}
+{% endfor %}
 <g font-family="{{ style.font.family }}">
 {% if p.bands %}
   {% set cuts = p.bands | split(",") | map("float") | list %}
-  {% set edges = [p.min] + cuts + [p.max] %}
   {% set zone = [style.tones.negative, style.tones.warning, style.tones.positive] %}
-  {% for i in range(edges | length - 1) %}
-    {{ band((edges[i] - p.min) / span, (edges[i + 1] - p.min) / span, zone[[i, 2] | min], 0.18) }}
-  {% endfor %}
-  {{ band(0, frac, zone[[cuts | select("le", v) | list | length, 2] | min]) }}
+  {% set fill = zone[[cuts | select("le", v) | list | length, 2] | min] %}
 {% else %}
-  {{ band(0, 1, style.charts.axis.grid.color) }}
-  {{ band(0, frac, style.charts.color.categorical.single_series_palette[0]) }}
+  {% set fill = style.charts.table.spark.bar.color %}
 {% endif %}
-{% if p.target %}
-  {% set a = math.pi * (1 - [[((row[p.target] | float) - p.min) / span, 0] | max, 1] | min) %}
-  <line x1="{{ (cx + (r + 5) * math.cos(a))|round(2) }}" y1="{{ (cy - (r + 5) * math.sin(a))|round(2) }}" x2="{{ (cx + (ri - 5) * math.cos(a))|round(2) }}" y2="{{ (cy - (ri - 5) * math.sin(a))|round(2) }}" stroke="{{ style.font.color }}" stroke-width="2.5"><title>Target: {{ row[p.target] | format(p.value_format) }}</title></line>
-{% endif %}
-  <text x="{{ cx }}" y="{{ (cy - 4)|round(1) }}" text-anchor="middle" font-size="{{ (r * 0.34)|round(1) }}" font-weight="600" fill="{{ style.font.color }}">{{ v | format(p.value_format) }}<title>{{ p.label or value_col }}: {{ v | format(p.value_format) }}</title></text>
+  <path transform="translate({{ cx }},{{ cy }})" d="{{ d3.arc(ri, r, math.pi * -0.5, math.pi * 0.5) }}" {% if ink %}fill="none" stroke="{{ style.charts.axis.grid.color }}" stroke-width="{{ outline }}"{% else %}fill="{{ style.charts.table.spark.bar.background }}"{% endif %}/>
+  {{ band(0, frac, fill) }}
+{% for m in ns.marks %}
+  {% set at = placed.list[loop.index0] %}
+  {% set is_target = p.target and loop.last %}
+  {# A tick number the target's label or tick would run into gives way; its tick stays. #}
+  {% set hit = namespace(v=false) %}
+  {% if p.target and not is_target %}
+    {% set t = placed.list | last %}
+    {% if at.box[0] < t.box[1] + 4 and t.box[0] < at.box[1] + 4 and at.box[2] < t.box[3] + 2 and t.box[2] < at.box[3] + 2 %}{% set hit.v = true %}{% endif %}
+    {% for i in range(5) %}
+      {% set px = cx + (r + 3 * i) * t.co %}{% set py = cy - (r + 3 * i) * t.si %}
+      {% if at.box[0] - 3 < px and px < at.box[1] + 3 and at.box[2] - 3 < py and py < at.box[3] + 3 %}{% set hit.v = true %}{% endif %}
+    {% endfor %}
+  {% endif %}
+  {% if not m.under %}
+  {% set width = rule.width if is_target else tick_width %}
+  {% set y1 = cy - r * at.si %}{% set y2 = cy - (r + m.reach) * at.si %}
+  {# A tick at either end of the arc stands on the arc's base (the outline's lower edge when hollow) instead of straddling it. #}
+  {% set lift = (outline if ink else 0) / 2 - width / 2 if m.at <= p.min or m.at >= p.max else 0 %}
+  <line x1="{{ (cx + r * at.co)|round(2) }}" y1="{{ (y1 + lift)|round(2) }}" x2="{{ (cx + (r + m.reach) * at.co)|round(2) }}" y2="{{ (y2 + lift)|round(2) }}" stroke="{{ rule_ink if is_target else tick.color }}" stroke-width="{{ width }}">{% if is_target %}<title>Target {{ tv | format(p.value_format) }}</title>{% endif %}</line>
+  {% endif %}
+  {% if m.text and not hit.v %}
+  <text x="{{ at.x|round(1) }}" y="{{ at.y|round(1) }}" text-anchor="{{ at.anchor }}" font-size="{{ m.size }}" font-weight="{{ m.weight }}" fill="{{ target_ink if is_target else number_ink }}">{{ m.text }}</text>
+  {% endif %}
+{% endfor %}
+{% set shown = v | format(p.value_format) %}
+{% set big = [r * 0.34, r * 0.34 * 1.6 * ri / text_width(shown, r * 0.34, 600)] | min %}
+  <text x="{{ cx }}" y="{{ (cy - 4)|round(1) }}" text-anchor="middle" font-size="{{ big|round(1) }}" font-weight="600" fill="{{ style.font.color }}">{{ shown }}<title>{{ p.label or value_col }}: {{ shown }}</title></text>
 {% if p.label %}
-  <text x="{{ cx }}" y="{{ (cy + 20)|round(1) }}" text-anchor="middle" font-size="{{ style.font.size }}" fill="{{ style.fonts.secondary.color }}">{{ p.label }}</text>
+  <text x="{{ cx }}" y="{{ (cy + (20 + style.font.size if fit.under else 20))|round(1) }}" text-anchor="middle" font-size="{{ style.font.size }}" fill="{{ style.fonts.secondary.color }}">{{ p.label }}</text>
 {% endif %}
-  <text x="{{ (cx - (r + ri) / 2)|round(1) }}" y="{{ (cy + 16)|round(1) }}" text-anchor="middle" font-size="{{ style.charts.axis.labels.font.size }}" fill="{{ style.fonts.secondary.color }}">{{ p.min | format(p.value_format) }}</text>
-  <text x="{{ (cx + (r + ri) / 2)|round(1) }}" y="{{ (cy + 16)|round(1) }}" text-anchor="middle" font-size="{{ style.charts.axis.labels.font.size }}" fill="{{ style.fonts.secondary.color }}">{{ p.max | format(p.value_format) }}</text>
 </g>

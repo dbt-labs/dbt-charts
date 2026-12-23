@@ -15,6 +15,12 @@ pub fn apply_negative_headroom(raw_min: f64, headroom: Option<f64>) -> f64 {
     }
 }
 
+/// The ends of data spanning zero: each end moves past its extreme by `headroom` of the whole span (clause 19).
+pub fn spanning_ends(lo: f64, hi: f64, headroom: Option<f64>) -> (f64, f64) {
+    let reach = headroom.unwrap_or(0.0) * (hi - lo);
+    (lo - reach, hi + reach)
+}
+
 /// `apply_headroom`.
 pub fn apply_headroom(value: f64, headroom: Option<f64>) -> f64 {
     match headroom {
@@ -88,7 +94,9 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
     }
     let min_step = axis.min_step;
     let target_count = axis.target_count;
-    if (target_count.is_none() && min_step.is_none()) || y_floats.is_empty() {
+    // Clause 16: with headroom the far end is the extreme plus it, whether or not a ladder is baked.
+    let headroomed = axis.headroom.is_some_and(|h| h != 0.0);
+    if (target_count.is_none() && min_step.is_none() && !headroomed) || y_floats.is_empty() {
         return TickBake {
             ticks: Vec::new(),
             domain_max: None,
@@ -109,7 +117,8 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
         let raw_max = y_floats.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let h = axis.headroom;
         let tick_min = raw_min.min(0.0);
-        let tick_max = headroom_top(raw_max, h, axis.percent, (raw_min, raw_max)).max(0.0);
+        let spans = raw_min < 0.0 && raw_max > 0.0;
+        let tick_max = if spans { spanning_ends(raw_min, raw_max, h).1 } else { headroom_top(raw_max, h, axis.percent, (raw_min, raw_max)).max(0.0) };
         if raw_max >= 0.0 {
             // `>= 0`: a data max of exactly 0 is mixed-sign the same way a
             // strictly positive max is — the anchored edge is the data's own
@@ -118,7 +127,7 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
             // what tells resolve which positive rungs exist.
             domain_max = Some(tick_max);
             if raw_min < 0.0 {
-                mixed_sign_floor = Some(apply_negative_headroom(raw_min, h));
+                mixed_sign_floor = Some(if spans { spanning_ends(raw_min, raw_max, h).0 } else { apply_negative_headroom(raw_min, h) });
             }
         } else {
             // The `else` arm bakes the mirror-of-positive
@@ -135,9 +144,11 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
         let raw_max = y_floats.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let h = axis.headroom;
         let span = raw_max - data_min;
-        if h.is_some_and(|h| h != 0.0) && span > 0.0 {
+        // Clause 20: equal values pad by their own size.
+        let reach = |h: f64| if span == 0.0 { raw_max.abs() * h } else { h * span };
+        if h.is_some_and(|h| h != 0.0) && (span > 0.0 || raw_max != 0.0) {
             let h = h.held("checked by is_some_and above");
-            let (dmax, dmin) = (raw_max + h * span, data_min - h * span);
+            let (dmax, dmin) = (raw_max + reach(h), data_min - reach(h));
             let unit = axis.percent && data_min >= 0.0 && raw_max <= 1.0;
             let dmax = if unit { dmax.min(1.0) } else { dmax };
             let dmin = if unit { dmin.max(0.0) } else { dmin };
@@ -152,6 +163,9 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
         }
     };
     let Some(target_count) = target_count else {
+        if headroomed {
+            return TickBake { ticks: Vec::new(), domain_max, domain_min, range: None };
+        }
         let floor = min_step.held("checked above: a count-less axis has a floor");
         let probe =
             |step| crate::ticks::nice_tick_values(tick_min, tick_max, VEGA_DEFAULT_TICK_COUNT, step);
@@ -174,14 +188,8 @@ pub fn bake_ticks(axis: &MeasureAxis, y_floats: &[f64], zero_anchor: bool) -> Ti
         Some(step) => crate::ticks::ticks_at_step(tick_min, tick_max, step),
         None => crate::ticks::nice_tick_values(tick_min, tick_max, target_count, min_step),
     };
-    if let (Some(floor_at), Some(_), Some(first)) = (mixed_sign_floor, min_step, ticks.first()) {
-        // Compare against the UNFLOORED pick: nice rounding always extends the
-        // bottom rung past the data by itself, so only a floor that pushed it
-        // FURTHER needs the pin.
-        let unfloored = crate::ticks::nice_tick_values(tick_min, tick_max, target_count, None);
-        if unfloored.first().is_some_and(|u| first < u) {
-            domain_min = Some(floor_at);
-        }
+    if mixed_sign_floor.is_some() {
+        domain_min = mixed_sign_floor;
     }
     TickBake {
         ticks,

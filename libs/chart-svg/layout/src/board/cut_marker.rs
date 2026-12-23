@@ -53,7 +53,7 @@ pub fn cut_marker(placed: &Style, reason: TruncationReason, book: &FontBook) -> 
         .set("fill", font.color.as_str());
     let line = font.size.ceil();
     let cap = (font.size * 0.72).round();
-    let indent = (cap * 1.15).round() + (font.size * 0.4).round();
+    let indent = warning_width(cap) + (font.size * 0.4).round();
     Ok(CutMarker { height: line + 8.0, baseline: line + 2.0, label, label_width, size: font.size, tooltip, attrs, icon: (cap, placed.tones.warning.as_str().to_string()), indent })
 }
 
@@ -72,15 +72,42 @@ impl CutMarker {
     }
 }
 
+/// The warning sign's width at `cap` tall.
+fn warning_width(cap: f64) -> f64 {
+    (cap * 1.15).round()
+}
+
 /// The warning sign: a filled triangle `cap` tall standing on `baseline` from `x0`, with its "!" cut out of it (even-odd), so
 /// the ground shows through.
 pub(crate) fn warning_triangle((x0, baseline): (f64, f64), cap: f64, attrs: Attrs) -> Node {
-    let width = (cap * 1.15).round();
+    let width = warning_width(cap);
     let (y0, mid) = (baseline - cap, x0 + width / 2.0);
     let bar = (cap * 0.14).max(1.0);
     let rect = |path: PathData, y: f64, h: f64| path.move_to(mid - bar / 2.0, y).line_to(mid + bar / 2.0, y).line_to(mid + bar / 2.0, y + h).line_to(mid - bar / 2.0, y + h).close();
     let path = PathData::new().move_to(mid, y0).line_to(x0 + width, baseline).line_to(x0, baseline).close();
     let path = rect(path, y0 + cap * 0.38, cap * 0.3);
     let path = rect(path, y0 + cap * 0.76, bar);
+    Node::path(Role::Chrome, path, attrs.set("fill-rule", "evenodd"))
+}
+
+/// The negative sign, "no entry": a regular octagon `side` wide and tall standing on `baseline` from `x0`, with a bar cut out of its
+/// middle (even-odd), so the ground shows through. The octagon's straight sides and the bar's edges sit on whole pixels: the bar is
+/// 3/5 of the side wide and 1/5 tall, each nudged to the side's parity so it centers on a pixel edge.
+pub(crate) fn negative_octagon((x0, baseline): (f64, f64), side: f64, attrs: Attrs) -> Node {
+    let y0 = baseline - side;
+    let cut = side / (2.0 + std::f64::consts::SQRT_2);
+    let (x1, y1) = (x0 + side, baseline);
+    let octagon = [(x0 + cut, y0), (x1 - cut, y0), (x1, y0 + cut), (x1, y1 - cut), (x1 - cut, y1), (x0 + cut, y1), (x0, y1 - cut), (x0, y0 + cut)];
+    let centered = |share: f64| {
+        let size = (side * share).round();
+        if (side - size) % 2.0 == 0.0 { size } else { size + 1.0 }
+    };
+    let (w, h) = (centered(0.6), centered(0.2));
+    let (bx, by) = (x0 + (side - w) / 2.0, y0 + (side - h) / 2.0);
+    let outline = |path: PathData, points: &[(f64, f64)]| {
+        let path = points.iter().enumerate().fold(path, |path, (i, &(x, y))| if i == 0 { path.move_to(x, y) } else { path.line_to(x, y) });
+        path.close()
+    };
+    let path = outline(outline(PathData::new(), &octagon), &[(bx, by), (bx + w, by), (bx + w, by + h), (bx, by + h)]);
     Node::path(Role::Chrome, path, attrs.set("fill-rule", "evenodd"))
 }

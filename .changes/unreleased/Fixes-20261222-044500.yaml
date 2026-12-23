@@ -1,0 +1,3 @@
+kind: Fixes
+body: Columns and horizontal bars draw their zero line with the grid hidden, whether they stand on one side of zero or both, as exactly one line that stops short of a hidden value scale.
+time: 2026-12-22T04:45:00.000000-08:00

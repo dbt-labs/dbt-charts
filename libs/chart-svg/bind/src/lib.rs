@@ -77,6 +77,7 @@ pub(crate) mod layer_x;
 pub(crate) mod layers;
 pub mod legend;
 pub mod legend_view;
+pub mod legend_numerals;
 pub mod legend_position;
 pub mod links;
 pub mod bound;

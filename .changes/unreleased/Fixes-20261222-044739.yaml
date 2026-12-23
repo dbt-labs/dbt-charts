@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heatmap with short rows thins its row labels, and a theme's `label_divides` leaves plain text column labels centered.
+time: 2026-12-22T04:47:39.778621-08:00

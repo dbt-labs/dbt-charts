@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'A KPI or an annotation value printed alone prints the places its raw number carries: with no format, a KPI prints `1.0k` for 1,002, `1k` for 1,000 and `132k` for 132,400, never `130k` (a d3 spec you write prints as written). The table beside a pie prints `<1%` for a slice too small to round to 1%, never `0%`.'
+time: 2026-12-22T04:23:01.458264-08:00

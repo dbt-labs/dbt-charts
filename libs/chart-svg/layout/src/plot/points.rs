@@ -548,7 +548,8 @@ mod tests {
             };
             let size = SizeScale {
                 title: String::new(),
-                domain: (num(&domain[0]), num(&domain[1])),
+                domain: bind::bound::SizeDomain::of([num(&domain[0]), num(&domain[1])], r#type),
+                format: bind::formats::ResolvedFormat::default(),
                 style: SizeScaleStyle { range: AreaRange { low: num(&range[0]), high: num(&range[1]) }, r#type },
                 by_row: Default::default(),
                 footnote: None,

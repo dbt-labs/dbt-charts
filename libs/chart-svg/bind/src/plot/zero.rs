@@ -118,7 +118,7 @@ fn smart(pin: Option<bool>, (lo, hi): (f64, f64), optional: bool) -> Zero {
         Some(pin) => Zero::Pinned(pin),
         None => match pick(lo, hi, optional) {
             Some(verdict) => anchored(verdict),
-            None => anchored(lo >= 0.0),
+            None => anchored(lo >= 0.0 || hi < 0.0),
         },
     }
 }
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn all_negative_data_mirrors_the_ratio() {
         assert_eq!(verdict(LINE, None, &[-104.0, -76.0]), Zero::Free);
-        assert_eq!(verdict(LINE, None, &[-100.0, -10.0]), Zero::Free);
+        assert_eq!(verdict(LINE, None, &[-100.0, -10.0]), Zero::Anchored);
     }
 
     #[test]

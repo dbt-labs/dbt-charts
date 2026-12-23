@@ -21,9 +21,10 @@ const OVER: &str = "role-xray-over";
 /// cross a bar's ink (each bar less `edge`, the half of its outline its knockout takes inside its edge) or a resting
 /// label's box (`resting`); an upright gridline also leaves out its stretch between two bars that both cross it closer
 /// than half a scale label's height. The zero line
-/// runs whole, past resting labels too, centered on the bars' base so it covers their outline there. A scale label that would meet a resting
+/// runs whole, past resting labels too, centered on the bars' base so it covers their outline there; a plot with a resting zero
+/// rule (`ruled`) draws none of its own. A scale label that would meet a resting
 /// label is left out. When names sit above horizontal bars, `cap_top` is where the first name's capitals begin, which the zero line reaches up to.
-pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], bars: &[Bounds], edge: f64, resting: &[Bounds], cap_top: Option<f64>, book: &FontBook) -> Result<Option<Node>, Diagnostic> {
+pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], bars: &[Bounds], edge: f64, resting: &[Bounds], cap_top: Option<f64>, ruled: bool, book: &FontBook) -> Result<Option<Node>, Diagnostic> {
     let Some(marks) = bars.iter().copied().reduce(Bounds::union) else { return Ok(None) };
     let ink = Ink::of(&xray.face)?;
     let size = ink.size;
@@ -77,7 +78,8 @@ pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], bars: &[Bound
                 (segments, label, at, "middle")
             }
         };
-        lines.extend(segments.into_iter().map(|(a, b)| Node::line(Role::Xray, a, b, paint.clone())));
+        // The resting zero rule stands at zero already: the scale only labels it.
+        lines.extend(segments.into_iter().filter(|_| !(zero && ruled)).map(|(a, b)| Node::line(Role::Xray, a, b, paint.clone())));
         if !resting.iter().any(|other| other.x1 < label.x2 && label.x1 < other.x2 && other.y1 < label.y2 && label.y1 < other.y2) {
             labels.push(Node::text(Role::Xray, at, ink.attrs(Some(anchor)), rung.text.as_str(), label));
         }

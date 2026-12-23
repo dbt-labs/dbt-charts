@@ -365,12 +365,12 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
                             // A gradient's value prints through d3's default format (`quantitative_text`).
                             let colored = continuous_color(&values, &xs, &scale, |v| painted(v, d3_format(&context.number_locale, "", v).map_err(diag::err_internal)), &derived, title.clone(), placed.ink())?;
                             let hinge_problem = crate::color_scale::hinge_problem(&target.palette, target.hinge.as_ref(), (target.min.or(all.map(|all| all.0)), target.max.or(all.map(|all| all.1))), None).map(|problem| (field.to_string(), problem));
-                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, hinge_problem, ..colored }
+                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, Some(p.key_format(context, board, field)?))?, hinge_problem, ..colored }
                         }
                         None => {
-                            let scale = ContinuousColor::sequence(placed.style, kept.0, kept.1)?;
+                            let scale = ContinuousColor::sequence(placed.style, kept.0, kept.1, legend_drawn)?;
                             let colored = continuous_color(&values, &xs, &scale, |v| painted(v, Ok(d3rs::js_math::js_number_string(v))), &derived, title.clone(), placed.ink())?;
-                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, color_format)?, ..colored }
+                            Colored { gradient: cartesian::gradient_key(legend_drawn, false, scale, &derived, title, Some(p.key_format(context, board, field)?))?, ..colored }
                         }
                     }
                 }

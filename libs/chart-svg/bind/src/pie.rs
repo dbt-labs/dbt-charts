@@ -771,7 +771,7 @@ fn attached_table(context: &Context, at: &Attached<'_>, listed: &[usize], headin
     };
     let mut data = Vec::with_capacity(listed.len());
     for &i in listed {
-        let share = d3_format(&context.number_locale, ".0%", at.shares[i]).map_err(diag::err_internal)?;
+        let share = d3rs::numeral_scale::bounded(at.shares[i], |share| d3_format(&context.number_locale, ".0%", share)).map_err(diag::err_internal)?;
         let name = at.identity.map_or_else(|| Value::String(String::new()), |field| scalar(at.rows[i].get(field)));
         let row = [("swatch", Value::String(at.swatches[i].clone())), ("share", Value::String(share)), ("name", name), ("value", at.rows[i].get(at.theta).cloned().unwrap_or(Value::Null))];
         data.push(row.into_iter().map(|(key, cell)| (key.to_string(), cell)).collect::<Map<String, Value>>());

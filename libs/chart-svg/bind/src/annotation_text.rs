@@ -109,7 +109,11 @@ fn format_filter(context: &Context, value: &Value, spec: Option<&str>, number_fo
             let parts = column_format(FormatKind::Number, Tiers::default(), formats, None, Some(Notation::Analytic), &[]).map_err(diagnostic)?;
             paint_parts(number, &parts, formats, locale)
         }
-        None => paint_parts(number, &number_format.with_register(Notation::Analytic).shared_percent(&[number]).and_then(|shared| shared.at_value(number)).map_err(diagnostic)?, formats, locale),
+        None => {
+            let shared = number_format.with_register(Notation::Analytic).shared_percent(&[number]).and_then(|shared| shared.at_value(number)).map_err(diagnostic)?;
+            let alone = if shared.is_house_si() { shared.run_of_one(number).map_err(diagnostic)? } else { shared };
+            paint_parts(number, &alone, formats, locale)
+        }
     }
     .map_err(diagnostic)
 }

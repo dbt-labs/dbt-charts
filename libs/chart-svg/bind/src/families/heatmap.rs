@@ -45,7 +45,8 @@ use crate::bound::{self, AuthoredLegend, CellLabel, CellLabelFace, Dimension, Fa
 use crate::category_colors::{scale_for, series_colors, CategoryColorScale};
 use crate::channels::style_gradient;
 use d3rs::calendar::MS_PER_DAY;
-use crate::color_scale::{heatmap_ladder, legend_labels, ContinuousColor, ScaleTarget};
+use crate::color_scale::{heatmap_ladder, ContinuousColor, ScaleTarget};
+use crate::legend_numerals::{column_key_format, legend_numerals};
 use crate::column_kind::{field_channel, ChannelType, Role};
 use crate::decode::decode;
 use crate::plot::facets;
@@ -64,7 +65,7 @@ use crate::plot::wide::WideY;
 use crate::wide::{unfold_wide_dataset, WIDE_KEY_FIELD, WIDE_LABEL_FIELD};
 use crate::value_labels::{field_is_text, field_text};
 use crate::links::{LinkField, LinkFields, LinkText};
-use crate::temporal::{date_cell_day, date_color_extent, infer_vega_type, normalize_labeled_temporal, tooltip_header_date, TimeUnit, VegaType};
+use crate::temporal::{date_cell_day, date_color_extent, infer_vega_type, is_clock_time, normalize_labeled_temporal, tooltip_header_date, TimeUnit, VegaType};
 use crate::time_axis::Dates;
 use crate::time_format::AuthoredTimeFormat;
 use crate::x_type::{parse_date, resolve_cartesian_x_type, Grain, XAxis};
@@ -637,8 +638,10 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         let legend_drawn = derived.key_visible;
         let config = chart.style.cartesian.painted.color.base.gradient.as_ref().ok_or_else(|| diag::err_internal("a heatmap's style holds `color.gradient`"))?;
         let (min, max, ticks, colors) = heatmap_ladder(rows.iter().copied(), color_field, &ScaleTarget::of(config), legend_drawn)?;
-        // A cell's hover wears the format's affix; the color bar keeps the bare spec (`color.format = tooltip_format.spec`).
-        let gradient_labels = legend_labels(context, &ticks, Some(&format.spec), colors.pivot_span()).map_err(diag::err_internal)?;
+        // The bar ticks as a value axis over the column does. Over a column declaring no format, a hover format the author wrote
+        // is the bar's too, its digits alone.
+        let key_format = if declared_color.is_none() && placed.authored("tooltip_format") { format.digits_only() } else { column_key_format(board, query, color_field, p.formats(context))? };
+        let gradient_labels = legend_numerals(context, &key_format, &ticks)?;
         (HeatColoring::Gradient { min, max, ticks, colors }, gradient_labels)
     };
     // A date x draws its own calendar ladder; divide labels are for a category x of time buckets.
@@ -647,6 +650,10 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             return Ok(error);
         }
         label_divides = false;
+    }
+    // A theme's divides are for buckets named by the moment they start; any other text names its whole cell. A null's band has no name.
+    if label_divides && !placed.authored("label_divides") && !is_dated(p.x_field)? {
+        label_divides = domains[0].iter().any(|name| is_clock_time(name)) && domains[0].iter().all(|name| name.is_empty() || is_clock_time(name));
     }
     // The strip keys the ink of a sequential or diverging ramp over a numeric color; a hued ramp has no single ink to key it in.
     if strip_key {
@@ -737,10 +744,10 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             let (fill, value, shown) = match &coloring {
                 // A kept row with no number is a null the scale paints (`null_fill`), which Vega prints as the text `null`.
                 HeatColoring::Gradient { .. } if row_num(row, color_field).is_none() => (null_fill.clone(), "null".to_string(), None),
-                HeatColoring::Gradient { min, max, colors, .. } => {
+                HeatColoring::Gradient { colors, .. } => {
                     let value = row_num(row, color_field).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color number"))?;
                     let shown = label_format.as_ref().map(|format| format.paint_label(locale, value).map(LabelText::Text)).transpose()?;
-                    (Some(colors.at(*min, *max, value).map_err(diag::err_internal)?), format.paint_hover(locale, value)?, shown)
+                    (Some(colors.fill(value)), format.paint_hover(locale, value)?, shown)
                 }
                 HeatColoring::Dates { scale, .. } => {
                     let day = row.get(color_field).and_then(date_cell_day).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color date"))?;
@@ -810,7 +817,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let texture = match (&coloring, &pattern, diverging_ramp) {
         (HeatColoring::Gradient { min, max, colors, .. }, Some(pattern), true) => {
             let config = chart.style.cartesian.painted.color.base.gradient.as_ref().ok_or_else(|| diag::err_internal("a heatmap's style holds `color.gradient`"))?;
-            Some(bound::DivergingTexture { hinge: colors.pivot_span().map_or((min + max) / 2.0, |(pivot, ..)| pivot), shared_arm: ScaleTarget::of(config).arm_mode == "asymmetric", canvas: pattern.canvas.clone() })
+            Some(bound::DivergingTexture { hinge: colors.pivot.unwrap_or((min + max) / 2.0), shared_arm: ScaleTarget::of(config).arm_mode == "asymmetric", canvas: pattern.canvas.clone() })
         }
         _ => None,
     };

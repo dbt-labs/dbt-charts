@@ -1,0 +1,3 @@
+kind: Fixes
+body: A scatter label with an authored `position` or a `labels.field` name takes a clear side of its dot, or is left out with a warning.
+time: 2026-12-22T04:30:18.8661-08:00

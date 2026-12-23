@@ -32,7 +32,7 @@ pub fn value_label_anchor(position: &str) -> Option<(&'static str, &'static str,
 /// Where one value-label caption sits: `edge` is the fraction across its band
 /// the caption anchors at (`None`: the datum's own position), then the text's
 /// alignment, baseline and offset.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct CaptionSpot {
     pub edge: Option<f64>,
     pub align: &'static str,
@@ -350,8 +350,10 @@ pub struct LabelReq {
     pub anchor: (f64, f64),
     pub width: f64,
     pub preferred: CaptionSpot,
-    /// An authored position, or a spot tied to its band, never moves or drops.
+    /// A line's authored position, or a spot tied to its band, never moves or drops.
     pub movable: bool,
+    /// `preferred` is where the author put the label: a movable one stays there wherever it is clear, however close its neighbors.
+    pub authored: bool,
     /// Which of the field's `paths` the datum belongs to.
     pub owner: usize,
     /// Labels of one group share a side of their marks where they can.
@@ -481,6 +483,12 @@ impl Priority {
     }
 }
 
+/// How many labels one series rests on over a plot `width` wide: two, plus one per `per_label` pixels. Its anchors print
+/// whatever the count; its turns fill what they leave.
+pub fn label_budget(width: f64, per_label: f64) -> usize {
+    2 + (width / per_label).floor() as usize
+}
+
 /// The labels' placement order: every series' last datum, then each series' first,
 /// highest and lowest (its extremes), then local peaks and troughs, then everything else in data
 /// order. `series[i]` and `values[i]` describe label `i`; a series' labels are taken in data order.
@@ -530,8 +538,8 @@ fn turn_at(series: &[usize], values: &[f64], i: usize) -> Option<Turn> {
     }
 }
 
-/// Where each `auto` value label goes, or `None` when it has no acceptable spot
-/// and is dropped. Authored labels (`movable == false`) stay at their preferred
+/// Where each value label goes, or `None` when a movable one has no acceptable spot
+/// and is dropped. Labels that are not `movable` stay at their preferred
 /// spot and are placed first, so the rest keep off them. The rest are placed in
 /// `priority.order`, each joining the obstacles for the next.
 ///
@@ -597,7 +605,7 @@ pub fn place_slid(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut
     field.obstacles.truncate(fixed);
     let mut inks: Vec<Option<Bounds>> = reqs.iter().zip(&placed).map(|(r, s)| s.as_ref().map(|s| ink(r, s))).collect();
     for &i in priority.order.iter().filter(|&&i| reqs[i].movable && !reqs[i].outside) {
-        let Some((spot, _)) = placed[i] else { continue };
+        let Some((spot, _)) = placed[i].filter(|(spot, _)| !(reqs[i].authored && *spot == reqs[i].preferred)) else { continue };
         let held = field.obstacles.len();
         field.obstacles.extend(inks.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, b)| b.map(Obstacle::label)));
         placed[i] = Some(tightened(&reqs[i], size, spot, field));
@@ -664,8 +672,8 @@ fn own_marker(o: &Obstacle, anchor: (f64, f64)) -> bool {
     o.stroke.is_none() && o.pad != RULE_PAD && (o.b.x1 + o.b.x2 - 2.0 * anchor.0).abs() < 1.0 && (o.b.y1 + o.b.y2 - 2.0 * anchor.1).abs() < 1.0
 }
 
-/// `reqs` with each movable label on a turn preferring its pointy side, above a peak and
-/// below a trough, and every other movable label the side, above or below its datum, that
+/// `reqs` with each movable label of no authored spot on a turn preferring its pointy side, above a peak and
+/// below a trough, and every other such label the side, above or below its datum, that
 /// most of its group's `placed` labels off a turn took. A tied group keeps its preference.
 fn with_sides(reqs: &[LabelReq], turn: &[Option<Turn>], placed: &[Option<(CaptionSpot, f64)>]) -> Vec<LabelReq> {
     let lean = |group: usize| -> i32 {
@@ -682,7 +690,7 @@ fn with_sides(reqs: &[LabelReq], turn: &[Option<Turn>], placed: &[Option<(Captio
                 (None, l) if l < 0 => Some("top"),
                 (None, _) => Some("bottom"),
             };
-            let preferred = side.filter(|_| r.movable && r.preferred.dx == 0.0).map_or(r.preferred, |position| {
+            let preferred = side.filter(|_| r.movable && !r.authored && r.preferred.dx == 0.0).map_or(r.preferred, |position| {
                 let (align, baseline, dx, dy) = value_label_anchor(position).expect("a value-label position");
                 CaptionSpot { edge: None, align, baseline, dx, dy }
             });
@@ -714,7 +722,7 @@ pub fn pushed(spot: CaptionSpot, radius: f64) -> CaptionSpot {
 fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
     let push = push_of(r.own_radius);
     let spot = |align, baseline, dx: f64, dy: f64| pushed(CaptionSpot { edge: None, align, baseline, dx, dy }, r.own_radius);
-    let preferred = spot(r.preferred.align, r.preferred.baseline, r.preferred.dx, r.preferred.dy);
+    let preferred = if r.authored { r.preferred } else { pushed(r.preferred, r.own_radius) };
     let anchors = ["top", "bottom", "right", "left"].map(|position| {
         let (align, baseline, dx, dy) = value_label_anchor(position).expect("a value-label position");
         spot(align, baseline, dx, dy)
@@ -777,7 +785,7 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
             let own = path_distance(&field.paths[r.owner], center);
             let foreign = field.paths.iter().enumerate().filter(|(o, _)| *o != r.owner).map(|(_, p)| path_distance(p, center)).fold(f64::INFINITY, f64::min);
             let (nearer_foreign, moved) = (nearer_foreign(own, foreign), (center.0 - sx).hypot(center.1 - sy));
-            if k == 0 && *tier == 0 && (r.outside || (slack >= comfort && !nearer_foreign && !over_fill && !on_heavy)) {
+            if k == 0 && *tier == 0 && (r.outside || (r.authored && !on_heavy) || (slack >= comfort && !nearer_foreign && !over_fill && !on_heavy)) {
                 return Some(s);
             }
             let better = |(_, bt, bs, bf, bo, bg, bd): (CaptionSpot, u8, f64, bool, bool, bool, f64)| {
@@ -931,7 +939,7 @@ mod tests {
     }
 
     fn req(anchor: (f64, f64), owner: usize) -> LabelReq {
-        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0 }
+        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, authored: false, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0 }
     }
 
     fn field(obstacles: Vec<Obstacle>, paths: Vec<Vec<(f64, f64)>>) -> Field {

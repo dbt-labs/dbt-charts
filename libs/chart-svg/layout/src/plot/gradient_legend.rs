@@ -12,7 +12,7 @@
 //! value), the box as wide as the labels reach ([`horizontal_reach`]).
 //!
 //! The labels are the scale's own ticks (its two ends when fewer than three), or `ends` when the chart pins them;
-//! a diverging scale labels no pivot. Labels too close to draw hide every other one (`labelOverlap: parity`). Nothing
+//! a diverging scale labels no pivot. Labels too close to draw thin by an even stride that keeps both ends. Nothing
 //! here reads a chart: the bound [`GradientKey`] holds the scale, the ends, the title and the walked style.
 //!
 //! Not drawn: a column format and authored `values`; a caller refuses them by name.
@@ -21,17 +21,17 @@ use bind::context::Context;
 use board_model::style::legend::LegendEdge;
 use bind::bound::GradientKey;
 use bind::formats::ResolvedFormat;
-use bind::color_scale::GradientColors;
 use bind::legend_position::Placement;
 use board_model::style::legend::LegendStyleBase;
 use bind::color_scale::{unit_position, ContinuousColor};
+use bind::legend_numerals::{legend_numerals, LegendNumeral};
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use measure::baseline_shift;
 use scene::{Attrs, Bounds, Node, Role, Shape};
 
 use super::cartesian::Ink;
-use super::label::parity_visible;
+use super::label::close;
 use super::legend::{ink, inset, reserved_origin, right_origin, Backdrop, OFFSET, TITLE_PADDING};
 use crate::contract::legend_label_attrs;
 use crate::geom::{Insets, Size};
@@ -89,7 +89,7 @@ pub fn horizontal_reach(values: &[f64], widths: &[f64], (min, max): (f64, f64), 
         .fold(length, f64::max)
 }
 
-/// Each label of a horizontal bar at `x`, `length` long: its anchor, its x, and whether it shows (`labelOverlap: parity`
+/// Each label of a horizontal bar at `x`, `length` long: its anchor, its x, and whether it shows ([`ends_kept`]
 /// over one row, where only the horizontal gaps decide), at `y` with labels `size` tall.
 pub fn horizontal_labels(values: &[f64], widths: &[f64], (min, max): (f64, f64), (x, y): (f64, f64), length: f64, size: f64) -> Vec<(&'static str, f64, bool)> {
     let placed: Vec<(&'static str, f64)> = values
@@ -112,7 +112,19 @@ pub fn horizontal_labels(values: &[f64], widths: &[f64], (min, max): (f64, f64),
             Bounds { x1: left, y1: y, x2: left + width, y2: y + size }
         })
         .collect();
-    placed.into_iter().zip(parity_visible(&ink, 0.0)).map(|((anchor, at), shown)| (anchor, at, shown)).collect()
+    placed.into_iter().zip(ends_kept(&ink)).map(|((anchor, at), shown)| (anchor, at, shown)).collect()
+}
+
+/// Which labels of a bar show: every k-th, at the smallest stride that reaches both ends with none touching, else the two ends.
+/// A bar ends on a labeled number, so thinning never drops an end.
+fn ends_kept(ink: &[Bounds]) -> Vec<bool> {
+    let last = ink.len().saturating_sub(1);
+    let every = |stride: usize| (0..ink.len()).map(|at| at % stride == 0).collect::<Vec<_>>();
+    let clear = |shown: &Vec<bool>| {
+        let kept: Vec<&Bounds> = ink.iter().zip(shown).filter_map(|(bounds, &shown)| shown.then_some(bounds)).collect();
+        kept.windows(2).all(|pair| matches!(pair, [a, b] if !close(a, b, 0.0)))
+    };
+    (1..=last).filter(|&stride| last.is_multiple_of(stride)).map(every).find(clear).unwrap_or_else(|| every(last.max(1)))
 }
 
 /// A horizontal box as wide as its labels reach (`reach`) or its title, ceiled only when a title or a label widens it past
@@ -182,12 +194,12 @@ impl GradientLegend {
     /// A bar over a ladder the family already bound: `colors` paints it, `values` are labeled `labels`
     /// (a heatmap's own ticks, formatted by its tooltip format), under `title` in the walked `base` faces, on `side`
     /// upright or `across` it, beside a `plot`.
-    pub fn over_ladder(context: &Context, (colors, range): (&GradientColors, (f64, f64)), (values, labels): (&[f64], &[String]), (base, title): (&LegendStyleBase, Option<&str>), (placement, across): (Placement, bool), id: &str, book: &FontBook, plot: Size) -> Result<Self, Diagnostic> {
+    pub fn over_ladder(context: &Context, (colors, range): (&ContinuousColor, (f64, f64)), (values, labels): (&[f64], &[LegendNumeral]), (base, title): (&LegendStyleBase, Option<&str>), (placement, across): (Placement, bool), id: &str, book: &FontBook, plot: Size) -> Result<Self, Diagnostic> {
         let label_ink = ink(&base.label.element.font)?.plain(true);
         let title = title.map(|text| Ok::<_, Diagnostic>((ink(&base.title.element.font)?.plain(true), text.to_string()))).transpose()?;
-        let stops = match colors {
-            GradientColors::Stops(colors) => even_stops(colors),
-            GradientColors::Scale(scale) => stops(context, scale)?,
+        let stops = match colors.baked_stops() {
+            Some(colors) => even_stops(colors),
+            None => stops(context, colors)?,
         };
         let length = bar_length(placement.edge, across, plot, placement.overlay);
         Self::assemble((placement, across), base, id, stops, range, (values.to_vec(), labels.to_vec()), (label_ink, base.label.element.padding), title, book, length)
@@ -198,10 +210,11 @@ impl GradientLegend {
         Self::assemble((placement, across), base, id, stops(context, scale)?, (scale.lo, scale.hi), ladder, ink, title, book, length)
     }
 
-    fn assemble((placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<String>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
+    fn assemble((placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<LegendNumeral>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
         // Every run of the bar is shaped at the face's default weight, a bold title included
         // (`measure_shaped`).
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: Some(400.0), italic: false, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
+        let labels: Vec<String> = labels.iter().map(|label| label.as_ref().to_string()).collect();
         let label_widths = labels.iter().map(|label| advance(label, &label_ink)).collect::<Result<Vec<_>, _>>()?;
         let widest = label_widths.iter().copied().fold(0.0_f64, f64::max);
         let title_width = title.as_ref().map(|(face, text)| advance(text, face)).transpose()?;
@@ -318,7 +331,7 @@ impl GradientLegend {
             .iter()
             .zip(&self.label_widths)
             .zip(&placed)
-            .zip(parity_visible(&ink, 0.0))
+            .zip(ends_kept(&ink))
             .map(|(((text, width), &(baseline, y)), shown)| {
                 let at = (label_x, y + baseline_shift(baseline, size));
                 Node::text(Role::Label, at, self.label_ink.attrs(Some("start")).set_if(!shown, "opacity", "0"), text.as_str(), crate::text::line_ink(at, *width, size, "start"))
@@ -332,17 +345,17 @@ impl GradientLegend {
 /// The values a bar `length` long labels and their text: `ends` when the chart pins them (a repeat, `NaN` included, is one
 /// entry), else the scale's ticks, its two ends when there are fewer than three (one when they coincide). Each prints at the
 /// precision the tick step implies (`legend_ladder`).
-fn ladder(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, format: Option<&ResolvedFormat>, length: f64) -> Result<(Vec<f64>, Vec<String>), Diagnostic> {
+fn ladder(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, format: Option<&ResolvedFormat>, length: f64) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
     ladder_at(context, scale, ends, format, ((length / 100.0).floor() as usize * 2).max(2))
 }
 
 /// The labeled values of a bar (or of a symbol legend standing for it) aiming at `count` ticks: the `ends` pinned, else
 /// the scale's own ladder.
-pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, format: Option<&ResolvedFormat>, count: usize) -> Result<(Vec<f64>, Vec<String>), Diagnostic> {
+pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, format: Option<&ResolvedFormat>, count: usize) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
     let (lo, hi) = (scale.lo, scale.hi);
     if scale.is_dated() {
         if let Some(pinned) = ends {
-            let labels = pinned.iter().map(|&day| bind::temporal::date_label(context, day, scale.is_aware(), true)).collect::<Result<_, _>>().map_err(diag::err_internal)?;
+            let labels = pinned.iter().map(|&day| LegendNumeral::date(context, day, scale.is_aware())).collect::<Result<_, _>>()?;
             return Ok((pinned.to_vec(), labels));
         }
         // A date scale's ticks are the time ladder's, labeled `%b %d, %Y` on the scale's own clock.
@@ -352,10 +365,11 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
             (false, _) | (true, true) => ticks,
             (true, false) => vec![lo, hi],
         };
-        let labels = values.iter().map(|&day| bind::temporal::date_label(context, day, scale.is_aware(), true)).collect::<Result<_, _>>().map_err(diag::err_internal)?;
+        let labels = values.iter().map(|&day| LegendNumeral::date(context, day, scale.is_aware())).collect::<Result<_, _>>()?;
         return Ok((values, labels));
     }
-    let (ladder, step) = d3rs::ticks::legend_ticks(lo, hi, count);
+    let rungs = scale.rungs();
+    let ladder = if rungs.is_empty() { d3rs::ticks::legend_ticks(lo, hi, count, None) } else { rungs };
     let values = match ends {
         Some(pinned) => {
             let mut values: Vec<f64> = Vec::new();
@@ -374,16 +388,8 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
             }
         }
     };
-    let spec = bind::formats::locale::vega_tick_spec(step);
-    let labels = values
-        .iter()
-        .map(|&value| match format {
-            _ if value.is_nan() => Ok("NaN".to_string()),
-            // A column's declared format prints each value as a plain axis tick, the zero bare (`legend_ladder`).
-            Some(format) => format.paint_tick(&context.number_locale, value),
-            None => bind::formats::locale::d3_format(&context.number_locale, &spec, value).map_err(diag::err_internal),
-        })
-        .collect::<Result<_, _>>()?;
+    let format = format.ok_or_else(|| diag::err_internal("a number scale's key holds its column's format"))?;
+    let labels = legend_numerals(context, format, &values)?;
     Ok((values, labels))
 }
 
@@ -394,7 +400,7 @@ fn stops(context: &Context, scale: &ContinuousColor) -> Result<Vec<(f64, String)
     if lo == hi || lo.is_nan() || hi.is_nan() {
         return Ok((0..=20).map(|step| (f64::from(step) / 20.0, scale.fill_at(f64::from(step) / 20.0))).collect());
     }
-    let ticks = if scale.is_dated() { time_ticks(context, scale, STOP_TICKS)? } else { d3rs::ticks::legend_ticks(lo, hi, STOP_TICKS).0 };
+    let ticks = if scale.is_dated() { time_ticks(context, scale, STOP_TICKS)? } else { d3rs::ticks::d3_ticks(lo, hi, STOP_TICKS) };
     let lead = ticks.first().is_none_or(|&t| t != lo).then_some(lo);
     let tail = ticks.last().is_none_or(|&t| t != hi).then_some(hi);
     Ok(lead.into_iter().chain(ticks.iter().copied()).chain(tail).map(|value| ((value - lo) / (hi - lo), scale.fill(value))).collect())
@@ -424,13 +430,18 @@ mod tests {
         Ink::of(&Face { family: family.into(), features: Vec::new(), size, weight: FontWeightValue::Number(400.0), color: color.into(), italic: false }).unwrap()
     }
 
+    /// The board's `number` format, which a column declaring none keys in.
+    fn number(context: &Context) -> ResolvedFormat {
+        bind::formats::column_format(bind::formats::Kind::Number, bind::formats::Tiers::default(), bind::formats::Formats::new(&context.number_locale, None), None, None, &[]).unwrap()
+    }
+
     fn base() -> LegendStyleBase {
         board_model::fixtures::resolved_style("clarity").unwrap().charts.key.legend.base.clone()
     }
 
     fn legend(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, id: &str, title: Option<&str>, plot_height: f64) -> GradientLegend {
         let title = title.map(|text| (face("'Inter Variable', Inter, sans-serif", 12.0, "#313233"), text.to_string()));
-        GradientLegend::build(context, (scale, ends, None), (Placement::RIGHT, false), &base(), id, (face("'Q', \"R\"", 11.0, "#626366"), 8.0), title, &book(), plot_height.clamp(LENGTH_MIN, LENGTH_MAX)).unwrap()
+        GradientLegend::build(context, (scale, ends, Some(&number(context))), (Placement::RIGHT, false), &base(), id, (face("'Q', \"R\"", 11.0, "#626366"), 8.0), title, &book(), plot_height.clamp(LENGTH_MIN, LENGTH_MAX)).unwrap()
     }
 
     /// A bar with the values and labels it is given, which a scale would not give it.
@@ -485,6 +496,38 @@ mod tests {
         ContinuousColor::gradient(&target, Some(extent), extent, true).unwrap()
     }
 
+    /// RJ 2026-12-21: a smooth color scale ends on a round number, and the bar labels the ladder that set those ends.
+    #[test]
+    fn a_niced_bar_labels_the_ladder_that_set_its_ends() {
+        let context = &Context::default();
+        let target = bind::color_scale::ScaleTarget { palette: ScalePalette::Name(SchemeName::try_from("blues".to_string()).unwrap()), min: None, max: None, nice: None, hinge: None, arm_mode: "asymmetric".to_string() };
+        let scale = ContinuousColor::gradient(&target, Some((44.0, 1022.0)), (44.0, 1022.0), true).unwrap();
+        assert_eq!((scale.lo, scale.hi), (0.0, 1200.0));
+        for length in [200.0, 90.0] {
+            assert_eq!(ladder(context, &scale, None, Some(&number(context)), length).unwrap().0, vec![0.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0]);
+        }
+    }
+
+    /// A small-decimal ladder stops at the bar's end: no rung of float noise past it.
+    #[test]
+    fn a_niced_ladder_never_overshoots_its_end() {
+        let target = bind::color_scale::ScaleTarget { palette: ScalePalette::Name(SchemeName::try_from("blues".to_string()).unwrap()), min: None, max: None, nice: None, hinge: None, arm_mode: "asymmetric".to_string() };
+        for extent in [(0.012, 0.068), (0.012, 0.058), (-0.148, -0.132)] {
+            let scale = ContinuousColor::gradient(&target, Some(extent), extent, true).unwrap();
+            let rungs = scale.rungs();
+            assert_eq!((rungs.first(), rungs.last()), (Some(&scale.lo), Some(&scale.hi)), "{extent:?}: {rungs:?}");
+        }
+    }
+
+    /// Crowded labels thin by an even stride that keeps both ends, down to the ends alone.
+    #[test]
+    fn thinned_labels_keep_both_ends() {
+        let row = |count: usize| (0..count).map(|i| Bounds { x1: 10.0 * i as f64, y1: 0.0, x2: 10.0 * i as f64 + 15.0, y2: 10.0 }).collect::<Vec<_>>();
+        assert_eq!(ends_kept(&row(5)), [true, false, true, false, true]);
+        assert_eq!(ends_kept(&row(6)), [true, false, false, false, false, true]);
+        assert_eq!(ends_kept(&row(1)), [true]);
+    }
+
     /// `gradientLength` is the plot's height clamped to 64..200 (`gradient_length`).
     #[test]
     fn a_bar_is_as_long_as_its_plot_is_tall_between_64_and_200() {
@@ -500,8 +543,8 @@ mod tests {
     fn a_declared_format_prints_every_label() {
     let context = &Context::default();
         let currency = ResolvedFormat { spec: "$,.0f".into(), raw: Some("currency".into()), ..ResolvedFormat::default() };
-        assert_eq!(ladder(context, &blues((0.0, 30.0)), None, Some(&currency), 200.0).unwrap().1, ["0", "$10", "$20", "$30"]);
-        assert_eq!(ladder(context, &blues((10.0, 40.0)), None, Some(&currency), 200.0).unwrap().1, ["$10", "$20", "$30", "$40"]);
+        assert_eq!(ladder(context, &blues((0.0, 30.0)), None, Some(&currency), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "$10", "$20", "$30"]);
+        assert_eq!(ladder(context, &blues((10.0, 40.0)), None, Some(&currency), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["$10", "$20", "$30", "$40"]);
     }
 
     /// A bar of `length` px labels `floor(length / 100) * 2` ticks, at least two (`gradient_tick_count`); fewer than three
@@ -510,20 +553,23 @@ mod tests {
     fn the_labels_are_the_scales_ticks_or_its_ends_when_the_bar_is_too_short_for_three() {
     let context = &Context::default();
         let scale = blues((0.0, 30.0));
-        assert_eq!(ladder(context, &scale, None, None, 200.0).unwrap().1, ["0", "10", "20", "30"]);
-        assert_eq!(ladder(context, &scale, None, None, 150.0).unwrap().1, ["0", "30"]);
-        assert_eq!(ladder(context, &blues((5.0, 5.0)), None, None, 200.0).unwrap(), (vec![5.0], vec!["5".to_string()]));
+        assert_eq!(ladder(context, &scale, None, Some(&number(context)), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "10", "20", "30"]);
+        assert_eq!(ladder(context, &scale, None, Some(&number(context)), 150.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "30"]);
+        let (values, labels) = ladder(context, &blues((5.0, 5.0)), None, Some(&number(context)), 200.0).unwrap();
+        assert_eq!((values, labels), (vec![5.0], legend_numerals(context, &number(context), &[5.0]).unwrap()));
     }
 
-    /// The ends a chart pins replace the ticks, labeled at the precision the scale's own tick step implies (a step of 2 prints 1.5 as 2); a repeat is one
+    /// The ends a chart pins replace the ticks, labeled as an axis would tick them (1.5 keeps its decimal); a repeat is one
     /// entry, `NaN` included (the empty domain of a scale no mark fed).
     #[test]
     fn pinned_ends_replace_the_ticks_and_a_repeat_is_one_entry() {
     let context = &Context::default();
         let scale = blues((1.5, 9.0));
-        assert_eq!(ladder(context, &scale, Some(&[1.5, 9.0]), None, 200.0).unwrap(), (vec![1.5, 9.0], vec!["2".to_string(), "9".to_string()]));
-        assert_eq!(ladder(context, &scale, Some(&[4.0, 4.0]), None, 200.0).unwrap().0, vec![4.0]);
-        assert_eq!(ladder(context, &scale, Some(&[f64::NAN, f64::NAN]), None, 200.0).unwrap().1, ["NaN"]);
+        let (values, labels) = ladder(context, &scale, Some(&[1.5, 9.0]), Some(&number(context)), 200.0).unwrap();
+        assert_eq!(values, [1.5, 9.0]);
+        assert_eq!(labels.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["1.5", "9"]);
+        assert_eq!(ladder(context, &scale, Some(&[4.0, 4.0]), Some(&number(context)), 200.0).unwrap().0, vec![4.0]);
+        assert_eq!(ladder(context, &scale, Some(&[f64::NAN, f64::NAN]), Some(&number(context)), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["NaN"]);
     }
 
     /// The bar's stops: each end and each of the scale's 15 ticks, in the scale's own color, the lowest value first; a

@@ -36,6 +36,7 @@ use crate::formats::ruler::RulerConfig;
 use crate::formats::{Notation, column_format, Alias, resolve_format_parts, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
 use crate::legend::{authored_ends, hides_title, runs_vertical};
 use crate::legend_position::decide;
+use crate::legend_numerals::column_key_format;
 use crate::bound::{self, AxisLabeling, AxisStyles, Extent, GradientKey, GutterEstimate, Key, Ladder, Legend, LegendEntry, Pad, Paint, Series, Spelling, SeriesKey, Toggle, ValueAxis, ValueDomain, ValueScale, Zero};
 use crate::variables::LEGEND_VIEW_PREFIX;
 use crate::x_errors::{AxisGates, XFacts, YField};
@@ -274,8 +275,13 @@ impl<'a> Prelude<'a> {
         column_format(Kind::Number, tiers, self.formats(context), None, Some(register), values)
     }
 
+    /// The format a legend keys the color column `field` in ([`column_key_format`]).
+    pub fn key_format(&self, context: &Context, board: &Board, field: &str) -> Result<ResolvedFormat, Diagnostic> {
+        column_key_format(board, crate::hoisted(self.fields.shared.base.query.as_ref())?, field, self.formats(context))
+    }
+
     /// How the query says a numeric color column prints: its declared format, voted by the column's
-    /// `values`, which the gradient legend's labels wear. `None` where the query declares none.
+    /// `values`, which a mark's value text wears. `None` where the query declares none.
     pub fn color_format(&self, context: &Context, board: &Board, field: &str, values: &[f64]) -> Result<Option<ResolvedFormat>, Diagnostic> {
         let Some(declared) = declared_axis_format(board, self.fields, &[field], ChannelType::Quantitative, self.formats(context))? else { return Ok(None) };
         column_format(Kind::Number, Tiers { column: Some(&declared), ..Tiers::default() }, self.formats(context), None, None, values).map(Some)
@@ -587,7 +593,7 @@ pub fn axes(context: &Context,
         style.hidden_title_text = (style.title.is_none() && !title.is_empty()).then(|| title.clone());
     }
     let titles = [x_style.title.is_some().then(|| p.x_title.clone()), y_style.title.is_some().then(|| p.y_title.clone())];
-    Ok((AxisStyles { x: x_style, y: vec![y_style], xray: None }, titles))
+    Ok((AxisStyles { x: x_style, y: vec![y_style], xray: None, bar_overhang: None }, titles))
 }
 
 /// Whether the axis's grid draws its threshold rules.
@@ -970,29 +976,16 @@ pub fn rail_end(index: usize, series: &Series, anchor: f64, value: String, canva
     Ok(bound::RailEnd { series: index, anchor, value, ink: color::parse_css_color(&ink).map_err(diag::err_internal)? })
 }
 
-/// A stacked axis's rounding: an area's rail or floating axis rounds whatever the author wrote
-/// (`line/layout.rs`'s stacked domain), a bar's rail only by default (`niced_rail_domain`: an authored
-/// `nice: false` suppresses it), and an authored `nice: true` rounds either.
-fn stacked_nice(authored: Option<bool>, area: bool, rounds: bool) -> Option<bool> {
-    if area {
-        rounds.then_some(true).or(authored)
-    } else {
-        authored.or(rounds.then_some(true))
-    }
-}
-
 /// The measure axis of `stack`. `beyond` are the values besides its piles that the domain holds (a group's layers). A bar's `zero` or `center` pile's ladder tops out flush with its tallest pile
 /// (the baked `stacked_domain_max`; a centered stack shares it, its columns float inside
 /// `[0, tallest]`), no annotation anchor joining the domain (a stacked domain has no such term), its floor the stack's own (`Stack::floor`: a zero
 /// stack's most negative pile, 0 for a center one); a `normalize` pile's is the bar's unit extent on quartile rungs.
 ///
-/// An area (`mark` is [`domain::Mark::Plotted`]) with a `zero` pile bakes its top as the tallest column total under the
+/// An area (`mark` is [`domain::Mark::Plotted`]) with a `zero` or `center` pile bakes its top as the tallest column total under the
 /// headroom (`stacked_domain_max`), rail or not, with the ladder's rungs past it undrawn: the marks and ticks stand on that exact
-/// top, and a plain rail's domain announces it as is (recorded `area_identity_wide`: "0 to 116"). Only a layered rail's shared
-/// scale rounds the announced domain out (recorded `area_stack_layer_rail`: a 43.2 top, "0 to 45"). A
-/// `center` pile's domain is the tallest total itself, rounded out when the `zero`
-/// verdict leaves the axis floating or a `rail` shares the scale. A bar's pile under a `rail`
-/// rounds out as well (`niced_rail_domain`). A `normalize` pile is `[0, 1]` under a `rail` and its authored pair without one, and bakes no ladder at all.
+/// top, and the domain announces it as is (recorded `area_identity_wide`: "0 to 116"). No pile rounds its end: a layered rail
+/// and a bar's pile under a `rail` end on the same unrounded top (clause 17). A `normalize` pile is `[0, 1]` under a
+/// `rail` and its authored pair without one, and bakes no ladder at all.
 #[allow(clippy::too_many_arguments)]
 pub fn stacked_axis(context: &Context,
     ladder: &AxisLadder<'_>,
@@ -1004,19 +997,15 @@ pub fn stacked_axis(context: &Context,
     labeling: AxisLabeling,
 ) -> Result<ValueAxis, Diagnostic> {
     let area = mark == domain::Mark::Plotted;
-    let anchored = matches!(zero, Zero::Anchored | Zero::Pinned(true));
-    // The engine bakes a zero area stack's top as its tallest column total plus the headroom (`stacked_domain_max`), rail or not, and pins `nice: false` beside a baked headroom bound.
-    let area_zero = area && stack.mode() == StackMode::Zero;
+    // A zero or center area stack's top is its tallest column total plus the headroom (`stacked_domain_max`), rail or not, and pins `nice: false` beside a baked headroom bound.
     let pinned_bar = !area && matches!(zero, Zero::Pinned(true));
     let pinned_negative_area = area && matches!(zero, Zero::Pinned(true)) && stack.floor() < 0.0;
-    // A layered area's top is re-niced past its headroom (`line/layout.rs`: `renice`), which a negative pile on a pinned zero shows.
-    let reniced = layered && pinned_negative_area;
     let axis = linear_axis(
         ladder,
         if pinned_bar || pinned_negative_area { zero } else { Zero::Anchored },
         &format,
         mark,
-        if area_zero && !(rail && layered) && !reniced { Some(false) } else { stacked_nice(ladder.nice(), area, rail || reniced || (area && !anchored)) },
+        ladder.nice(),
     )?;
     let axis = close_open_domain(ladder, axis, &[stack.floor(), stack.tallest()])?;
     // A layered normalize area keeps the theme's tick count, where an unlayered one ticks by its plot's size.
@@ -1028,11 +1017,11 @@ pub fn stacked_axis(context: &Context,
             (StackMode::Normalize, false) => domain::scale_for(&axis, Spread::NormalizedBar, text),
             _ => domain::scale_for(
                 &axis,
-                Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: beyond, panel_max: Some(stack.tallest()), flush_top: !area || area_zero },
+                Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: beyond, panel_max: Some(stack.tallest()), flush_top: true },
                 text,
             )
             // An area's baked top is a headroom pin like a line's: the rungs past it draw no label and size no gutter.
-            .map(|domain| domain.map(|domain| match domain.max.filter(|_| area_zero && domain.bounds.reason == bound::BoundsReason::Stacked) {
+            .map(|domain| domain.map(|domain| match domain.max.filter(|_| area && domain.bounds.reason == bound::BoundsReason::Stacked) {
                 Some(pin) => ValueDomain { max: Some(bound::Pin { reason: bound::PinReason::Headroom, ..pin }), bounds: if stack.floor() == 0.0 { bound::Bounds { reason: bound::BoundsReason::Pinned, ..domain.bounds } } else { domain.bounds }, ..domain },
                 None => domain,
             })),

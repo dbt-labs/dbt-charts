@@ -191,7 +191,6 @@ charts:
       max: 100
       target: goal
       bands: "50,75"
-      label: Target 80
       value_format: ".0f"
   channel_rings:
     type: custom

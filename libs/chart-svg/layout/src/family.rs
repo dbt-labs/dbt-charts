@@ -49,14 +49,28 @@ pub struct Align {
     pub x: Option<Span>,
     /// The plot's top and bottom edges in the cell's y, which a row's charts share.
     pub y: Option<Span>,
+    /// The radius a wheel draws at most: the smallest wheel of its row, which every wheel there shares.
+    pub ring: Option<f64>,
+    /// The y a wheel centers on where its plot holds it there: the line its row's wheels share.
+    pub center: Option<f64>,
+}
+
+/// A drawn wheel, in its cell's y: its radius, its center, and the highest and lowest its center fits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ring {
+    pub r: f64,
+    pub center: f64,
+    pub highest: f64,
+    pub lowest: f64,
 }
 
 impl Align {
     pub fn refuse_unhonored(&self, family: &str) -> Result<(), Diagnostic> {
-        match (self.x, self.y) {
-            (Some(_), _) => Err(diag::err_internal(format!("{family} does not honor the alignment field `x`"))),
-            (_, Some(_)) => Err(diag::err_internal(format!("{family} does not honor the alignment field `y`"))),
-            (None, None) => Ok(()),
+        match (self.x, self.y, self.ring.or(self.center)) {
+            (Some(_), _, _) => Err(diag::err_internal(format!("{family} does not honor the alignment field `x`"))),
+            (_, Some(_), _) => Err(diag::err_internal(format!("{family} does not honor the alignment field `y`"))),
+            (_, _, Some(_)) => Err(diag::err_internal(format!("{family} does not honor the alignment field `ring` or `center`"))),
+            (None, None, None) => Ok(()),
         }
     }
 }
@@ -109,6 +123,8 @@ pub struct Layout<D> {
     /// What this layout decided, to freeze for the final one.
     pub decisions: D,
     pub diagnostics: Vec<Diagnostic>,
+    /// The wheel a pie draws; `None` for every other chart.
+    pub wheel: Option<Ring>,
 }
 
 impl<D> Layout<D> {
@@ -123,7 +139,7 @@ impl<D> Layout<D> {
         let extent = card_extent(&nodes)?;
         let data_box = data_box(extent);
         let insets = Rect { x: 0.0, y: 0.0, width: extent.width, height: extent.height }.insets_of(&data_box);
-        Ok(Layout { nodes, data_box, insets, min_height, title, decisions, diagnostics })
+        Ok(Layout { nodes, data_box, insets, min_height, title, decisions, diagnostics, wheel: None })
     }
 
     /// The extent of the root `<svg>`: the chart's box.

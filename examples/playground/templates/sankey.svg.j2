@@ -30,24 +30,37 @@ options:
   {% if v <= 0 %}{{ raise_error("Flow values must be positive: " ~ r[source_col] ~ " -> " ~ r[target_col] ~ " is " ~ v) }}{% endif %}
   {% set ns.links = ns.links + [{"source": r[source_col] | string, "target": r[target_col] | string, "value": v}] %}
 {% endfor %}
-{# A theme that patterns its bars in one ink gets dotted, edged ribbons and each end label outside its node. #}
+{# A theme that patterns its bars in one ink gets dotted, edged ribbons and backs its inner labels. #}
 {% set ink = style.charts.bar.pattern.color %}
-{# End labels then sit outside the diagram, so it gives them a right margin. #}
-{% set room = namespace(right=0) %}
-{% if ink %}
-  {% set sources = ns.links | map(attribute="source") | list %}
-  {% for name in ns.links | map(attribute="target") | unique if name not in sources %}
-    {% set v = ns.links | selectattr("target", "equalto", name) | map(attribute="value") | sum | format(p.value_format) %}
-    {% set room.right = [room.right, 12 + text_width(name, label_size, 600) + text_width(v, label_size)] | max %}
+{# First and last column labels sit outside the diagram, which gives them margins. Node heights do not depend on the width, so a first layout settles which columns stack. #}
+{% set draft = d3.sankey(ns.links, size=[width, height], node_width=p.node_width, node_padding=p.node_gap) %}
+{% set last = draft.nodes | map(attribute="layer") | max %}
+{# An outside column stacks its labels, name over number, where each of its nodes has room for two lines: the narrower margin leaves a wider diagram. #}
+{% set line = label_size * 1.2 %}
+{% set room = namespace(left=0, right=0) %}
+{% set two = namespace(left=true, right=true) %}
+{% for side, layer in [["left", 0], ["right", last]] %}
+  {% set column = draft.nodes | selectattr("layer", "equalto", layer) | sort(attribute="y0") | list %}
+  {% set fit = namespace(ok=true, low=0) %}
+  {% for n in column %}
+    {% set mid = (n.y0 + n.y1) / 2 %}
+    {% if mid - line < fit.low or mid + line > height %}{% set fit.ok = false %}{% endif %}
+    {% set fit.low = mid + line + 2 %}
   {% endfor %}
-{% endif %}
-{% set g = d3.sankey(ns.links, size=[width - room.right, height], node_width=p.node_width, node_padding=p.node_gap) %}
-{% set last = g.nodes | map(attribute="layer") | max %}
+  {% set wide = namespace(v=0) %}
+  {% for n in column %}
+    {% set nw = text_width(n.name, label_size, 600) %}{% set vw = text_width(n.value | format(p.value_format), label_size) %}
+    {% set wide.v = [wide.v, 8 + ([nw, vw] | max) if fit.ok else 12 + nw + vw] | max %}
+  {% endfor %}
+  {% if side == "left" %}{% set two.left = fit.ok %}{% set room.left = wide.v %}{% else %}{% set two.right = fit.ok %}{% set room.right = wide.v %}{% endif %}
+{% endfor %}
+{% set g = d3.sankey(ns.links, extent=[[room.left, 0], [width - room.right, height]], node_width=p.node_width, node_padding=p.node_gap) %}
 {% if ink %}
 <defs><pattern id="{{ uid }}-dot" width="4" height="4" patternUnits="userSpaceOnUse"><rect width="1.2" height="1.2" fill="{{ ink }}"/><rect x="2" y="2" width="1.2" height="1.2" fill="{{ ink }}"/></pattern></defs>
 <g fill="url(#{{ uid }}-dot)" stroke="{{ ink }}">
 {% for l in g.links %}
-  {% set x0 = l.source.x1 + 2 %}{% set x1 = l.target.x0 - 2 %}{% set xm = (x0 + x1) / 2 %}
+  {# The ends tuck under the bars, which are those edges. #}
+  {% set x0 = l.source.x1 - 1 %}{% set x1 = l.target.x0 + 1 %}{% set xm = (x0 + x1) / 2 %}
   {% set h = [l.width - 2, 1] | max / 2 %}
   <path d="M{{ x0|round(1) }},{{ (l.y0 - h)|round(1) }}C{{ xm|round(1) }},{{ (l.y0 - h)|round(1) }} {{ xm|round(1) }},{{ (l.y1 - h)|round(1) }} {{ x1|round(1) }},{{ (l.y1 - h)|round(1) }}L{{ x1|round(1) }},{{ (l.y1 + h)|round(1) }}C{{ xm|round(1) }},{{ (l.y1 + h)|round(1) }} {{ xm|round(1) }},{{ (l.y0 + h)|round(1) }} {{ x0|round(1) }},{{ (l.y0 + h)|round(1) }}Z"><title>{{ l.source.name }} → {{ l.target.name }}: {{ l.value | format(p.value_format) }}</title></path>
 {% endfor %}
@@ -60,31 +73,98 @@ options:
 </g>
 {% endif %}
 <g font-family="{{ style.font.family }}" font-size="{{ label_size }}" fill="{{ style.font.color }}">
+{% set placed = namespace(list=[]) %}
 {% for n in g.nodes %}
   {% set hgt = [n.y1 - n.y0, 1] | max %}
   <rect x="{{ n.x0 | round(1) }}" y="{{ n.y0 | round(1) }}" width="{{ (n.x1 - n.x0) | round(1) }}" height="{{ hgt | round(1) }}" fill="{{ ink if ink else color_for(n.name, source_col) }}"><title>{{ n.name }}: {{ n.value | format(p.value_format) }}</title></rect>
-  {% set end = n.layer == last %}
   {% set v = n.value | format(p.value_format) %}
   {% set nw = text_width(n.name, label_size, 600) %}
-  {% set lx = n.x0 - 6 - nw - 4 - text_width(v, label_size) if end and not ink else n.x1 + 6 %}
+  {% set vw = text_width(v, label_size) %}
   {% set ly = ((n.y0 + n.y1) / 2) | round(1) %}
-  {# An inner label stays on one ribbon, so its backing hides no other: the incoming one where there is just one and the label fits it, else the widest outgoing. #}
-  {% if ink and not end %}
+  {% if n.layer == 0 or n.layer == last %}
+    {% set side = "left" if n.layer == 0 else "right" %}
+    {% set stack = two.left if side == "left" else two.right %}
+    {# The first column's labels share one left edge, which leaves the widest its gap to the nodes. #}
+    {% set lx = 2 if side == "left" else n.x0 + p.node_width + 6 %}
+    {% set lw = [nw, vw] | max if stack else nw + 4 + vw %}
+  {% else %}
+    {# An inner label sits inside one ribbon beside its node, at the middle of the ribbon under it: the thickest that holds it, on one line, else name over value, else the name alone with the value left to the tooltip. #}
     {% set at = namespace(into=[], out=[]) %}
     {% for l in g.links %}
-      {% if l.target.name == n.name %}{% set at.into = at.into + [{"y": l.y1, "h": l.width, "from": l.source.x1}] %}{% endif %}
-      {% if l.source.name == n.name %}{% set at.out = at.out + [{"y": l.y0, "h": l.width}] %}{% endif %}
+      {% set band = {"h": l.width, "top0": l.y0 - l.width / 2, "top1": l.y1 - l.width / 2, "x0": l.source.x1, "x1": l.target.x0} %}
+      {% if l.target.name == n.name %}{% set at.into = at.into + [dict(band, side="left")] %}{% endif %}
+      {% if l.source.name == n.name %}{% set at.out = at.out + [dict(band, side="right")] %}{% endif %}
     {% endfor %}
-    {% set lw = nw + 4 + text_width(v, label_size) %}
-    {% set left = at.into | length == 1 and n.x0 - at.into[0]["from"] >= lw + 9 %}
-    {% set ribbon = at.into[0] if left else at.out | sort(attribute="h") | last %}
-    {% set lx = n.x0 - 6 - lw if left else lx %}
-    {% set box = [[label_size * 1.6, ribbon.h - 2] | min, 0] | max %}
-    {% set play = [ribbon.h - 2 - box, 0] | max / 2 %}
-    {% set ly = ([[ly, ribbon.y - play] | max, ribbon.y + play] | min) | round(1) %}
-  <rect x="{{ (lx - 3)|round(1) }}" y="{{ (ly - box / 2)|round(1) }}" width="{{ (lw + 6)|round(1) }}" height="{{ box|round(1) }}" fill="{{ style.background }}"/>
+    {% set gap = namespace(left=0, right=width) %}
+    {% for m in g.nodes %}
+      {% if m.x0 < n.x0 %}{% set gap.left = [gap.left, m.x1] | max %}{% endif %}
+      {% if m.x0 > n.x0 %}{% set gap.right = [gap.right, m.x0] | min %}{% endif %}
+    {% endfor %}
+    {% set room_left = n.x0 - gap.left - 9 %}
+    {% set room_right = gap.right - n.x1 - 9 %}
+    {% set full = nw + 4 + vw %}
+    {% set thick = (at.into + at.out) | sort(attribute="h", reverse=true) %}
+    {% set pick = namespace(done=false) %}
+    {% for value, wide, stacked in [[v, full, false], [v, [nw, vw] | max, true], ["", nw, false]] %}
+      {% for band in thick %}
+        {% if not pick.done and wide <= (room_left if band.side == "left" else room_right) %}
+          {% set at_x = n.x0 - 6 - wide if band.side == "left" else n.x0 + p.node_width + 6 %}
+          {# The ribbon's top edge at both ends of the label: its cubic, solved for t. #}
+          {% set top = namespace(low=-1000000, high=1000000) %}
+          {% for px in [at_x, at_x + wide] %}
+            {% set share = [[(px - band.x0) / (band.x1 - band.x0), 0] | max, 1] | min %}
+            {% set t = namespace(low=0, high=1) %}
+            {% for _ in range(12) %}
+              {% set m = (t.low + t.high) / 2 %}
+              {% if 1.5 * m * (1 - m) + m * m * m < share %}{% set t.low = m %}{% else %}{% set t.high = m %}{% endif %}
+            {% endfor %}
+            {% set edge = band.top0 + (band.top1 - band.top0) * t.low * t.low * (3 - 2 * t.low) %}
+            {% set top.low = [top.low, edge] | max %}{% set top.high = [top.high, edge] | min %}
+          {% endfor %}
+          {% set clear = top.high + band.h - top.low %}
+          {% set at_y = ((top.low + top.high + band.h) / 2) | round(1) %}
+          {% set half = line if stacked else label_size / 2 %}
+          {% set hit = namespace(v=clear < (2 * line if stacked else label_size * 1.25) + 4) %}
+          {% for b in placed.list %}
+            {% if (b[2] - at_y) | abs < half + b[3] and at_x < b[1] + 4 and b[0] < at_x + wide + 4 %}{% set hit.v = true %}{% endif %}
+          {% endfor %}
+          {% if not hit.v %}
+            {% set box = [2 * line if stacked else label_size * 1.6, clear - 4] | min %}
+            {% set pick.done = true %}{% set pick.v = value %}{% set pick.lw = wide %}{% set pick.x = at_x %}{% set pick.y = at_y %}{% set pick.box = box %}{% set pick.stack = stacked %}
+          {% endif %}
+        {% endif %}
+      {% endfor %}
+    {% endfor %}
+    {# No ribbon holds the label: it goes beside the node's middle, on the incoming ribbon where there is just one and the label fits it, else on the widest outgoing, with a backing no deeper than that ribbon. A name with no clear spot goes on the right anyway. #}
+    {% for to, value, wide in [["left", v, full], ["right", v, full], ["left", "", nw], ["right", "", nw], ["last", "", nw]] %}
+      {% if not pick.done and (to == "last" or (wide <= (room_left if to == "left" else room_right) and (to == "right" or at.into | length == 1))) %}
+        {% set band = at.into[0] if to == "left" else at.out | sort(attribute="h") | last %}
+        {% set at_x = n.x0 - 6 - wide if to == "left" else n.x0 + p.node_width + 6 %}
+        {% set tall = [[label_size * 1.6, band.h - 2] | min, 0] | max %}
+        {% set play = [band.h - 2 - tall, 0] | max / 2 %}
+        {% set center = (band.top1 if to == "left" else band.top0) + band.h / 2 %}
+        {% set at_y = ([[ly, center - play] | max, center + play] | min) | round(1) %}
+        {% set hit = namespace(v=false) %}
+        {% for b in placed.list %}
+          {% if (b[2] - at_y) | abs < label_size / 2 + b[3] and at_x < b[1] + 4 and b[0] < at_x + wide + 4 %}{% set hit.v = true %}{% endif %}
+        {% endfor %}
+        {% if to == "last" or not hit.v %}
+          {% set pick.done = true %}{% set pick.v = value %}{% set pick.lw = wide %}{% set pick.x = at_x %}{% set pick.y = at_y %}{% set pick.box = tall %}{% set pick.stack = false %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+    {% set v = pick.v %}{% set lw = pick.lw %}{% set lx = pick.x %}{% set ly = pick.y %}{% set stack = pick.stack %}
+    {% set placed.list = placed.list + [[lx, lx + lw, ly, line if stack else label_size / 2]] %}
+  {% if ink %}
+  <rect x="{{ (lx - 3)|round(1) }}" y="{{ (ly - pick.box / 2)|round(1) }}" width="{{ (lw + 6)|round(1) }}" height="{{ pick.box|round(1) }}" fill="{{ style.background }}"/>
   {% endif %}
+  {% endif %}
+  {% if stack %}
+  <text x="{{ lx | round(1) }}" y="{{ (ly - line / 2)|round(1) }}" dy="0.35em" font-weight="600">{{ n.name }}</text>
+  <text x="{{ lx | round(1) }}" y="{{ (ly + line / 2)|round(1) }}" dy="0.35em" fill="{{ style.fonts.secondary.color }}">{{ v }}</text>
+  {% else %}
   <text x="{{ lx | round(1) }}" y="{{ ly }}" dy="0.35em" font-weight="600">{{ n.name }}</text>
   <text x="{{ (lx + nw + 4) | round(1) }}" y="{{ ly }}" dy="0.35em" fill="{{ style.fonts.secondary.color }}">{{ v }}</text>
+  {% endif %}
 {% endfor %}
 </g>

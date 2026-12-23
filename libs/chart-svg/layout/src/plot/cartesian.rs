@@ -1470,7 +1470,7 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
         (Some(ink), Some(text)) => Some(AxisTitle { text, font: ink.font(), padding: parts.title_padding, wraps: parts.wraps_title, flat: false }),
         _ => None,
     };
-    Ok(BandPlan { axis, geometry, book: env.book, title, font: parts.labels.font(), side, offset, flip, centered, title_overhangs: scale_bands, boundaries: ticks, crisp, blanks, keep, column_centers, wraps_title: parts.wraps_title, wrapped: Vec::new(), shown, limit: parts.limit, greedy: None, own_side: flip, tick_reach: (parts.labels_hidden || parts.labels_unreserved).then_some(tick), unmeasured })
+    Ok(BandPlan { axis, geometry, book: env.book, title, font: parts.labels.font(), side, offset, flip, centered, title_overhangs: scale_bands, boundaries: ticks, crisp, blanks, keep, column_centers, wraps_title: parts.wraps_title, wrapped: Vec::new(), shown, limit: parts.limit, thin: None, own_side: flip, tick_reach: (parts.labels_hidden || parts.labels_unreserved).then_some(tick), unmeasured })
 }
 
 /// The y axis: a value axis over a linear scale, or a band axis over a point scale.
@@ -3446,6 +3446,14 @@ pub(crate) fn plot_body(
         marks.insert(nested.at, hidden_mark_group("rule", &format!("layer_{}_marks", nested.layer), vec![Node::line(Role::Rule, (span.0, nested.y), (span.1, nested.y), attrs)]));
     }
     rules = rules.with_nested(nested_rules.iter().map(|nested| (nested.y, color.clone(), width)));
+    // With no value scale drawn beside it, a column chart's rule spans its bars, as the x-ray's zero gridline does, so it never
+    // strikes through the scale the x-ray writes inside the plot.
+    let axes = plot.axis_styles();
+    let bare = !plan.horizontal && !plan.faceted && axes.y.first().is_some_and(|y| y.labels.is_none());
+    let floor = match axes.bar_overhang.filter(|_| bare).zip(base_bar_bounds(&marks).into_iter().reduce(scene::Bounds::union)) {
+        Some((overhang, bars)) => (bars.x1 - overhang, bars.x2 + overhang),
+        None => floor,
+    };
     let drawn = rules.nodes(at, floor, plan.name_cap_top.map_or(0.0, |top| (-top).max(0.0)));
     let mut rules_spliced = (usize::MAX, 0);
     if rules.under() {
@@ -3727,10 +3735,14 @@ fn xray_of(plot: &bound::Plane) -> Option<&bind::bound::Xray> {
     matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)).then_some(style)
 }
 
+fn base_bar_bounds(nodes: &[Node]) -> Vec<scene::Bounds> {
+    scene::marks(nodes).iter().filter(|mark| mark.layer == 0).map(|mark| mark.bounds).collect()
+}
+
 /// A bar plot's x-ray over its base layer's bars, at the value axis's rungs.
 fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontBook) -> Result<Option<Node>, Diagnostic> {
     let Some(style) = xray_of(plot) else { return Ok(None) };
-    let bars: Vec<scene::Bounds> = scene::marks(inner).iter().filter(|mark| mark.layer == 0).map(|mark| mark.bounds).collect();
+    let bars = base_bar_bounds(inner);
     let Some(rungs) = plan.xray_rungs.as_ref() else { return Ok(None) };
     let edge = plot.mark_style().bars.as_ref().and_then(|bars| bars.outline.as_ref()).map_or(0.0, |(_, width)| width / 2.0);
     let axes = plot.axis_styles();
@@ -3742,7 +3754,7 @@ fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontB
         .filter(|(node, _)| matches!(node.role, scene::Role::Label))
         .filter_map(|(node, map)| Some(node.bounds()?.transformed(&map)))
         .collect();
-    xray::scale(style, side, rungs, &bars, edge, &resting, plan.name_cap_top, book)
+    xray::scale(style, side, rungs, &bars, edge, &resting, plan.name_cap_top, plot.baselines().zero, book)
 }
 
 /// The spacing a plan applies, in the card's coordinates: the header's gap to the plot and each axis's label and title

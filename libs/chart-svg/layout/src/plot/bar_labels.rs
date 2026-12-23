@@ -2,8 +2,10 @@
 //! text node it prints as. [`value_labels`] paints one of the text layers bind
 //! binds over a bar (`bind::bound::BarLabels`): its labels in bind's order, each on its own bar.
 
+use std::collections::HashMap;
+
 use bind::context::Context;
-use bind::bound::{BarLabels, Href, LabelKind, LabelSite, SpanLabel};
+use bind::bound::{BarLabels, Href, LabelKind, LabelSite, RowRef, SpanLabel};
 use board_model::primitives::LinkOpen;
 use board_model::facet::FontWeightValue;
 use board_model::style::marks::BarLabelPosition;
@@ -21,7 +23,7 @@ use crate::pattern::{Dot, LabelOn, Tiling, STACK_EDGE_W};
 use crate::plot::annotation::{intersection, rule_gray, DataMark};
 use crate::plot::seat::{Own, Seats, CLEAR_PX};
 use bind::value_labels::LeftOut;
-use crate::plot::placement::{path_distance, Obstacle, EPS};
+use crate::plot::placement::{label_budget, path_distance, Obstacle, EPS};
 use crate::plot::torn_outlier::Torn;
 use crate::selected::Recede;
 use crate::text_ink;
@@ -707,7 +709,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
                 let (extent, side) = plain_label_place(position, label.value, anchor, at, range, need, label.value, horizontal);
                 // A centered bar is not drawn from zero, so its label has no end to move from.
                 let ends = label.anchor.is_none().then(|| (at(0.0).clamp(lo, hi), at(label.value).clamp(lo, hi)));
-                (extent, side, false, ends)
+                (extent, side, layer.inside_only && matches!(side, Some(LabelSide::Out(_))), ends)
             }
         };
         let spot = label_spot((layer.dx, layer.dy), position, offset, site.center, extent, label.span.map(|read| read.label()), side);
@@ -756,12 +758,35 @@ pub fn crowds(layer: &BarLabels, horizontal: bool, sites: &[Site<'_>], at: &dyn 
     Ok(crowded(placed.iter().filter_map(|label| label.ink.map(|ink| (ink, (!horizontal).then_some(label.site.bar_width))))))
 }
 
+/// The plot width each bar label past a series' first two takes in its budget at rest (`label_budget`).
+const LABEL_WIDTH: f64 = 100.0;
+
+/// `ranked` less the turns past each series' budget over a plot `width` wide: the series' anchors among `sites` take
+/// theirs first.
+fn within_budget(ranked: &[(RowRef, usize, Option<usize>)], sites: &[Site], width: f64) -> Vec<(RowRef, usize)> {
+    let budget = label_budget(width, LABEL_WIDTH);
+    let entry = |site: &Site| ranked.iter().find(|(row, ..)| *row == site.label.row);
+    let mut anchors: HashMap<Option<&str>, usize> = HashMap::new();
+    for site in sites.iter().filter(|site| entry(site).is_some_and(|(.., turn)| turn.is_none())) {
+        *anchors.entry(site.series).or_default() += 1;
+    }
+    sites
+        .iter()
+        .filter_map(|site| {
+            let &(row, rank, turn) = entry(site)?;
+            let room = budget.saturating_sub(anchors.get(&site.series).copied().unwrap_or(0));
+            turn.is_none_or(|place| place < room).then_some((row, rank))
+        })
+        .collect()
+}
+
 /// `layer` and its `sites` as they paint. An ordered axis at rest on a page (`anchors_only`) keeps only the `kept` ones, where
 /// they stand. Where the labels crowd (`crowds`: here, or in any panel read beside this one) and `kept` names the ones to keep,
 /// only those stand, past their bars' ends: from the last rank up, a label that overlaps another kept one drops, the later of two
 /// first, and the first rank always stays. A stack's totals keep the rest too, left to right, each that overlaps no total already kept.
 pub fn thinned<'l, 'a>(layer: &'l BarLabels, horizontal: bool, sites: Vec<Site<'a>>, at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, book: &FontBook, crowds: bool) -> Result<(std::borrow::Cow<'l, BarLabels>, Vec<Site<'a>>), Diagnostic> {
-    let Some(ranked) = &layer.kept else { return Ok((std::borrow::Cow::Borrowed(layer), sites)) };
+    let Some(kept) = &layer.kept else { return Ok((std::borrow::Cow::Borrowed(layer), sites)) };
+    let ranked = within_budget(kept, &sites, size.width);
     if !crowds {
         let sites = if layer.anchors_only { sites.into_iter().filter(|site| ranked.iter().any(|(row, _)| *row == site.label.row)).collect() } else { sites };
         return Ok((std::borrow::Cow::Borrowed(layer), sites));
@@ -908,10 +933,10 @@ fn bar_box(center: f64, thickness: f64, (base, tip): (f64, f64), horizontal: boo
 /// `value_label_group` (bare text marks where none is described), a stack total's plain text group. Each label takes the first
 /// clear seat (`Seats::clear`) of its home, a slide inside its own bar and the spot just past its bar's end, and holds it
 /// against every later label; a label with none is left out. Returns the nodes, each series' left-out count among the values,
-/// and whether any label printed.
-pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), seats: &mut Seats, rephased: &mut Vec<Rephase>, book: &FontBook, link_open: LinkOpen) -> Result<(Vec<Node>, Vec<LeftOut>, bool), Diagnostic> {
+/// and the rows whose labels printed.
+pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &dyn Fn(f64) -> f64, size: Size, torn: Option<&Torn>, layer: usize, (canvas, under, strikes): (&str, &[DataMark], &[Obstacle]), seats: &mut Seats, rephased: &mut Vec<Rephase>, book: &FontBook, link_open: LinkOpen) -> Result<(Vec<Node>, Vec<LeftOut>, Vec<RowRef>), Diagnostic> {
     let placed = place(labels, horizontal, sites, at, size, torn, book)?;
-    let printed = placed.iter().any(|label| !label.blank);
+    let mut printed: Vec<RowRef> = Vec::new();
     let position = resolved_position(position_name(labels.position), labels.stacked);
     let weight = weight_css(labels.weight.as_ref().map(weight_value).transpose()?.as_ref());
     let family = &labels.family;
@@ -970,7 +995,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
             let own_ends = ends.or_else(|| (labels.kind == LabelKind::Total).then(|| (at(0.0), extent)));
             let own_bar = own_ends.map(|ends| bar_box(site.center, site.bar_width, ends, horizontal));
             // A stacked segment's value never leaves its segment: the stack's end is its total's.
-            let movable = ends.filter(|_| site.label.span.is_none() && !inner_segment && !labels.stacked && labels.kind != LabelKind::Total);
+            let movable = ends.filter(|_| site.label.span.is_none() && !inner_segment && !labels.stacked && !labels.inside_only && labels.kind != LabelKind::Total);
             // A total whose end a labeled line crosses only repeats the line's value: it is left out, and not told.
             let restates = labels.kind == LabelKind::Total && labels.restated && layer_lines.iter().any(|o| o.stroke.is_some_and(|([a, z], half)| path_distance(&[a, z], anchor) <= labels.size + half));
             if restates {
@@ -1006,7 +1031,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
                         .map(|(spot, b, over, side)| (spot, b, over, Some(side)));
                 }
                 // Past its bar's end a label with no seat tries the nearby ones before it is left out.
-                if let (None, Some(own_bar), None, false, false) = (&seated, own_bar, site.label.span, inner_segment, wide) {
+                if let (None, Some(own_bar), None, false, false, false) = (&seated, own_bar, site.label.span, inner_segment, wide, labels.inside_only) {
                     let dir = own_ends.map_or(0.0, |(base, tip)| (tip - base).signum());
                     let past = movable.map(|_| {
                         let past = label_spot(outside.offset, outside.position, outside.horizontal_offset, site.center, tip, None, Some(LabelSide::Out(dir)));
@@ -1077,6 +1102,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
             spot.y += optical;
         }
         let text = site.label.text.as_deref().filter(|_| !blank);
+        printed.extend(text.map(|_| site.label.row));
         let node = label_node(&spot, (0.0, 0.0), &painted, fill, site.aria, labels.kind != LabelKind::Total, text, ink.filter(|_| !blank)).map_err(diag::err_internal)?;
         nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], node));
     }

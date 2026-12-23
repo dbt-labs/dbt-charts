@@ -423,14 +423,16 @@ fn laid<F: CardFamily>(
 }
 
 /// What a row's `stretch` may be before it counts: the layout's own arithmetic leaves float noise at zero.
-const STRETCH_NOISE: f64 = 1e-9;
+pub(crate) const STRETCH_NOISE: f64 = 1e-9;
 
 /// Where a pie's card is drawn: its box, whether its row stretched it, and the title's shift.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct PieCell {
     pub cell: CardBox,
     pub stretched: bool,
     pub shift: TitleShift,
+    /// The radius and center its row's wheels share.
+    pub align: layout::family::Align,
 }
 
 /// A pie's card in a box `width` wide and `height` tall, or at its natural height with no height: the
@@ -447,10 +449,49 @@ pub(crate) fn pie_card(
     sized: &crate::slot::ChartSite,
     heights: &crate::slot::Heights,
     pie: &bind::bound::Pie,
-    PieCell { cell: CardBox { width, height }, stretched, shift }: PieCell,
+    cell: PieCell,
     book: &FontBook,
 ) -> Result<DrawnCard, Diagnostic> {
     let card = crate::slot::pie_card(site, sized, heights, pie)?;
+    let planned = pie_laid(&card, site, sized, heights, cell.clone(), book)?;
+    let (width, pad) = (cell.cell.width, card.pad);
+    let drawn = planned.extent()?.height;
+    let [svg] = <[Node; 1]>::try_from(planned.nodes)
+        .map_err(|_| diag::err_internal("a pie lays out to one root <svg>"))?;
+    let inner = if planned.decisions.is_table() {
+        (0.0, 0.0, px(width), px(drawn))
+    } else {
+        (
+            px(pad.0),
+            px(pad.2),
+            px(width - pad.0 - pad.1),
+            px(drawn - pad.2 - pad.3),
+        )
+    };
+    Ok((drawn, svg, inner, planned.diagnostics))
+}
+
+/// The wheel [`pie_card`] draws in `cell`; `None` for a pie over no rows.
+pub(crate) fn pie_ring(
+    site: &crate::slot::ChartSite,
+    heights: &crate::slot::Heights,
+    pie: &bind::bound::Pie,
+    cell: PieCell,
+    book: &FontBook,
+) -> Result<Option<layout::family::Ring>, Diagnostic> {
+    let card = crate::slot::pie_card(site, site, heights, pie)?;
+    Ok(pie_laid(&card, site, site, heights, cell, book)?.wheel)
+}
+
+/// [`pie_card`]'s layout: the natural pass decides the mode, and a wheel given a height draws again in it.
+fn pie_laid(
+    card: &layout::families::pie::PieCard,
+    site: &crate::slot::ChartSite,
+    sized: &crate::slot::ChartSite,
+    heights: &crate::slot::Heights,
+    PieCell { cell: CardBox { width, height }, stretched, shift, align }: PieCell,
+    book: &FontBook,
+) -> Result<layout::family::Layout<layout::families::pie::PieDecisions>, Diagnostic> {
     let natural = crate::slot::pie_natural_height(sized, heights, width)? + site.cut.map_or(0.0, |marker| marker.height);
     let authored = matches!(site.chart, ModelChart::Pie(c) | ModelChart::Donut(c) if c.radial.height.is_some());
     let wheel = match height {
@@ -462,6 +503,7 @@ pub(crate) fn pie_card(
     let natural_pass = card.layout(
         &Constraints {
             band: Some(shift),
+            align: align.clone(),
             ..Constraints::natural(width)
         },
         book,
@@ -475,6 +517,7 @@ pub(crate) fn pie_card(
                     height: Height::Fill(filled),
                     band: Some(shift),
                     frozen: Some(natural_pass.decisions),
+                    align,
                     ..Constraints::natural(width)
                 },
                 book,
@@ -492,20 +535,7 @@ pub(crate) fn pie_card(
             shift,
         )?);
     }
-    let drawn = planned.extent()?.height;
-    let [svg] = <[Node; 1]>::try_from(planned.nodes)
-        .map_err(|_| diag::err_internal("a pie lays out to one root <svg>"))?;
-    let inner = if planned.decisions.is_table() {
-        (0.0, 0.0, px(width), px(drawn))
-    } else {
-        (
-            px(card.pad.0),
-            px(card.pad.2),
-            px(width - card.pad.0 - card.pad.1),
-            px(drawn - card.pad.2 - card.pad.3),
-        )
-    };
-    Ok((drawn, svg, inner, planned.diagnostics))
+    Ok(planned)
 }
 
 /// A map's card in `(width, height)`: its height, its `<svg>`, the card's inner box and the title's warnings. The
@@ -2030,6 +2060,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                             },
                             stretched: placed.stretch > STRETCH_NOISE,
                             shift: placed.shift,
+                            align: placed.align.clone(),
                         },
                         self.book,
                     )?;

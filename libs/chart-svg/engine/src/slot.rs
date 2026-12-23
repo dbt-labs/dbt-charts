@@ -1061,6 +1061,17 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
         Ok(crate::plot::alignable_plot(slot.bound, (placed.chart.as_str(), 0), cell, placed.shift, self.book, &self.slots.draws, slot.placed, card_padding, placed.in_cols, slot.tier()?, marker.as_ref()).ok().flatten())
     }
 
+    /// A pie that fails to lay out keeps its own wheel; its draw raises what failed.
+    fn ring(&mut self, placed: &Placed) -> Result<Option<layout::family::Ring>, Diagnostic> {
+        let slot = self.slots.get(&placed.item)?;
+        let Ok(Family::Pie(pie)) = &slot.bound.family else { return Ok(None) };
+        let heights = Heights::of_patch(self.facts.style(slot.body)?)?;
+        let marker = cut_marker(self.facts, slot, placed.width, self.book)?;
+        let site = ChartSite { cut: marker.as_ref(), ..slot.site()? };
+        let cell = crate::compose::PieCell { cell: crate::compose::CardBox { width: placed.width, height: Some(placed.height) }, stretched: placed.stretch > crate::compose::STRETCH_NOISE, shift: placed.shift, align: placed.align.clone() };
+        Ok(crate::compose::pie_ring(&site, &heights, pie, cell, self.book).ok().flatten())
+    }
+
     fn natural(&mut self, chart: &Chart, width: f64, tier: f64) -> Result<NaturalPlan, Diagnostic> {
         let failed = self.slots.by_placement[&chart.at].drawn.is_err();
         // A family's own plan that refuses is this chart's refusal; the error card's is the board's.

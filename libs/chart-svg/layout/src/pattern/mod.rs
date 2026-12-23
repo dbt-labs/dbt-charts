@@ -183,7 +183,7 @@ impl Dot {
 impl Lattice {
     /// The lattice of `tile`'s dots, where every mark is a circle; `None` for a tile with any other mark. A dot a tile draws
     /// on its edge and again on the far one is one dot.
-    fn of(tile: &Tile) -> Option<Lattice> {
+    pub(crate) fn of(tile: &Tile) -> Option<Lattice> {
         let mut dots: Vec<Dot> = Vec::new();
         for mark in &tile.marks {
             let Mark::Circles { circles, r } = mark else { return None };
@@ -858,14 +858,12 @@ impl PatternPlan {
 
     /// The id of the tile `id` shifted by `shift` px, defined for the chart's `<defs>` the first time it is asked for. The copy
     /// is no legend key.
-    pub fn phased(&self, id: &str, (dx, dy): (f64, f64)) -> Result<String, Diagnostic> {
-        let phased = format!("{id}-at{}x{}", (dx * 100.0).round(), (dy * 100.0).round());
+    pub fn phased(&self, id: &str, shift: (f64, f64)) -> Result<String, Diagnostic> {
+        let phased = phased_id(id, shift);
         let mut used = self.used.borrow_mut();
         if used.iter().all(|(seen, _)| *seen != phased) {
             let (_, tile) = used.iter().find(|(seen, _)| seen == id).ok_or_else(|| diagnostic::diag::err_internal(format!("no tile {id} to shift")))?;
-            let Shape::Pattern { w, h, children, .. } = tile.shape.clone() else { return Err(diagnostic::diag::err_internal(format!("{id} is no pattern"))) };
-            let attrs = tile.attrs.clone().without(&["data-dbt-key"]).map_values(&["id"], |_| phased.clone());
-            let node = Node::new(Role::Chrome, attrs, Shape::Pattern { w, h, transform: Some(Transform::Translate { x: dx, y: dy }), children });
+            let node = phased_node(tile, &phased, shift)?;
             used.push((phased.clone(), node));
         }
         Ok(phased)
@@ -955,6 +953,18 @@ pub fn tile_node(id: &str, key: &str, tile: &Tile, marks_color: &str, ground: &s
     }
     let attrs = Attrs::new().set("id", id).set("patternUnits", "userSpaceOnUse").set("data-dbt-key", key);
     Node::new(Role::Chrome, attrs, Shape::Pattern { w, h, transform: None, children })
+}
+
+/// The id of the copy of tile `id` shifted by `shift` px.
+pub fn phased_id(id: &str, (dx, dy): (f64, f64)) -> String {
+    format!("{id}-at{}x{}", (dx * 100.0).round(), (dy * 100.0).round())
+}
+
+/// The `<pattern>` `tile` shifted by `shift` px, as `id`. The copy is no legend key.
+pub fn phased_node(tile: &Node, id: &str, (x, y): (f64, f64)) -> Result<Node, Diagnostic> {
+    let Shape::Pattern { w, h, children, .. } = tile.shape.clone() else { return Err(diagnostic::diag::err_internal(format!("{id} shifts no pattern"))) };
+    let attrs = tile.attrs.clone().without(&["data-dbt-key"]).map_values(&["id"], |_| id.to_string());
+    Ok(Node::new(Role::Chrome, attrs, Shape::Pattern { w, h, transform: Some(Transform::Translate { x, y }), children }))
 }
 
 /// `ink` kept readable against `ground` at [`PATTERN_INK_MIN_CONTRAST`] (`dbt_charts_color::readable_ink_on_fill`,

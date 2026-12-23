@@ -359,11 +359,12 @@ where
     rules.iter().map(|(column, rules)| (column.clone(), rules.iter().map(DrawnRule::from).collect())).collect()
 }
 
-/// The stroke styles a line draws its series in, when the theme binds `palettes.line_category` to a line palette: a line with
-/// no `style.dashes` (which outrank it) and no areas. A shape the engine does not draw them in refuses by name; a binding that
+/// The stroke styles lines draw in, when the theme binds `palettes.line_category` to a line palette: a line chart's series, or
+/// the line layers over an area (whose own edge takes none), with no `style.dashes`, which outrank it. A shape the engine does not draw them in refuses by name; a binding that
 /// does not resolve is the engine's own error.
-fn line_palette_of(kind: Kind, placed: &Placed<'_>) -> Result<Vec<board_model::palette::LineStyle>, Diagnostic> {
-    if !kind.is_line() || dash_lists(placed).is_some() {
+fn line_palette_of(kind: Kind, layers: &[Layer<'_>], placed: &Placed<'_>) -> Result<Vec<board_model::palette::LineStyle>, Diagnostic> {
+    let draws_lines = kind.is_line() || layers.iter().any(|layer| matches!(layer, Layer::Line(_)));
+    if !draws_lines || dash_lists(placed).is_some() {
         return Ok(Vec::new());
     }
     let roles = crate::pattern::roles(placed.style);
@@ -615,6 +616,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         dy: match &base.dy { Engine::Value(pixels) => Some(f64::from(*pixels)), Engine::Rule(_) => None },
         auto: labels_unplaced(labels),
         asked: placed.asks_labels,
+        names: base.field.is_some(),
         right: false,
         family: face.family,
         features: face.features,
@@ -702,6 +704,7 @@ fn total_labels(total: &AreaTotalLabelStyle, placed: &Placed<'_>, p: &Prelude<'_
         dy: offset(&total.dy),
         auto: false,
         asked: false,
+        names: false,
         right: false,
         family: font.family.as_ref().to_string(),
         features: font.features.iter().map(|tag| tag.as_ref().to_string()).collect(),
@@ -1234,9 +1237,9 @@ pub(crate) fn plotted(
     let layer_colors = layers
         .iter()
         .zip(&layer_ds)
-        .map(|(layer, ds)| layers::color_ask(placed.style, ds, layer.base().color.as_ref().map(ColorColumn::as_str)))
+        .map(|(layer, ds)| layers::color_ask(placed.style, ds, layer.base().color.as_ref().map(ColorColumn::as_str), placed.key_visible()? && layer.base().key))
         .collect::<Result<Vec<_>, Diagnostic>>()?;
-    let layer_gradients = layers::gradient_legends(context, layers.iter().zip(&layer_colors).filter(|(layer, _)| layer.base().key).filter_map(|(layer, color)| Some((color, layer.base().color.as_ref()?.as_str(), *layer))))?;
+    let layer_gradients = layers::gradient_legends(context, (board, chart_query, p.formats(context)), layers.iter().zip(&layer_colors).filter(|(layer, _)| layer.base().key).filter_map(|(layer, color)| Some((color, layer.base().color.as_ref()?.as_str(), *layer))))?;
     // A number `color:` on a plain line is a continuous scale, not a set of series: the chart draws one line in the scale's color for its
     // first datum under one legend of the scale (`use_numeric_color`).
     let numeric_color = match color_field {
@@ -1245,8 +1248,8 @@ pub(crate) fn plotted(
                 Some(rows) => {
                     let values: Vec<f64> = rows.iter().flatten().map(|(value, _)| *value).collect();
                     let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
-                    let scale = crate::color_scale::ContinuousColor::sequence(placed.style, extent.0, extent.1)?;
-                    let format = p.color_format(context, board, field, &values)?;
+                    let scale = crate::color_scale::ContinuousColor::sequence(placed.style, extent.0, extent.1, placed.key_visible()?)?;
+                    let format = p.key_format(context, board, field)?;
                     let by_row: Vec<Option<f64>> = rows.iter().map(|cell| cell.as_ref().map(|(value, _)| *value)).collect();
                     values.first().map(|first| {
                         let fill = scale.fill(*first);
@@ -2353,7 +2356,7 @@ pub(crate) fn plotted(
     };
     let base_gradient = numeric_color
         .as_ref()
-        .map(|(scale, _, field, format, _)| Ok::<_, Diagnostic>(bound::LayerGradient { entries: scale.symbol_ladder(context, format.as_ref()).map_err(diag::err_internal)?, title: display_text::field_title(field, &field_labels).map_err(diag::err_internal)?, unlisted_line: false, bar: None, authored: false, format: format.clone() }))
+        .map(|(scale, _, field, format, _)| Ok::<_, Diagnostic>(bound::LayerGradient { entries: scale.symbol_ladder(context, format)?, title: display_text::field_title(field, &field_labels).map_err(diag::err_internal)?, unlisted_line: false, bar: None, authored: false, format: Some(format.clone()) }))
         .transpose()?;
     let (series, legends) = match colors {
         Some(colors) => {
@@ -3480,7 +3483,7 @@ pub(crate) fn bind_plotted(
     attempt_labels: Option<PointLabelsStyle>,
 ) -> Result<bound::Chart, Diagnostic> {
     let context = placed.context;
-    let line_palette = line_palette_of(kind, placed)?;
+    let line_palette = line_palette_of(kind, layers, placed)?;
     let pile_stacked = pile.as_ref().map(|_| ());
     let title = placed.chart_text(context, id, fields.shared.title.as_ref(), run)?;
     let subtitle = placed.chart_text(context, id, fields.shared.subtitle.as_ref(), run)?;

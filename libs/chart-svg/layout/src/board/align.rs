@@ -10,7 +10,7 @@ use diagnostic::Diagnostic;
 
 use crate::board::assemble::{Facts, LaidBoard, LaidItem};
 use crate::board::tree::Kind;
-use crate::family::Align;
+use crate::family::Ring;
 use crate::geom::Rect;
 
 /// The most of a plot's width a column's edges may take before the group drops its outlier. A y-axis label a digit or
@@ -171,12 +171,15 @@ pub fn align_plots(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), 
         }
         for (item, span) in board.items.iter_mut().zip(shared) {
             if let (LaidItem::Chart(placed), Some(span)) = (item, span) {
-                placed.align = match axis {
-                    Axis::X => Align { x: Some(Span { start: span.start - placed.x, end: span.end - placed.x }), y: None },
-                    Axis::Y => Align { x: None, y: Some(Span { start: span.start - placed.y, end: span.end - placed.y }) },
-                };
+                match axis {
+                    Axis::X => placed.align.x = Some(Span { start: span.start - placed.x, end: span.end - placed.x }),
+                    Axis::Y => placed.align.y = Some(Span { start: span.start - placed.y, end: span.end - placed.y }),
+                }
             }
         }
+    }
+    if board.kind == Kind::Cols {
+        share_rings(board, facts)?;
     }
     for item in &mut board.items {
         if let LaidItem::Board(nested) = item {
@@ -184,6 +187,62 @@ pub fn align_plots(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), 
         }
     }
     Ok(())
+}
+
+/// Gives every wheel of a `cols` row the radius of its smallest, so a row's rings read at one size, and one center line: the
+/// highest center, moved as little as lets every wheel reach it, and only where one line is within every wheel's reach. No `align_plots` setting turns it off.
+fn share_rings(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), Diagnostic> {
+    let rings = wheels(board, facts)?;
+    if rings.iter().flatten().count() < 2 {
+        return Ok(());
+    }
+    let least = rings.iter().flatten().map(|ring| ring.r).fold(f64::INFINITY, f64::min);
+    for (item, ring) in board.items.iter_mut().zip(rings) {
+        if let (LaidItem::Chart(placed), Some(ring)) = (item, ring) {
+            if ring.r - least > ALIGNED {
+                placed.align.ring = Some(least);
+            }
+        }
+    }
+    // Read again: a wheel drawn smaller has more room to move. One that draws under the row's size, its inside labels
+    // gone outside, keeps its own.
+    let mut rings = wheels(board, facts)?;
+    let mut released = false;
+    for (item, ring) in board.items.iter_mut().zip(&rings) {
+        if let LaidItem::Chart(placed) = item {
+            if placed.align.ring.is_some() && ring.as_ref().is_none_or(|ring| ring.r < least - ALIGNED) {
+                placed.align.ring = None;
+                released = true;
+            }
+        }
+    }
+    if released {
+        rings = wheels(board, facts)?;
+    }
+    let of = |pick: fn(&Ring) -> f64, fold: fn(f64, f64) -> f64, start: f64| rings.iter().flatten().map(pick).fold(start, fold);
+    let highest = of(|ring| ring.highest, f64::max, f64::NEG_INFINITY);
+    let lowest = of(|ring| ring.lowest, f64::min, f64::INFINITY);
+    // A line one wheel cannot reach would leave the row half moved: then none moves.
+    if highest - lowest > ALIGNED {
+        return Ok(());
+    }
+    let line = of(|ring| ring.center, f64::min, f64::INFINITY).max(highest).min(lowest);
+    for (item, ring) in board.items.iter_mut().zip(rings) {
+        if let (LaidItem::Chart(placed), Some(ring)) = (item, ring) {
+            if (ring.center - line).abs() > ALIGNED {
+                placed.align.center = Some(line);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The wheel each of the row's charts draws as it is aligned now.
+fn wheels(board: &LaidBoard, facts: &mut impl Facts) -> Result<Vec<Option<Ring>>, Diagnostic> {
+    board.items.iter().map(|item| match item {
+        LaidItem::Chart(placed) => facts.ring(placed),
+        LaidItem::Board(_) => Ok(None),
+    }).collect()
 }
 
 /// The board axis a layout's charts share plot edges along: a column's left and right, a row's top and bottom.

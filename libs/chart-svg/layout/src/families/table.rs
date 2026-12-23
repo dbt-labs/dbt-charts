@@ -2683,8 +2683,8 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
         Node::new(Role::Chrome, attrs, scene::Shape::Rect { x: -left, y: -top, w: plan.width + left + right, h: plan.height + top + bottom, rx: style.border.radius })
     });
     let mut nodes = Vec::new();
-    // The diverging steps and inks drawn so far: each tile is defined once, with its first cell.
-    let mut textures: Vec<(usize, String)> = Vec::new();
+    // The diverging tiles defined so far, by id: each with its first cell.
+    let mut textures: Vec<String> = Vec::new();
     let scope = card.cell.map_or_else(|| "table".to_string(), |cell| crate::knockout::placed_scope(cell.id, cell.placement));
     if let Some(title) = &faces.title {
         let attrs = Attrs::new()
@@ -2973,25 +2973,43 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                 if let Some(fill) = &paint.background {
                     cells.push(Node::rect(Role::Chrome, (x, row_y, w, row_height - rule_height), Attrs::new().quick("fill", fill.as_str()).quick_some("class", inert)));
                     // A folded diverging scale's cell: its step of the diverging ramp drawn over the fill, its straight edges crisp, and
-                    // the number on a ground of the fill across the column's lane.
-                    if let Some(texture @ (step, ink)) = &paint.texture {
-                        let id = format!("{scope}-{}-diverge-{step}", ink.trim_start_matches('#'));
-                        if !textures.contains(texture) {
-                            let steps = 2 * bind::color_scale::DIVERGING_SIDE_STEPS;
-                            let tile = crate::pattern::library::shipped()
-                                .ramps
-                                .get(DIVERGING_RAMP)
-                                .and_then(|ramp| ramp.get(&steps.to_string()))
-                                .and_then(|ramp| ramp.get(*step))
-                                .ok_or_else(|| diag::err_internal(format!("the pattern library has no {DIVERGING_RAMP} step {step} of {steps}")))?;
-                            cells.push(Node::new(Role::Chrome, Attrs::new(), scene::Shape::Defs(vec![crate::pattern::tile_node(&id, &id, &tile.tile, ink, "none")])));
-                            textures.push(texture.clone());
-                        }
+                    // the number on a ground of the fill across the column's lane. Over dots the ground takes the bar labels' knockout:
+                    // the tile's phase frames it, and each dot it touches is covered whole.
+                    if let Some((step, ink)) = &paint.texture {
+                        let steps = 2 * bind::color_scale::DIVERGING_SIDE_STEPS;
+                        let tile = &crate::pattern::library::shipped()
+                            .ramps
+                            .get(DIVERGING_RAMP)
+                            .and_then(|ramp| ramp.get(&steps.to_string()))
+                            .and_then(|ramp| ramp.get(*step))
+                            .ok_or_else(|| diag::err_internal(format!("the pattern library has no {DIVERGING_RAMP} step {step} of {steps}")))?
+                            .tile;
                         let height = row_height - rule_height;
-                        cells.push(Node::rect(Role::Chrome, (x, row_y, w, height), Attrs::new().quick("fill", format!("url(#{id})")).quick("shape-rendering", "crispEdges").quick("pointer-events", "none").quick_some("class", inert)));
-                        if let Some((x1, x2)) = plan.lanes[col].as_ref().and_then(|lane| lane.extent) {
+                        let ground = plan.lanes[col].as_ref().and_then(|lane| lane.extent).map(|(x1, x2)| {
                             let (inset, room) = (TEXTURE_GROUND_PAD, TEXTURE_GROUND_PAD.min(height / 4.0));
-                            cells.push(Node::rect(Role::Chrome, (x1 - inset, row_y + room, x2 - x1 + 2.0 * inset, height - 2.0 * room), Attrs::new().quick("fill", fill.as_str()).quick("shape-rendering", "crispEdges").quick("pointer-events", "none").quick_some("class", inert)));
+                            scene::Bounds { x1: x1 - inset, y1: row_y + room, x2: x2 + inset, y2: row_y + height - room }
+                        });
+                        // A cell has no outline for a cover to stay inside: grown by the half seam `dot_covers` holds back.
+                        let half = crate::pattern::STACK_EDGE_W / 2.0;
+                        let mark = scene::Bounds { x1: x - half, y1: row_y - half, x2: x + w + half, y2: row_y + height + half };
+                        let knockout = ground.as_ref().zip(crate::pattern::Lattice::of(tile)).map(|(ground, lattice)| lattice.seat((0.0, 0.0), ground, &mark, ground, None));
+                        let base = format!("{scope}-{}-diverge-{step}", ink.trim_start_matches('#'));
+                        let id = knockout.as_ref().map_or_else(|| base.clone(), |(shift, _)| crate::pattern::phased_id(&base, *shift));
+                        if !textures.contains(&id) {
+                            let node = crate::pattern::tile_node(&id, &id, tile, ink, "none");
+                            let node = match &knockout {
+                                Some((shift, _)) => crate::pattern::phased_node(&node, &id, *shift)?,
+                                None => node,
+                            };
+                            cells.push(Node::new(Role::Chrome, Attrs::new(), scene::Shape::Defs(vec![node])));
+                            textures.push(id.clone());
+                        }
+                        cells.push(Node::rect(Role::Chrome, (x, row_y, w, height), Attrs::new().quick("fill", format!("url(#{id})")).quick("shape-rendering", "crispEdges").quick("pointer-events", "none").quick_some("class", inert)));
+                        if let Some(g) = &ground {
+                            cells.push(Node::rect(Role::Chrome, (g.x1, g.y1, g.x2 - g.x1, g.y2 - g.y1), Attrs::new().quick("fill", fill.as_str()).quick("shape-rendering", "crispEdges").quick("pointer-events", "none").quick_some("class", inert)));
+                        }
+                        if let Some((_, dots)) = &knockout {
+                            cells.extend(crate::plot::bar_labels::dot_covers(dots, &mark, fill));
                         }
                     }
                 }

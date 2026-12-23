@@ -3,6 +3,10 @@
 //! layers claim entries on (`LayerScale`). Marks and legend glyphs are layout's.
 
 use crate::context::Context;
+use crate::formats::Formats;
+use crate::legend_numerals::column_key_format;
+use board_model::board::Board;
+use board_model::ids::QueryId;
 use board_model::chart::layer::{AreaLayer, BarLayer, CartesianLayer, LayerBase as AuthoredLayerBase, LineLayer, ScatterLayer};
 use board_model::chart::{ChartQuery, LayerQuery};
 use board_model::style::marks::labels_drawn;
@@ -462,9 +466,9 @@ pub fn numeric_color_extent(rows: &[serde_json::Map<String, Value>], field: &str
 
 /// The gradient a numeric `color:` `field` draws over `rows`: the scale over their extent and a series per distinct color text, in
 /// first-appearance order, each with the fill the scale gives its value. `None` where the field is no number (`numeric_color_extent`).
-fn gradient_over(style: &Style, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<Option<Gradient>, Diagnostic> {
+fn gradient_over(style: &Style, rows: &[serde_json::Map<String, Value>], field: &str, legend_drawn: bool) -> Result<Option<Gradient>, Diagnostic> {
     let Some((lo, hi)) = numeric_color_extent(rows, field) else { return Ok(None) };
-    let scale = crate::color_scale::ContinuousColor::sequence(style, lo, hi)?;
+    let scale = crate::color_scale::ContinuousColor::sequence(style, lo, hi, legend_drawn)?;
     let mut series: Vec<(String, String)> = Vec::new();
     for row in rows {
         let (Some(text), Some(value)) = (layer_color_of(row, field), row_num(row, field)) else { continue };
@@ -479,13 +483,13 @@ fn gradient_over(style: &Style, rows: &[serde_json::Map<String, Value>], field: 
 /// [`color_ask`] for a layer on the bars' own rows under `multiples:`: a numeric `color:` scales over each of `panels` panels' own
 /// rows (`panel_of_row` names each row's panel) each panel as a chart of its own. A panel whose rows hold no
 /// number where the whole holds some is a field the engine types per panel: it has no scale, and its marks take no paint.
-pub fn color_ask_in_panels(style: &Style, dataset: &column_types::Dataset, field: Option<&str>, (panel_of_row, panels): (&[usize], usize)) -> Result<LayerColor, Diagnostic> {
-    let whole = color_ask(style, dataset, field)?;
+pub fn color_ask_in_panels(style: &Style, dataset: &column_types::Dataset, field: Option<&str>, (panel_of_row, panels): (&[usize], usize), legend_drawn: bool) -> Result<LayerColor, Diagnostic> {
+    let whole = color_ask(style, dataset, field, legend_drawn)?;
     let (LayerColor::Gradient(_), Some(field)) = (&whole, field) else { return Ok(whole) };
     let gradients = (0..panels)
         .map(|panel| {
             let rows: Vec<_> = dataset.rows.iter().zip(panel_of_row).filter(|(_, of)| **of == panel).map(|(row, _)| row.clone()).collect();
-            gradient_over(style, &rows, field)
+            gradient_over(style, &rows, field, legend_drawn)
         })
         .collect::<Result<_, _>>()?;
     Ok(LayerColor::PanelGradients(gradients))
@@ -493,9 +497,9 @@ pub fn color_ask_in_panels(style: &Style, dataset: &column_types::Dataset, field
 
 /// What a layer's `color:` `field` asks of the shared scale over the rows it reads: a categorical one claims each
 /// value; a numeric one is a gradient with a scale of its own, painting each value by position on it.
-pub fn color_ask(style: &Style, dataset: &column_types::Dataset, field: Option<&str>) -> Result<LayerColor, Diagnostic> {
+pub fn color_ask(style: &Style, dataset: &column_types::Dataset, field: Option<&str>, legend_drawn: bool) -> Result<LayerColor, Diagnostic> {
     let Some(field) = field else { return Ok(LayerColor::None) };
-    if let Some(gradient) = gradient_over(style, &dataset.rows, field)? {
+    if let Some(gradient) = gradient_over(style, &dataset.rows, field, legend_drawn)? {
         return Ok(LayerColor::Gradient(gradient));
     }
     let values = layer_color_values(&dataset.rows, field);
@@ -518,7 +522,7 @@ pub fn own_values(color: &LayerColor) -> Option<Vec<String>> {
 /// The legends of the layers whose color is a number, in layer order: a circle per tick of the layer's own scale, or a color bar
 /// over it for a scatter or bar layer, titled by the color field as authored (`NumericLegends`). `asks` pairs each layer that keeps
 /// its legend with its color, field and kind.
-pub fn gradient_legends<'a>(context: &Context, asks: impl IntoIterator<Item = (&'a LayerColor, &'a str, Layer<'a>)>) -> Result<Vec<crate::bound::LayerGradient>, Diagnostic> {
+pub fn gradient_legends<'a>(context: &Context, (board, chart_query, formats): (&Board, Option<&QueryId>, Formats<'_>), asks: impl IntoIterator<Item = (&'a LayerColor, &'a str, Layer<'a>)>) -> Result<Vec<crate::bound::LayerGradient>, Diagnostic> {
     asks.into_iter()
         .filter_map(|(color, field, layer)| {
             // A facet's legend is its first panel's (`render_facet` lifts the first panel's legend).
@@ -528,7 +532,15 @@ pub fn gradient_legends<'a>(context: &Context, asks: impl IntoIterator<Item = (&
                 _ => return None,
             };
             let bar = matches!(layer, Layer::Scatter(_) | Layer::Bar(_)).then(|| gradient.scale.clone());
-            Some(gradient.scale.symbol_ladder(context, None).map(|entries| crate::bound::LayerGradient { authored: false, format: None, entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar }).map_err(diag::err_internal))
+            let query = match &layer.base().query {
+                None => Ok(chart_query),
+                Some(LayerQuery::Hoisted(query)) => Ok(Some(query)),
+                Some(LayerQuery::Name(name)) => Err(diag::err_internal(format!("normalize hoists layer query {name}"))),
+            };
+            Some(query.and_then(|query| column_key_format(board, query, field, formats)).and_then(|format| {
+                let entries = gradient.scale.symbol_ladder(context, &format)?;
+                Ok(crate::bound::LayerGradient { authored: false, format: Some(format), entries, title: field.to_string(), unlisted_line: matches!(layer, Layer::Line(_)), bar })
+            }))
         })
         .collect()
 }
@@ -919,33 +931,31 @@ pub fn number(n: f64) -> Value {
     if n.fract() == 0.0 { serde_json::json!(n as i64) } else { serde_json::json!(n) }
 }
 
-/// A pinned layer's own value domain (`ScaledLayer::axis`): the zero-anchored extent of its marks niced at d3's own
-/// count of 10, never the axis's tick count, and the d3 ticks inside it at `count`, no finer than `min_step`.
-pub fn own_ticks(extent: (f64, f64), count: usize, min_step: Option<f64>) -> ((f64, f64), Vec<f64>) {
-    let bounds = crate::plot::domain::nice_ends(extent.0.min(0.0), extent.1.max(0.0));
-    (bounds, d3rs::ticks::vega_ticks(bounds.0, bounds.1, count, min_step))
-}
-
 /// The value scale over `bounds` a pinned layer draws on, its rungs `ticks` printed as `texts`.
 /// Each candidate step of a layer's own axis with its spelled labels and rungs.
 pub type OwnSteps = Vec<(f64, Vec<String>, Vec<f64>)>;
 
-pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), (ticks, steps): (&[f64], OwnSteps), texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
+#[allow(clippy::too_many_arguments)]
+pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), fit: Option<&ValueDomain>, (ticks, steps): (&[f64], OwnSteps), texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
     let bounds = Extent::new(bounds.0, bounds.1)?;
     let spelled = |ticks: &[f64], texts: Vec<String>| ticks.iter().zip(texts).map(|(&value, text)| Rung { value, text, pad: None }).collect::<Vec<_>>();
     let by_step = steps.into_iter().map(|(step, texts, rungs)| Ok((step, FixedLadder::new(spelled(&rungs, texts), bounds)?))).collect::<Result<Vec<_>, Invalid>>()?;
     let rungs = spelled(ticks, texts);
-    let domain = ValueDomain {
-        scale: ValueScale::Linear,
-        extent: bounds,
-        zero: Zero::Anchored,
-        headroom: 0.0,
-        authored,
-        ladder: Ladder::Fixed(FixedLadder::new(rungs, bounds)?.with_steps(by_step)),
-        min: None,
-        max: None,
-        bounds: Bounds { extent: bounds, reason: if authored.is_some() { BoundsReason::Authored } else { BoundsReason::Niced } },
-        gutter: None,
+    let ladder = Ladder::Fixed(FixedLadder::new(rungs, bounds)?.with_steps(by_step));
+    let domain = match fit {
+        Some(fit) => ValueDomain { ladder, gutter: None, ..fit.clone() },
+        None => ValueDomain {
+            scale: ValueScale::Linear,
+            extent: bounds,
+            zero: Zero::Anchored,
+            headroom: 0.0,
+            authored,
+            ladder,
+            min: None,
+            max: None,
+            bounds: Bounds { extent: bounds, reason: if authored.is_some() { BoundsReason::Authored } else { BoundsReason::Niced } },
+            gutter: None,
+        },
     };
     Ok(Scale { kind: ScaleKind::Linear(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false }), title: Some(title) })
 }

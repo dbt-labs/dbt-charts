@@ -1165,16 +1165,14 @@ pub fn bind(
     let size = match (sizes, chart.size.as_ref()) {
         (Some(sizes), Some(channel)) => {
             let style = &chart.style.size;
-            let domain = match style.r#type {
-                SizeScaleType::Log => {
-                    let every: Vec<f64> = sizes.iter().flatten().copied().collect();
-                    domain::require_positive_size(placed.public_id, channel.as_str(), &every)?;
-                    size_of_row.values().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| (lo.min(*v), hi.max(*v)))
-                }
-                SizeScaleType::Linear | SizeScaleType::Sqrt => size_of_row.values().fold((0.0_f64, 0.0_f64), |(lo, hi), v| (lo.min(*v), hi.max(*v))),
-            };
+            if style.r#type == SizeScaleType::Log {
+                let every: Vec<f64> = sizes.iter().flatten().copied().collect();
+                domain::require_positive_size(placed.public_id, channel.as_str(), &every)?;
+            }
+            let domain = bound::SizeDomain::of(size_of_row.values().copied(), style.r#type);
+            let format = crate::geoshape::column_legend_format(board, chart_query, placed, channel.as_str())?;
             let title = display_text::field_title(channel.as_str(), &field_labels).map_err(diag::err_internal)?;
-            Some(SizeScale { title, domain, style: style.clone(), by_row: size_of_row, footnote: bound::SizeFootnote::of(style.r#type, placed.style)? })
+            Some(SizeScale { title, domain, format, style: style.clone(), by_row: size_of_row, footnote: bound::SizeFootnote::of(style.r#type, placed.style)? })
         }
         _ => None,
     };
@@ -1310,7 +1308,7 @@ pub fn bind(
     let layer_colors = over
         .iter()
         .zip(&layer_ds)
-        .map(|(layer, ds)| layers::color_ask(placed.style, ds, layer.color))
+        .map(|(layer, ds)| layers::color_ask(placed.style, ds, layer.color, placed.key_visible()? && layer.legend && numeric_colors.is_none()))
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     // A date or boolean column is no value here: its rows draw no point (the check above lets only those through that are not a number).
     let layer_values = over
@@ -1548,7 +1546,7 @@ pub fn bind(
         (Some(values), Some(field)) => {
             let drawn_values: Vec<&(f64, String)> = drawn_rows.iter().map(|&row| values[row].as_ref().ok_or_else(|| diag::err_internal(format!("a number color read the missing cell of row {row}")))).collect::<Result<_, _>>()?;
             let extent = drawn_values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), (v, _)| (lo.min(*v), hi.max(*v)));
-            let scale = ContinuousColor::sequence(placed.style, extent.0, extent.1)?;
+            let scale = ContinuousColor::sequence(placed.style, extent.0, extent.1, derived.key_visible)?;
             let mut distinct: Vec<(f64, String)> = drawn_values.iter().map(|&value| value.clone()).collect();
             let order = |a: &(f64, String), b: &(f64, String)| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1));
             distinct.sort_by(order);
@@ -1556,8 +1554,7 @@ pub fn bind(
             let colors = cartesian::continuous_colors(&distinct, &drawn_values, &scale, derived.frame.canvas, placed.ink())?;
             let title = field_display_text(field, &chart.cartesian.labels.field_labels, derived.legend.base.title.element.font.case.as_str())?;
             let legend_drawn = derived.key_visible;
-            let color_values: Vec<f64> = values.iter().flatten().map(|(value, _)| *value).collect();
-            (Some(colors), cartesian::gradient_key(legend_drawn, false, scale, &derived, title, p.color_format(context, board, field, &color_values)?)?)
+            (Some(colors), cartesian::gradient_key(legend_drawn, false, scale, &derived, title, Some(p.key_format(context, board, field)?))?)
         }
         _ => {
             // A wide fold's series are its measures in key order, the palette's slots with them, labeled by the
@@ -1742,7 +1739,7 @@ pub fn bind(
         let layer_palette = palette.clone();
         // The engine draws no layer legend beside a number color's bar: the scatter's numeric legends stack only onto a color legend, which
         // a quantitative color never shows (`scatter/layout.rs`: `legend_shown`, `numeric_legends.stack_onto`).
-        layer_gradients = layers::gradient_legends(context, over.iter().zip(&layer_colors).filter(|(layer, _)| layer.legend && numeric_colors.is_none()).filter_map(|(layer, color)| Some((color, layer.color?, layer.layer))))?;
+        layer_gradients = layers::gradient_legends(context, (board, chart_query, p.formats(context)), over.iter().zip(&layer_colors).filter(|(layer, _)| layer.legend && numeric_colors.is_none()).filter_map(|(layer, color)| Some((color, layer.color?, layer.layer))))?;
         let asks = over.iter().zip(layer_colors).map(|(layer, color)| Ok(layers::InkAsk { has_y: true, name: Some(layer.name.clone()), own: layer.own.clone(), color, palette: layers::layer_palette(placed, layer.layer)? })).collect::<Result<Vec<_>, Diagnostic>>()?;
         let inks = layers::layer_inks(&asks, &layers::LayerBase { shared: numeric_colors.is_none(), series: base_entries, known }, (&layer_palette, &gray), &board_colors, &crate::authored_pins(board)?, &hex(placed.single_series_fill()?), placed.public_id)?;
         let claimants: Vec<layers::Claimant> = over.iter().zip(inks).zip(&asks).map(|((layer, ink), ask)| layers::Claimant { name: layer.name.clone(), ink, legend: layer.legend, paletted: ask.palette.is_some() }).collect();

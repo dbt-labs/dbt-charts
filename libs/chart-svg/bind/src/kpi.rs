@@ -241,6 +241,9 @@ pub fn bind_kpi(id: &ChartId, chart: &KpiChart, placed: &Placed, board: &Board, 
             // `kpi_format_native`'s `not from_default`: some kept tier resolves to a spec. An alias that sets only
             // an affix names a spec and resolves to none, and a time format on a number is no tier at all.
             let wrote_spec = tier_fields(Kind::Number, tiers, formats)?.iter().any(|tier| !tier.spec.is_empty());
+            // The theme's own compaction and a house format take the numeral law; a spec an author wrote prints as written.
+            let theme_compaction = !wrote_spec && format.spec == compacted && !placed.authored("compact_spec");
+            let format = if format.is_house_si() || theme_compaction { format.run_of_one(value)? } else { format };
             let native = wrote_spec && format.notation.is_none() && !format.is_house_si();
             let sub_unit_specs = board_sub_unit_specs(formats)?;
             let options = PartsOptions { native, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
@@ -404,7 +407,9 @@ fn bind_support(context: &Context, id: &ChartId, support: &KpiSupportConfig, pat
             let number = n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?;
             let sub_unit_specs = board_sub_unit_specs(formats)?;
             let options = PartsOptions { keep_affix_gaps: true, sign_in_prefix: true, sub_unit_specs: Some(&sub_unit_specs), ..PartsOptions::default() };
-            let lanes = format_kpi_parts(&context.number_locale, number, &resolved.clone().unwrap_or_default().shared_percent(&[number])?.at_value(number)?.parts(), &options)?;
+            let format = resolved.clone().unwrap_or_default().shared_percent(&[number])?.at_value(number)?;
+            let format = if format.is_house_si() { format.run_of_one(number)? } else { format };
+            let lanes = format_kpi_parts(&context.number_locale, number, &format.parts(), &options)?;
             format!("{}{}{}", lanes.prefix, lanes.number, lanes.suffix)
         }
         // `str(value)` of a boolean; any other cell shape is not a column kind a KPI reads.
@@ -695,7 +700,7 @@ fn gradient_fill(kpi: &KpiChartStyle, column: Option<&str>, row: &serde_json::Ma
             let (lo, hi) = color_scale::nice_domain(min, max, first_set([scale.nice.as_ref()]).copied().unwrap_or(false), raw);
             let hinge = color_scale::resolve_hinge(hinge.as_ref(), raw.0, raw.1, format);
             let stops = scale_stops(palette)?;
-            Some(color_scale::interpolate_scale_color(number, lo, hi, &stops, hinge, scale.arm_mode.map_or("asymmetric", |mode| mode.as_str()))?)
+            Some(color_scale::ContinuousColor::table(&stops, (lo, hi), hinge, scale.arm_mode.map_or("asymmetric", |mode| mode.as_str()))?.fill(number))
         }
     };
     Ok(Painted { fill, hinge_mismatch })

@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use board_model::board::{items, Board as SourceBoard, BoardBody, LayoutItem};
 use board_model::facet::FontWeightValue;
+use crate::legend_numerals::{legend_numerals, LegendNumeral};
 use board_model::primitives::{LinkOpen, SizeScaleStyle, SizeScaleType};
 use board_model::rule::Auto;
 use board_model::style::axis::TextAlign;
@@ -442,7 +443,7 @@ pub struct Heatmap {
     /// The bands each panel's own rows hold, where `multiples:` lets the panels narrow them (`narrowing`).
     pub narrowing: Narrowing,
     /// The gradient legend's tick label, one per tick of [`HeatColoring::Gradient`]; empty over categories.
-    pub gradient_labels: Vec<String>,
+    pub gradient_labels: Vec<LegendNumeral>,
     /// The legend's title, none for a wide fold's synthetic color: layout shows it unless [`crate::legend::hides_title`] drops it for the edge the legend stands on.
     pub legend_title: Option<String>,
     /// How many rows the query returned, those whose color is not drawn included.
@@ -547,7 +548,7 @@ pub struct Dimension {
 #[derive(Debug)]
 pub enum HeatColoring {
     /// A measure on `colors` over `[min, max]`, the legend ticked at `ticks`.
-    Gradient { min: f64, max: f64, ticks: Vec<f64>, colors: crate::color_scale::GradientColors },
+    Gradient { min: f64, max: f64, ticks: Vec<f64>, colors: crate::color_scale::ContinuousColor },
     /// A text column's categories in Vega's ascending order, each with the hex fill its palette slot paints.
     Categories { domain: Vec<String>, fills: Vec<String> },
     /// A date column on a time scale; a cell hovers its day as epoch milliseconds. An authored `legend.values` are the days
@@ -1038,7 +1039,7 @@ impl Look {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SizeKey {
     pub title: String,
-    pub labels: Vec<String>,
+    pub labels: Vec<LegendNumeral>,
     /// The mark area each circle draws, bottom of the domain first.
     pub areas: Vec<f64>,
     pub base: LegendStyleBase,
@@ -1141,8 +1142,7 @@ pub struct GradientKey {
     /// Vega's own legend faces, as [`SymbolKey::plain`].
     pub plain: bool,
     pub placement: Placement,
-    /// The query's declared format of a numeric color column, which prints each labeled value (`color_format`);
-    /// `None` labels at the precision the scale's tick step implies.
+    /// The format a number scale's labeled values print in (`column_key_format`); `None` on a dated scale.
     pub format: Option<crate::formats::ResolvedFormat>,
 }
 
@@ -2095,12 +2095,9 @@ impl Plane {
         }
         for (layer, drawn) in layers.iter().enumerate() {
             let Mark::Points { size: Some(size), .. } = &drawn.mark else { continue };
-            let (lo, hi) = size.domain;
-            let held = match size.style.r#type {
-                SizeScaleType::Log => 0.0 < lo && lo <= hi,
-                SizeScaleType::Linear | SizeScaleType::Sqrt => lo <= 0.0 && 0.0 <= hi,
-            };
-            if !held {
+            let (lo, hi) = size.domain.bounds();
+            // A `linear` or `sqrt` domain holds zero by construction ([`SizeDomain::of`]).
+            if size.style.r#type == SizeScaleType::Log && !(0.0 < lo && lo <= hi) {
                 return Err(Invalid::SizeDomain { layer });
             }
             if let Some(datum) = drawn.panels.iter().flatten().find(|datum| !size.by_row.contains_key(&datum.row.0)) {
@@ -2968,19 +2965,31 @@ impl ShapeScale {
 pub struct SizeScale {
     /// The size field's title, as its legend reads it.
     pub title: String,
-    pub domain: (f64, f64),
+    pub domain: SizeDomain,
+    /// The size column's number format, which prints the key's labels.
+    pub format: crate::formats::ResolvedFormat,
     pub style: SizeScaleStyle,
     pub by_row: BTreeMap<usize, f64>,
     pub footnote: Option<SizeFootnote>,
 }
 
-/// The values a size legend lists and their number format: d3's five ticks of the domain, less zero, whose circle names no
-/// size, unless the domain is zero alone.
-pub fn size_ticks((low, high): (f64, f64)) -> (Vec<f64>, String) {
-    let ticks = d3rs::ticks::d3_ticks(low, high, 5);
-    let step = ticks.get(1).map_or(1.0, |&tick| tick - ticks[0]);
-    let spec = crate::formats::locale::vega_tick_spec(step);
-    (ticks.into_iter().filter(|&tick| tick != 0.0 || high == 0.0).collect(), spec)
+/// The domain of a size scale, which only [`SizeDomain::of`] makes: the extent of the values for `log`, else that extent
+/// widened to hold zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SizeDomain((f64, f64));
+
+impl SizeDomain {
+    pub fn of(values: impl IntoIterator<Item = f64>, scale: SizeScaleType) -> Self {
+        let empty = match scale {
+            SizeScaleType::Log => (f64::INFINITY, f64::NEG_INFINITY),
+            SizeScaleType::Linear | SizeScaleType::Sqrt => (0.0, 0.0),
+        };
+        Self(values.into_iter().fold(empty, |(lo, hi), v| (lo.min(v), hi.max(v))))
+    }
+
+    pub fn bounds(self) -> (f64, f64) {
+        self.0
+    }
 }
 
 /// The note under a size legend naming a scale whose circles are not proportional to the value, in the board's secondary ink.
@@ -3008,7 +3017,7 @@ impl SizeScale {
     /// range. A zero-width domain maps every value to the middle of
     /// the range, as d3's `normalize` does.
     pub fn area(&self, v: f64) -> f64 {
-        let (lo, hi) = self.domain;
+        let (lo, hi) = self.domain.bounds();
         let transform = match self.style.r#type {
             SizeScaleType::Linear => d3rs::scale::Transform::Identity,
             SizeScaleType::Sqrt => d3rs::scale::Transform::Pow(0.5),
@@ -3019,11 +3028,21 @@ impl SizeScale {
         let range = self.style.range;
         range.low + unit * (range.high - range.low)
     }
+
+    /// The values the size key lists and their labels: d3's five ticks of the domain, less zero, whose circle names no
+    /// size, unless the domain is zero alone, and less any tick whose circle has no area.
+    pub fn ladder(&self, context: &Context) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
+        let (low, high) = self.domain.bounds();
+        let ticks = d3rs::ticks::legend_ticks(low, high, 5, None);
+        let values: Vec<f64> = ticks.into_iter().filter(|&tick| (tick != 0.0 || high == 0.0) && self.area(tick) > 0.0).collect();
+        let labels = legend_numerals(context, &self.format, &values)?;
+        Ok((values, labels))
+    }
 }
 
 /// The area of the largest dot a point layer draws: the size scale's, else the point mark's `constant` size.
 pub fn largest_area(constant: f64, sizes: Option<&SizeScale>) -> f64 {
-    sizes.map_or(constant, |sizes| sizes.area(sizes.domain.1))
+    sizes.map_or(constant, |sizes| sizes.area(sizes.domain.bounds().1))
 }
 
 /// The largest area of an automatically sized point, which the room kept around the points is read off before the plot's size is known.
@@ -3350,7 +3369,7 @@ pub struct LegendSection {
 #[derive(Debug, Clone)]
 pub struct LayerGradient {
     /// `(label, fill)` per tick, low to high.
-    pub entries: Vec<(String, String)>,
+    pub entries: Vec<(LegendNumeral, String)>,
     /// The layer's color field as authored.
     pub title: String,
     /// The layer is a line, which lists no entry of its own beside the shared legend yet collapses its cells.
@@ -3411,6 +3430,9 @@ pub struct AxisStyles {
     pub y: Vec<AxisStyle>,
     /// The value scale shown while the pointer is over the card (`style.charts.hover_emphasis.details`), `None` where the theme keeps it off.
     pub xray: Option<Xray>,
+    /// A bar chart's: how far past its bars the zero rule runs where no value scale is drawn beside it
+    /// (`hover_emphasis.details.overhang`, whether or not the x-ray is on).
+    pub bar_overhang: Option<f64>,
 }
 
 /// The x-ray: a bar chart's value scale over its marks, gridlines and the scale labels beside them.
@@ -3917,8 +3939,11 @@ pub struct BarLabels {
     pub run: Option<LabelRun>,
     /// The rows whose labels may stay, past their bars' ends, when the labels do not fit their columns, each with its rank: the
     /// place in the theme's anchor list of the first anchor that picks it. Labels that still collide drop from the last rank up.
-    /// `None` keeps every label where it is.
-    pub kept: Option<Vec<(RowRef, usize)>>,
+    /// The third names a row only a turn picks, by its place in its series' prominence (0 the most): the label budget takes
+    /// those in that order. `None` keeps every label where it is.
+    pub kept: Option<Vec<(RowRef, usize, Option<usize>)>>,
+    /// A hover's values: a label prints inside its bar or not at all, and a row printed at rest takes none.
+    pub inside_only: bool,
     /// On a hover page, an ordered axis (time, a sequence, numbers on a band) rests on the `kept` labels alone, fitting or not;
     /// named categories keep every label.
     pub anchors_only: bool,
@@ -4204,6 +4229,8 @@ pub struct LineLabels {
     pub auto: bool,
     /// The author asked for the labels (`Placed::asks_labels`), so one left out is told.
     pub asked: bool,
+    /// The labels print a `labels.field`, which names the points.
+    pub names: bool,
     /// The y axis stands on the plot's right, where the last label may take the axis' label channel.
     pub right: bool,
     pub family: String,

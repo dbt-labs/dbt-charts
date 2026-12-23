@@ -46,6 +46,7 @@ use crate::plot::cartesian::{AuthoredAngle, axis_group, x_baseline, band_axis, d
 use crate::plot::facet::{grid_style, heading_title, partition, ticks_style, title_chrome, warn_title_cut};
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::key::Key;
+use crate::plot::label::Align;
 use crate::plot::legend::{entry_flow, wrap_columns, SideLegend, Unfit};
 use crate::plot::rules::Rules;
 use crate::pattern::Paint as PatternPaint;
@@ -225,7 +226,7 @@ impl RowStyle {
 /// paints them, or in a cell's own axis. Every cell's group origin is its plot origin less the ink's reach past the
 /// plot's left edge (`pad_plot` over the plot, the stroke, and the axes the cell draws).
 pub fn panel<X: FacetXAxis>(fonts: &FontBook, y: &RowStyle, plan: PanelPlan<'_, X>) -> Result<PanelGeometry<X>, Diagnostic> {
-    let PanelPlan { size, cells, bands, caption, axis, cell_x, right } = plan;
+    let PanelPlan { size, cells, mut bands, caption, axis, cell_x, right } = plan;
     let reach = y.mark_reach;
     let own_right = y.own && y.primary;
     // The labels hang away from the axis (`end` on the left) unless they stand on its own side.
@@ -244,6 +245,11 @@ pub fn panel<X: FacetXAxis>(fonts: &FontBook, y: &RowStyle, plan: PanelPlan<'_, 
         let outer = AXIS_TRANSLATE - y.reach;
         Bounds::new(outer - y.title_extra, 0.0, outer, size.height)
     };
+    // Names its rows have no room for are blanked: the composer hangs the shared axis from the texts it is handed.
+    let shown = crate::plot::band_axis::Thin::Parity.shown(centers.iter().zip(&bands).map(|(&cy, band)| (band.shown.as_str(), band.width, cy)), y.size, 0.0, Align::Left);
+    for (band, _) in bands.iter_mut().zip(shown).filter(|(_, shown)| !shown) {
+        *band = RowBand { shown: String::new(), ghost: String::new(), width: 0.0 };
+    }
     let mut own_ink: Vec<Bounds> = Vec::new();
     if y.own {
         own_ink.extend(bands.iter().zip(&centers).map(|(band, &cy)| label_ink(cy, band.width)));
@@ -618,13 +624,13 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
         match &heat.coloring {
             // A mirror's ghost rules stroke the cells' colors, which turns the bar into a disc per rung of its ladder.
             HeatColoring::Gradient { min, max, ticks, colors } if mirror => {
-                let entries = heat.gradient_labels.iter().zip(ticks).map(|(label, &tick)| Ok((label.clone(), colors.at(*min, *max, tick).map_err(diag::err_internal)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
+                let entries: Vec<_> = heat.gradient_labels.iter().zip(ticks).map(|(label, &tick)| (label.clone(), colors.fill(tick))).collect();
                 let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &[] as &[&str], width, book))?;
                 Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
             HeatColoring::Dates { scale, ends } if mirror => {
                 let (days, labels) = crate::plot::gradient_legend::ladder_at(context, scale, ends.as_deref(), None, SYMBOL_LEGEND_TICK_COUNT)?;
-                let entries: Vec<(String, String)> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
+                let entries: Vec<_> = labels.into_iter().zip(days).map(|(label, day)| (label, scale.fill(day))).collect();
                 let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &[] as &[&str], width, book))?;
                 Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }

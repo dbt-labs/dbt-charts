@@ -367,9 +367,11 @@ pub fn own_axes(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), (s
     layers.iter().zip(&sides).enumerate().map(|(index, (own, side))| own_axis(p, family, base, &template, &title, shown.grid.as_ref(), placed, canvas, (own, index), *side, nominal_base)).collect()
 }
 
-/// A layer over a category y stands alone on its scale, which fits and rounds as the shared one of a numeric y does: the smart-zero verdict
+type SharedLaw = ((f64, f64), Vec<f64>, ValueDomain);
+
+/// A layer stands alone on its scale, which fits as the shared one of a numeric y does: the smart-zero verdict
 /// over the layer's own values, a rung ladder at its count, the bounds the shared law leaves.
-fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, count): (&Own<'_>, usize), side: Edge, placed: &Placed<'_>) -> Result<((f64, f64), Vec<f64>), Diagnostic> {
+fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, count): (&Own<'_>, usize), side: Edge, placed: &Placed<'_>) -> Result<SharedLaw, Diagnostic> {
     let context = placed.context;
     let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, format, true, Some(side))?;
     let axis = domain::Axis {
@@ -383,7 +385,7 @@ fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, coun
         include: Vec::new(),
         min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec),
         independent: false,
-        nice: Some(true),
+        nice: Some(false),
         authored_nice: p.y_ladder.nice(),
         floor: None,
         empty_base: false,
@@ -395,7 +397,7 @@ fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, coun
         Ladder::Fixed(fixed) => fixed.rungs().iter().map(|rung| rung.value).filter(|value| (bounds.lo()..=bounds.hi()).contains(value)).collect(),
         _ => return Err(diag::err_internal("a counted layer ladder is fixed")),
     };
-    Ok(((bounds.lo(), bounds.hi()), rungs))
+    Ok(((bounds.lo(), bounds.hi()), rungs, shared))
 }
 
 /// Spells a ladder's rungs through the layer axis' own format.
@@ -406,7 +408,6 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     let context = placed.context;
     let (base_format, base_composed) = base;
     let authored = own.layer.base().axis_y.as_ref();
-    let extent = own.values.iter().fold((0.0_f64, 0.0_f64), |(lo, hi), value| (lo.min(*value), hi.max(*value)));
     let own_count = authored.and_then(|axis| axis.ticks.as_ref()).and_then(|ticks| ticks.count);
     let count = match (own_count, cartesian::count(&p.y_ladder)?) {
         (Some(count), _) => usize::try_from(count).unwrap_or(0).max(1),
@@ -414,9 +415,14 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
         (None, Some(Count::Auto) | None) => Count::Auto.target(),
     };
     let own_format = own_format(context, p, own.layer, own.declared, Notation::Narrative, &[])?;
+    // The resolved format, an alias's affix and sign included, is what the engine's validation reads.
+    if own_format.as_ref().is_some_and(|format| !format.prefix.is_empty() && format.sign_placement == Some(crate::formats::SignPlacement::BeforePrefix) && format.repeat == Some(crate::formats::Repeat::Anchor)) {
+        return Err(diag::err_format_sign_before_anchored_prefix(format!("charts.{}.layers[{index}].axis_y.labels.format", placed.public_id)));
+    }
     // A rung step finer than the format prints would repeat a label (`3% 3%`): the ladder steps no finer than it.
     let min_step = d3rs::numeral_scale::tick_min_step_for_format(&own_format.as_ref().unwrap_or(base_format).spec);
     let domain = authored.and_then(|axis| axis.scale.as_ref()).and_then(|scale| scale.domain.as_ref());
+    let mut fit = None;
     // A layer on its own scale at `auto` picks its step by the plot's length, as every value axis does: layout chooses among the steps baked here.
     let auto = own_count.is_none() && matches!(cartesian::count(&p.y_ladder)?, Some(Count::Auto) | None);
     let (bounds, ticks, authored_domain) = match domain {
@@ -427,22 +433,16 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             // A descending pair keeps its direction: its ladder runs from the authored start (d3's ticks of a reversed pair).
             (sorted, d3rs::ticks::d3_ticks(lo, hi, d3rs::ticks::vega_tick_count(sorted.0, sorted.1, count, min_step)), Some(Authored { extent, reversed: lo > hi }))
         }
-        None if nominal_base => {
-            let (bounds, ticks) = shared_law(p, family, base_format, (own, count), side, placed)?;
-            (bounds, ticks, None)
-        }
+        None if own.values.is_empty() => ((0.0, 0.0), vec![0.0], None),
         None => {
-            let (bounds, ticks) = layers::own_ticks(extent, count, min_step);
+            let (bounds, ticks, shared) = shared_law(p, family, own_format.as_ref().unwrap_or(base_format), (own, count), side, placed)?;
+            fit = Some(shared);
             (bounds, ticks, None)
         }
     };
     // The layer stands on a side of its own, so it is labeled by that edge's facts, not the base's.
     let (format, composed, spell) = match own_format {
         Some(format) => {
-            // The resolved format, an alias's affix and sign included, is what the engine's validation reads.
-            if !format.prefix.is_empty() && format.sign_placement == Some(crate::formats::SignPlacement::BeforePrefix) && format.repeat == Some(crate::formats::Repeat::Anchor) {
-                return Err(diag::err_format_sign_before_anchored_prefix(format!("charts.{}.layers[{index}].axis_y.labels.format", placed.public_id)));
-            }
             // No house tick label trims a layer's own format (`affix_tick_label`): every rung prints through it, a house SI ladder
             // at its shared tier with the zero rung wearing the affix too (`ladderless_tick_label`).
             let locale = &context.number_locale;
@@ -484,7 +484,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     } else {
         Vec::new()
     };
-    let scale = layers::own_scale((bounds, authored_domain), (&ticks, steps), texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
+    let scale = layers::own_scale((bounds, authored_domain), fit.as_ref(), (&ticks, steps), texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
     let mut style = template.clone();
     style.side = side;
     // The engine paints the layer's tick labels as `ScaledLayer::axis` makes them: no `labels.expr` rewrite, no flush.

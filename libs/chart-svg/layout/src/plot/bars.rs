@@ -320,11 +320,15 @@ fn open_edge(x: f64, y: f64, w: f64, h: f64, r: f64, far: Far) -> PathData {
     }
 }
 
+/// A patterned bar thinner than this draws its own outline in place of the wider line it shares with its neighbors.
+const THIN_BAR_PX: f64 = 6.0;
+
 /// One bar: its filled shape and, where it is outlined, the stroke-only pass drawn over it
 /// (`bar_passes`). A stack's inner segments stay square (`round_end` false): only its outermost is rounded (`round_end`).
 /// `halo` is whether an outline that would leave a column under half a pixel of fill draws none (`halo_w`, a base bar's
 /// law, which a horizontal bar and a bar layer's segment do not follow). A patterned bar fills with its tile and strokes
-/// once, in the line it shares with its neighbors ([`MarkPaint::seam`]), ringed by its ink in `data-dbt-ink`.
+/// once, in the line it shares with its neighbors ([`MarkPaint::seam`]) unless thinner than [`THIN_BAR_PX`], ringed by its ink in
+/// `data-dbt-ink`.
 fn bar(
     style: &BarStyle,
     (x, y, w, h): (f64, f64, f64, f64),
@@ -341,8 +345,9 @@ fn bar(
     let r = if round_end { bar_corner_radius(style.radius, thickness, length) } else { 0.0 };
     let outline = style.outline.as_ref().filter(|(_, width)| !halo || far.horizontal() || thickness - width >= 0.5);
     let mark = paint.for_mark(thickness.min(length), outline.map_or("none", |(color, _)| color.as_str()), outline.map_or(0.0, |(_, width)| *width));
-    // A single series' tile strokes as any bar does: it has no neighbor to share an edge with.
-    let (stroke, stroke_w) = if shared { mark.seam() } else { (mark.stroke.as_str(), mark.stroke_w) };
+    // A single series' tile strokes as any bar does: it has no neighbor to share an edge with. So does a bar too thin for the
+    // shared line, which would fill it: a hollow one would read as solid.
+    let (stroke, stroke_w) = if shared && thickness.min(length) >= THIN_BAR_PX { mark.seam() } else { (mark.stroke.as_str(), mark.stroke_w) };
     // A matched rule's color replaces the fill, and the tile's ink with it, but not the tile's stroke.
     let fill = patch.color.as_deref().unwrap_or(&mark.fill);
     let ink = mark.ink.as_deref().filter(|_| patch.color.is_none());
@@ -933,13 +938,15 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     diagnostics.extend(band_warning);
     let mut labeled = false;
     let mut rephased = Vec::new();
+    let mut resting = Vec::new();
     let crowded = crowded_layers(plot, size, cell, book)?;
     for (index, (layer, sites)) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))?.into_iter().enumerate() {
         let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book, crowded.get(index).copied().ok_or_else(|| diag::err_internal("a bar label layer counted in no panel"))?)?;
         let earlier = rephased.len();
         let (group, out, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut seats, &mut rephased, book, style.link_open)?;
         rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
-        labeled |= printed;
+        labeled |= !printed.is_empty();
+        resting.extend(printed);
         labels.extend(group);
         if layer.asked {
             left_out.extend(out);
@@ -952,8 +959,15 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     // The x-ray's segment values paint last through the same law; a facet panel draws no x-ray.
     if let (Some(values), Some(xray)) = (style.xray_values.as_ref().filter(|_| !in_facet), plot.axis_styles().xray.as_ref()) {
         for (layer, sites) in label_layers(plot, panel, datums, &spots, (style, std::slice::from_ref(values)), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
+            let mut sites = sites_of(&sites);
+            if layer.inside_only {
+                sites.retain(|site| !resting.contains(&site.label.row));
+                if sites.is_empty() {
+                    continue;
+                }
+            }
             let earlier = rephased.len();
-            let (xray_nodes, _, _) = value_labels(layer, horizontal, &sites_of(&sites), &at, size, None, layer_at, (canvas, &under, &strikes), &mut Seats::of(&under, &strikes), &mut rephased, book, style.link_open)?;
+            let (xray_nodes, _, _) = value_labels(layer, horizontal, &sites, &at, size, None, layer_at, (canvas, &under, &strikes), &mut Seats::of(&under, &strikes), &mut rephased, book, style.link_open)?;
             rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
             labels.push(crate::plot::xray::values(xray_nodes, xray.on_hover));
         }

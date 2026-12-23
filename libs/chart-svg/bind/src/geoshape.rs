@@ -235,6 +235,12 @@ pub(crate) fn datum_label_format(board: &Board, query: Option<&board_model::ids:
     column_format(Kind::Number, tiers, formats, None, Some(Notation::Narrative), &values)
 }
 
+/// The format a map's color bar or size key prints `field` in ([`crate::legend_numerals::column_key_format`]).
+pub(crate) fn column_legend_format(board: &Board, query: Option<&board_model::ids::QueryId>, placed: &Placed, field: &str) -> Result<crate::formats::ResolvedFormat, Diagnostic> {
+    let aliases = crate::formats::aliases(&placed.style.formats);
+    crate::legend_numerals::column_key_format(board, query, field, Formats::new(&placed.context.number_locale, Some(&aliases)))
+}
+
 /// The chart's link as the base map's layer carries it. The engine builds it for either map but a choropleth's lookup layers drop
 /// it, still raising on a template channel the chart lacks: a geoshape fills only `color`, and only a choropleth with a `color:` column has it.
 fn base_link(chart: &GeoshapeChart, board: &Board, run: &RunResult, placed: &Placed, choropleth: bool) -> Result<(Option<Href>, LinkOpen), Diagnostic> {
@@ -448,6 +454,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
             tooltip_over(&drawn.iter().map(|&(_, n, _)| n).collect::<Vec<_>>())?,
             "style.tooltip.format",
         )?;
+        let format = column_legend_format(board, query, placed, value_field)?;
         let locale = &context.number_locale;
         let mut regions = Vec::with_capacity(drawn.len());
         for (feature, n, row) in drawn {
@@ -486,7 +493,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
             let tint = TintSpan { extent, strip };
             return Ok(Ok(Some(Choropleth { tint: Some(tint), regions, coloring: Coloring::Categories { domain: labels, fills }, key, pattern: None, unresolved, excess_categories: None })));
         }
-        let key = gradient_key(placed, legend, &value_title, &scale, &target)?;
+        let key = gradient_key(placed, legend, &value_title, &scale, &target, format)?;
         return Ok(Ok(Some(Choropleth { tint: None, regions, coloring: Coloring::Gradient { scale }, key, pattern: None, unresolved: None, excess_categories: None })));
     }
     let affixed = tooltip_over(&[])?.has_affix();
@@ -603,14 +610,14 @@ fn map_key(placed: &Placed, base: LegendStyleBase, title: &str, domain: &[String
 
 /// A gradient map's legend: Vega's color bar on the scale. A `symbol_limit` limits symbols, which a bar has none of: the engine
 /// draws the same bar under any limit.
-fn gradient_key(placed: &Placed, base: LegendStyleBase, title: &str, scale: &ContinuousColor, target: &ScaleTarget) -> Result<Option<MapKey>, Diagnostic> {
+fn gradient_key(placed: &Placed, base: LegendStyleBase, title: &str, scale: &ContinuousColor, target: &ScaleTarget, format: crate::formats::ResolvedFormat) -> Result<Option<MapKey>, Diagnostic> {
     let Some(Strip { placement, vertical }) = draws_legend(placed, &base)? else { return Ok(None) };
     // An authored `legend.values` replaces the ladder, each token read as the number d3's scale coerces it to (`NaN` when it is
     // none). Else both bounds authored, or `nice: false`: the legend labels the scale's ends
     // (`apply_geo_choropleth_legend_endpoint_labels`); a nice scale keeps Vega's ticks. (The engine's third case, `nice` unset
     // under a hidden legend, draws no legend.)
     let ends = authored_ends(&base).or_else(|| ((target.min.is_some() && target.max.is_some()) || target.nice == Some(false)).then(|| vec![scale.lo, scale.hi]));
-    Ok(Some(MapKey::Gradient(GradientKey { scale: scale.clone(), ends, title: legend_title(&base, placement.edge, vertical, title), base, placement, plain: false, format: None })))
+    Ok(Some(MapKey::Gradient(GradientKey { scale: scale.clone(), ends, title: legend_title(&base, placement.edge, vertical, title), base, placement, plain: false, format: Some(format) })))
 }
 
 /// The geoshape's legend: the board's `charts.key.legend` with the family's patch walked over it (the engine's `merge_legend`).

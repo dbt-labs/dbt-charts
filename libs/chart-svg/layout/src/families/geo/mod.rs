@@ -75,7 +75,7 @@ pub(super) fn lay_out_map(
     let height = c.height.resolve(id, natural_height + shift.body_dy, min_height)?;
     let (plot, node, diagnostics) = at(height, pad, lift)?;
     let insets = Insets { top: plot.y, right: c.width - plot.x - plot.width, bottom: height - plot.y - plot.height, left: plot.x };
-    Ok(Layout { nodes: vec![node], data_box: plot, insets, min_height, title: title.map(|title| title.metrics), decisions: (), diagnostics })
+    Ok(Layout { nodes: vec![node], data_box: plot, insets, min_height, title: title.map(|title| title.metrics), decisions: (), diagnostics, wheel: None })
 }
 
 /// A legend's label face as the engine's measurer weighs it: what a strip key, a baseline size key and a named point set their

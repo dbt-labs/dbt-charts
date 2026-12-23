@@ -404,7 +404,7 @@ fn sign_node(kind: CalloutSign, size: f64, ink: &str, at: (f64, f64)) -> Node {
     let top = (size * LINE_HEIGHT_RATIO - size) / 2.0;
     let (tone, mark) = match kind {
         CalloutSign::Warning => ("warning", vec![crate::board::cut_marker::warning_triangle((0.0, top + size * CAP_BASELINE), size * CAP_HEIGHT, Attrs::new().set("fill", ink))]),
-        CalloutSign::Negative => ("negative", vec![negative_octagon((0.0, (top + size * CAP_BASELINE).round()), (size * CAP_HEIGHT).ceil(), Attrs::new().set("fill", ink))]),
+        CalloutSign::Negative => ("negative", vec![crate::board::cut_marker::negative_octagon((0.0, (top + size * CAP_BASELINE).round()), (size * CAP_HEIGHT).ceil(), Attrs::new().set("fill", ink))]),
         CalloutSign::Info => {
             let line = (size / 12.0).max(1.0);
             let stem = size * 0.14;
@@ -415,28 +415,6 @@ fn sign_node(kind: CalloutSign, size: f64, ink: &str, at: (f64, f64)) -> Node {
         }
     };
     Node::group(Role::Chrome, Attrs::new().set("data-dbt-callout-sign", tone), mark).translate(at.0, at.1)
-}
-
-/// The negative sign, "no entry": a regular octagon `side` wide and tall standing on `baseline` from `x0`, with a bar cut out of its
-/// middle (even-odd), so the ground shows through. The octagon's straight sides and the bar's edges sit on whole pixels: the bar is
-/// 3/5 of the side wide and 1/5 tall, each nudged to the side's parity so it centers on a pixel edge.
-fn negative_octagon((x0, baseline): (f64, f64), side: f64, attrs: Attrs) -> Node {
-    let y0 = baseline - side;
-    let cut = side / (2.0 + std::f64::consts::SQRT_2);
-    let (x1, y1) = (x0 + side, baseline);
-    let octagon = [(x0 + cut, y0), (x1 - cut, y0), (x1, y0 + cut), (x1, y1 - cut), (x1 - cut, y1), (x0 + cut, y1), (x0, y1 - cut), (x0, y0 + cut)];
-    let centered = |share: f64| {
-        let size = (side * share).round();
-        if (side - size) % 2.0 == 0.0 { size } else { size + 1.0 }
-    };
-    let (w, h) = (centered(0.6), centered(0.2));
-    let (bx, by) = (x0 + (side - w) / 2.0, y0 + (side - h) / 2.0);
-    let outline = |path: PathData, points: &[(f64, f64)]| {
-        let path = points.iter().enumerate().fold(path, |path, (i, &(x, y))| if i == 0 { path.move_to(x, y) } else { path.line_to(x, y) });
-        path.close()
-    };
-    let path = outline(outline(PathData::new(), &octagon), &[(bx, by), (bx + w, by), (bx + w, by + h), (bx, by + h)]);
-    Node::path(Role::Chrome, path, attrs.set("fill-rule", "evenodd"))
 }
 
 /// A toned callout's band of the pattern ladder's diagonal hatch, inside the card's border, in the border's ink on the card's
@@ -479,7 +457,7 @@ impl Family for CalloutCard<'_> {
         let data_box = Rect { x: pad.left, y: pad.top, width: plan.content_width, height: height - pad.top - pad.bottom };
         let insets = insets_of(&data_box, plan.width, pad.bottom);
         let nodes = draw(self, plan.clone(), height);
-        Ok(Layout { nodes, data_box, insets, min_height: plan.natural_height, title: None, decisions: plan, diagnostics })
+        Ok(Layout { nodes, data_box, insets, min_height: plan.natural_height, title: None, decisions: plan, diagnostics, wheel: None })
     }
 }
 

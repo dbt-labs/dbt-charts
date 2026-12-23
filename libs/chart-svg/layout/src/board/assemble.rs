@@ -89,6 +89,8 @@ pub trait Facts {
     /// The box `placed` draws its plot at in its cell when unaligned, and how the plot reads; `None` for a chart that
     /// cannot take its neighbors' shared edges and keeps its own.
     fn alignable_plot(&mut self, placed: &Placed) -> Result<Option<(Rect, Reading)>, Diagnostic>;
+    /// The wheel `placed` draws in its cell, aligned as `placed` is; `None` for a chart that draws no wheel.
+    fn ring(&mut self, placed: &Placed) -> Result<Option<crate::family::Ring>, Diagnostic>;
 }
 
 /// The tree's item ids beside its items, nested as the tree nests.

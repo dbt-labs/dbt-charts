@@ -109,6 +109,15 @@ pub fn clock_hour(day: f64) -> u32 {
 }
 
 
+static CLOCK_TIME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:(?:0?[1-9]|1[0-2])(?::[0-5]\d){0,2} ?(?:[ap]|[ap]m|[ap]\.m\.)|(?:[01]?\d|2[0-3])(?::[0-5]\d){1,2})$").expect("a fixed pattern")
+});
+
+/// Whether `text` names a time of day by its clock: `12a`, `9 AM`, `09:00`. A bare number does not.
+pub fn is_clock_time(text: &str) -> bool {
+    CLOCK_TIME.is_match(text)
+}
+
 /// Start of the bucket enclosing `date`: year
 /// and quarter floor to their fiscal-anchored period, month to its first
 /// day; a week's start is whatever weekday the data uses and a day is its

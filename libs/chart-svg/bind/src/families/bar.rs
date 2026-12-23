@@ -352,6 +352,7 @@ pub(crate) fn layer_value_labels(context: &Context, of: &LayerLabelsOf<'_>, laye
         sites,
         run: None,
         kept: None,
+        inside_only: false,
         anchors_only: false,
         restated: false,
         asked: placed.asks_labels || value_labels::layer_asks(crate::layers::Layer::Bar(layer)),
@@ -1059,6 +1060,7 @@ fn end_texts(paint: impl Fn(f64) -> Result<String, Diagnostic>, ends: impl Itera
 
 /// A text layer's face: the family and size it is measured and painted in, and the color, weight and slant its font
 /// authors.
+#[derive(Clone)]
 struct Face {
     family: String,
     features: Vec<String>,
@@ -1343,6 +1345,7 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
         sites,
         run: None,
         kept: None,
+        inside_only: false,
         anchors_only: false,
         restated: false,
         asked: l.placed.asks_labels,
@@ -1357,6 +1360,7 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
     let values: Vec<f64> = l.ys.iter().flatten().copied().collect();
     let run = (*visible == Engine::Value(LabelVisible::All) && labels.labels.base.field.is_none()).then_some(values.as_slice());
     let mut layers = Vec::new();
+    let mut hovered = None;
     if drawn && stacked && !anchors.is_empty() {
         let (format, _) = label_format(labels.labels.base.format.as_ref(), true, None)?;
         let held: Vec<(String, usize, f64)> = l.by_row().into_iter().map(|datum| (String::new(), l.anchor_at(datum), l.stack.expect("an anchored total is a stack's").total(l.column(datum.row.0, l.band(datum))))).collect();
@@ -1415,6 +1419,12 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
         let kept = kept_rows(labels.preferred().filter(|_| l.page_runtime || l.placed.authored("preferred_labels")), points);
         let values = layer(LabelKind::Values, labels.position, offsets, label_face(l.chart, l.placed)?, stacked, sites);
         let anchors_only = l.page_runtime && l.ordered && kept.is_some();
+        // A single series' values that rest may leave off read on hover, inside their bars, at the end a resting inside label takes.
+        let single = !stacked && !colored && !mixed_stack && !l.folded && l.chart.layers.is_empty() && l.ranged.is_none() && l.stages.is_none();
+        if let Some(face) = xray.clone().filter(|_| single && l.page_runtime && kept.is_some()) {
+            let hover = layer(LabelKind::Values, BarLabelPosition::Top, (None, None), face, false, values.sites.clone());
+            hovered = Some(BarLabels { run: run.clone(), inside_only: true, ..hover });
+        }
         layers.push(BarLabels { funnel: l.stages.is_some(), run, kept, anchors_only, ..values });
     } else if matches!(visible, Engine::Rule(_)) && !stacked && !colored && !mixed_stack && l.chart.layers.is_empty() {
         // The genuine-zero labels' text is never the house register (`label_is_house && !zero_only`).
@@ -1438,7 +1448,7 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
         let kept = kept_rows(without_turns.as_deref(), l.piles(|_| true).into_iter().map(|(datum, total)| (datum.row, l.panel_of_row[datum.row.0].to_string(), l.anchor_at(datum), total)).collect());
         layers.push(BarLabels { anchors_only: l.page_runtime && l.ordered && kept.is_some(), run, kept, asked: l.placed.asks_totals, restated, ..layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.placed), false, sites) });
     }
-    let Some(face) = xray.filter(|_| stacked && !l.folded) else { return Ok((layers, None)) };
+    let Some(face) = xray.filter(|_| stacked && !l.folded) else { return Ok((layers, hovered)) };
     let (format, _) = label_format(labels.labels.base.format.as_ref(), true, None)?;
     let mut ordered = l.labeled_order(colored);
     ordered.sort_by_key(|datum| l.slot(datum));
@@ -1457,13 +1467,10 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
     Ok((layers, Some(layer(LabelKind::Values, BarLabelPosition::Middle, (None, None), face, true, sites))))
 }
 
-/// The turns a bar series' labels add to its anchors: a dense chart's peaks, never a label per bar.
-const MAX_BAR_TURNS: usize = 2;
-
 /// The rows whose labels `preferred` keeps when they do not fit their columns, each with its rank (`BarLabels.kept`), from
 /// each label's row, series, place in order and value; `None` keeps every one. Of marks tied for a series' highest or lowest,
 /// the earliest is picked, and a later one only at least a quarter of the series' span after the last one picked.
-fn kept_rows(preferred: Option<&[LabelAnchor]>, labels: Vec<(RowRef, String, usize, f64)>) -> Option<Vec<(RowRef, usize)>> {
+fn kept_rows(preferred: Option<&[LabelAnchor]>, labels: Vec<(RowRef, String, usize, f64)>) -> Option<Vec<(RowRef, usize, Option<usize>)>> {
     let anchors = preferred?;
     let mut series: HashMap<&str, Vec<(usize, f64)>> = HashMap::new();
     for (_, name, at, value) in &labels {
@@ -1482,7 +1489,7 @@ fn kept_rows(preferred: Option<&[LabelAnchor]>, labels: Vec<(RowRef, String, usi
             }).collect();
             let (lows, highs) = (value_labels::tied_spread(marks, lo, &printed), value_labels::tied_spread(marks, hi, &printed));
             let anchored: Vec<usize> = [first, last].into_iter().chain(lows.iter().copied()).chain(highs.iter().copied()).collect();
-            (*name, (first, last, lows, highs, most_prominent_turns(marks, &anchored)))
+            (*name, (first, last, lows, highs, prominent_turns(marks, &anchored)))
         })
         .collect();
     Some(
@@ -1497,27 +1504,20 @@ fn kept_rows(preferred: Option<&[LabelAnchor]>, labels: Vec<(RowRef, String, usi
                     LabelAnchor::Max => highs.contains(at),
                     LabelAnchor::Turns => turns.contains(at),
                 })?;
-                Some((*row, rank))
+                let turn = (anchors[rank] == LabelAnchor::Turns).then(|| turns.iter().position(|turn| turn == at)).flatten();
+                Some((*row, rank, turn))
             })
             .collect(),
     )
 }
 
-/// The places of the `MAX_BAR_TURNS` most prominent peaks among one series' `marks` that no other anchor (`anchored`) already
-/// prints, nor a tie of its highest or lowest value (`tied_spread` told it). A bar's label stands past its end, so only a peak
-/// has a seat; a trough would spend the room.
-fn most_prominent_turns(marks: &[(usize, f64)], anchored: &[usize]) -> Vec<usize> {
+/// The places of one series' turns, peaks and troughs, that no other anchor (`anchored`) already prints, nor a tie of its
+/// highest or lowest value (`tied_spread` told it), the most prominent first. Layout prints as many as the label budget holds.
+fn prominent_turns(marks: &[(usize, f64)], anchored: &[usize]) -> Vec<usize> {
     let (lo, hi) = marks.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), m| (lo.min(m.1), hi.max(m.1)));
-    let mut ordered = marks.to_vec();
-    ordered.sort_by_key(|mark| mark.0);
-    let peak = |place: usize| {
-        let at = ordered.iter().position(|mark| mark.0 == place).expect("a turn is one of the marks");
-        let after = ordered[at..].iter().map(|mark| mark.1).find(|value| *value != ordered[at].1);
-        ordered[at].1 > ordered[at - 1].1 && after.is_some_and(|after| ordered[at].1 > after)
-    };
-    let mut turns: Vec<_> = value_labels::turns(marks).into_iter().filter(|turn| !anchored.contains(&turn.0) && peak(turn.0) && !marks.iter().any(|m| m.0 == turn.0 && (m.1 == lo || m.1 == hi))).collect();
+    let mut turns: Vec<_> = value_labels::turns(marks).into_iter().filter(|turn| !anchored.contains(&turn.0) && !marks.iter().any(|m| m.0 == turn.0 && (m.1 == lo || m.1 == hi))).collect();
     turns.sort_by(|a, b| b.1.total_cmp(&a.1));
-    turns.into_iter().take(MAX_BAR_TURNS).map(|turn| turn.0).collect()
+    turns.into_iter().map(|turn| turn.0).collect()
 }
 
 /// The ribbons joining each bar to the next category's, and their labels (`RibbonDraft::paint`): a bar joins the bar of its
@@ -2324,7 +2324,7 @@ pub fn bars(
                     hinge_problem = crate::color_scale::hinge_problem(&target.palette, target.hinge.as_ref(), (target.min.or(Some(lo)), target.max.or(Some(hi))), None).map(|problem| (color_field.unwrap_or_default().to_string(), problem));
                     Ok::<_, Diagnostic>(scale)
                 }
-                None => ContinuousColor::sequence(placed.style, lo, hi),
+                None => ContinuousColor::sequence(placed.style, lo, hi, derived.key_visible),
             }
         })
         .transpose()?;
@@ -3085,6 +3085,7 @@ pub fn bars(
     // top for `axis_y.position: top`) off the x style.
     let (mut axis_styles, [x_shown, mut y_shown]) = cartesian::axes(context, &p, Some(&y_axis.domain), placed.scope, "bar", false, horizontal, !horizontal && !railed && layered_rail.is_none(), true, false, !layers.is_empty() && shared_y.is_some())?;
     axis_styles.xray = cartesian::xray(&p.style.charts, run.env.page_runtime);
+    axis_styles.bar_overhang = Some(p.style.charts.hover_emphasis.details.overhang);
     // The continuous arm draws every baked rung of its value axis: the engine applies no `labelOverlap` there (`bar/continuous.rs`).
     if numeric_x {
         if let Some(labels) = axis_styles.y[0].labels.as_mut() {
@@ -3553,7 +3554,7 @@ pub fn bars(
         }
     }
 
-    // Bars grow from a zero-anchored axis, so the rule at zero draws whenever the grid's does, but never under an
+    // Bars grow from a zero-anchored axis, so the rule at zero draws, but never under an
     // independent scale (`BaselineFeature.apply` returns early: no panel's rows decide a pooled verdict); a normalized
     // stack's definitional ceiling carries the 100% rule whatever format the author wrote (`unity_rule`, `bar/marks.rs`). A layer on a
     // side of its own skips the feature on a band or time x and re-adds the zero rule alone (`bar/vertical.rs`: `!independent_y`); a
@@ -3562,9 +3563,11 @@ pub fn bars(
     // A ranged bar has no zero baseline unless its axis reaches zero anyway (`baseline.py`: `should_fire`).
     let zero_rule = (span.is_none() || matches!(y_zero, bound::Zero::Anchored | bound::Zero::Pinned(true))) && !layers::baseline_outside_domain(&y_axis.domain);
     // (a domain pinned away from zero leaves the rule no position: `domain_holds_zero`)
-    // Bars on both sides of zero draw the rule with the grid hidden too, while the threshold rules show: it parts the two sides.
-    let crosses_zero = drawn.iter().any(|y| *y > 0.0) && drawn.iter().any(|y| *y < 0.0) && p.y_ladder.threshold_visible() == Some(true);
-    let baselines = Baselines { zero: !independent && !source.rows.is_empty() && (threshold_rules(&p.y_ladder)? || crosses_zero) && zero_rule, unity, x_threshold: false, x_unity: false };
+    // Bars stand on zero, so its rule needs no grid; centered bars float around zero rather than standing on it.
+    let zero_on = if stack_of(chart) == StackMode::Center { threshold_rules(&p.y_ladder)? } else { p.y_ladder.threshold_visible().ok_or_else(|| diag::err_internal("the total axis slot ends every grid walk"))? };
+    // A still draws the x-ray's scale at rest, whose zero gridline is then the one line at zero.
+    let scale_at_rest = axis_styles.xray.as_ref().is_some_and(|xray| !xray.on_hover) && !faceted && !matches!(y_axis.domain.ladder, Ladder::Dates { .. });
+    let baselines = Baselines { zero: !independent && !source.rows.is_empty() && zero_on && zero_rule && !scale_at_rest, unity, x_threshold: false, x_unity: false };
     let colors_split = colors.is_some();
     let pattern = match pattern {
         // A number x draws through the continuous arm, which never reads the pattern (`bar/continuous.rs`): its bars take the plain fill.
@@ -3587,10 +3590,12 @@ pub fn bars(
             let scale = ramp.clone().expect("checked above");
             let title = crate::pie::field_display_text(color_field.expect("a number color has its field"), &chart.cartesian.labels.field_labels, derived.legend.base.title.element.font.case.as_str())?;
             if chart.cartesian.multiples.is_some() && layers.is_empty() {
-                gradient = cartesian::gradient_key(derived.key_visible, style_gradient.is_none(), scale, &derived, title, color_format.clone())?;
+                let format = p.key_format(context, board, color_field.expect("a number color has its field"))?;
+                gradient = cartesian::gradient_key(derived.key_visible, style_gradient.is_none(), scale, &derived, title, Some(format))?;
             } else {
-                let entries = scale.symbol_ladder(context, color_format.as_ref()).map_err(diag::err_internal)?;
-                layer_gradients.push(bound::LayerGradient { entries, title, unlisted_line: false, bar: Some(scale), authored: style_gradient.is_some(), format: color_format.clone() });
+                let format = p.key_format(context, board, color_field.expect("a number color has its field"))?;
+                let entries = scale.symbol_ladder(context, &format)?;
+                layer_gradients.push(bound::LayerGradient { entries, title, unlisted_line: false, bar: Some(scale), authored: style_gradient.is_some(), format: Some(format) });
             }
             let mut series = colors.series;
             for entry in &mut series {
@@ -3680,7 +3685,7 @@ pub fn bars(
         layer_names = names.clone();
         let asks = layer_reads.iter().zip(&names).map(|(read, name)| read.ask(placed, name, faceted_rows(read).filter(|_| panel_sliced(true, read.line_style())).map(|of| (of, partition.panels.len())))).collect::<Result<Vec<_>, _>>()?;
         layer_own_values = asks.iter().map(|ask| layers::own_values(&ask.color)).collect();
-        layer_gradients.extend(layers::gradient_legends(context, layer_reads.iter().zip(&asks).filter(|(read, _)| read.layer.base().key).filter_map(|(read, ask)| Some((&ask.color, read.color?, read.layer))))?);
+        layer_gradients.extend(layers::gradient_legends(context, (board, chart_query, p.formats(context)), layer_reads.iter().zip(&asks).filter(|(read, _)| read.layer.base().key).filter_map(|(read, ask)| Some((&ask.color, read.color?, read.layer))))?);
         let inks = layers::layer_inks(&asks, &layers::LayerBase { shared: ramp.is_none(), series: base_entries, known: Vec::new() }, (&layer_palette, &gray), &board_colors, &crate::authored_pins(board)?, &hex(placed.single_series_fill()?), placed.public_id)?;
         let claimants: Vec<layers::Claimant> = layer_reads
             .iter()
@@ -4184,7 +4189,9 @@ pub fn bars(
     };
     let flat_center = mode == StackMode::Center && whole_drawn.iter().all(|y| *y <= 0.0) && drawn.iter().any(|y| *y != 0.0) && !center_top.is_some_and(|top| top > 0.0);
     let retires = support.as_ref().is_some_and(|support| support.body.retires_series_legend && (!horizontal || stack_law.is_some()));
-    let (legend, retired_legend) = if (rail.is_some() && !layers.iter().any(|layer| layer.base().key)) || layered_rail == Some(false) { (None, None) } else if retires { (None, legend) } else { (legend, None) };
+    // An automatic legend of the bars' own category names, beside an axis that prints them, only repeats the axis.
+    let names_repeat = color_field == Some(x_field) && layers.is_empty() && placed.legend_is_automatic()? && axis_styles.x.labels.is_some();
+    let (legend, retired_legend) = if names_repeat || (rail.is_some() && !layers.iter().any(|layer| layer.base().key)) || layered_rail == Some(false) { (None, None) } else if retires { (None, legend) } else { (legend, None) };
     Ok(Some(Bars {
         value_format: tooltip_format.clone(),
         measure: p.y_title.clone(),
@@ -4730,8 +4737,8 @@ impl<'a> LayerRead<'a> {
     /// layer reads (`rows_of(layer)`), drawn or not.
     fn ask(&self, placed: &Placed<'_>, name: &str, panels: Option<(&[usize], usize)>) -> Result<layers::InkAsk, Diagnostic> {
         let color = match panels {
-            Some(panels) => layers::color_ask_in_panels(placed.style, self.dataset, self.color, panels)?,
-            None => layers::color_ask(placed.style, self.dataset, self.color)?,
+            Some(panels) => layers::color_ask_in_panels(placed.style, self.dataset, self.color, panels, placed.key_visible()? && self.layer.base().key)?,
+            None => layers::color_ask(placed.style, self.dataset, self.color, placed.key_visible()? && self.layer.base().key)?,
         };
         Ok(layers::InkAsk { has_y: true, name: Some(name.to_string()), own: self.own.clone(), color, palette: layers::layer_palette(placed, self.layer)? })
     }

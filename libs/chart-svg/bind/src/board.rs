@@ -590,7 +590,7 @@ fn refused_layered_legend_values(placed: &Placed<'_>, chart: &Chart, fields: &bo
     for layer in layers::drawn_layers(cartesian_layers) {
         let base = layer.base();
         let Some(layer_y) = base.y.as_deref() else { continue };
-        let color = layers::color_ask(placed.style, layers::layer_dataset(id, layer, dataset, run)?, base.color.as_ref().map(board_model::chart::ColorColumn::as_str))?;
+        let color = layers::color_ask(placed.style, layers::layer_dataset(id, layer, dataset, run)?, base.color.as_ref().map(board_model::chart::ColorColumn::as_str), placed.key_visible()? && base.key)?;
         let label = placed.layer_label(context, id, base.label.as_deref(), run)?;
         entries.push(crate::legend::LayerEntry { label: layers::layer_name(label.as_deref(), layer_y, &labels)?, y: layer_y, legend: base.key, own_values: layers::own_values(&color) });
     }

@@ -212,6 +212,8 @@ struct Plan<'a> {
     /// Where a table pie places its wheel's box and its table in the canvas: each one's top left.
     wheel_at: (f64, f64),
     table_at: (f64, f64),
+    /// The wheel as its row reads it; `None` over no rows.
+    wheel: Option<crate::family::Ring>,
     /// A pie over no rows draws no wheel: its card's "No results" text, centered in the plot box.
     no_results: Vec<Node>,
     /// The title's truncations and a center total wider than its hole.
@@ -406,6 +408,8 @@ struct Inked {
     min_radius: Option<f64>,
     /// What a label moves outward by to find a seat.
     line_height: f64,
+    /// The radius the wheel draws at most ([`crate::family::Align::ring`]).
+    ring: f64,
 }
 
 /// The ink `parts` makes room for: the slice labels and the center total (`solve_wheel`).
@@ -477,7 +481,7 @@ fn inked(card: &PieCard, book: &FontBook, parts: Parts, omit: &[usize]) -> Resul
         .collect();
     let min_radius = radial_fit::min_radius_for_hole(&centered, HOLE_TOTAL_MARGIN_PX, pie_.hole);
     let tabled = !omit.is_empty();
-    Ok(Inked { tabled, placed, percents, center, callouts, insideable, centered, stroke_w: SliceStroke::of(card).reserved(), min_radius, line_height })
+    Ok(Inked { tabled, placed, percents, center, callouts, insideable, centered, stroke_w: SliceStroke::of(card).reserved(), min_radius, line_height, ring: f64::INFINITY })
 }
 
 impl Inked {
@@ -537,7 +541,7 @@ impl Inked {
     /// One solve of the wheel with the labels where they stand, none moved.
     fn fit_once(&self, (w, h): (f64, f64), pad: (f64, f64, f64, f64)) -> Result<Solved, Unsolved> {
         let plot = Ink { x1: pad.0, y1: pad.2, x2: w - pad.1, y2: h - pad.3 };
-        let cap = (plot.x2 - plot.x1).min(plot.y2 - plot.y1) / 2.0 * OUTER_FRACTION;
+        let cap = ((plot.x2 - plot.x1).min(plot.y2 - plot.y1) / 2.0 * OUTER_FRACTION).min(self.ring);
         let solved = |(wheel, placed): (radial_fit::Wheel, Vec<Placed>), dropped: Vec<usize>| Solved { dropped, wheel, min_radius: self.min_radius, placed, center: self.center.clone(), plot };
         let mixed = self.cascade(plot, cap, self.insideable.clone(), None)?;
         let misfits: Vec<usize> = (0..self.placed.len()).filter(|&i| self.insideable[i] && mixed.1[i].inside.is_none()).collect();
@@ -632,8 +636,8 @@ fn fit_inside(label: &Placed, r: f64) -> Option<f64> {
 }
 
 /// One solve of the wheel in `(w, h)` inside `pad`: [`inked`] then [`Inked::fit`].
-fn solve(card: &PieCard, book: &FontBook, size: (f64, f64), pad: (f64, f64, f64, f64), parts: Parts, omit: &[usize]) -> Result<Solved, Unsolved> {
-    inked(card, book, parts, omit).map_err(Unsolved::Failed)?.fit(size, pad)
+fn solve(card: &PieCard, book: &FontBook, size: (f64, f64), pad: (f64, f64, f64, f64), parts: Parts, omit: &[usize], ring: f64) -> Result<Solved, Unsolved> {
+    Inked { ring, ..inked(card, book, parts, omit).map_err(Unsolved::Failed)? }.fit(size, pad)
 }
 
 /// The least height a wheel fits at, found from a `start` that may not: `fits` only gets easier as
@@ -819,8 +823,8 @@ impl PieCard<'_> {
     /// `WARN-PIE-SIZED-MODE-MISSES-GUARD`: a labeled mode decided in one
     /// box and drawn in the `card` box keeps its mode, and its wheel `r` there sits below `WHEEL_DOMINANCE_MIN_RATIO` of the bare
     /// wheel in the whole card. A diagnostic never fails the render it describes: a card whose bare wheel finds no room reports nothing.
-    fn sized_mode_warning(&self, book: &FontBook, mode: &'static str, r: f64, card: (f64, f64), pad: (f64, f64, f64, f64)) -> Option<Diagnostic> {
-        let free = solve(self, book, card, pad, BARE, &[]).ok()?;
+    fn sized_mode_warning(&self, book: &FontBook, mode: &'static str, r: f64, card: (f64, f64), pad: (f64, f64, f64, f64), cap: f64) -> Option<Diagnostic> {
+        let free = solve(self, book, card, pad, BARE, &[], cap).ok()?;
         let ratio = r / free.wheel.r;
         (ratio < WHEEL_DOMINANCE_MIN_RATIO).then(|| diag::warn_pie_sized_mode_misses_guard(self.chart_id, mode, ratio, WHEEL_DOMINANCE_MIN_RATIO))
     }
@@ -829,8 +833,8 @@ impl PieCard<'_> {
     pub fn hybrid_sized_mode_warning(&self, book: &FontBook, decisions: &PieDecisions, (w, slot): (f64, f64), shift: TitleShift) -> Result<Option<Diagnostic>, Diagnostic> {
         let PieDecisions::Hybrid(attached) = decisions else { return Ok(None) };
         let whole = framed(self, book, self.title_width, w, self.pad)?;
-        let (plan, _) = self.tabled(book, attached, LABELED, shift, Height::Natural)?;
-        Ok(self.sized_mode_warning(book, "hybrid", plan.r, (w, slot), whole.pad))
+        let (plan, _) = self.tabled(book, attached, LABELED, shift, Height::Natural, (f64::INFINITY, None))?;
+        Ok(self.sized_mode_warning(book, "hybrid", plan.r, (w, slot), whole.pad, f64::INFINITY))
     }
 
     /// The frame a wheel beside, above or under `attached` is drawn in, for a card `w` wide.
@@ -852,7 +856,7 @@ impl PieCard<'_> {
     /// total, however narrow its table leaves the wheel box; otherwise the pie is the full table, which
     /// always stands. A bare pie (a hidden key) is the wheel whatever the box holds.
     fn decide(&self, book: &FontBook, w: f64, mode_height: f64, whole: &Framed, shift: TitleShift) -> Result<PieDecisions, Diagnostic> {
-        let solve = |size: (f64, f64), frame: &Framed, parts: Parts, omit: &[usize]| match solve(self, book, size, frame.pad, parts, omit) {
+        let solve = |size: (f64, f64), frame: &Framed, parts: Parts, omit: &[usize]| match solve(self, book, size, frame.pad, parts, omit, f64::INFINITY) {
             Ok(solved) => Ok(Ok(solved)),
             Err(Unsolved::NoRoom(why)) => Ok(Err(why)),
             Err(Unsolved::Failed(e)) => Err(e),
@@ -928,12 +932,12 @@ impl PieCard<'_> {
     /// top padding grows by `body_dy`, the title moves by `body_dy` less the whole pixels
     /// `round(body_dy - title_dy)` the title-to-wheel gap takes, and the wheel's box by all of
     /// `body_dy`. Its `min_height` is the least the wheel and its ink fit.
-    fn direct<'a>(&self, book: &FontBook, w: f64, shift: TitleShift, natural: f64, height: Height) -> Result<(Plan<'a>, f64), Diagnostic> {
+    fn direct<'a>(&self, book: &FontBook, w: f64, shift: TitleShift, natural: f64, height: Height, (ring, center): (f64, Option<f64>)) -> Result<(Plan<'a>, f64), Diagnostic> {
         let pad = self.pad;
         let (padded, lift) = shift.padded(pad);
         let mut frame = framed(self, book, self.title_width, w, padded)?;
         frame.title_at.1 -= lift;
-        let ink = inked(self, book, LABELED, &[])?;
+        let ink = Inked { ring, ..inked(self, book, LABELED, &[])? };
         // A direct pie names every slice on the wheel: a height that leaves a label without its seat does not fit.
         let fits = |h: f64| match ink.fit((w, h), frame.pad) {
             Ok(solved) => Ok(solved.dropped.is_empty()),
@@ -959,20 +963,20 @@ impl PieCard<'_> {
         if !drawn.dropped.is_empty() {
             return Err(diag::err_internal(format!("a direct pie drawn {h} tall leaves slices {:?} unnamed", drawn.dropped)));
         }
-        Ok((wheel_plan(self, drawn, frame, None, h), min_height))
+        Ok((wheel_plan(self, drawn, frame, None, h, center), min_height))
     }
 
     /// The wheel beside, above or under `attached`: a table pie composes its own canvas, so its
     /// `min_height` is its height, and a `Fill` below or above it is an internal error.
-    fn tabled<'a>(&self, book: &FontBook, attached: &'a Attached, parts: Parts, shift: TitleShift, height: Height) -> Result<(Plan<'a>, f64), Diagnostic> {
+    fn tabled<'a>(&self, book: &FontBook, attached: &'a Attached, parts: Parts, shift: TitleShift, height: Height, (ring, center): (f64, Option<f64>)) -> Result<(Plan<'a>, f64), Diagnostic> {
         refuse_shift(self.chart_id, shift)?;
         let frame = self.table_frame(book, attached)?;
-        let solved = match solve(self, book, (attached.wheel_width, attached.wheel_height), frame.pad, parts, &attached.listed) {
+        let solved = match solve(self, book, (attached.wheel_width, attached.wheel_height), frame.pad, parts, &attached.listed, ring) {
             Ok(solved) => solved,
             Err(Unsolved::NoRoom(why)) => return Err(diag::err_chart_slot_too_small(why)),
             Err(Unsolved::Failed(e)) => return Err(e),
         };
-        let mut plan = wheel_plan(self, solved, frame, Some(attached), 0.0);
+        let mut plan = wheel_plan(self, solved, frame, Some(attached), 0.0, center);
         if let Some(authored) = attached.overridden {
             plan.diagnostics.push(crate::plot::legend::width_fallback_warning(self.chart_id, crate::plot::legend::authored_edge(authored), "bottom"));
         }
@@ -997,7 +1001,7 @@ impl PieCard<'_> {
         let filters = empty.empty.filters.as_deref().map(|line| (&self.placed.charts.title.base.subtitle.font, line));
         let no_results = crate::plot::empty::body(&empty.headline, filters, area, book)?;
         let diagnostics = whole.title.as_ref().map_or_else(Vec::new, |title| title.diagnostics.clone());
-        Ok((Plan { cx: 0.0, cy: 0.0, r: 0.0, labels: Vec::new(), title: whole.title, title_at: whole.title_at, attached: None, height: h, data_box: area, wheel_at: (0.0, 0.0), table_at: (0.0, 0.0), no_results, diagnostics }, min_height))
+        Ok((Plan { cx: 0.0, cy: 0.0, r: 0.0, labels: Vec::new(), title: whole.title, title_at: whole.title_at, attached: None, height: h, data_box: area, wheel_at: (0.0, 0.0), table_at: (0.0, 0.0), wheel: None, no_results, diagnostics }, min_height))
     }
 }
 
@@ -1013,7 +1017,8 @@ impl Family for PieCard<'_> {
     /// title to move is an internal error and a table pie takes none. The `align` is honored in none of
     /// its fields.
     fn layout(&self, c: &Constraints<PieDecisions>, book: &FontBook) -> Result<Layout<PieDecisions>, Diagnostic> {
-        c.align.refuse_unhonored("a pie")?;
+        crate::family::Align { ring: None, center: None, ..c.align.clone() }.refuse_unhonored("a pie")?;
+        let ring = (c.align.ring.unwrap_or(f64::INFINITY), c.align.center);
         let (w, shift) = (c.width, c.band.unwrap_or_default());
         let boxes = (self.boxes)(w)?;
         let whole = framed(self, book, self.title_width, w, self.pad)?;
@@ -1030,9 +1035,9 @@ impl Family for PieCard<'_> {
             None => self.decide(book, w, boxes.mode, &whole, shift)?,
         };
         let (mut plan, min_height) = match &decisions {
-            PieDecisions::Direct => self.direct(book, w, shift, boxes.natural, c.height)?,
-            PieDecisions::Hybrid(attached) => self.tabled(book, attached, LABELED, shift, c.height)?,
-            PieDecisions::Full(attached) => self.tabled(book, attached, NO_LABELS, shift, c.height)?,
+            PieDecisions::Direct => self.direct(book, w, shift, boxes.natural, c.height, ring)?,
+            PieDecisions::Hybrid(attached) => self.tabled(book, attached, LABELED, shift, c.height, ring)?,
+            PieDecisions::Full(attached) => self.tabled(book, attached, NO_LABELS, shift, c.height, ring)?,
             PieDecisions::Empty => return Err(diag::err_internal(format!("the pie {} has rows but is frozen as empty", self.chart_id))),
         };
         // A wheel pie drawn in a box other than the one it was decided in keeps its mode, never re-decided; its wheel there may sit
@@ -1041,10 +1046,11 @@ impl Family for PieCard<'_> {
             // The bare wheel is solved in the same shifted padding the drawn wheel is (`direct`).
             let (padded, _) = shift.padded(self.pad);
             let shifted = framed(self, book, self.title_width, w, padded)?;
-            plan.diagnostics.extend(self.sized_mode_warning(book, "direct", plan.r, (w, filled), shifted.pad));
+            plan.diagnostics.extend(self.sized_mode_warning(book, "direct", plan.r, (w, filled), shifted.pad, ring.0));
         }
+        let wheel = plan.wheel;
         let (root, data_box, title, diagnostics) = drawn(self, plan, w, book)?;
-        Layout::boxed(vec![root], |_| data_box, min_height, title, decisions, diagnostics)
+        Ok(Layout { wheel, ..Layout::boxed(vec![root], |_| data_box, min_height, title, decisions, diagnostics)? })
     }
 }
 
@@ -1091,7 +1097,7 @@ fn beside(right: bool, w: f64, pad: (f64, f64), table_w: f64, ink: (f64, f64)) -
 /// sits the gap past its ink (the slice labels' offset places them), so the sides mirror; a table
 /// that would cross the card's padding stops there and takes the wheel along. The title stays on
 /// the card's own corner.
-fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: Option<&'a Attached>, h: f64) -> Plan<'a> {
+fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: Option<&'a Attached>, h: f64, to: Option<f64>) -> Plan<'a> {
     let wheel = &solved.wheel;
     let mut diagnostics = frame.title.as_ref().map_or_else(Vec::new, |title| title.diagnostics.clone());
     // `WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS`: the total is drawn over the ring, measured on the hole the wheel draws.
@@ -1109,6 +1115,22 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
         let (top, bottom) = (top.max(-(rise + placed.ink_y.0)), bottom.max(rise + placed.ink_y.1));
         if reach >= 0.0 { (left, right.max(reach + placed.max_w), top, bottom) } else { (left.max(placed.max_w - reach), right, top, bottom) }
     });
+    // The center moves toward its row's line, as far as the plot holds the ink box. A table beside the wheel places itself
+    // off the center, and one that would ride above the plot holds the wheel at `floor` or under it.
+    let floor = match attached {
+        Some(a) if matches!(a.placement, Placement::Left | Placement::Right) => {
+            frame.pad.2 + match a.align {
+                LegendAlign::Start => ink.2,
+                LegendAlign::Center => a.height / 2.0 - (ink.3 - ink.2) / 2.0,
+                LegendAlign::End => a.height - ink.3,
+            }
+        }
+        _ => f64::NEG_INFINITY,
+    };
+    let (highest, lowest) = (wheel.cy.min(solved.plot.y1 + ink.2), wheel.cy.max(solved.plot.y2 - ink.3));
+    let ring = crate::family::Ring { r: wheel.r, center: wheel.cy.max(floor), highest: highest.max(floor), lowest: lowest.max(floor) };
+    let wheel = radial_fit::Wheel { cy: to.map_or(wheel.cy, |to| to.clamp(highest, lowest)), ..*wheel };
+    let wheel = &wheel;
     // Above or below the wheel the table aligns across the ink box, inside the card's padding.
     let across = |a: &Attached| {
         let (width, pad_l, pad_r) = a.across;
@@ -1149,7 +1171,7 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
     if attached.is_some() {
         frame.title_at = (frame.title_at.0 - wheel_at.0, frame.title_at.1 - wheel_at.1);
     }
-    Plan { cx: wheel.cx, cy: wheel.cy, r: wheel.r, labels: solved.placed, title: frame.title, title_at: frame.title_at, attached, height, data_box: Rect { x: solved.plot.x1, y: solved.plot.y1, width: solved.plot.x2 - solved.plot.x1, height: solved.plot.y2 - solved.plot.y1 }, wheel_at, table_at, no_results: Vec::new(), diagnostics }
+    Plan { cx: wheel.cx, cy: wheel.cy, r: wheel.r, labels: solved.placed, title: frame.title, title_at: frame.title_at, attached, height, data_box: Rect { x: solved.plot.x1, y: solved.plot.y1, width: solved.plot.x2 - solved.plot.x1, height: solved.plot.y2 - solved.plot.y1 }, wheel_at, table_at, wheel: Some(ring), no_results: Vec::new(), diagnostics }
 }
 
 /// The chart's root `<svg class="marks">`: the background, the wheel, the center total and the

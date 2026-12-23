@@ -27,7 +27,7 @@ use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
 use measure::shaped::{Font, FontBook};
 use measure::wrap::wrap_plain;
-use scene::{Attrs, Chars, Escape, Extent, Node, PathData, Role, Run, Shape, Transform};
+use scene::{Attrs, Chars, Escape, Extent, Node, Role, Run, Shape, Transform};
 
 use crate::board::band::TitleShift;
 use crate::legacy;
@@ -61,12 +61,9 @@ const PLATE_RADIUS: f64 = 3.0;
 /// placard.rs:47-48. The stripes' width and their pitch across the diagonal.
 const STRIPE_WIDTH: f64 = 1.0;
 const STRIPE_PITCH: f64 = 8.0;
-/// placard.rs:49-55. The warning glyph: its box, its size as a multiple of the body size, its stroke.
+/// The error sign's gap to the code and its side as a multiple of the body size, to whole pixels.
 const ICON_GAP: f64 = 6.0;
-const ICON_W: f64 = 13.0;
-const ICON_H: f64 = 12.0;
 const ICON_SIZE_RATIO: f64 = 1.1;
-const ICON_STROKE: f64 = 1.2;
 
 /// A CSS `font-weight` as the resolved style carries it.
 #[derive(Debug, Clone, PartialEq)]
@@ -322,8 +319,8 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
     let w = width.max(MIN_WIDTH);
     let body = &tile.message;
     let line_height = body.size * LINE_HEIGHT_RATIO;
-    let icon_height = body.size * ICON_SIZE_RATIO;
-    let icon_width = icon_height * ICON_W / ICON_H;
+    let icon_height = (body.size * ICON_SIZE_RATIO).ceil();
+    let icon_width = icon_height;
 
     let width_in = |family: &str, line: &str, size: f64| book.run(line, &Font { family, size, weight: Some(400.0), italic: false, features: &[] }).map(|run| run.advance);
     let body_width = |line: &str| width_in(&body.family, line, body.size);
@@ -394,21 +391,6 @@ pub fn plan(card: &ErrorCard, book: &FontBook, width: f64) -> Result<Plan, Diagn
 fn text_line(book: &FontBook, role: Role, at: (f64, f64), attrs: Attrs, text: &str, full: Option<&str>) -> Result<Node, Diagnostic> {
     let runs = full.map(|full| Run::Title(Chars::new(full, Escape::Quick))).into_iter().chain([Run::Chars(Chars::new(text, Escape::Quick))]).collect();
     crate::text::node(book, role, at, attrs, runs).map_err(diag::err_internal)
-}
-
-/// placard.rs:284. The warning glyph: an outlined triangle with a bang, drawn from primitives in a
-/// 13 x 12 box scaled to `height`, never a font glyph.
-fn warning_glyph(x: f64, y: f64, height: f64, ink: &str) -> Node {
-    let scale = height / ICON_H;
-    let outline = PathData::new().move_to(6.5, 0.9).line_to(12.3, 11.1).line_to(0.7, 11.1).close();
-    let bang = PathData::new().move_to(6.5, 4.3).line_to(6.5, 7.7);
-    let stroked = || Attrs::new().quick("fill", "none").quick("stroke", ink).num("stroke-width", ICON_STROKE);
-    let parts = vec![
-        Node::path(Role::Chrome, outline, stroked().quick("stroke-linejoin", "round")),
-        Node::path(Role::Chrome, bang, stroked().quick("stroke-linecap", "round")),
-        Node::circle(Role::Chrome, (6.5, 9.3), 0.7, Attrs::new().quick("fill", ink)),
-    ];
-    Node::group(Role::Chrome, Attrs::new(), parts).translate(x, y).with_transform(Transform::Scale(scale))
 }
 
 /// placard.rs:305. The stripe fill: 45 degree hairlines, a static pattern a raster export keeps.
@@ -507,8 +489,9 @@ pub fn draw(card: &ErrorCard, plan: &Plan, height: f64, book: &FontBook) -> Resu
     ));
 
     let mut y = plate_top + PLATE_PAD_Y;
-    let icon_width = plan.icon_height * ICON_W / ICON_H;
-    children.push(warning_glyph(left, y + (line_height - plan.icon_height) / 2.0, plan.icon_height, ink));
+    let icon_width = plan.icon_height;
+    let sign_base = (y + (line_height + plan.icon_height) / 2.0).round();
+    children.push(crate::board::cut_marker::negative_octagon((left, sign_base), plan.icon_height, Attrs::new().set("fill", ink)));
     let face = |family: &str| {
         Attrs::new().num("font-size", body.size).quick("font-weight", "normal").quick("font-family", family.to_string())
     };

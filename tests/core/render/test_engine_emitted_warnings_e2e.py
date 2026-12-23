@@ -99,7 +99,7 @@ def test_bars_wider_than_their_numeric_x_step_warn_about_the_band_width() -> Non
 
 
 def test_asked_for_labels_with_no_room_are_left_out_and_told() -> None:
-    rows = [f"{{c: cat{i:02d}, v: 7.46761}}" for i in range(40)]
+    rows = [f"{{c: cat{i:03d}, v: 7.46761}}" for i in range(150)]
     chart = (
         "    type: line\n    x: c\n    y: v\n"
         "    style:\n      marks:\n        line:\n          labels:\n            visible: true"

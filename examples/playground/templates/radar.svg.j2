@@ -19,7 +19,8 @@ options:
     description: Gridline rings between the center and the outer ring.
   value_format:
     type: string
-    default: ',.0f'
+    default: null
+    description: d3-format spec for ring numbers and tooltips. Unset, a ring number takes the places its value needs, two at most where the step never ends, and a tooltip rounds to a whole number.
 ---#}
 {% set p = options %}
 {% set axis_col = channels.x %}
@@ -64,14 +65,94 @@ options:
 {% set step = 2 * math.pi / n %}
 {% set radial = d3.scale_linear([0, top], [0, rad]) %}
 {% macro pt(i, r) %}{{ (cx + r * math.sin(step * i))|round(2) }},{{ (cy - r * math.cos(step * i))|round(2) }}{% endmacro %}
-{# One-ink outlines would run through the scale numbers, so those paint last, each on its own backing, where the rings leave room for one. #}
-{% set backed = ink and radial(top / p.rings) >= small %}
+{% set drawn = namespace(list=[]) %}
+{% for s in ns.series %}
+  {% set vs = namespace(list=[]) %}
+  {% for a in ns.axes %}
+    {% for r in rows if (r[axis_col] | string) == a and (not series_col or (r[series_col] | string) == s) %}
+      {% set vs.list = vs.list + [r[value_col] | float] %}
+    {% endfor %}
+  {% endfor %}
+  {% set xy = namespace(list=[]) %}
+  {% for v in vs.list %}
+    {% set rr = radial(v) %}
+    {% set xy.list = xy.list + [(cx + rr * math.sin(step * loop.index0), cy - rr * math.cos(step * loop.index0))] %}
+  {% endfor %}
+  {% set drawn.list = drawn.list + [{"name": s, "values": vs.list, "xy": xy.list, "width": lines[loop.index0 if series_col else 1].width if ink else 2}] %}
+{% endfor %}
+{# Ring numbers sit on their ring lines, all in the middle of one wedge: the one where data lines touch the fewest of them, then the one nearest 2 o'clock, then the higher one. A wedge too flat to keep neighbors apart is out; if every wedge is, the numbers thin from the outer ring inward. #}
+{% set hh = small * 0.36 %}
+{# A ring number is its ring's value, so it takes the places the step needs, zeros trimmed like an axis. #}
+{% set step_value = top / p.rings %}
+{% set need = namespace(places=2) %}
+{% for d in range(6, -1, -1) %}
+  {% if (step_value - (step_value | round(d))) | abs < step_value * 0.000000001 %}{% set need.places = d %}{% endif %}
+{% endfor %}
+{% set ring_format = p.value_format or ",." ~ need.places ~ "~f" %}
+{% set tip_format = p.value_format or ",.0f" %}
+{% set pick = namespace(key=none, wedge=0, rings=[]) %}
+{% for stride in range(1, p.rings + 1) %}
+  {% if pick.key is none %}
+    {% set nums = namespace(list=[]) %}
+    {% for k in range(1, p.rings + 1) if (p.rings - k) % stride == 0 %}
+      {% set word = (top * k / p.rings) | format(ring_format) %}
+      {% set nums.list = nums.list + [{"k": k, "text": word, "half": text_width(word, small) / 2, "at": radial(top * k / p.rings) * math.cos(step / 2)}] %}
+    {% endfor %}
+    {% for w in range(n) %}
+      {% set mid = step * (w + 0.5) %}
+      {% set ux = math.sin(mid) %}{% set uy = math.cos(mid) %}
+      {% set crowd = namespace(v=false, hits=0, prev=none) %}
+      {% for m in nums.list %}
+        {% if crowd.prev is not none %}
+          {% set apart = m.at - crowd.prev.at %}
+          {% if apart * (ux | abs) < m.half + crowd.prev.half + 2 and apart * (uy | abs) < 2 * hh + 2 %}{% set crowd.v = true %}{% endif %}
+        {% endif %}
+        {% set crowd.prev = m %}
+      {% endfor %}
+      {% if not crowd.v %}
+        {% for m in nums.list %}
+          {% set mx = cx + m.at * ux %}{% set my = cy - m.at * uy %}
+          {% set touch = namespace(v=false) %}
+          {% for d in drawn.list %}
+            {% set a = m.half + d.width / 2 %}{% set b = hh + d.width / 2 %}
+            {# A number can reach past its own wedge, so the edges either side count too. #}
+            {% for i in [w - 1, w, w + 1] %}
+              {% set from = d.xy[i % n] %}{% set to = d.xy[(i + 1) % n] %}
+              {% if [from[0], to[0]] | min <= mx + a and [from[0], to[0]] | max >= mx - a and [from[1], to[1]] | min <= my + b and [from[1], to[1]] | max >= my - b %}
+                {% set side = namespace(low=0, high=0) %}
+                {% for px in [mx - a, mx + a] %}{% for py in [my - b, my + b] %}
+                  {% set z = (to[0] - from[0]) * (py - from[1]) - (to[1] - from[1]) * (px - from[0]) %}
+                  {% set side.low = [side.low, z] | min %}{% set side.high = [side.high, z] | max %}
+                {% endfor %}{% endfor %}
+                {% if side.low < 0 and side.high > 0 %}{% set touch.v = true %}{% endif %}
+              {% endif %}
+            {% endfor %}
+          {% endfor %}
+          {% if touch.v %}{% set crowd.hits = crowd.hits + 1 %}{% endif %}
+        {% endfor %}
+        {% set off = (mid - math.pi / 3) | abs %}
+        {% set key = [crowd.hits, [off, 2 * math.pi - off] | min | round(6), [mid, 2 * math.pi - mid] | min | round(6)] %}
+        {% if pick.key is none or key < pick.key %}
+          {% set pick.key = key %}{% set pick.wedge = w %}{% set pick.rings = nums.list %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+  {% endif %}
+{% endfor %}
+{% set mid = step * (pick.wedge + 0.5) %}
+{% set numbered = pick.rings | map(attribute="k") | list %}
 <g font-family="{{ style.font.family }}">
 {% for k in range(1, p.rings + 1) %}
   {% set rr = radial(top * k / p.rings) %}
+  {% if k in numbered %}
+  {# The ring runs from just past its number, round every spoke, to just short of it. #}
+  {% set m = pick.rings | selectattr("k", "equalto", k) | first %}
+  {% set tx = math.cos(mid) %}{% set ty = math.sin(mid) %}
+  {% set gap = [(m.half + 3) / ([tx | abs, 0.001] | max), (hh + 3) / ([ty | abs, 0.001] | max), rr * math.sin(step / 2)] | min %}
+  {% set mx = cx + m.at * math.sin(mid) %}{% set my = cy - m.at * math.cos(mid) %}
+  <polyline points="{{ (mx + gap * tx)|round(2) }},{{ (my + gap * ty)|round(2) }} {% for i in range(1, n + 1) %}{{ pt(pick.wedge + i, rr) }} {% endfor %}{{ (mx - gap * tx)|round(2) }},{{ (my - gap * ty)|round(2) }}" fill="none" stroke="{{ style.charts.axis.grid.color }}"/>
+  {% else %}
   <polygon points="{% for i in range(n) %}{{ pt(i, rr) }} {% endfor %}" fill="none" stroke="{{ style.charts.axis.grid.color }}"/>
-  {% if not backed %}
-  <text x="{{ (cx + 4)|round(1) }}" y="{{ (cy - rr)|round(1) }}" dy="-0.3em" font-size="{{ small }}" fill="{{ style.fonts.secondary.color }}">{{ (top * k / p.rings) | format(p.value_format) }}</text>
   {% endif %}
 {% endfor %}
 {% for a in ns.axes %}
@@ -81,35 +162,25 @@ options:
   <line x1="{{ cx|round(2) }}" y1="{{ cy|round(2) }}" x2="{{ (cx + rad * sx)|round(2) }}" y2="{{ (cy - rad * sy)|round(2) }}" stroke="{{ style.charts.axis.grid.color }}"/>
   <text x="{{ (cx + (rad + 8) * sx)|round(1) }}" y="{{ (cy - (rad + 8) * sy + small * 0.5 * (1 - sy) - (small * 1.3 if sy > 0.9 else 0))|round(1) }}" dy="{{ '-0.15em' if sy > 0.5 else '0.2em' }}" text-anchor="{{ 'middle' if sx | abs < 0.1 else ('start' if sx > 0 else 'end') }}" font-size="{{ small }}" fill="{{ style.font.color }}">{{ a }}</text>
 {% endfor %}
-{% for s in ns.series %}
+{% for d in drawn.list %}
+  {% set s = d.name %}
   {% set c = ink if ink else (color_for(s, series_col) if series_col else style.charts.color.categorical.single_series_palette[0]) %}
   {% set line = lines[loop.index0] if series_col else lines[1] %}
-  {% set vs = namespace(list=[]) %}
-  {% for a in ns.axes %}
-    {% for r in rows if (r[axis_col] | string) == a and (not series_col or (r[series_col] | string) == s) %}
-      {% set vs.list = vs.list + [r[value_col] | float] %}
-    {% endfor %}
-  {% endfor %}
   <g>
-    <polygon points="{% for v in vs.list %}{{ pt(loop.index0, radial(v)) }} {% endfor %}" {% if ink %}fill="none" stroke="{{ c }}" stroke-width="{{ line.width }}" stroke-dasharray="{{ line.dash }}" stroke-linecap="round"{% else %}fill="{{ c }}" fill-opacity="0.15" stroke="{{ c }}" stroke-width="2"{% endif %} stroke-linejoin="round"/>
-  {% for v in vs.list %}
+    <polygon points="{% for v in d['values'] %}{{ pt(loop.index0, radial(v)) }} {% endfor %}" {% if ink %}fill="none" stroke="{{ c }}" stroke-width="{{ line.width }}" stroke-dasharray="{{ line.dash }}" stroke-linecap="round"{% else %}fill="{{ c }}" fill-opacity="0.15" stroke="{{ c }}" stroke-width="2"{% endif %} stroke-linejoin="round"/>
+  {% for v in d['values'] %}
     {% set rr = radial(v) %}
     {% if ink %}
-    <rect x="{{ (cx + rr * math.sin(step * loop.index0) - 3.5)|round(2) }}" y="{{ (cy - rr * math.cos(step * loop.index0) - 3.5)|round(2) }}" width="7" height="7" fill="{{ c if line.filled else style.background }}" stroke="{{ c }}" stroke-width="1.5"><title>{{ (s ~ ", ") if series_col else "" }}{{ ns.axes[loop.index0] }}: {{ v | format(p.value_format) }}</title></rect>
+    <rect x="{{ (cx + rr * math.sin(step * loop.index0) - 3.5)|round(2) }}" y="{{ (cy - rr * math.cos(step * loop.index0) - 3.5)|round(2) }}" width="7" height="7" fill="{{ c if line.filled else style.background }}" stroke="{{ c }}" stroke-width="1.5"><title>{{ (s ~ ", ") if series_col else "" }}{{ ns.axes[loop.index0] }}: {{ v | format(tip_format) }}</title></rect>
     {% else %}
-    <circle cx="{{ (cx + rr * math.sin(step * loop.index0))|round(2) }}" cy="{{ (cy - rr * math.cos(step * loop.index0))|round(2) }}" r="3.5" fill="{{ c }}" stroke="{{ style.background }}"><title>{{ (s ~ ", ") if series_col else "" }}{{ ns.axes[loop.index0] }}: {{ v | format(p.value_format) }}</title></circle>
+    <circle cx="{{ (cx + rr * math.sin(step * loop.index0))|round(2) }}" cy="{{ (cy - rr * math.cos(step * loop.index0))|round(2) }}" r="3.5" fill="{{ c }}" stroke="{{ style.background }}"><title>{{ (s ~ ", ") if series_col else "" }}{{ ns.axes[loop.index0] }}: {{ v | format(tip_format) }}</title></circle>
     {% endif %}
   {% endfor %}
   </g>
 {% endfor %}
-{% if backed %}
-  {% for k in range(1, p.rings + 1) %}
-    {% set rr = radial(top * k / p.rings) %}
-    {% set t = (top * k / p.rings) | format(p.value_format) %}
-  <rect x="{{ (cx + 6)|round(1) }}" y="{{ (cy - rr - small * 1.15)|round(1) }}" width="{{ (text_width(t, small) + 3)|round(1) }}" height="{{ small|round(1) }}" fill="{{ style.background }}"/>
-  <text x="{{ (cx + 7)|round(1) }}" y="{{ (cy - rr)|round(1) }}" dy="-0.3em" font-size="{{ small }}" fill="{{ style.fonts.secondary.color }}">{{ t }}</text>
-  {% endfor %}
-{% endif %}
+{% for m in pick.rings %}
+  <text x="{{ (cx + m.at * math.sin(mid))|round(1) }}" y="{{ (cy - m.at * math.cos(mid))|round(1) }}" dy="0.35em" text-anchor="middle" font-size="{{ small }}" fill="{{ style.font.color }}">{{ m.text }}</text>
+{% endfor %}
 {% if series_col %}
   {% set lx = namespace(x=0) %}
   {% for s in ns.series %}

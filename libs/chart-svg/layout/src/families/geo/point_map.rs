@@ -415,7 +415,7 @@ impl BaselineKey {
         picks.dedup();
         let entries = picks
             .into_iter()
-            .map(|i| Ok((symbol_radius(sizes.areas[i]), sizes.labels[i].clone(), face.advance(book, &sizes.labels[i])?)))
+            .map(|i| Ok((symbol_radius(sizes.areas[i]), sizes.labels[i].as_ref().to_string(), face.advance(book, sizes.labels[i].as_ref())?)))
             .collect::<Result<Vec<_>, String>>()
             .map_err(diag::err_internal)?;
         let tallest = entries.iter().map(|(r, ..)| 2.0 * r).fold(face.size, f64::max);

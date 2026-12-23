@@ -891,6 +891,10 @@ fn control_group(
         let list = control.options.iter().map(|option| d3rs::py_str::json_string(option)).collect::<Vec<_>>().join(", ");
         attrs = attrs.set("data-dbt-options", format!("[{list}]"));
     }
+    if !control.option_labels.is_empty() {
+        let list = control.option_labels.iter().map(|label| d3rs::py_str::json_string(label)).collect::<Vec<_>>().join(", ");
+        attrs = attrs.set("data-dbt-option-labels", format!("[{list}]"));
+    }
     if !control.option_counts.is_empty() {
         let pairs = control.option_counts.iter().map(|(n, text)| format!("[{n}, {}]", d3rs::py_str::json_string(text))).collect::<Vec<_>>().join(", ");
         attrs = attrs.set("data-dbt-option-counts", format!("[{pairs}]"));

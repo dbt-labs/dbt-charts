@@ -1,0 +1,3 @@
+kind: Fixes
+body: A scatter whose data ends on a round step, such as 0.2 to 0.4, no longer fails with an internal error.
+time: 2026-12-23T11:50:00.000000-08:00

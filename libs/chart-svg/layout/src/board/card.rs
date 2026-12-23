@@ -91,21 +91,30 @@ pub fn card_layers(content: Vec<Node>, (width, height): (f64, f64), radius: f64,
         let attrs = Attrs::new().set("class", "dbt-card-shadow").set("fill", fill).set("style", filter).set_if(grows, "data-dbt-flow-bg", "");
         nodes.push(Node::new(Role::Chrome, attrs, Shape::Rect { x: 0.0, y: 0.0, w: width, h: height, rx: radius }));
     }
-    if radius > 0.0 {
-        // The clip id is the geometry itself: two cards sharing an id share a shape.
-        let mut id = format!("dbt-card-clip-{}-{}-{}", numeric(width), numeric(height), numeric(radius));
-        if let Some(placement) = grows_with {
-            // `#` cannot sit in an id `url()` names.
-            id = format!("{id}-{}", placement.replace('#', "-"));
-        }
-        let rect = Node::new(Role::Chrome, Attrs::new().set_if(grows, "data-dbt-flow-bg", ""), Shape::Rect { x: 0.0, y: 0.0, w: width, h: height, rx: radius });
-        nodes.push(Node::new(Role::Chrome, Attrs::new().set("id", id.as_str()), Shape::ClipPath(vec![rect])));
-        nodes.push(Node::group(Role::Chrome, Attrs::new().set("clip-path", format!("url(#{id})")), content));
-    } else {
-        nodes.extend(content);
-    }
+    nodes.extend(round_clipped(content, (width, height), radius, grows_with));
     nodes.extend(border.and_then(|border| border_rect(width, height, border, "dbt-card-border", grows)));
     Ok(nodes)
+}
+
+/// `content` clipped to a `width` x `height` box with corner `radius`, so a square fill inside it
+/// cannot paint past the rounded corners; unclipped when the radius is zero. `grows_with` is the
+/// placement key of a box a live page grows, whose clip takes an id of its own.
+pub fn round_clipped(content: Vec<Node>, (width, height): (f64, f64), radius: f64, grows_with: Option<&str>) -> Vec<Node> {
+    if radius <= 0.0 {
+        return content;
+    }
+    let grows = grows_with.is_some();
+    // The clip id is the geometry itself: two boxes sharing an id share a shape.
+    let mut id = format!("dbt-card-clip-{}-{}-{}", numeric(width), numeric(height), numeric(radius));
+    if let Some(placement) = grows_with {
+        // `#` cannot sit in an id `url()` names.
+        id = format!("{id}-{}", placement.replace('#', "-"));
+    }
+    let rect = Node::new(Role::Chrome, Attrs::new().set_if(grows, "data-dbt-flow-bg", ""), Shape::Rect { x: 0.0, y: 0.0, w: width, h: height, rx: radius });
+    vec![
+        Node::new(Role::Chrome, Attrs::new().set("id", id.as_str()), Shape::ClipPath(vec![rect])),
+        Node::group(Role::Chrome, Attrs::new().set("clip-path", format!("url(#{id})")), content),
+    ]
 }
 
 #[cfg(test)]

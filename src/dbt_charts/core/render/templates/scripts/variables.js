@@ -991,10 +991,19 @@
     function _committedList(el) {
         var raw = el.getAttribute('data-dbt-value') || '';
         if (raw === '') return [];
-        try {
-            var parsed = JSON.parse(raw);
-            return Array.isArray(parsed) ? parsed : [raw];
-        } catch (e) { return [raw]; }
+        var parsed;
+        try { parsed = JSON.parse(raw); } catch (e) { return [raw]; }
+        if (!Array.isArray(parsed)) return [raw];
+        /*{# Options are text, so a typed member reads as the option it names: #}*/
+        /*{# true as "true" or "True", and 1.0, which JSON reads as 1, as "1.0". #}*/
+        var named = new Map();
+        if (parsed.some(function(v) { return typeof v === 'number' || typeof v === 'boolean'; })) {
+            _parseOptions(el, 'data-dbt-options').forEach(function(o) {
+                var word = o.toLowerCase();
+                named.set(word === 'true' || word === 'false' ? word === 'true' : Number(o), o);
+            });
+        }
+        return parsed.map(function(v) { return named.has(v) ? named.get(v) : v; });
     }
 
     /*{# Every row lit from `chosen` and nothing else — the unset row exactly #}*/
@@ -1034,6 +1043,21 @@
     function _parseOptions(el, attr) {
         var raw = el.getAttribute(attr);
         return raw ? JSON.parse(raw) : [];
+    }
+
+    /*{# What a value reads as: its label when the options carry labels, else #}*/
+    /*{# the value. Only text drawn goes through it; what is committed, matched #}*/
+    /*{# or keyed on stays the value. #}*/
+    function _optionText(el) {
+        var labels = _parseOptions(el, 'data-dbt-option-labels');
+        var byValue = new Map();
+        _parseOptions(el, 'data-dbt-options').forEach(function(v, i) {
+            if (i < labels.length) byValue.set(String(v), labels[i]);
+        });
+        return function(value) {
+            var text = String(value);
+            return byValue.has(text) ? byValue.get(text) : text;
+        };
     }
 
     /*{# The card, the unset row, and the search bar; member rows are drawn #}*/
@@ -1148,6 +1172,7 @@
     /*{# then "+N" for the rest. Only a live page draws them: an export keeps #}*/
     /*{# the summary the render wrote. #}*/
     function _drawPills(el, chosen, words) {
+        var shown = _optionText(el);
         var field = el.querySelector('[data-dbt-field]');
         var drawn = _drawnValueText(el, field);
         var old = el.querySelector('.dbt-select-pills');
@@ -1201,26 +1226,27 @@
                 + ' M' + (cx + r) + ' ' + (cy - r) + ' L' + (cx - r) + ' ' + (cy + r)}, close);
         }
         var x = left;
-        var shown = 0;
+        var fitted = 0;
         for (var i = 0; i < chosen.length; i++) {
-            var label = String(chosen[i]);
+            var value = String(chosen[i]);
+            var label = shown(value);
             var room = right - x - badge(chosen.length - i - 1);
             var whole = measure(label) + _PILL_PAD + _PILL_X;
             if (whole <= room) {
-                pill(x, whole, label, label);
-            } else if (room >= _PILL_MIN || (!shown && room > _PILL_PAD + _PILL_X)) {
-                pill(x, room, cut(label, room - _PILL_PAD - _PILL_X), label);
+                pill(x, whole, label, value);
+            } else if (room >= _PILL_MIN || (!fitted && room > _PILL_PAD + _PILL_X)) {
+                pill(x, room, cut(label, room - _PILL_PAD - _PILL_X), value);
                 x += room + _PILL_GAP;
-                shown++;
+                fitted++;
                 break;
             } else {
                 break;
             }
             x += whole + _PILL_GAP;
-            shown++;
+            fitted++;
         }
-        if (shown < chosen.length) {
-            pill(x, measure('+' + (chosen.length - shown)) + 2 * _PILL_PAD, '+' + (chosen.length - shown), null);
+        if (fitted < chosen.length) {
+            pill(x, measure('+' + (chosen.length - fitted)) + 2 * _PILL_PAD, '+' + (chosen.length - fitted), null);
         }
         probe.remove();
     }
@@ -1231,6 +1257,8 @@
     /*{# against SVG unchanged. #}*/
     function _bindSelect(el, name) {
         var values = _parseOptions(el, 'data-dbt-options');
+        var shown = _optionText(el);
+        var texts = values.map(shown);
         /*{# [count, text] per value, aligned with the values, when the options #}*/
         /*{# carry counts: the number is what a count sort compares, the text is #}*/
         /*{# what the row draws, already in the board's format. #}*/
@@ -1260,7 +1288,7 @@
             ? ['', 'asc', 'desc', 'count-desc', 'count-asc'] : ['', 'asc', 'desc'];
         var selectedOnly = false;
         var chosen = _committedList(el);
-        var lowered = values.map(function(v) { return String(v).toLowerCase(); });
+        var lowered = texts.map(function(text) { return text.toLowerCase(); });
         /*{# Value indexes in the current sort; '' is the order they came in. #}*/
         var ordered = values.map(function(_, i) { return i; });
         /*{# A row is built the first time it is drawn, then reused. #}*/
@@ -1276,7 +1304,7 @@
             if (counts.length) {
                 var label = document.createElement('span');
                 label.className = 'dbt-select-label';
-                label.textContent = values[i];
+                label.textContent = texts[i];
                 var count = document.createElement('span');
                 count.className = 'dbt-select-count';
                 count.textContent = counts[i][1];
@@ -1284,7 +1312,7 @@
                 opt.append(label, count);
                 opt.setAttribute('data-count', counts[i][0]);
             } else {
-                opt.textContent = values[i];
+                opt.textContent = texts[i];
             }
             rows[i] = opt;
             return opt;
@@ -1337,7 +1365,7 @@
                 ordered.sort(function(a, b) {
                     var by = byCount
                         ? counts[a][0] - counts[b][0]
-                        : _OPTION_COLLATOR.compare(String(values[a]), String(values[b]));
+                        : _OPTION_COLLATOR.compare(texts[a], texts[b]);
                     return how === 'desc' || how === 'count-desc' ? -by : by;
                 });
             }
@@ -1457,7 +1485,7 @@
             if (!multi) {
                 close();
                 _drawCommitted(el, opt.hasAttribute('data-unset')
-                    ? el.getAttribute('data-dbt-unset-label') : opt.getAttribute('data-value'));
+                    ? el.getAttribute('data-dbt-unset-label') : shown(opt.getAttribute('data-value')));
                 updateVariable(name, opt.getAttribute('data-value'));
                 return;
             }
@@ -1486,8 +1514,8 @@
             /*{# The render's own summary, ahead of it: the count, then the first tick. #}*/
             /*{# The render also cuts it to the field; this draws it whole meanwhile. #}*/
             _drawCommitted(el, chosen.length > 1
-                ? _fill(words.selection_summary, {first: chosen[0], n: chosen.length})
-                : chosen.length ? chosen[0] : el.getAttribute('data-dbt-unset-label'));
+                ? _fill(words.selection_summary, {first: shown(chosen[0]), n: chosen.length})
+                : chosen.length ? shown(chosen[0]) : el.getAttribute('data-dbt-unset-label'));
             _drawPills(el, chosen, words);
             if (field) chips(chosen);
             updateVariable(name, chosen.length ? chosen : '');
@@ -1507,12 +1535,12 @@
                 chip.setAttribute('data-value', v);
                 var label = document.createElement('span');
                 label.className = 'dbt-select-chip-label';
-                label.textContent = v;
-                label.title = v;
+                label.textContent = shown(v);
+                label.title = shown(v);
                 var x = document.createElement('button');
                 x.type = 'button';
                 x.className = 'dbt-select-chip-x';
-                x.setAttribute('aria-label', _fill(words.remove_value, {value: v}));
+                x.setAttribute('aria-label', _fill(words.remove_value, {value: shown(v)}));
                 chip.append(label, x);
                 field.insertBefore(chip, search);
             });
@@ -2008,7 +2036,8 @@
         function footer(range) {
             var foot = document.createElement('div');
             foot.className = 'dbt-cal-footer';
-            if (canUnset && (range[0] !== null || range[1] !== null)) {
+            /*{# `all_time` is a value with neither end, so the range alone can't tell. #}*/
+            if (canUnset && (range[0] !== null || range[1] !== null || presetRanges[active])) {
                 var clearAction = document.createElement('button');
                 clearAction.type = 'button';
                 clearAction.className = 'dbt-cal-action';

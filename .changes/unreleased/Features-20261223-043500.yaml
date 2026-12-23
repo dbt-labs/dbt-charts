@@ -1,0 +1,3 @@
+kind: Features
+body: A written-out option can carry a label. Write `options.static` entries as `{value, label}` and a select, multiselect or radio shows the label while queries and page links keep the value.
+time: 2026-12-23T04:35:00.000000-08:00

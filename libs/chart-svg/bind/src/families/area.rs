@@ -26,7 +26,7 @@ use crate::bound::{self, AreaStyle, EdgeInk, LineStyle, Mark};
 use crate::category_colors::CategoryColorScale;
 use crate::derived::Placed;
 use crate::layers;
-use crate::families::line::{attempt_labels, authored_point_size, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, labels_unplaced, read_stroke, series_color, shape_curve, wide_series, Kind, Pile};
+use crate::families::line::{attempt_labels, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, labels_unplaced, pointed, read_stroke, series_color, shape_curve, wide_series, Kind, Pile};
 use crate::run::RunResult;
 
 /// The area's walked leaves as the engine's resolve bakes them. A chart that overlaps series
@@ -47,7 +47,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
     let overlaps = !piled && (series_color(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str())).is_some() || wide_series(&chart.cartesian.y) || !chart.layers.is_empty());
     if overlaps {
         let line = &marks.line;
-        let edge = LineStyle { ink: ink_of(&line.stroke.color), point_size: authored_point_size(&marks.point.size), ..read_stroke(&line.stroke, curve, line.halo_pad, (LineCap::Butt, LineJoin::Miter))? };
+        let edge = pointed(LineStyle { ink: ink_of(&line.stroke.color), ..read_stroke(&line.stroke, curve, line.halo_pad, (LineCap::Butt, LineJoin::Miter))? }, &marks.point)?;
         return Ok(Mark::Areas(AreaStyle { stacked: false, opacity: fill.opacity.get(), backdrop: fill.backdrop, edge, scoped: false, clip: false, total: None }));
     }
     let stacked = &fill.stacked;
@@ -61,7 +61,8 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
         Engine::Value(width) => Some(width.get()),
     };
     let (Some(Engine::Value(cap)), Some(Engine::Value(join))) = (&stroke.cap, &stroke.join) else { return Err(incomplete()) };
-    let edge = LineStyle { halo_pad: stacked.halo_pad, curve, width, dash, point_size: authored_point_size(&marks.point.size), cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None, fill_between: None };
+    let edge = LineStyle { halo_pad: stacked.halo_pad, curve, width, dash, point_size: None, cap: *cap, join: *join, connect: false, x_padding: 0.0, ink: ink_of(&stroke.color), point_color: None, ring: None, point_opacity: None, point_stroke_width: None, labels: None, link_open: LinkOpen::Page, clip: false, cut: None, patches: Default::default(), point_ceiling: None, band_step: None, unfit_dash: None, fill_between: None };
+    let edge = pointed(edge, &marks.point)?;
     // A pile paints each band's perimeter in the stroke's own color, which the engine's resolve requires of it.
     if piled && edge.ink == EdgeInk::Series {
         return Err(Diagnostic::refused("area: stacked area's line_mark.stroke.color is required"));
@@ -81,8 +82,7 @@ pub(crate) fn layer_style(marks: &AreaChartMarksStyle, band: bool) -> Result<Are
     let stroke = &marks.line.stroke;
     // An area layer's step over a band x is always connected.
     let band_step = (band && curve == d3rs::shape::Curve::Step).then_some(bound::BandStep { dated: false, disconnected: false, share: 1.0, cap: LineCap::Butt });
-    let edge = LineStyle { ink: ink_of(&stroke.color), point_size: authored_point_size(&marks.point.size), band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? };
-    let edge = LineStyle { point_color: super::line::authored_point_color(&marks.point), ring: super::line::point_ring(&marks.point)?, ..edge };
+    let edge = pointed(LineStyle { ink: ink_of(&stroke.color), band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? }, &marks.point)?;
     Ok(AreaStyle { stacked: false, opacity: marks.area.opacity.get(), backdrop: marks.area.backdrop, edge, scoped: false, clip: false, total: None })
 }
 

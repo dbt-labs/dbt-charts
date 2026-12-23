@@ -92,17 +92,14 @@ pub fn independent(family: Family, setting: Option<Setting>, values: &[f64]) -> 
     }
 }
 
-/// A scatter x: a percent format anchors, an authored domain, log scale or `auto` zero is
-/// left unbaked (`Free`), any other column takes the y law of a line.
-pub fn scatter_x(setting: Option<Setting>, domain_or_log: bool, percent_format: bool, values: &[f64]) -> Zero {
+/// A scatter x: an authored domain, log scale or `auto` zero is left unbaked (`Free`), any
+/// other column takes the y law of a line.
+pub fn scatter_x(setting: Option<Setting>, domain_or_log: bool, values: &[f64]) -> Zero {
     if let Some(pin) = setting.and_then(Setting::pin) {
         return Zero::Pinned(pin);
     }
     if domain_or_log || setting == Some(Setting::Auto) {
         return Zero::Free;
-    }
-    if percent_format {
-        return Zero::Anchored;
     }
     extent(values).map_or(Zero::Free, |extent| smart(None, extent, true))
 }
@@ -258,10 +255,8 @@ mod tests {
 
     #[test]
     fn auto_zero_counts_as_authored_and_skips_the_scatter_x_bake() {
-        assert_eq!(scatter_x(None, false, true, &[40.0, 90.0]), Zero::Anchored);
-        assert_eq!(scatter_x(Some(Setting::Auto), false, true, &[40.0, 90.0]), Zero::Free);
-        assert_eq!(scatter_x(None, false, false, &[10.0, 2020.0]), Zero::Anchored);
-        assert_eq!(scatter_x(Some(Setting::Auto), false, false, &[10.0, 2020.0]), Zero::Free);
+        assert_eq!(scatter_x(None, false, &[10.0, 2020.0]), Zero::Anchored);
+        assert_eq!(scatter_x(Some(Setting::Auto), false, &[10.0, 2020.0]), Zero::Free);
     }
 
     #[test]
@@ -271,11 +266,13 @@ mod tests {
         }
     }
 
+    /// A percent column is a ratio like any other: the format does not decide the zero.
     #[test]
-    fn scatter_x_anchors_percent_and_zooms_far_columns() {
-        assert_eq!(scatter_x(None, false, true, &[40.0, 90.0]), Zero::Anchored);
-        assert_eq!(scatter_x(None, false, false, &[1990.0, 2020.0]), Zero::Free);
-        assert_eq!(scatter_x(None, false, false, &[10.0, 2020.0]), Zero::Anchored);
-        assert_eq!(scatter_x(None, true, true, &[1990.0, 2020.0]), Zero::Free);
+    fn scatter_x_follows_the_smart_law() {
+        assert_eq!(scatter_x(None, false, &[0.62, 0.77]), Zero::Free);
+        assert_eq!(scatter_x(None, false, &[0.05, 0.8]), Zero::Anchored);
+        assert_eq!(scatter_x(None, false, &[1990.0, 2020.0]), Zero::Free);
+        assert_eq!(scatter_x(None, false, &[10.0, 2020.0]), Zero::Anchored);
+        assert_eq!(scatter_x(None, true, &[1990.0, 2020.0]), Zero::Free);
     }
 }

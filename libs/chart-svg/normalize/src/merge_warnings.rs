@@ -323,3 +323,60 @@ pub(crate) fn restated(
     }
     Ok(out)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::{leaves, restated};
+    use board_model::board::theme::THEME_SOURCES;
+    use board_model::board::Board;
+    use model_core::{parse, Tri};
+    use std::collections::HashSet;
+
+    #[test]
+    fn no_built_in_theme_emits_warn_restated_style() -> Result<(), String> {
+        let mut found = Vec::new();
+        for (name, text) in THEME_SOURCES {
+            if *name == "_base" || name.starts_with("diagnostics-") {
+                continue;
+            }
+            let node = yaml::parse_node(text).map_err(|e| format!("{name}: {e:?}"))?;
+            let parsed = parse::<Board>(&node, None);
+            assert!(parsed.errors.is_empty(), "{name}: {:?}", parsed.errors);
+            let mut own = parsed.twin;
+            let entries = match std::mem::take(&mut own.body.extends) {
+                Tri::Value(e) => e.0,
+                Tri::Unset | Tri::Null => Vec::new(),
+            };
+            // In `Slot::merge` (`model-derive/src/expand.rs`), setting `<slot>.extends` resets
+            // inherited sibling fields on `<slot>`, so re-specifying a sibling field there is
+            // load-bearing rather than a restatement.
+            let reset_slots: HashSet<String> = leaves(&own)
+                .into_iter()
+                .filter_map(|(p, _)| p.strip_suffix(".extends").map(str::to_string))
+                .collect();
+            let warnings =
+                restated(&own, &entries, &[], &entries, 0, "").map_err(|e| format!("{name}: {e}"))?;
+            for w in warnings {
+                let path = w
+                    .diagnostic
+                    .path
+                    .as_ref()
+                    .map(ToString::to_string)
+                    .unwrap_or_default();
+                let under_reset_slot = path
+                    .rsplit_once('.')
+                    .is_some_and(|(slot, _)| reset_slots.contains(slot));
+                if !under_reset_slot {
+                    found.push(format!("{name}.yaml: {}", w.message()));
+                }
+            }
+        }
+        assert!(
+            found.is_empty(),
+            "built-in themes emitted WARN-RESTATED-STYLE:\n  {}",
+            found.join("\n  ")
+        );
+        Ok(())
+    }
+}

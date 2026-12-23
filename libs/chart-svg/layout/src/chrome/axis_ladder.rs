@@ -5,6 +5,8 @@ use bind::context::Context;
 use serde::Deserialize;
 
 use ::bind::formats::{suffix_at_register, Notation, Repeat, ResolvedFormat};
+use bind::bound::Pad;
+use diagnostic::{diag, Diagnostic};
 use measure::FontBook;
 
 use super::axis_labels::label_case;
@@ -439,7 +441,8 @@ pub fn format_y_label(context: &Context,
             // symbol and an authored affix included, then the ternary chain
             // selects table[i] on an exact match for i in 0..len-1 and the
             // LAST entry for everything else.
-            return Ok(format!("{text}{}", axis_decimal_pad(context, &tl.decimal_pad_table, &text)));
+            let (number, suffix) = text.split_at(d3rs::numeral_pad::digits_end(&text, affixed_slot.map_or("", |slot| slot.suffix.as_str())));
+            return Ok(format!("{number}{}{suffix}", axis_decimal_pad(context, &tl.decimal_pad_table, number)));
         }
         if let Some(slot) = labels_format {
             return slot.paint_tick(&context.number_locale, value).map_err(|e| format!("labels.format: {e}"));
@@ -450,11 +453,27 @@ pub fn format_y_label(context: &Context,
         return ::bind::formats::locale::d3_format(&context.number_locale, ",.0~f", value)
             .map_err(|e| format!("default axis format ,.0~f: {e}"));
     };
-    let (text, pad_at) = ruler.paint(&context.number_locale, value, idx, total, labels_format)?;
-    Ok(match pad_at {
-        Some(at) => format!("{}{}{}", &text[..at], ruler.reservation, &text[at..]),
-        None => text,
-    })
+    let (text, at, reserves) = ruler.paint(&context.number_locale, value, idx, total, labels_format)?;
+    Ok(if reserves { format!("{}{}{}", &text[..at], ruler.reservation, &text[at..]) } else { text })
+}
+
+/// `text`, one entry of a column of numbers, with its padding composed in the face it paints in: the decimals it lacks of the
+/// column's deepest, then the width of the magnitude word it does not wear, both where its digits end.
+pub fn column_text(context: &Context, text: &str, pad: Option<&Pad>, (family, features): (&str, &[String]), book: &measure::shaped::FontBook) -> Result<String, Diagnostic> {
+    let Some(pad) = pad else { return Ok(text.to_string()) };
+    let (number, rest) = text.split_at(pad.at);
+    let measurer = book.stack_measurer(family);
+    let decimals = if pad.precision == 0 {
+        String::new()
+    } else {
+        let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&measurer, family, features).map_err(diag::err_internal)?;
+        axis_decimal_pad(context, &d3rs::numeral_pad::build_decimal_pad_table(pad.precision, &digit_unit, &dot_unit), number).to_string()
+    };
+    let reservation = match &pad.reserve {
+        Some(word) => measure::reservation::compose_suffix_reservation(&measurer, word, family, features).map_err(diag::err_internal)?,
+        None => String::new(),
+    };
+    Ok(format!("{number}{decimals}{reservation}{rest}"))
 }
 
 /// The entry of a baked pad table an axis label wears: the slot follows the painted text's own

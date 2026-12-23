@@ -1188,17 +1188,17 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             .filter_map(|(series, index, datum, at)| point_of(datum).map(|point| (series, index, datum, dot(*series, point), at)))
             .map(|(series, index, datum, point, (x, y))| {
                 let patch = patch_of(datum);
-                let ink = patch.and_then(|patch| patch.color.as_deref()).unwrap_or(colors[*series].as_str());
-                // A hollow point is a ring in its ink around its fill, else the canvas; a gray series' point is the light ring unless a rule decides.
-                let (paint, point) = match patch.and_then(|patch| patch.filled) {
+                let ink = patch.and_then(|patch| patch.color.as_deref()).or(style.point_color.as_deref()).unwrap_or(colors[*series].as_str());
+                // A hollow point is a ring in its ink around its fill, else the canvas; a gray series' point is the light ring unless a rule decides or its own style hollows it.
+                let (paint, point) = match patch.and_then(|patch| patch.filled).or(style.ring.is_some().then_some(false)) {
                     None if plot.series()[*series].gray => {
                         let ((interior, width), radius) = crate::plot::points::light_point(canvas);
                         (Attrs::new().set("fill", interior).set("stroke", ink).num("stroke-width", width), (2.0 * radius).powi(2))
                     }
                     Some(true) | None => (Attrs::new().set("fill", ink), point),
-                    Some(false) => (Attrs::new().set("fill", patch.and_then(|patch| patch.fill.as_deref()).unwrap_or(canvas)).set("stroke", ink).num("stroke-width", patch.and_then(|patch| patch.stroke_width).unwrap_or(HOLLOW_POINT_STROKE_W)), point),
+                    Some(false) => (Attrs::new().set("fill", patch.and_then(|patch| patch.fill.as_deref()).or(style.ring.as_deref()).unwrap_or(canvas)).set("stroke", ink).num("stroke-width", patch.and_then(|patch| patch.stroke_width).or(style.point_stroke_width).unwrap_or(HOLLOW_POINT_STROKE_W)), point),
                 };
-                let opacity = patch.and_then(|patch| patch.opacity);
+                let opacity = patch.and_then(|patch| patch.opacity).or(style.point_opacity);
                 let attrs = keyed(*series, paint);
                 let attrs = if opacity.is_none() { attrs.num("opacity", 1.0) } else { attrs };
                 // A dot a dropped label can take away leaves its datum's description to the hover target, which stays.

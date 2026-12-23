@@ -480,35 +480,48 @@ def _partial(engine: EngineBoard) -> str | None:
 
 def _drawn_boards(
     facts: BoardFacts, values: VariableValues, every_tab: bool
-) -> list[HostBoard]:
-    """The boards whose text is drawn, root first: a tabs layout draws the pane its variable
-    names (every pane when `every_tab`), a collapsed `details:` section draws neither itself
-    nor what it nests, nor does a board authored `visible: false`. A section whose state the
-    values do not name counts as collapsed, so a text it does draw is left for the engine to
-    refuse by name. A condition (`visible: <expression>`) is the engine's to decide, so its
-    text is read here."""
+) -> tuple[list[HostBoard], list[HostBoard]]:
+    """The boards whose text is drawn, root first, and those whose text only the width hug
+    measures: a tabs layout draws the pane its variable names (every pane when `every_tab`),
+    and the board hugs its widest tab, so a closed tab's boards are measured whole, collapsed
+    sections included. A collapsed `details:` section draws neither itself nor what it nests,
+    nor does a board authored `visible: false`. A section whose state the values do not name
+    counts as collapsed, so a text it does draw is left for the engine to refuse by name. A
+    condition (`visible: <expression>`) is the engine's to decide, so its text is read here."""
     by_id = {board["id"]: board for board in facts.boards}
     drawn = [facts.boards[0]]
+    measured: list[HostBoard] = []
 
-    def walk(layout: DocumentLayout) -> None:
+    def walk(layout: DocumentLayout, closed: bool) -> None:
         tabs = layout["tabs"]
         shown = None if tabs is None or every_tab else values[tabs["variable"]]
         for index, item in enumerate(layout["items"]):
             if item["kind"] != "board":
                 continue
-            if tabs is not None and shown is not None and tabs["slugs"][index] != shown:
-                continue
             board = by_id[item["id"]]
-            if board["hidden"] or (
+            if board["hidden"]:
+                continue
+            item_closed = closed or (
+                tabs is not None and shown is not None and tabs["slugs"][index] != shown
+            )
+            if not item_closed and (
                 board["details_variable"]
                 and str(values.get(board["details_variable"])).lower() != "true"
             ):
                 continue
-            drawn.append(board)
-            walk(item["layout"])
+            (measured if item_closed else drawn).append(board)
+            walk(item["layout"], item_closed)
 
-    walk(facts.document["layout"])
-    return drawn
+    walk(facts.document["layout"], False)
+    return drawn, measured
+
+
+def _texts(boards: list[HostBoard]) -> list[tuple[str, str | None]]:
+    return [
+        (text, image_dir(board["base_dir"]))
+        for board in boards
+        for text in (board["title"], board["text"])
+    ]
 
 
 def _route_error(exc: _engine.RenderDiagnosticError) -> NoReturn:
@@ -714,12 +727,9 @@ def host_facts(
         except DbtChartsError as error:
             # Production fails that chart alone, as an error card.
             chart_errors = {**chart_errors, chart_id: _chart_failure(error)}
+    drawn_boards, measured_boards = _drawn_boards(facts, values, bool(engine.formats))
     text_images, image_failures = board_text_images(
-        [
-            (text, image_dir(nested["base_dir"]))
-            for nested in _drawn_boards(facts, values, bool(engine.formats))
-            for text in (nested["title"], nested["text"])
-        ]
+        _texts(drawn_boards), _texts(measured_boards)
     )
     images.update(text_images)
     geo, geo_failures = (
@@ -746,7 +756,7 @@ def host_facts(
         chart_errors=chart_errors,
         query_errors=query_error_wires(engine.errors),
         listings=_listings(
-            facts.boards if engine.formats else _drawn_boards(facts, values, False),
+            facts.boards if engine.formats else _drawn_boards(facts, values, False)[0],
             results,
         ),
         link_facts=results.link_facts,

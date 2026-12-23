@@ -491,28 +491,16 @@ impl ResolvedFormat {
         self.bare_digits(locale, band, value)
     }
 
-    /// The rungs Vega draws on an axis the engine does not bake: d3's ticks from `start` to
-    /// `stop` at Vega's count for `target` (capped by `min_step`), each labeled by
-    /// [`Self::label_unbaked`].
-    #[allow(clippy::too_many_arguments)]
-    pub fn unbaked_rungs(
-        &self, context: &Context,
-        locale: &NumberLocale,
-        (start, stop): (f64, f64),
-        target: usize,
-        min_step: Option<f64>,
-        labeling: &AxisLabeling,
-        top_baked: bool,
-    ) -> Result<Vec<Rung>, Diagnostic> {
-        let ticks = d3rs::ticks::vega_ticks(start, stop, target, min_step);
-        self.label_unbaked(context, locale, ticks, labeling, top_baked)
-    }
-
     /// The rungs of a numeric x whose domain depends on the plot's width, `ticks` (d3's at Vega's count for its target). A
     /// house SI axis with no `labels.expr` spells each rung with its own letter ([`Self::paint_rungs`]: `2k`, not a shared
-    /// tier); any other axis paints [`Self::paint_tick`].
+    /// tier); any other axis paints [`Self::paint_tick`] at its set's places.
     pub fn counted_rungs(&self, locale: &NumberLocale, ticks: Vec<f64>, labeling: &AxisLabeling) -> Result<Vec<Rung>, Diagnostic> {
-        let texts = if self.is_house_si() && !labeling.label_expr { self.paint_rungs(locale, &ticks)? } else { ticks.iter().map(|&value| self.paint_tick(locale, value)).collect::<Result<_, _>>()? };
+        let texts = if self.is_house_si() && !labeling.label_expr {
+            self.paint_rungs(locale, &ticks)?
+        } else {
+            let format = self.at_set_places(labeling, &ticks)?;
+            ticks.iter().map(|&value| format.paint_tick(locale, value)).collect::<Result<_, _>>()?
+        };
         Ok(ticks.into_iter().zip(texts).map(|(value, text)| Rung::spelled(value, Spelling::plain(text))).collect())
     }
 
@@ -532,12 +520,25 @@ impl ResolvedFormat {
             let texts = crate::families::cartesian::rung_text(context, self, labeling, &ticks, &ticks, top_baked)?;
             return Ok(ticks.into_iter().zip(texts).map(|(value, spelling)| Rung::spelled(value, spelling)).collect());
         }
+        let format = self.at_set_places(labeling, &ticks)?;
         let total = ticks.len();
         ticks
             .into_iter()
             .enumerate()
-            .map(|(index, value)| Ok(Rung::spelled(value, Spelling::plain(self.paint_unbaked_rung(locale, value, Some((index, total)))?))))
+            .map(|(index, value)| Ok(Rung::spelled(value, Spelling::plain(format.paint_unbaked_rung(locale, value, Some((index, total)))?))))
             .collect()
+    }
+
+    /// A house percent at the places the set `ticks` needs, as a value axis picks them (`decide_tick_label`); any other
+    /// format as it is.
+    fn at_set_places(&self, labeling: &AxisLabeling, ticks: &[f64]) -> Result<Self, Diagnostic> {
+        let mut format = self.clone();
+        if self.is_house() && self.spec.ends_with('%') {
+            if let Some((_, spec)) = crate::families::cartesian::tick_label_spec(self, labeling, ticks)? {
+                format.spec = spec;
+            }
+        }
+        Ok(format)
     }
 
     /// A ladder tick's affixed digits: `spec` at this format's
@@ -774,5 +775,28 @@ mod suffixed_run_tests {
         let values = [412_000.0, 380_000.0, 455_000.0, 8040.0];
         let (format, _) = house("$.3~s").label_fallback(Some(&values), true, false).unwrap();
         assert_eq!(painted(&format, &values), ["$412k", "$380k", "$455k", "$8k"]);
+    }
+}
+
+#[cfg(test)]
+mod numeric_x_percent_tests {
+    use super::*;
+
+    fn labels(raw: Option<&str>, ticks: &[f64]) -> Vec<String> {
+        let format = ResolvedFormat { spec: ".1%".into(), raw: raw.map(str::to_string), ..ResolvedFormat::default() };
+        let labeling = AxisLabeling { chart_id: "c".into(), family: "scatter".into(), column_forming: false, label_expr: false, tabular: true, start_anchored: false, align: None, literal_forced_right: false, axis_key: "axis_x" };
+        format.counted_rungs(&NumberLocale::en_us(), ticks.to_vec(), &labeling).unwrap().into_iter().map(|rung| rung.text).collect()
+    }
+
+    /// One rung that needs a decimal gives it to every label in the set; a set of whole percents drops `.0`.
+    #[test]
+    fn a_house_percent_takes_the_places_its_set_needs() {
+        assert_eq!(labels(Some("percent"), &[0.4, 0.425, 0.45]), ["40.0%", "42.5%", "45.0%"]);
+        assert_eq!(labels(Some("percent"), &[0.4, 0.45, 0.5]), ["40%", "45%", "50%"]);
+    }
+
+    #[test]
+    fn a_hand_written_percent_prints_as_written() {
+        assert_eq!(labels(None, &[0.4, 0.45, 0.5]), ["40.0%", "45.0%", "50.0%"]);
     }
 }

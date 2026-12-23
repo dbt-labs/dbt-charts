@@ -2,7 +2,7 @@
 //! and laid-out legend label is a [`LegendNumeral`], which only this module builds, so a legend that formats its own number
 //! does not compile.
 
-use crate::bound::AxisLabeling;
+use crate::bound::{AxisLabeling, Pad, Spelling};
 use crate::context::Context;
 use crate::families::cartesian::rung_text;
 use crate::formats::{column_format, Formats, Kind, ResolvedFormat, Tiers};
@@ -11,19 +11,34 @@ use board_model::board::Board;
 use board_model::ids::QueryId;
 use diagnostic::{diag, Diagnostic};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LegendNumeral(String);
+#[derive(Debug, Clone, PartialEq)]
+pub struct LegendNumeral {
+    spelling: Spelling,
+    dated: bool,
+}
 
 impl LegendNumeral {
     /// A date scale's label, `%b %d, %Y` on the scale's own clock.
     pub fn date(context: &Context, day: f64, aware: bool) -> Result<Self, Diagnostic> {
-        crate::temporal::date_label(context, day, aware, true).map(Self).map_err(diag::err_internal)
+        crate::temporal::date_label(context, day, aware, true).map(|text| Self { spelling: Spelling::plain(text), dated: true }).map_err(diag::err_internal)
+    }
+}
+
+impl LegendNumeral {
+    /// The padding that stands this numeral in a column beside the others; a row prints it bare.
+    pub fn pad(&self) -> Option<&Pad> {
+        self.spelling.pad.as_ref()
+    }
+
+    /// A date reads from its start; a number stands on its decimal mark.
+    pub fn is_date(&self) -> bool {
+        self.dated
     }
 }
 
 impl AsRef<str> for LegendNumeral {
     fn as_ref(&self) -> &str {
-        &self.0
+        &self.spelling.text
     }
 }
 
@@ -54,7 +69,7 @@ pub fn legend_numerals(context: &Context, format: &ResolvedFormat, values: &[f64
     let mut printed = rung_text(context, format, &labeling, &ticks, &ticks, true)?.into_iter();
     values
         .iter()
-        .map(|value| if value.is_nan() { Ok("NaN".to_string()) } else { printed.next().map(|spelling| spelling.text).ok_or_else(|| diag::err_internal("a rung per tick")) })
-        .map(|text| text.map(LegendNumeral))
+        .map(|value| if value.is_nan() { Ok(Spelling::plain("NaN".to_string())) } else { printed.next().ok_or_else(|| diag::err_internal("a rung per tick")) })
+        .map(|spelling| spelling.map(|spelling| LegendNumeral { spelling, dated: false }))
         .collect()
 }

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A histogram labels every bin edge when the labels fit, and Inkwell stands its `#` count title level above the axis.
+time: 2026-12-23T17:00:00.000000-08:00

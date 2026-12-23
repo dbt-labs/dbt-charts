@@ -348,26 +348,36 @@ def current_board() -> EngineBoard:
 
 
 def board_text_images(
-    texts: Iterable[tuple[str, str | None]],
+    drawn: Iterable[tuple[str, str | None]], measured: Iterable[tuple[str, str | None]]
 ) -> tuple[dict[str, str], dict[str, str]]:
     """The project images the boards' own titles and text write: each as the `data:` URI
     the host read, else why it could not (`reason` of `ERR-IMAGE-REF-UNRESOLVED`), which the
-    engine words as the error marker standing where the image was. `texts` is each text with
-    the directory of the file it was written in. An image a template builds is the engine's
-    to refuse by name, so one that names a template is left out, and so is a reference two
-    directories read differently: the engine keys an image by what the text wrote, so it
-    cannot draw each its own, and refuses the board by name."""
-    read: dict[str, set[tuple[str, str]]] = {}
-    for markdown, base_dir in texts:
-        for ref in _engine.markdown_image_urls(markdown):
-            if not is_local_image(ref) or "{{" in ref or "{%" in ref:
-                continue
-            try:
-                outcome = ("uri", resolve_image_ref(ref, image_anchor(base_dir)))
-            except CompilationError as exc:
-                outcome = ("reason", str(exc.fields["reason"]))
-            read.setdefault(ref, set()).add(outcome)
-    settled = {ref: next(iter(found)) for ref, found in read.items() if len(found) == 1}
+    engine words as the error marker standing where the image was. `drawn` is each drawn text
+    with the directory of the file it was written in, `measured` each text only the width hug
+    reads. An image a template builds is the engine's to refuse by name, so one that names a
+    template is left out, and so is a reference two directories read differently: the engine
+    keys an image by what the text wrote, so it cannot draw each its own, and refuses the
+    board by name. For the same reason a measured text's reading never settles a reference
+    a drawn text writes."""
+
+    def read(
+        texts: Iterable[tuple[str, str | None]], skip: set[str]
+    ) -> dict[str, set[tuple[str, str]]]:
+        found: dict[str, set[tuple[str, str]]] = {}
+        for markdown, base_dir in texts:
+            for ref in _engine.markdown_image_urls(markdown):
+                if not is_local_image(ref) or "{{" in ref or "{%" in ref or ref in skip:
+                    continue
+                try:
+                    outcome = ("uri", resolve_image_ref(ref, image_anchor(base_dir)))
+                except CompilationError as exc:
+                    outcome = ("reason", str(exc.fields["reason"]))
+                found.setdefault(ref, set()).add(outcome)
+        return found
+
+    drawn_read = read(drawn, set())
+    found = {**read(measured, set(drawn_read)), **drawn_read}
+    settled = {ref: next(iter(each)) for ref, each in found.items() if len(each) == 1}
     return (
         {ref: value for ref, (kind, value) in settled.items() if kind == "uri"},
         {ref: value for ref, (kind, value) in settled.items() if kind == "reason"},

@@ -8,9 +8,9 @@
 use bind::bound::{Orient, PaddedAxis, Plane, Scale, ScaleKind, Side};
 use diagnostic::Diagnostic;
 
-use crate::board::assemble::{Facts, LaidBoard, LaidItem};
+use crate::board::assemble::{Facts, LaidBoard, LaidItem, Placed};
 use crate::board::tree::Kind;
-use crate::family::Ring;
+use crate::family::{Reach, Ring};
 use crate::geom::Rect;
 
 /// The most of a plot's width a column's edges may take before the group drops its outlier. A y-axis label a digit or
@@ -178,8 +178,10 @@ pub fn align_plots(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), 
             }
         }
     }
-    if board.kind == Kind::Cols {
-        share_rings(board, facts)?;
+    match board.kind {
+        Kind::Cols => share_rings(board, Axis::Y, facts)?,
+        Kind::Rows => share_rings(board, Axis::X, facts)?,
+        Kind::Grid { .. } | Kind::Tabs { .. } => {}
     }
     for item in &mut board.items {
         if let LaidItem::Board(nested) = item {
@@ -189,60 +191,81 @@ pub fn align_plots(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), 
     Ok(())
 }
 
-/// Gives every wheel of a `cols` row the radius of its smallest, so a row's rings read at one size, and one center line: the
-/// highest center, moved as little as lets every wheel reach it, and only where one line is within every wheel's reach. No `align_plots` setting turns it off.
-fn share_rings(board: &mut LaidBoard, facts: &mut impl Facts) -> Result<(), Diagnostic> {
-    let rings = wheels(board, facts)?;
+/// Gives every wheel of a `cols` row, or of one width in a `rows` stack, the radius of its smallest, so they read at one
+/// size, and one center line across `axis`: the least of their centers (a row's highest), moved as little as lets every
+/// wheel reach it, and only where one line is within every wheel's reach. A column's wheel sits mid-card unless a label
+/// or table pushes it, so a column's line is the middle or the pushed wheel. No `align_plots` setting turns it off.
+fn share_rings(board: &mut LaidBoard, axis: Axis, facts: &mut impl Facts) -> Result<(), Diagnostic> {
+    let mut groups: Vec<Vec<&mut Placed>> = Vec::new();
+    for item in &mut board.items {
+        let LaidItem::Chart(placed) = item else { continue };
+        match groups.iter_mut().find(|group| matches!(axis, Axis::Y) || (group[0].width - placed.width).abs() < ALIGNED) {
+            Some(group) => group.push(placed),
+            None => groups.push(vec![placed]),
+        }
+    }
+    for group in &mut groups {
+        share_among(group, axis, facts)?;
+    }
+    Ok(())
+}
+
+fn share_among(charts: &mut [&mut Placed], axis: Axis, facts: &mut impl Facts) -> Result<(), Diagnostic> {
+    if charts.len() < 2 {
+        return Ok(());
+    }
+    let rings = wheels(charts, facts)?;
     if rings.iter().flatten().count() < 2 {
         return Ok(());
     }
     let least = rings.iter().flatten().map(|ring| ring.r).fold(f64::INFINITY, f64::min);
-    for (item, ring) in board.items.iter_mut().zip(rings) {
-        if let (LaidItem::Chart(placed), Some(ring)) = (item, ring) {
-            if ring.r - least > ALIGNED {
-                placed.align.ring = Some(least);
-            }
+    for (placed, ring) in charts.iter_mut().zip(rings) {
+        if ring.is_some_and(|ring| ring.r - least > ALIGNED) {
+            placed.align.ring = Some(least);
         }
     }
-    // Read again: a wheel drawn smaller has more room to move. One that draws under the row's size, its inside labels
+    // Read again: a wheel drawn smaller has more room to move. One that draws under the shared size, its inside labels
     // gone outside, keeps its own.
-    let mut rings = wheels(board, facts)?;
+    let mut rings = wheels(charts, facts)?;
     let mut released = false;
-    for (item, ring) in board.items.iter_mut().zip(&rings) {
-        if let LaidItem::Chart(placed) = item {
-            if placed.align.ring.is_some() && ring.as_ref().is_none_or(|ring| ring.r < least - ALIGNED) {
-                placed.align.ring = None;
-                released = true;
-            }
+    for (placed, ring) in charts.iter_mut().zip(&rings) {
+        if placed.align.ring.is_some() && ring.as_ref().is_none_or(|ring| ring.r < least - ALIGNED) {
+            placed.align.ring = None;
+            released = true;
         }
     }
     if released {
-        rings = wheels(board, facts)?;
+        rings = wheels(charts, facts)?;
     }
-    let of = |pick: fn(&Ring) -> f64, fold: fn(f64, f64) -> f64, start: f64| rings.iter().flatten().map(pick).fold(start, fold);
-    let highest = of(|ring| ring.highest, f64::max, f64::NEG_INFINITY);
-    let lowest = of(|ring| ring.lowest, f64::min, f64::INFINITY);
-    // A line one wheel cannot reach would leave the row half moved: then none moves.
-    if highest - lowest > ALIGNED {
+    let reaches: Vec<Option<Reach>> = rings
+        .iter()
+        .map(|ring| ring.map(|ring| match axis {
+            Axis::X => ring.x,
+            Axis::Y => ring.y,
+        }))
+        .collect();
+    let of = |pick: fn(&Reach) -> f64, fold: fn(f64, f64) -> f64, start: f64| reaches.iter().flatten().map(pick).fold(start, fold);
+    let from = of(|reach| reach.least, f64::max, f64::NEG_INFINITY);
+    let to = of(|reach| reach.most, f64::min, f64::INFINITY);
+    // A line one wheel cannot reach would leave the set half moved: then none moves.
+    if from - to > ALIGNED {
         return Ok(());
     }
-    let line = of(|ring| ring.center, f64::min, f64::INFINITY).max(highest).min(lowest);
-    for (item, ring) in board.items.iter_mut().zip(rings) {
-        if let (LaidItem::Chart(placed), Some(ring)) = (item, ring) {
-            if (ring.center - line).abs() > ALIGNED {
-                placed.align.center = Some(line);
+    let line = of(|reach| reach.at, f64::min, f64::INFINITY).max(from).min(to);
+    for (placed, reach) in charts.iter_mut().zip(reaches) {
+        if reach.is_some_and(|reach| (reach.at - line).abs() > ALIGNED) {
+            match axis {
+                Axis::X => placed.align.center_x = Some(line),
+                Axis::Y => placed.align.center_y = Some(line),
             }
         }
     }
     Ok(())
 }
 
-/// The wheel each of the row's charts draws as it is aligned now.
-fn wheels(board: &LaidBoard, facts: &mut impl Facts) -> Result<Vec<Option<Ring>>, Diagnostic> {
-    board.items.iter().map(|item| match item {
-        LaidItem::Chart(placed) => facts.ring(placed),
-        LaidItem::Board(_) => Ok(None),
-    }).collect()
+/// The wheel each of `charts` draws as it is aligned now.
+fn wheels(charts: &[&mut Placed], facts: &mut impl Facts) -> Result<Vec<Option<Ring>>, Diagnostic> {
+    charts.iter().map(|placed| facts.ring(placed)).collect()
 }
 
 /// The board axis a layout's charts share plot edges along: a column's left and right, a row's top and bottom.

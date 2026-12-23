@@ -64,6 +64,7 @@
 //! `engine/tests/it/bar_recording.rs` regenerates, and
 //! `tests/it/bar_layers.rs` replays `bar_layers_recording.json`.
 
+use crate::formats::locale::d3_format;
 use crate::context::Context;
 use indexmap::IndexMap;
 use std::collections::{HashMap, HashSet};
@@ -97,7 +98,7 @@ use pyrepr::py_str_repr;
 use model_core::{first_set, Engine, Leaf, Tri};
 
 use super::line::PlacedX;
-use crate::bound::{Href, LabelRun};
+use crate::bound::{Href, LabelRun, XrayShares};
 use crate::bound::{
     self, AreaStyle, AuthoredLegend, AxisStyle, AxisStyles, BandDomain, BarLabels, BarLayerMark,
     BarStack, BarStyle, Baselines, Bounds, BoundsReason, Datum, DotStyle, Extent, Failure,
@@ -788,8 +789,8 @@ fn numeric_axis(chart: &BarChart, p: &Prelude<'_>, placed: &Placed<'_>, dataset:
     let raw = Extent::new(lo, hi).map_err(bound::Invalid::within("bar"))?;
     let format = axis_format(&p.x_ladder, p.formats(context))?;
     let labeling = cartesian::axis_labeling(&p.x_ladder, placed, "bar", true, true, &format, false, None)?;
-    let target = cartesian::count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
-    let domain = ValueDomain { scale: ValueScale::Linear, extent: raw, zero: Zero::Free, headroom: 0.0, authored: None, ladder: p.x_ladder.min_step().map_or(Ladder::Counted(target), |min_step| Ladder::BySize { min_step: Some(min_step), count: Some(target) }), min: None, max: None, bounds: Bounds { extent: raw, reason: BoundsReason::Fitted }, gutter: None };
+    let count = cartesian::count(&p.x_ladder)?.and_then(Count::authored);
+    let domain = ValueDomain { scale: ValueScale::Linear, extent: raw, zero: Zero::Free, headroom: 0.0, authored: None, ladder: p.x_ladder.min_step().map_or(Ladder::Counted(count), |min_step| Ladder::BySize { min_step: Some(min_step), count }), min: None, max: None, bounds: Bounds { extent: raw, reason: BoundsReason::Fitted }, gutter: None };
     let mark = &chart.style.marks.bar;
     let padding = p.x_ladder.padding().ok_or_else(|| diag::err_internal("the theme states the x axis's `scale.padding`"))?;
     let axis = PaddedAxis { axis: cartesian::value_axis(domain, format, labeling, false)?, pad: pad_px(mark.size, mark.max_size, padding), rounding: bound::PaddedRounding::Niced, tear: None, cut: None };
@@ -999,6 +1000,7 @@ pub(crate) fn plain_bar_style(bar: &BarMarkStyle) -> Result<BarStyle, Diagnostic
         folded: false,
         labels: Vec::new(),
         xray_values: None,
+        xray_shares: Box::default(),
         link_open: LinkOpen::Page,
         flat: false,
         time: None,
@@ -1160,6 +1162,8 @@ struct Labeled<'a> {
     /// A date span prints each bar's length in this unit.
     duration: Option<crate::duration::DurationUnit>,
     stack_order: Option<&'a [String]>,
+    /// The bars are columns.
+    upright: bool,
     colors: Option<&'a cartesian::ColorSeries>,
     locale: &'a crate::formats::locale::NumberLocale,
     formats: crate::formats::Formats<'a>,
@@ -1191,6 +1195,9 @@ impl Stages {
         Stages { first, previous: previous.into_iter().collect() }
     }
 }
+
+/// A stack column's up and down sums, each with a datum standing in it.
+type Sums<'a> = [Option<(&'a Datum, f64)>; 2];
 
 impl Labeled<'_> {
     /// The stack column of `band` in row `row`'s facet panel.
@@ -1285,6 +1292,38 @@ impl Labeled<'_> {
             .collect()
     }
 
+    /// A column stack holding values on both sides of zero has no one total to print (its net reads as neither side's
+    /// sum): its up sum and its down sum instead, for each panel's first, last, tallest and lowest columns. `None` off
+    /// such a stack.
+    fn signed_totals(&self) -> Option<Vec<(&Datum, f64)>> {
+        let zero = self.stack.is_some_and(|stack| stack.mode() == StackMode::Zero);
+        let both = self.ys.iter().flatten().any(|y| *y > 0.0) && self.ys.iter().flatten().any(|y| *y < 0.0);
+        if !(zero && both && self.upright) {
+            return None;
+        }
+        // Each column's up and down sums, under a datum that stands in it.
+        let mut columns: Vec<Sums> = Vec::new();
+        let mut at = HashMap::new();
+        let mut ranked = self.by_row();
+        ranked.sort_by_key(|datum| self.slot(datum));
+        for datum in ranked {
+            let value = self.ys[datum.row.0].unwrap_or(0.0);
+            let column = *at.entry(self.column(datum.row.0, self.band(datum))).or_insert_with(|| {
+                columns.push([None, None]);
+                columns.len() - 1
+            });
+            if value != 0.0 {
+                let sum = columns[column][usize::from(value < 0.0)].get_or_insert((datum, 0.0));
+                sum.1 += value;
+            }
+        }
+        let key = |sums: &Sums| sums.iter().flatten().next().map(|(datum, _)| (self.panel_of_row[datum.row.0].to_string(), self.anchor_at(datum)));
+        let points = |side: usize| columns.iter().filter_map(|sums| key(sums).map(|(panel, anchor)| (panel, anchor, sums[side].map_or(0.0, |sum| sum.1)))).collect::<Vec<_>>();
+        let mut picked = value_labels::anchored_points(&[LabelAnchor::First, LabelAnchor::Last, LabelAnchor::Max], &points(0), value_labels::Reading::Marks).picked;
+        picked.extend(value_labels::anchored_points(&[LabelAnchor::Min], &points(1), value_labels::Reading::Marks).picked);
+        Some(columns.iter().filter(|sums| key(sums).is_some_and(|key| picked.contains(&key))).flat_map(|sums| sums.iter().flatten().copied()).collect())
+    }
+
     /// Each pile kept where `keep` holds for its band, as its first segment by stack order and its total.
     fn piles(&self, keep: impl Fn(usize) -> bool) -> Vec<(&Datum, f64)> {
         let mut marked = HashSet::new();
@@ -1312,7 +1351,8 @@ type LabelFormat<'a> = dyn for<'f> Fn(Option<&'f board_model::primitives::Number
 /// over the measure axis's.
 /// The second is the x-ray's segment values (`BarStyle.xray_values`), where `xray` gives its face. Only a hover page thins values
 /// to a theme's preferred anchors; an author's own `preferred` thins them everywhere.
-fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixed_stack: bool, named: bool, xray: Option<Face>) -> Result<(Vec<BarLabels>, Option<BarLabels>), Diagnostic> {
+/// The third is a 100% stack's two-line form and hovered totals (`BarStyle.xray_shares`), the totals only on a page that ships the hover runtime.
+fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, colored: bool, mixed_stack: bool, named: bool, xray: Option<Face>) -> Result<(Vec<BarLabels>, Option<BarLabels>, XrayShares), Diagnostic> {
     // A labeled line layer over the stacks restates the totals its line crosses; so does a constant line that names itself (`named`).
     let restated = named || drawn_layers(l.chart).into_iter().any(|layer| matches!(layer, Layer::Line(_)) && value_labels::layer_asks(layer));
     let bar = &l.chart.style.marks.bar;
@@ -1438,7 +1478,17 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
     }
     // A normalized stack's columns all total 100%: a theme's totals stay off it, and an author's ask is the chart's error.
     let shares = l.stack.is_some_and(|stack| stack.mode() == StackMode::Normalize);
-    if stacked && bar.total_label.visible == Engine::Value(true) && !(shares && !l.placed.asks_totals) {
+    let totaled = stacked && bar.total_label.visible == Engine::Value(true) && !(shares && !l.placed.asks_totals);
+    if let Some(sums) = l.signed_totals().filter(|_| totaled) {
+        let total = &bar.total_label;
+        let values: Vec<f64> = sums.iter().map(|(_, sum)| *sum).collect();
+        let (format, run) = label_format(total.format.as_ref(), false, Some(&values))?;
+        let sites = sums
+            .into_iter()
+            .map(|(datum, sum)| Ok(LabelSite { row: datum.row, value: sum, segment: None, anchor: None, span: None, text: Some(format.paint_label(l.locale, sum)?), aria: LabelAria::Bar, mean: l.mean(datum.row.0), off_chart: false }))
+            .collect::<Result<_, Diagnostic>>()?;
+        layers.push(BarLabels { run, asked: l.placed.asks_totals, restated, ..layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.placed), false, sites) });
+    } else if totaled {
         let total = &bar.total_label;
         let totals: Vec<f64> = l.piles(|_| true).into_iter().map(|(_, total)| total).collect();
         let (format, run) = label_format(total.format.as_ref(), false, Some(&totals))?;
@@ -1448,23 +1498,57 @@ fn label_layers(context: &Context, l: &Labeled, label_format: &LabelFormat<'_>, 
         let kept = kept_rows(without_turns.as_deref(), l.piles(|_| true).into_iter().map(|(datum, total)| (datum.row, l.panel_of_row[datum.row.0].to_string(), l.anchor_at(datum), total)).collect());
         layers.push(BarLabels { anchors_only: l.page_runtime && l.ordered && kept.is_some(), run, kept, asked: l.placed.asks_totals, restated, ..layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.placed), false, sites) });
     }
-    let Some(face) = xray.filter(|_| stacked && !l.folded) else { return Ok((layers, hovered)) };
+    let Some(face) = xray.filter(|_| stacked && !l.folded) else { return Ok((layers, hovered, XrayShares::default())) };
     let (format, _) = label_format(labels.labels.base.format.as_ref(), true, None)?;
     let mut ordered = l.labeled_order(colored);
     ordered.sort_by_key(|datum| l.slot(datum));
-    let sites = ordered
-        .into_iter()
-        .map(|datum| {
-            let value = l.ys[datum.row.0].expect("a labeled datum is defined");
-            let segment = l.slot(datum).zip(l.stack).map(|(slot, stack)| {
-                let [start, end] = stack.label_span(slot, l.column(datum.row.0, l.band(datum)));
-                (start, end)
-            });
-            let text = l.text(context, datum, value, None, &format, false)?;
-            Ok(LabelSite { row: datum.row, value, segment, anchor: None, span: None, text, aria: LabelAria::Bar, mean: l.mean(datum.row.0), off_chart: false })
-        })
-        .collect::<Result<_, Diagnostic>>()?;
-    Ok((layers, Some(layer(LabelKind::Values, BarLabelPosition::Middle, (None, None), face, true, sites))))
+    let mut sites = Vec::new();
+    let mut shared = Vec::new();
+    for datum in ordered {
+        let value = l.ys[datum.row.0].expect("a labeled datum is defined");
+        let column = l.column(datum.row.0, l.band(datum));
+        let segment = l.slot(datum).zip(l.stack).map(|(slot, stack)| {
+            let [start, end] = stack.label_span(slot, column);
+            (start, end)
+        });
+        let text = l.text(context, datum, value, None, &format, false)?;
+        let site = LabelSite { row: datum.row, value, segment, anchor: None, span: None, text, aria: LabelAria::Bar, mean: l.mean(datum.row.0), off_chart: false };
+        match l.stack.filter(|_| shares).zip(l.slot(datum)) {
+            // The share is the segment's drawn span: each sign piles on its own from zero.
+            Some((stack, slot)) => {
+                let [start, end] = stack.span(slot, column);
+                let share = d3_format(&context.number_locale, ".0%", end - start).map_err(diag::err_internal)?;
+                // A count that reads as its share is that share (values already summing to 100): the segment says it once.
+                let restates = site.text.as_deref().is_some_and(|count| count.trim_end_matches('%') == share.trim_end_matches('%'));
+                let count = if restates { LabelSite { text: None, ..site.clone() } } else { site.clone() };
+                shared.push((LabelSite { text: Some(share), ..site }, count));
+            }
+            None => sites.push(site),
+        }
+    }
+    if shared.is_empty() {
+        return Ok((layers, Some(layer(LabelKind::Values, BarLabelPosition::Middle, (None, None), face, true, sites)), XrayShares::default()));
+    }
+    // A 100% stack's x-ray prints shares, which its axis reads, with each count on a line below where the segment holds both. The
+    // pair fits a segment as one line fits its middle half, the same midpoint, so each line keeps its own fit and ground.
+    let half = |site: &LabelSite| LabelSite { segment: site.segment.map(|(start, end)| ((3.0 * start + end) / 4.0, (start + 3.0 * end) / 4.0)), ..site.clone() };
+    let lead = face.size * 0.6;
+    let lines = vec![
+        layer(LabelKind::Values, BarLabelPosition::Middle, (None, Some(-lead)), face.clone(), true, shared.iter().map(|(share, _)| half(share)).collect()),
+        layer(LabelKind::Values, BarLabelPosition::Middle, (None, Some(lead)), face.clone(), true, shared.iter().map(|(_, count)| half(count)).collect()),
+    ];
+    // Hovered, the column's total stands over it, at its whole.
+    let totals = if l.page_runtime {
+        let total = &bar.total_label;
+        let piles: Vec<f64> = l.piles(|_| true).into_iter().map(|(_, total)| total).collect();
+        let (format, _) = label_format(total.format.as_ref(), false, Some(&piles))?;
+        let tops = l.total_sites(&format, |_| true)?.into_iter().map(|site| LabelSite { value: 1.0, ..site }).collect();
+        vec![layer(LabelKind::Total, BarLabelPosition::Above, (offset(&total.dx), offset(&total.dy)), total_face(l.placed), false, tops)]
+    } else {
+        Vec::new()
+    };
+    let alone = shared.into_iter().map(|(share, _)| share).collect();
+    Ok((layers, Some(layer(LabelKind::Values, BarLabelPosition::Middle, (None, None), face, true, alone)), XrayShares { lines, totals }))
 }
 
 /// The rows whose labels `preferred` keeps when they do not fit their columns, each with its rank (`BarLabels.kept`), from
@@ -2923,7 +3007,7 @@ pub fn bars(
             let zero = if stack.is_some() { bound::Zero::Anchored } else { zero::verdict(Family::Bar { stacked: false, y_start: false, date_span: false }, p.y_ladder.zero_setting(), &values) };
             let mark = if stack.is_some() || horizontal { domain::Mark::Bar } else { domain::Mark::VerticalBar };
             // A horizontal panel's layers stand on its own ladder: its domain is not re-niced by them. Only a horizontal panel keeps the
-            // ladder's count: a vertical one, stacked or not, ticks by its height (`unbaked_rungs`, `independent`).
+            // ladder's count: a vertical one, stacked or not, ticks by its height (`independent`).
             panel_axes.push(cartesian::independent_measure_axis(context, &p.y_ladder, zero, (&values, all), y_format.clone(), mark, (nice.filter(|_| !horizontal), horizontal), y_labeling.clone())?);
         }
     }
@@ -3091,6 +3175,12 @@ pub fn bars(
         if let Some(labels) = axis_styles.y[0].labels.as_mut() {
             labels.min_gap = f64::MIN;
         }
+    }
+    // The family's `ticks.visible: false` is a category axis's: a number x with no gridline of its own ticks its labels as a
+    // histogram's does, unless the chart's own `axis_x.ticks.visible` says otherwise.
+    let own_ticks = p.tiers.own.axis_x.is_some_and(|own| !matches!(crate::walk::sparse(&own.ticks.visible), model_core::Tri::Unset));
+    if numeric_x && !horizontal && !own_ticks && axis_styles.x.grid.is_none() {
+        axis_styles.x.ticks = Some(axis_styles.x.tick_look.clone());
     }
     let category_ticks = axis_styles.x.ticks.is_some();
     if horizontal {
@@ -3502,7 +3592,7 @@ pub fn bars(
         datums.sort_by_key(|datum| datum.y1 < datum.y0);
     }
     let sign_layers = sign_layers || ranged_layers;
-    let labeled = Labeled { ordered: filled.resolution.vl_type != VegaType::Nominal, page_runtime: run.env.page_runtime, numeric_floor: numeric_x.then(|| 0.0_f64.clamp(y_axis.domain.bounds.extent.lo(), y_axis.domain.bounds.extent.hi())), time_ranks: time_rank.as_deref().filter(|_| time_x || numeric_x), chart, placed, rows: &dataset.rows, ys: &y_values, datums: &datums, stack: stack.as_ref(), panel_of_row: &panel_of_row, groups, group_of_row: &group_of_row, bands: time_rank.as_ref().filter(|_| time_x || numeric_x).map_or(bands, |ranks| ranks.iter().max().map_or(0, |last| last + 1)), ranged: span.as_ref().map(|_| orient), duration: span.as_ref().and_then(|span| span.unit), stack_order: stack_order.as_deref().filter(|_| colors.is_some()), colors: colors.as_ref(), locale, folded: fold.is_some(), formats: p.formats(context), stages: (chart.style.marks.bar.ribbons.visible && colors.is_none()).then(|| Stages::of(bands, (0..xs.len()).map(|row| band_of[&xs[row]]), &y_values)), date_ranks };
+    let labeled = Labeled { ordered: filled.resolution.vl_type != VegaType::Nominal, page_runtime: run.env.page_runtime, numeric_floor: numeric_x.then(|| 0.0_f64.clamp(y_axis.domain.bounds.extent.lo(), y_axis.domain.bounds.extent.hi())), time_ranks: time_rank.as_deref().filter(|_| time_x || numeric_x), chart, placed, rows: &dataset.rows, ys: &y_values, datums: &datums, stack: stack.as_ref(), panel_of_row: &panel_of_row, groups, group_of_row: &group_of_row, bands: time_rank.as_ref().filter(|_| time_x || numeric_x).map_or(bands, |ranks| ranks.iter().max().map_or(0, |last| last + 1)), ranged: span.as_ref().map(|_| orient), duration: span.as_ref().and_then(|span| span.unit), stack_order: stack_order.as_deref().filter(|_| colors.is_some()), upright: !horizontal, colors: colors.as_ref(), locale, folded: fold.is_some(), formats: p.formats(context), stages: (chart.style.marks.bar.ribbons.visible && colors.is_none()).then(|| Stages::of(bands, (0..xs.len()).map(|row| band_of[&xs[row]]), &y_values)), date_ranks };
     // A constant line layer names its value once (`line::layer_drawn_labels`'s `constant`) where it holds one value throughout.
     let named = layer_reads.iter().zip(&layer_rows).any(|(read, rows)| {
         let mut ys = rows.iter().filter_map(|row| row.y);
@@ -3510,7 +3600,7 @@ pub fn bars(
     });
     // An x-ray segment value takes no color of its own: its ink follows the fill it sits on.
     let xray_face = p.style.charts.hover_emphasis.details.visible.then(|| Face { color: None, ..whole_face(&p.style.charts.hover_emphasis.details.labels.font) });
-    let (mut label_layers, xray_values) = label_layers(context, &labeled, &label_format, color_field.is_some(), mixed_colorless, named, xray_face)?;
+    let (mut label_layers, xray_values, xray_shares) = label_layers(context, &labeled, &label_format, color_field.is_some(), mixed_colorless, named, xray_face)?;
     // A cut bar names its value itself, so its own value label prints nothing and rests at the scale's maximum (`OffChart::mute`).
     if let Some(max) = cut_at {
         for site in label_layers.iter_mut().flat_map(|layer| layer.sites.iter_mut()).filter(|site| site.value > max) {
@@ -4238,7 +4328,7 @@ pub fn bars(
         support,
         baselines,
         axis_styles,
-        style: names_above_style(names_above, BarStyle { xray_values, folded: fold.is_some(), patches, ribbons, height: Some(Box::new(height)), torn: torn_style, off_chart: off_chart_style, flat: flat_center || reversed_past || point.as_ref().is_some_and(|(_, nan)| *nan), point: point.as_ref().map(|(bars, _)| bars.clone()), columns_among: among.or_else(|| led.map(|leader| vec![leader, 1 - leader])).filter(|_| column_steps.is_some()), groups: group_field.map(|_| groups), ..bar_style(chart, column_steps, (sign_layers, span.is_some()), stack_law, label_layers, (link.map_or(LinkOpen::Page, |(_, open)| open), time_bars, numeric_bars), point.as_ref().map(|(bars, _)| bars))? }),
+        style: names_above_style(names_above, BarStyle { xray_values: xray_values.map(Box::new), xray_shares: Box::new(xray_shares), folded: fold.is_some(), patches, ribbons, height: Some(Box::new(height)), torn: torn_style, off_chart: off_chart_style, flat: flat_center || reversed_past || point.as_ref().is_some_and(|(_, nan)| *nan), point: point.as_ref().map(|(bars, _)| bars.clone()), columns_among: among.or_else(|| led.map(|leader| vec![leader, 1 - leader])).filter(|_| column_steps.is_some()), groups: group_field.map(|_| groups), ..bar_style(chart, column_steps, (sign_layers, span.is_some()), stack_law, label_layers, (link.map_or(LinkOpen::Page, |(_, open)| open), time_bars, numeric_bars), point.as_ref().map(|(bars, _)| bars))? }),
         link: selection_link,
         orient,
         dimension: if horizontal { dimension_texts(&dataset.rows, x_field) } else { Vec::new() },
@@ -4444,7 +4534,7 @@ fn plane_of(context: &Context, chart: &BarChart, subtitle_present: bool, mut bar
             entries: Vec::new(),
             asks_top_strip: (has_layers && !piled && names_series) || asks_top_row || bars.style.groups.is_some(),
             authored_gradient: bars.authored_gradient,
-            authored: AuthoredLegend { style: bars.derived.legend.clone(), visible: bars.derived.key_visible, boxed: bars.derived.legend_boxed },
+            authored: AuthoredLegend { style: bars.derived.legend.clone(), visible: bars.derived.key_visible, boxed: bars.derived.legend_boxed, tick: bars.derived.key_tick.clone() },
             top_fit: Some(bound::TopFit {
                 sizing: bars.derived.frame.sizing,
                 subtitle: subtitle_present.then_some(bars.derived.frame.title.base.subtitle.font.size),

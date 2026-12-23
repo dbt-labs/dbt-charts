@@ -106,7 +106,7 @@ impl Heading {
                 let unset = |leaf: &str| diag::err_internal(format!("the theme's `charts.spark_bar.subtitle.font.{leaf}` is unset"));
                 let font = placed.charts.spark_bar.subtitle.font.as_ref().ok_or_else(|| unset("*"))?;
                 Ok::<_, Diagnostic>(SubtitleLine {
-                    text: text.to_string(),
+                    text: display_text::case::apply_case(text, font.case.map_or("none", |case| case.as_str())).map_err(diag::err_internal)?,
                     size: font.size.ok_or_else(|| unset("size"))?,
                     color: font.color.as_ref().ok_or_else(|| unset("color"))?.as_str().to_string(),
                     slant: font.style.map(|slant| slant.as_str().to_string()),
@@ -159,7 +159,7 @@ impl Heading {
 /// The face every label and count paints in: the family's body font.
 pub fn face_of(style: &SparkBarChartStyle) -> Face {
     let font = &style.font;
-    Face::of(font.family.as_str(), &font.features, font.size, &font.weight, font.color.as_str())
+    Face { italic: font.style.as_str() == "italic", ..Face::of(font.family.as_str(), &font.features, font.size, &font.weight, font.color.as_str()) }
 }
 
 /// The bar fill: the chart's own color, else the first stop of the board's single-series palette.
@@ -257,7 +257,9 @@ fn draw(card: &SparkBarCard, decided: &Decisions, more: Option<MoreNote>, shift:
             false => (share * bar_area, track_x),
         };
         let baseline = y + bar_height / 2.0 + TEXT_BASELINE_OFFSET;
-        let ink = || Attrs::new().num("font-size", face.size).quick("fill", face.color.as_str()).quick("font-family", face.family.as_str()).font_features(&face.features);
+        // A regular upright face is SVG's own default.
+        let weight = Some(face.weight.attr()).filter(|weight| weight != "400");
+        let ink = || Attrs::new().num("font-size", face.size).set_if(face.italic, "font-style", "italic").quick_some("font-weight", weight.as_deref()).quick("fill", face.color.as_str()).quick("font-family", face.family.as_str()).font_features(&face.features);
         if style.label.visible {
             let full = (*label != row.label).then(|| Run::Title(Chars::new(&row.label, Escape::Quick)));
             let runs = full.into_iter().chain([Run::Chars(Chars::new(label, Escape::Quick))]).collect();

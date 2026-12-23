@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use board_model::board::Board;
 use board_model::chart::ChartLink;
 use board_model::primitives::LinkSpec;
-use board_model::variable::StaticOptions;
+use board_model::variable::{OptionValues, StaticOptions};
 use column_types::{ColumnType, Dataset};
 use diagnostic::{codes, diag, Diagnostic};
 use indexmap::IndexMap;
@@ -461,9 +461,9 @@ impl<'a> Seats<'a> {
 
 /// The cells of a choice variable's options, as authored or queried.
 pub fn option_cells(name: &str, variable: &board_model::variable::Variable, run: &RunResult, styles: &ChartStyles) -> Result<Vec<Value>, Diagnostic> {
-    Ok(match variable.static_options() {
-        Some(StaticOptions::Strings(texts)) => texts.iter().cloned().map(Value::String).collect(),
-        Some(StaticOptions::Numbers(numbers)) => numbers.iter().cloned().map(Value::Number).collect(),
+    Ok(match variable.static_options().map(StaticOptions::values) {
+        Some(OptionValues::Strings(texts)) => texts.iter().cloned().map(Value::String).collect(),
+        Some(OptionValues::Numbers(numbers)) => numbers.iter().cloned().map(Value::Number).collect(),
         None => crate::variables::query_option_cells(name, variable, run, &styles.root_queries)?.into_iter().cloned().collect(),
     })
 }

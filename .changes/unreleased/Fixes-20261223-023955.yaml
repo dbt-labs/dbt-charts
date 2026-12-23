@@ -1,0 +1,3 @@
+kind: Fixes
+body: Bar charts wrap long column names onto two lines and turn them sideways only when two lines do not fit.
+time: 2026-12-23T02:39:55.290886-08:00

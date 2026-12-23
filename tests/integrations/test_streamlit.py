@@ -493,7 +493,7 @@ class TestStProject:
         app = _run_project(_sales_project(tmp_path))
 
         assert not app.exception, app.exception
-        assert app.query_params["board"] == ["/sales/trend"]
+        assert app.query_params["board"] == "/sales/trend"
         assert "Trend" in clicks.calls[-1]["html"]
 
     def test_a_link_with_values_sets_the_target_board_variables(
@@ -505,8 +505,8 @@ class TestStProject:
 
         app = _run_project(project_dir, board="/board", session=session)
 
-        assert app.query_params["board"] == ["/board"]
-        assert app.query_params["year"] == ["2031"]
+        assert app.query_params["board"] == "/board"
+        assert app.query_params["year"] == "2031"
         assert any("2031" in sql for sql in session.received_sql)
 
     def test_a_link_replaces_what_the_viewer_last_picked_on_that_board(

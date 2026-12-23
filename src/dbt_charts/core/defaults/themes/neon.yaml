@@ -69,17 +69,13 @@ style:
       background: &panel chrome[11]
       border:
         color: *faint
-        width: 1
-        radius: 4
     blockquote:
       font:
         color: *mid
-        style: italic
       background: *panel
       border:
         color: *high
         width: 3
-        radius: 0
     divider:
       color: *faint
     column:
@@ -156,9 +152,6 @@ style:
           font:
             color: *high
     scatter:
-      key:
-        visible: true
-        type: legend
       # Quant×quant keeps even grid weight. `_base` states that as its own 1.5
       # measure width, which stops tracking once a theme goes hairline — restate
       # it against this theme's width so both axes stay matched.
@@ -166,9 +159,6 @@ style:
         grid:
           width: 1
     marks:
-      bar:
-        border:
-          radius: 2
       text:
         font:
           color: *value            # direct data labels = values = max
@@ -215,7 +205,6 @@ style:
           background: *faint
     support_table:
       neutral_color: *value
-      ribbon_color: chrome[7]
       label:
         font:
           color: *mid

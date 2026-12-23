@@ -9,13 +9,29 @@ import pytest
 import yaml
 
 import dbt_charts.core.defaults.themes as themes
+from dbt_charts.core.utils import YAML_LOADER
 
-THEMES = ("stark", "clarity", "paper", "vivid", "neon")
+THEMES = ("stark", "clarity", "paper", "vivid", "neon", "inkwell")
+
+
+def _theme_doc(theme: str) -> dict[str, Any]:
+    path = Path(next(iter(themes.__path__))) / f"{theme}.yaml"
+    return yaml.load(path.read_text(), Loader=YAML_LOADER)
 
 
 def _style(theme: str) -> dict[str, Any]:
-    path = Path(next(iter(themes.__path__))) / f"{theme}.yaml"
-    return yaml.safe_load(path.read_text())["style"]
+    return _theme_doc(theme)["style"]
+
+
+def _folded_roles(theme: str) -> dict[str, Any]:
+    doc = _theme_doc(theme)
+    extends = doc.get("extends")
+    parents = [extends] if isinstance(extends, str) else (extends or [])
+    roles: dict[str, Any] = {}
+    for parent in parents:
+        roles.update(_folded_roles(parent))
+    roles.update(doc.get("style", {}).get("roles", {}))
+    return roles
 
 
 def test_base_accent_names_its_role() -> None:
@@ -34,4 +50,4 @@ def test_a_theme_rebinds_the_role_not_the_root_key(theme: str, ink: str) -> None
 
 @pytest.mark.parametrize("theme", THEMES)
 def test_every_theme_binds_its_muted_ink(theme: str) -> None:
-    assert "muted" in _style(theme).get("roles", {})
+    assert "muted" in _folded_roles(theme)

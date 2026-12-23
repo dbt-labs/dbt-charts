@@ -305,15 +305,18 @@ def _opens(field: _Field) -> bool:
 def _shape(field: _Field, depth: int) -> str | None:
     """A mapping field's keys as `{a, b: {c, d}}`, a nested mapping opened `depth` more levels.
 
-    None when the field is not a mapping of one model or that model has more
-    than `_MAX_SHAPE_KEYS` keys: its own allowlisted section lists them. A
+    None when the field is not a mapping, its models differ in keys, or they have
+    more than `_MAX_SHAPE_KEYS` keys: their own allowlisted section lists them. A
     `font` stays `{}`: the same typography keys repeat in every slot. One chart
     type's nested marks stay `{}`: an entry such as `layers[]` stands for every type.
     """
     nested = _nested_names(field)
-    if len(nested) != 1 or "mapping" not in _type_label(field).split("|"):
+    if not nested or "mapping" not in _type_label(field).split("|"):
         return None
     fields = _model(nested[0]).fields
+    keys = [f.name for f in fields]
+    if any([f.name for f in _model(name).fields] != keys for name in nested[1:]):
+        return None
     if len(fields) > _MAX_SHAPE_KEYS:
         return None
     inner = [
@@ -328,7 +331,7 @@ def _shape(field: _Field, depth: int) -> str | None:
 def _line(field: _Field, where: str, *, full: bool, tag: str = "") -> str:
     typ = _type_label(field)
     if shape := _shape(field, 1):
-        typ = typ.replace("mapping", shape, 1)
+        typ = typ.replace("mapping", shape)
     default = _default(field)
     meta = ", ".join(
         x

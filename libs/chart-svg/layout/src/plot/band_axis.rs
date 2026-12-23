@@ -336,6 +336,10 @@ impl BandAxis {
         self.tilt.angle
     }
 
+    pub fn collides(&self) -> bool {
+        self.tilt.collides
+    }
+
     /// The axis with its labels hung flat.
     fn flat(&self) -> Self {
         Self { tilt: Tilt { angle: 0.0, ..self.tilt }, ..self.clone() }

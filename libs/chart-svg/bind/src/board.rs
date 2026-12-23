@@ -1515,7 +1515,7 @@ pub fn held_legend(board: &Board, styles: &ChartStyles, at: &ItemId, id: &ChartI
         return Ok(None);
     }
     let derived = placement(board, styles, at, chart)?.derive()?;
-    Ok(Some((bound::AuthoredLegend { style: derived.legend, visible: derived.key_visible, boxed: derived.legend_boxed }, derived.asked_endpoints)))
+    Ok(Some((bound::AuthoredLegend { style: derived.legend, visible: derived.key_visible, boxed: derived.legend_boxed, tick: derived.key_tick }, derived.asked_endpoints)))
 }
 
 /// Whether `bind_chart`'s error fails its chart alone: [`refuses_the_chart`], or a code bar and line card as their own

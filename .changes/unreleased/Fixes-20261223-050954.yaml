@@ -1,0 +1,3 @@
+kind: Fixes
+body: A table header that fits its column, such as a sparkline column's, no longer wraps onto two lines.
+time: 2026-12-23T05:09:54.958918-08:00

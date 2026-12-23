@@ -371,6 +371,7 @@ impl<'a> Facet<'a> {
             }
         }
         let mut plan = plan_panel(self.chart, PanelAt { index, size, stand_off, marks: self.marks, decision_width: self.decision_width, title_extent: self.title_extent, x_title_extent: self.x_title_extent, left_primary: self.left_primary, row_title: false }, self.env)?;
+        crate::observed::panel_axes(self.env.chart_id, index, plan.axes.clone());
         // Only the last column of a row paints the shared value axis; the rules of a panel that paints none keep inside it, as above-gridline labels
         // run the rules of the painting panel out under them alone.
         let paints = !self.ghost_only() && (self.independent || (self.missing + index) % self.cols == self.cols - 1);
@@ -424,6 +425,14 @@ impl<'a> Facet<'a> {
         if narrowed {
             body.extend(x_axis_group(self.env.book, &plan, (size.height, size.height), &Rules::of(self.plot, size)?)?);
         }
+        // Every panel draws the x-ray's gridlines under its marks; the panels share one scale, printed by the panel that paints the value axis.
+        let (under, over) = crate::plot::cartesian::xray_layers(self.plot, crate::plot::cartesian::xray_scale(self.plot, &plan, &body, self.env.book, paints)?);
+        // The y axis's index moves past gridlines laid ahead of it.
+        let y_at = match crate::plot::cartesian::lay_under_marks(&mut body, under) {
+            Some(at) if at <= y_at => y_at + 1,
+            _ => y_at,
+        };
+        body.extend(over);
         let (left_marks, right_marks) = match self.marks {
             Some(metrics) => lines::edge_overhang(self.plot, index, metrics, size)?,
             None => points::edge_overhang(self.plot, Some(index), size)?,
@@ -698,6 +707,9 @@ impl<'a> Facet<'a> {
             body.extend(x_axis_group(self.env.book, &plan, (height, height), &rules)?);
             ink.union(&cell_axis_ink(value_x(&plan)?, 0.0));
         }
+        // Every panel draws the x-ray's gridlines over its bars; the scale prints where each column's value axis stands, under its last row.
+        let count = self.plot.layers()[0].panels.len();
+        body.extend(crate::plot::cartesian::xray_scale(self.plot, &plan, &body, self.env.book, self.independent || index + self.cols >= count)?);
         for (at, stroke) in rules.vertical() {
             ink.union(&Bounds::new(at, 0.0, at, height).expand(stroke));
         }
@@ -1190,6 +1202,10 @@ fn draw(chart: &bound::Chart, card: FacetCard, heading: Option<&Heading>, env: &
     let render_pass = |width: f64, height: f64, stand_off: f64| facet.panels(context, width, height, stand_off);
     let band = title.as_ref().map(|facet| facet.title.band);
     let mut composite = compose_facet_full(context, &at, env.book, &spec, Some(&chrome), row_axis.as_ref(), &render_pass)?;
+    // The x-ray's scale stands in the margin beside the panel that prints it and may run past the card, as a single plot's does.
+    if crate::plot::cartesian::xray_of(plot).is_some() {
+        composite.attrs = std::mem::take(&mut composite.attrs).set("overflow", "visible");
+    }
     // The tiles the panels painted with are defined once, ahead of everything the card draws.
     if let Some(defs) = facet.patterns.finish(true)? {
         match &mut composite.shape {

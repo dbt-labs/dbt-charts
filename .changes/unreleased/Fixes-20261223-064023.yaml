@@ -1,0 +1,3 @@
+kind: Fixes
+body: Maps, pies and donuts stay within their own `min_height` and `max_height`.
+time: 2026-12-23T06:40:23.268056429Z

@@ -5,7 +5,8 @@ share with `core/inspect/relations.py`):
   validate_select_only(sql, dialect=None)  — read-only queries only
   validate_setup_sql(sql, dialect=None)    — TEMP CREATE + DuckDB MACRO only
 Both read `sql` as a Jinja template. Their `validate_rendered_*` twins take
-already-rendered SQL.
+already-rendered SQL, and also refuse text sqlglot would skip as a comment but
+a warehouse would not: `{# ... #}` and MySQL's executable `/*! ... */`.
 
 All raise MutatingSqlError on policy violation, UnparseableSqlError when
 the SQL skeleton cannot be statically determined (Jinja shapes we don't model,
@@ -40,6 +41,7 @@ import sqlglot
 import sqlglot.errors
 import sqlglot.expressions as exp
 from sqlglot.dialects import DIALECT_MODULE_NAMES
+from sqlglot.dialects.dialect import Dialect
 from sqlglot.tokens import Tokenizer, TokenType
 
 from dbt_charts.core.config import get_execution_config
@@ -719,10 +721,85 @@ def validate_select_only(sql: str, dialect: str | None = None) -> None:
     _check_select_only(parsed, continues_statement, dialect)
 
 
+# sqlglot strips the delimiters from a comment, so MySQL / MariaDB executable
+# comments (`/*! ... */`, `/*!50000 ... */`, `/*M! ... */`) are recognized by
+# how their text starts.
+_EXECUTABLE_COMMENT_PREFIXES: Final = ("!", "M!")
+
+
+def _rendered_tokenizer_class(base: type[Tokenizer]) -> type[Tokenizer]:
+    class Rendered(base):
+        COMMANDS = set()
+
+    Rendered._COMMENTS = {k: v for k, v in base._COMMENTS.items() if k != "{#"}
+    return Rendered
+
+
+def _rendered_tokenizer(dialect: str | None) -> Tokenizer:
+    """The dialect's tokenizer, reading comments and commands as a warehouse does.
+
+    Every sqlglot tokenizer skips `{# ... #}` so that templates tokenize; no
+    warehouse does, so `{` stays an L_BRACE. `COMMANDS` is emptied because
+    sqlglot swallows the rest of an `EXPLAIN` or `SHOW` as one string, hiding
+    its comments. Athena delegates to inner tokenizers, so they get the same.
+    """
+    base = Dialect.get_or_raise(dialect).tokenizer_class
+    tokenizer = _rendered_tokenizer_class(base)(dialect)
+    for name, inner in list(vars(tokenizer).items()):
+        if isinstance(inner, Tokenizer):
+            rendered = _rendered_tokenizer_class(type(inner))(inner.dialect)
+            setattr(tokenizer, name, rendered)
+    return tokenizer
+
+
+def _reject_comments_a_warehouse_reads(
+    sql: str, dialect: str | None, allowlist_label: str = "query"
+) -> None:
+    """Refuse rendered SQL whose comments, to sqlglot, are SQL to a warehouse.
+
+    Works on tokens, so `{#` or `/*!` inside a string literal, a quoted
+    identifier or an ordinary comment is left alone. Executable comments are
+    refused on every dialect, because a MySQL-family source's dialect is not
+    always known.
+    """
+    try:
+        # The trailing `;` gives comment-only SQL a token to hang comments on.
+        tokens = _rendered_tokenizer(sqlglot_dialect(dialect)).tokenize(sql + "\n;")
+    except sqlglot.errors.TokenError as exc:
+        raise UnparseableSqlError(exc, sql_position=None) from exc
+    for token in tokens:
+        if token.token_type == TokenType.L_BRACE and sql.startswith("#", token.end + 1):
+            raise UnparseableSqlError(
+                f"`{{#` at line {token.line}: the read-only check skips "
+                "`{# ... #}` as a comment, but a warehouse does not. Remove it, "
+                "or put it inside a `/* ... */` comment."
+            )
+        for comment in token.comments:
+            # `--! x` and `#! x` leave the same text behind as `/*! x */`, so
+            # confirm against the SQL that this one opened with `/*`.
+            if (
+                comment.startswith(_EXECUTABLE_COMMENT_PREFIXES)
+                and f"/*{comment}" in sql
+            ):
+                raise MutatingSqlError(
+                    rejected_node_kind="ExecutableComment",
+                    fragment_preview=f"/*{comment}*/"[:60],
+                    allowlist_label=allowlist_label,
+                )
+
+
 def validate_rendered_select_only(sql: str, dialect: str | None = None) -> None:
-    """`validate_select_only` for rendered SQL, parsed as SQL text, never as Jinja."""
+    """`validate_select_only` for rendered SQL, parsed as SQL text, never as Jinja.
+
+    Also refuses SQL with no statement: an empty parse is also what a statement
+    the parser skipped looks like.
+    """
+    _reject_comments_a_warehouse_reads(sql, dialect)
     skeleton = _strip_read_prefixes(sql)
-    _check_select_only(_parse(skeleton, dialect, lambda: skeleton), set(), dialect)
+    parsed = _parse(skeleton, dialect, lambda: skeleton)
+    if all(stmt is None or isinstance(stmt, exp.Semicolon) for stmt in parsed):
+        raise UnparseableSqlError("the SQL has no statement.")
+    _check_select_only(parsed, set(), dialect)
 
 
 def _check_select_only(
@@ -782,7 +859,12 @@ def validate_setup_sql(sql: str, dialect: str | None = None) -> None:
 
 
 def validate_rendered_setup_sql(sql: str, dialect: str | None = None) -> None:
-    """`validate_setup_sql` for rendered SQL, parsed as SQL text, never as Jinja."""
+    """`validate_setup_sql` for rendered SQL, parsed as SQL text, never as Jinja.
+
+    Empty or comment-only SQL passes: a `setup_sql` whose `{% if %}` rendered
+    nothing has nothing to run.
+    """
+    _reject_comments_a_warehouse_reads(sql, dialect, allowlist_label="setup")
     _check_setup(_parse(sql, dialect, lambda: sql))
 
 

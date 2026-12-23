@@ -315,7 +315,7 @@ pub(crate) fn of_bar(plot: &Plane) -> Option<&TornBaseline> {
 }
 
 /// A position on the half pixel a crisp one-pixel stroke stands on.
-pub(super) fn snap(position: f64) -> f64 {
+pub(crate) fn snap(position: f64) -> f64 {
     position.round() + CRISP
 }
 

@@ -48,9 +48,7 @@ fn inferred(s: &Signals) -> Option<InputType> {
     if s.has_column || s.options_query {
         return None;
     }
-    let refined = s
-        .options
-        .and_then(|o| board_model::variable::refine_options(&o.spelled()));
+    let refined = s.options.and_then(StaticOptions::refined);
     Some(refined.map_or(InputType::Select, |r| r.input))
 }
 
@@ -66,10 +64,6 @@ macro_rules! judge {
             Some(Tri::Value(s)) => Some(s),
             _ => None,
         };
-        let non_empty = |s: &StaticOptions| match s {
-            StaticOptions::Strings(v) => !v.is_empty(),
-            StaticOptions::Numbers(v) => !v.is_empty(),
-        };
         let query = match options.map(|o| &o.query) {
             Some(Tri::Value(OptionsQuery::Sql(sql))) => !sql.is_empty(),
             Some(Tri::Value(OptionsQuery::Name(_))) => true,
@@ -81,7 +75,7 @@ macro_rules! judge {
                 .iter()
                 .any(|t| matches!(t, Tri::Value(_))),
             bool_default: matches!(var.default, Tri::Value(DefaultValue::Bool(_))),
-            has_options: statics.is_some_and(non_empty) || query,
+            has_options: statics.is_some_and(|s| !s.is_empty()) || query,
             has_column: matches!(&var.column, Tri::Value(c) if !c.is_empty()),
             options_query: query,
             options: statics,

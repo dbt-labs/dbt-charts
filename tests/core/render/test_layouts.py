@@ -182,13 +182,15 @@ _SVG_HEIGHT = r'<svg(?: xmlns="[^"]+")? width="[\d.]+" height="([\d.]+)"'
 
 def test_a_bordered_board_in_a_tab_pane_hugs_its_card_gapped_rows() -> None:
     svg = _render("svg", _TABBED_BORDERED_BOARD)
-    border = svg.index('stroke="#123456"')
-    box_height = float(re.findall(_SVG_HEIGHT, svg[:border])[-1])
-    after = svg[border:]
-    first_row = float(re.search(_SVG_HEIGHT, after).group(1))
+    # The board's border paints over its rows, so it is the last one drawn; its rect
+    # is inset by half the 1px stroke on each side.
+    border = re.findall(r'<rect [^>]*height="([\d.]+)"[^>]*stroke="#123456"', svg)[-1]
+    box_height = float(border) + 1
+    rows = svg[svg.index('<g transform="translate(1,1)">') :]
+    first_row = float(re.search(_SVG_HEIGHT, rows).group(1))
     second_top, second_row = re.search(
         rf'<g transform="translate\(0,\s*([\d.]+)\)">\s*{_SVG_HEIGHT}',
-        after,
+        rows,
     ).groups()
     assert float(second_top) > first_row + 1
     assert box_height == pytest.approx(float(second_top) + float(second_row) + 2, abs=1)

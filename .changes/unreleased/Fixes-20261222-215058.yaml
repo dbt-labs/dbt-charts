@@ -1,0 +1,3 @@
+kind: Fixes
+body: Numeric bottom axes with a `percent` format drop `.0` when every label is a whole percent.
+time: 2026-12-22T21:50:58.140139-08:00

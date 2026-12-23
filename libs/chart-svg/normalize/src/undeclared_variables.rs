@@ -14,7 +14,7 @@ use crate::index::{BoardIndex, LayoutFacts};
 use crate::sql::QueryFacts;
 use board_model::chart::{ChartPatch, ChartQuery};
 use board_model::ids::QueryId;
-use board_model::variable::{InputType, OptionsQuery, StaticOptions};
+use board_model::variable::{InputType, OptionsQuery};
 use diagnostic::{diag, Diagnostic};
 use pyrepr::py_str_repr;
 use model_core::{first_set, Engine, Tri};
@@ -111,8 +111,8 @@ macro_rules! cannot_vouch {
             Some(format!("it is a {} input", input.as_str()))
         } else {
             match statics {
-                Some(StaticOptions::Strings(s)) if !s.is_empty() => None,
-                Some(StaticOptions::Numbers(n)) if !n.is_empty() => Some("its static options are numbers".to_string()),
+                Some(options) if !options.is_empty() && options.strings().is_some() => None,
+                Some(options) if !options.is_empty() => Some("its static options are numbers".to_string()),
                 _ if queried && matches!(var.data_type, Tri::Value(_)) => {
                     Some("it sets data_type, so its options.query cannot vouch for a name".to_string())
                 }

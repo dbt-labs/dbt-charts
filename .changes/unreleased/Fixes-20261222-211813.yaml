@@ -1,0 +1,3 @@
+kind: Fixes
+body: A column of numbers on a value axis, a color bar or a size legend now lines up on one decimal mark with its K and M in one lane, and a color bar has ticks with its end numbers centered on its ends.
+time: 2026-12-22T21:18:13.400885-08:00

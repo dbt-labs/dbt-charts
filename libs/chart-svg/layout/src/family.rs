@@ -49,27 +49,36 @@ pub struct Align {
     pub x: Option<Span>,
     /// The plot's top and bottom edges in the cell's y, which a row's charts share.
     pub y: Option<Span>,
-    /// The radius a wheel draws at most: the smallest wheel of its row, which every wheel there shares.
+    /// The radius a wheel draws at most: the smallest wheel of its row or column, which every wheel there shares.
     pub ring: Option<f64>,
-    /// The y a wheel centers on where its plot holds it there: the line its row's wheels share.
-    pub center: Option<f64>,
+    /// The x a wheel centers on where its plot holds it there: the line its column's wheels share.
+    pub center_x: Option<f64>,
+    /// The same across a row: the y its wheels share.
+    pub center_y: Option<f64>,
 }
 
-/// A drawn wheel, in its cell's y: its radius, its center, and the highest and lowest its center fits.
+/// A drawn wheel, in its cell: its radius and where its center sits along each axis.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ring {
     pub r: f64,
-    pub center: f64,
-    pub highest: f64,
-    pub lowest: f64,
+    pub x: Reach,
+    pub y: Reach,
+}
+
+/// A wheel's center along one axis, and the least and most it fits at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Reach {
+    pub at: f64,
+    pub least: f64,
+    pub most: f64,
 }
 
 impl Align {
     pub fn refuse_unhonored(&self, family: &str) -> Result<(), Diagnostic> {
-        match (self.x, self.y, self.ring.or(self.center)) {
+        match (self.x, self.y, self.ring.or(self.center_x).or(self.center_y)) {
             (Some(_), _, _) => Err(diag::err_internal(format!("{family} does not honor the alignment field `x`"))),
             (_, Some(_), _) => Err(diag::err_internal(format!("{family} does not honor the alignment field `y`"))),
-            (_, _, Some(_)) => Err(diag::err_internal(format!("{family} does not honor the alignment field `ring` or `center`"))),
+            (_, _, Some(_)) => Err(diag::err_internal(format!("{family} does not honor the alignment field `ring`, `center_x` or `center_y`"))),
             (None, None, None) => Ok(()),
         }
     }

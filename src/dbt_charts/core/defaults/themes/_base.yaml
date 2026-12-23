@@ -224,7 +224,6 @@ style:
             opacity: 0.92
             padding: 5
             radius: 3
-            stroke: null
           position:
             edge: auto
             align: auto
@@ -249,7 +248,6 @@ style:
             opacity: 0.92
             padding: 5
             radius: 3
-            stroke: null
           # edge auto: top on a stripe spanning x, right on one spanning y; the
           # label is centered on the band and wraps to its width
           position:
@@ -274,7 +272,6 @@ style:
             opacity: 0.92
             padding: 5
             radius: 3
-            stroke: null
           position:
             edge: auto
             align: auto
@@ -338,7 +335,6 @@ style:
             opacity: 0.92
             padding: 5
             radius: 3
-            stroke: null
           position:
             edge: right
             align: center
@@ -547,13 +543,14 @@ style:
       # The value scale over the marks: gridlines and the scale labels beside
       # them, shown on card hover where a person can hover, drawn at rest in a
       # static render. Off here; a theme that draws no scale at rest turns it on.
+      # A 1 px gridline and a 2 px zero line sit on the pixel grid.
       details:
         visible: false
         color: muted
         overhang: 5
         grid:
-          width: 0.75
-          zero_width: 1.5
+          width: 1
+          zero_width: 2
           count: 4
         labels:
           inset: 3
@@ -622,9 +619,6 @@ style:
       continuous_height: 300
       discrete_width: 360
       discrete_height: 360
-      # No bounding box around the plot area by default. Themes can opt back
-      # in by setting stroke to a color token.
-      stroke: null
 
     table:
       font: label
@@ -962,7 +956,6 @@ style:
       rect:
         color: auto
         opacity: auto
-        stroke: null
         labels:
           visible: false
           dx: auto
@@ -1029,7 +1022,6 @@ style:
         grid:
           visible: false
 
-    line: {}
     area:
       pattern:
         ground: background

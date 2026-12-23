@@ -1,0 +1,3 @@
+kind: Fixes
+body: Maps follow their own `title` style, every chart follows `title.subtitle.font.case`, and setting one subtitle font option for a chart type no longer turns the subtitle black.
+time: 2026-12-23T06:40:22.221271733Z

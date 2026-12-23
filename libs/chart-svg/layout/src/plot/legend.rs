@@ -62,6 +62,7 @@ use crate::chrome::axis_labels::DEFAULT_VL_LABEL_LIMIT;
 use crate::facet::constants::VEGA_SUBTITLE_PADDING;
 use crate::legend_view::{legend_clear, ClearBox, Inset, LegendView};
 use crate::selected::Recede;
+use crate::chrome::axis_ladder::column_text;
 use bind::bound::{SizeKey, AuthoredLegend, GradientKey, Dash, Face, Legend, LineStyle, Mark, MarkLayer, Orient, Panels, Plane, Series, SeriesKey, Shape, Sharing, Toggle, Unfilled};
 use board_model::rule::Auto;
 use board_model::style::font::{FontSlant, FontStyle};
@@ -2371,6 +2372,8 @@ pub struct SizeLegend {
 #[derive(Debug, Clone, PartialEq)]
 struct SizeRow {
     label: String,
+    /// Where a column's labels end, standing their numbers on one decimal mark; none in a row or over dates.
+    ends_at: Option<f64>,
     label_width: f64,
     area: f64,
     cell: SizeCell,
@@ -2434,9 +2437,14 @@ struct SizeInput<'a> {
 }
 
 impl SizeInput<'_> {
-    fn lay_out(self, book: &FontBook) -> Result<SizeLegend, Diagnostic> {
+    fn lay_out(self, context: &Context, book: &FontBook) -> Result<SizeLegend, Diagnostic> {
         let Self { title, labels, entries, symbol, paint, opacity, footnote, label_offset, row, base, floats } = self;
-        let mut entries: Vec<(String, f64)> = entries.into_iter().map(|(label, area)| (label.as_ref().to_string(), area)).collect();
+        let column = !row && !entries.iter().any(|(label, _)| label.is_date());
+        let labels = if row { labels } else { labels.tabular() };
+        let mut entries = entries
+            .into_iter()
+            .map(|(label, area)| Ok((column_text(context, label.as_ref(), label.pad().filter(|_| column), (labels.family(), labels.features()), book)?, area)))
+            .collect::<Result<Vec<(String, f64)>, Diagnostic>>()?;
         if !row {
             entries.reverse();
         }
@@ -2461,7 +2469,8 @@ impl SizeInput<'_> {
         let (width, height, band) = boxed(laid, entries.is_empty(), title.as_ref().map(|(face, _)| (title_width, face.size)));
         let footnote = footnote.map(|note| SizeFootnote::lay_out(labels.inked(&note.ink), note.text.clone(), height, &advance)).transpose()?;
         let (width, height) = footnote.as_ref().map_or((width, height), |note| (width.max(note.width.ceil()), height + SizeFootnote::band(font)));
-        let rows = entries.into_iter().zip(cells).zip(&widths).map(|(((label, area), cell), &label_width)| SizeRow { label, label_width, area, cell }).collect();
+        let widest = widths.iter().copied().fold(0.0_f64, f64::max);
+        let rows = entries.into_iter().zip(cells).zip(&widths).map(|(((label, area), cell), &label_width)| SizeRow { label, ends_at: column.then_some(cell.label_x + widest), label_width, area, cell }).collect();
         let pad = inset(base, floats);
         Ok(SizeLegend { title, title_width, labels, rows, footnote, symbol, paint, opacity, band, width: width + 2.0 * pad, height: height + 2.0 * pad, pad, backdrop: Backdrop::of(base, floats) })
     }
@@ -2513,11 +2522,11 @@ impl SizeLegend {
         let title = shown.then(|| Ok::<_, Diagnostic>((ink(&base.title.element.font)?, scale.title.clone()))).transpose()?;
         let floats = decided(authored, false).overlay;
         let input = SizeInput { title, labels, entries, symbol, paint, opacity: style.opacity, footnote: scale.footnote.as_ref(), label_offset: SIZE_LABEL_OFFSET, row, base, floats };
-        input.lay_out(book).map(Some)
+        input.lay_out(context, book).map(Some)
     }
 
     /// A point map's size legend over the bound key: the circles the map draws, in Vega's own faces, at the marks' `opacity`.
-    pub fn keyed(key: &SizeKey, opacity: f64, book: &FontBook) -> Result<Self, Diagnostic> {
+    pub fn keyed(context: &Context, key: &SizeKey, opacity: f64, book: &FontBook) -> Result<Self, Diagnostic> {
         let labels = ink(&key.base.label.element.font)?.plain(true);
         let title = (!key.title.is_empty()).then(|| Ok::<_, Diagnostic>((ink(&key.base.title.element.font)?.plain(true), key.title.clone()))).transpose()?;
         let paint = match &key.paint {
@@ -2527,7 +2536,7 @@ impl SizeLegend {
         };
         let entries = key.labels.iter().cloned().zip(key.areas.iter().copied()).collect();
         let input = SizeInput { title, labels, entries, symbol: VegaSymbol::Circle, paint, opacity, footnote: key.footnote.as_ref(), label_offset: key.base.label.element.padding, row: false, base: &key.base, floats: false };
-        input.lay_out(book)
+        input.lay_out(context, book)
     }
 
     /// The box `(width, height)`.
@@ -2562,8 +2571,9 @@ impl SizeLegend {
             // An outlined circle's stroke sits inside its radius, as an outlined point's does.
             let area = if matches!(self.paint, SizePaint::Ring { .. }) { crate::plot::points::inset_area(row.area, STROKE) } else { row.area };
             nodes.push(Node::path(Role::Legend, scene_path(&self.symbol.draw(area)), attrs).translate(at.0 + row.cell.symbol_x, y + c));
-            let label_at = (at.0 + row.cell.label_x, y + c + baseline_shift("middle", self.labels.size));
-            let text = Node::text(Role::Legend, label_at, self.labels.attrs(None), row.label.as_str(), crate::text::line_ink(label_at, row.label_width, self.labels.size, "start"));
+            let anchor = if row.ends_at.is_some() { "end" } else { "start" };
+            let label_at = (at.0 + row.ends_at.unwrap_or(row.cell.label_x), y + c + baseline_shift("middle", self.labels.size));
+            let text = Node::text(Role::Legend, label_at, self.labels.attrs(row.ends_at.map(|_| "end")), row.label.as_str(), crate::text::line_ink(label_at, row.label_width, self.labels.size, anchor));
             nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), vec![text]));
         }
         nodes.extend(self.footnote.as_ref().map(|note| note.node(at)));
@@ -2814,7 +2824,7 @@ impl Legends {
             .map(|(index, gradient)| {
                 let title = (!hides_title(&authored.style.base, edge, vertical)).then_some(gradient.title.as_str());
                 if let Some(scale) = &gradient.bar {
-                    let key = GradientKey { scale: scale.clone(), ends: None, title: title.map(str::to_string), base: authored.style.base.clone(), plain: true, placement, format: gradient.format.clone() };
+                    let key = GradientKey { scale: scale.clone(), ends: None, title: title.map(str::to_string), base: authored.style.base.clone(), plain: true, placement, format: gradient.format.clone(), tick: authored.tick.clone() };
                     return Ok(LayerLegend::Bar(Gradient { key, id: format!("{id_stem}-{}", first + index), laid: None, drawn: None }));
                 }
                 let flow = entry_flow(&authored.style.base, vertical, || Ok(None))?;
@@ -3308,7 +3318,7 @@ mod tests {
     /// A point map's size key lays its rows by the scatter legend's law (`size_rows_pitch_by_their_own_symbol`): one function lays both.
     #[test]
     fn a_point_maps_size_key_pitches_its_rows_as_a_scatter_legend_does() {
-        let laid = SizeLegend::keyed(&key(&[4.0, 93.25, 182.5, 271.75, 361.0]), 1.0, &book()).unwrap();
+        let laid = SizeLegend::keyed(&Context::default(), &key(&[4.0, 93.25, 182.5, 271.75, 361.0]), 1.0, &book()).unwrap();
         let centers: Vec<f64> = laid.rows.iter().map(|row| row.cell.y + row.cell.c).collect();
         assert_eq!(centers, vec![10.5, 34.0, 55.0, 73.0, 88.5]);
     }
@@ -3316,7 +3326,7 @@ mod tests {
     /// RJ 2026-12-21: a vertical size key reads biggest first, so the entry that carries the unit leads.
     #[test]
     fn a_vertical_size_key_puts_the_biggest_on_top() {
-        let laid = SizeLegend::keyed(&key(&[4.0, 361.0]), 1.0, &book()).unwrap();
+        let laid = SizeLegend::keyed(&Context::default(), &key(&[4.0, 361.0]), 1.0, &book()).unwrap();
         assert_eq!(laid.rows.iter().map(|row| row.area).collect::<Vec<_>>(), [361.0, 4.0]);
         assert!(laid.rows[0].cell.y < laid.rows[1].cell.y);
     }
@@ -3324,7 +3334,7 @@ mod tests {
     /// A key with no entries (no drawn row left its domain) keeps its title alone.
     #[test]
     fn a_size_key_with_no_entries_is_its_title_alone() {
-        let laid = SizeLegend::keyed(&key(&[]), 1.0, &book()).unwrap();
+        let laid = SizeLegend::keyed(&Context::default(), &key(&[]), 1.0, &book()).unwrap();
         assert!(laid.rows.is_empty());
         assert_eq!(laid.size().1, laid.band);
     }
@@ -3336,7 +3346,7 @@ mod tests {
         let mut bold = regular.clone();
         bold.base.title.element.font.weight = FontWeightValue::Number(700.0);
         let book = book();
-        let width = |key: &SizeKey| SizeLegend::keyed(key, 1.0, &book).unwrap().size().0;
+        let width = |key: &SizeKey| SizeLegend::keyed(&Context::default(), key, 1.0, &book).unwrap().size().0;
         assert!(width(&regular) > 40.0, "the title is the widest element");
         assert_eq!(width(&bold), width(&regular));
     }
@@ -3345,11 +3355,11 @@ mod tests {
     #[test]
     fn a_point_maps_size_key_wears_the_legends_padding_and_border() {
         let book = book();
-        let bare = SizeLegend::keyed(&key(&[4.0, 361.0]), 1.0, &book).unwrap();
+        let bare = SizeLegend::keyed(&Context::default(), &key(&[4.0, 361.0]), 1.0, &book).unwrap();
         let mut styled = key(&[4.0, 361.0]);
         styled.base.padding = Engine::Value(board_model::unit::Px::try_from(6.0).unwrap());
         styled.base.border.width = 1.0;
-        let boxed = SizeLegend::keyed(&styled, 1.0, &book).unwrap();
+        let boxed = SizeLegend::keyed(&Context::default(), &styled, 1.0, &book).unwrap();
         assert_eq!(boxed.size(), (bare.size().0 + 14.0, bare.size().1 + 14.0));
         let canvas = styled.base.background.as_str();
         assert_eq!(boxed.nodes((0.0, 0.0), canvas).len(), bare.nodes((0.0, 0.0), canvas).len() + 1);

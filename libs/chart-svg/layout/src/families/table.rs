@@ -184,10 +184,10 @@ pub struct TableTitle {
     pub max_lines: LineLimit,
 }
 
-/// A table's subtitle as it draws: not cased, in the table's own font family at the subtitle's size and ink.
+/// A table's subtitle as it draws: in its own letter case and the table's own font family at the subtitle's size and ink.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableSubtitle {
-    /// The subtitle as authored, which the band wraps and measures and which rides along as `<title>` when the drawn
+    /// The subtitle in its letter case, which the band wraps and measures and which rides along as `<title>` when the drawn
     /// lines differ from it.
     pub text: String,
     pub face: Face,
@@ -217,7 +217,7 @@ impl TableFaces {
         };
         let header_ink = sanitize_color(Some(header.color.as_str()))?.unwrap_or_else(|| body_ink.clone());
         let title = title.filter(|text| !text.is_empty()).map(|text| table_title(text, placed, width)).transpose()?;
-        let subtitle = subtitle.filter(|text| !text.is_empty()).map(|text| table_subtitle(text, style, placed));
+        let subtitle = subtitle.filter(|text| !text.is_empty()).map(|text| table_subtitle(text, style, placed)).transpose()?;
         let numeral = placed.fonts.get("numeral");
         let numeral_family = numeral.and_then(|font| font.family.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.family is unset after the theme cascade"))?;
         let numeral_features = numeral.and_then(|font| font.features.as_ref()).ok_or_else(|| diag::err_internal("style.fonts.numeral.features is unset after the theme cascade"))?;
@@ -252,11 +252,12 @@ fn table_title(text: &str, placed: &Style, width: f64) -> Result<TableTitle, Dia
 }
 
 /// layout.rs:`title_band`'s subtitle: `charts.title.subtitle`'s size, weight, ink and slant in the table's own
-/// font family (`style.table.font.family`), never cased.
-fn table_subtitle(text: &str, style: &TableChartStyle, placed: &Style) -> TableSubtitle {
+/// font family (`style.table.font.family`), in its own letter case.
+fn table_subtitle(text: &str, style: &TableChartStyle, placed: &Style) -> Result<TableSubtitle, Diagnostic> {
     let subtitle = &placed.charts.title.base.subtitle;
     let font = &subtitle.font;
-    TableSubtitle { text: text.to_string(), face: Face::of(style.font.family.as_str(), &style.font.features, font.size, &font.weight, font.color.as_str()), slant: font.style.as_str().to_string(), max_lines: subtitle.max_lines }
+    let cased = display_text::case::apply_case(text, font.case.as_str()).map_err(diag::err_internal)?;
+    Ok(TableSubtitle { text: cased, face: Face::of(style.font.family.as_str(), &style.font.features, font.size, &font.weight, font.color.as_str()), slant: font.style.as_str().to_string(), max_lines: subtitle.max_lines })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2036,7 +2037,8 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     if style.header.visible {
         for (column, &w) in card.table.columns.iter().zip(&widths) {
             let content = (w - 2.0 * pad).trunc().max(1.0);
-            if measure.width(&column.header, true, header_size.trunc())? <= content {
+            // A column hugged to its header is that header plus both paddings, so the header fits the untruncated room.
+            if measure.width(&column.header, true, header_size.trunc())? <= w - 2.0 * pad + OVERFLOW_EPSILON {
                 header_lines.push(Lines { lines: vec![column.header.clone()], cut: false });
                 continue;
             }

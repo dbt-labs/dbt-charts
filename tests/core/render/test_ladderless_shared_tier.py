@@ -31,7 +31,7 @@ def test_a_scatter_x_axis_repeats_one_shared_tier_on_every_tick() -> None:
         [(120000, 40), (500000, 55), (900000, 20), (1400000, 80), (1750000, 60)]
     )
     x_ticks = [t for t in _ticks(svg, "x-axis") if re.search(r"[1-9]", t)]
-    assert len(x_ticks) > 3
+    assert len(x_ticks) >= 3
     assert all(re.fullmatch(r"[\d.,]+m", t) for t in x_ticks), x_ticks
 
 

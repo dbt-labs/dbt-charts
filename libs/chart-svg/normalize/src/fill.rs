@@ -9,7 +9,7 @@ use board_model::board::BoardBodyPatch;
 use board_model::board::HtmlPolicy;
 use board_model::query::{QueryPatch, Row};
 use board_model::rule::Auto;
-use board_model::variable::{DefaultValue, OptionsQuery, StaticOptions};
+use board_model::variable::{DefaultValue, OptionsQuery};
 use diagnostic::{diag, Diagnostic};
 use model_core::{Engine, Tri};
 use project::ProjectPath;
@@ -107,8 +107,7 @@ macro_rules! settle_input {
         if matches!(var.input, None | Some(Engine::Rule(Auto::Auto))) {
             let has_options = match &var.options {
                 Tri::Value(o) => match (&o.r#static, &o.query) {
-                    (Tri::Value(StaticOptions::Strings(s)), _) if !s.is_empty() => true,
-                    (Tri::Value(StaticOptions::Numbers(n)), _) if !n.is_empty() => true,
+                    (Tri::Value(options), _) if !options.is_empty() => true,
                     (_, Tri::Value(OptionsQuery::Sql(sql))) => !sql.is_empty(),
                     (_, Tri::Value(OptionsQuery::Name(_))) => true,
                     _ => false,

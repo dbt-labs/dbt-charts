@@ -1,0 +1,5 @@
+kind: Features
+body: A Python host can run board queries through its own authenticated connection with `HostBackend`, and `routes_factory` on `ProjectSession.from_project` builds no backend but the host's.
+time: 2026-12-04T23:28:37.17834-08:00
+custom:
+    Feature: none

@@ -55,13 +55,25 @@ pub fn numeral_dx(prefix: f64, digits: f64, whole: f64) -> f64 {
     anchor - target
 }
 
+/// The width ahead of `text`'s digit run `run` and the run's own, measured by `width` so kerning across the cuts holds.
+fn digit_span(text: &str, run: bind::formats::DigitRun, width: impl Fn(&str) -> Result<f64, String>) -> Result<(f64, f64), String> {
+    let cut = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
+    let prefix = width(&text[..cut(run.lead)])?;
+    Ok((prefix, width(&text[..cut(run.lead + run.len)])? - prefix))
+}
+
 /// [`numeral_dx`] of `text` whose digit run is `run` (`lead` chars, then `len`), `whole` wide: `width` is the call that measured
 /// `whole`, so kerning across the cuts holds.
 pub fn numeral_shift(text: &str, run: bind::formats::DigitRun, whole: f64, width: impl Fn(&str) -> Result<f64, String>) -> Result<f64, String> {
-    let cut = |chars: usize| text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at);
-    let prefix = width(&text[..cut(run.lead)])?;
-    let through = width(&text[..cut(run.lead + run.len)])?;
-    Ok(numeral_dx(prefix, through - prefix, whole))
+    let (prefix, digits) = digit_span(text, run, width)?;
+    Ok(numeral_dx(prefix, digits, whole))
+}
+
+/// How far a tick label centered on its gridline shifts so the gridline meets the middle of its digit run `run`: the sign,
+/// currency or unit around the numeral hangs outside it.
+pub fn numeral_centered(text: &str, run: bind::formats::DigitRun, whole: f64, width: impl Fn(&str) -> Result<f64, String>) -> Result<f64, String> {
+    let (prefix, digits) = digit_span(text, run, width)?;
+    Ok(whole / 2.0 - prefix - digits / 2.0)
 }
 
 /// How far each label of a left-aligned column moves right so the column stands on its decimal marks: the widest integer part
@@ -89,7 +101,7 @@ pub fn slide_within(shift: f64, ink: &Bounds, room: &Bounds) -> f64 {
 
 #[cfg(test)]
 mod numeral_tests {
-    use super::{numeral_dx, numeral_shift};
+    use super::{numeral_centered, numeral_dx, numeral_shift};
     use bind::formats::DigitRun;
 
     #[test]
@@ -109,6 +121,16 @@ mod numeral_tests {
     #[test]
     fn a_run_narrower_than_four_pixels_is_centered_on() {
         assert_eq!(numeral_dx(5.0, 3.0, 20.0), 3.5);
+    }
+
+    #[test]
+    fn a_tick_label_slides_until_its_gridline_meets_the_middle_of_its_digits() {
+        let width = |text: &str| Ok(text.chars().count() as f64 * 6.0);
+        // `$5`: the digit spans 6..12, its middle 9; the label's middle is 6.
+        assert_eq!(numeral_centered("$5", DigitRun { lead: 1, len: 1 }, 12.0, width), Ok(-3.0));
+        // `5m`: the digit spans 0..6, its middle 3; the label's middle is 6.
+        assert_eq!(numeral_centered("5m", DigitRun { lead: 0, len: 1 }, 12.0, width), Ok(3.0));
+        assert_eq!(numeral_centered("−$5m", DigitRun { lead: 2, len: 1 }, 24.0, width), Ok(-3.0));
     }
 
     #[test]

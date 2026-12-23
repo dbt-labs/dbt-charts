@@ -351,7 +351,7 @@ impl Structure {
                     .get("options")
                     .and_then(|o| o.get("static"))
                     .and_then(Value::as_array)
-                    .cloned()
+                    .map(|entries| entries.iter().map(crate::host_facts::option_value).collect())
                     .unwrap_or_default(),
             });
         }

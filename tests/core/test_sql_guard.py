@@ -687,6 +687,10 @@ class TestValidateSetupSqlRejections:
 # ---------------------------------------------------------------------------
 
 
+# Athena's tokenizer delegates to inner Trino and Hive tokenizers.
+RENDERED_DIALECTS: list[str | None] = [*DIALECTS, "athena"]
+
+
 class TestRenderedSql:
     HIDDEN_DROP = "/* {# {{ */; DROP TABLE t; /* #} */"
 
@@ -702,6 +706,116 @@ class TestRenderedSql:
 
     def test_jinja_delimiters_in_a_string_literal_are_text(self) -> None:
         validate_rendered_select_only("SELECT '{% if' AS a, '{{ b }}' AS b", "duckdb")
+
+    # sqlglot skips `{# ... #}` as a comment in every dialect; no warehouse does.
+    # It also swallows the rest of an EXPLAIN or SHOW as one string.
+    @pytest.mark.parametrize("dialect", RENDERED_DIALECTS)
+    @pytest.mark.parametrize("prefix", ["", "EXPLAIN ", "SHOW TABLES "])
+    def test_jinja_comment_is_refused(self, prefix: str, dialect: str | None) -> None:
+        with pytest.raises(UnparseableSqlError, match="{#"):
+            validate_rendered_select_only(
+                f"{prefix}SELECT 1 {{# ; DROP TABLE t; #}}", dialect
+            )
+
+    @pytest.mark.parametrize("dialect", ["mysql", "mariadb"])
+    def test_mysql_odbc_escape_behind_a_jinja_comment_is_refused(
+        self, dialect: str
+    ) -> None:
+        # MySQL reads `{d '2020-01-01'}` as an ODBC escape and `#` as a line
+        # comment, so the DROP is a statement there.
+        with pytest.raises(UnparseableSqlError, match="{#"):
+            validate_rendered_select_only(
+                "SELECT 1, {#\n d '2020-01-01'}; DROP TABLE t; -- #}", dialect
+            )
+
+    def test_setup_refuses_a_jinja_comment(self) -> None:
+        with pytest.raises(UnparseableSqlError, match="{#"):
+            validate_rendered_setup_sql(
+                "CREATE TEMP TABLE x AS SELECT 1 {# ; DROP TABLE t; #}", "duckdb"
+            )
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT '{# x #}' AS a",
+            'SELECT 1 AS "{# x #}"',
+            "SELECT 1 /* {# x #} */",
+            "SELECT 1 -- {# x #}",
+            "/* {# x #} */ SELECT 1",
+        ],
+    )
+    def test_jinja_comment_markers_in_strings_and_comments_pass(
+        self, sql: str, dialect: str | None
+    ) -> None:
+        if dialect in {"mysql", "bigquery"} and '"' in sql:
+            sql = sql.replace('"', "`")
+        validate_rendered_select_only(sql, dialect)
+
+    @pytest.mark.parametrize("dialect", RENDERED_DIALECTS)
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT 1; /*! DROP TABLE t */",
+            "EXPLAIN SELECT 1 /*! ; DROP TABLE t */",
+            "SHOW TABLES /*! ; DROP TABLE t */",
+            "/*!50000 DROP TABLE t */ SELECT 1",
+            "SELECT * FROM t /*! INTO OUTFILE '/tmp/x' */",
+            "SELECT 1 /*M! , SLEEP(1) */",
+            "SELECT 1 /* plain */ /*! DROP TABLE t */",
+            "/*! DROP TABLE t */;",
+            "/*! DROP TABLE t */",
+            "/*!50000 DROP TABLE t */",
+        ],
+    )
+    def test_executable_comment_is_refused(self, sql: str, dialect: str | None) -> None:
+        with pytest.raises(MutatingSqlError, match="ExecutableComment"):
+            validate_rendered_select_only(sql, dialect)
+
+    def test_setup_refuses_an_executable_comment(self) -> None:
+        with pytest.raises(MutatingSqlError, match="setup_sql"):
+            validate_rendered_setup_sql(
+                "CREATE TEMP TABLE x AS SELECT 1 /*! ; DROP TABLE t */", "mysql"
+            )
+
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "SELECT '/*! x */' AS a",
+            "SELECT 1 /* ! spaced */",
+            "SELECT 1 -- see /*! x */",
+            "SELECT 1 --! note",
+            "SELECT /*+ hint */ 1",
+        ],
+    )
+    def test_ordinary_comments_and_strings_pass(self, sql: str) -> None:
+        validate_rendered_select_only(sql, "postgres")
+
+    @pytest.mark.parametrize("dialect", DIALECTS)
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            "",
+            "  \n",
+            ";",
+            "-- nothing",
+            "/* nothing */",
+        ],
+    )
+    def test_select_only_refuses_sql_with_no_statement(
+        self, sql: str, dialect: str | None
+    ) -> None:
+        with pytest.raises(UnparseableSqlError):
+            validate_rendered_select_only(sql, dialect)
+
+    # A `setup_sql` whose `{% if %}` rendered nothing but its leading comment.
+    @pytest.mark.parametrize("sql", ["", " \n", "-- region helper\n", "/* x */"])
+    def test_setup_passes_sql_with_nothing_to_run(self, sql: str) -> None:
+        validate_rendered_setup_sql(sql, "mysql")
+
+    def test_setup_refuses_an_executable_comment_with_no_statement(self) -> None:
+        with pytest.raises(MutatingSqlError, match="ExecutableComment"):
+            validate_rendered_setup_sql("/*! DROP TABLE t */", "mysql")
 
 
 class TestBigQueryTempFunctionScript:

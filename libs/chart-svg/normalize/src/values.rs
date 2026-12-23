@@ -13,7 +13,7 @@ use crate::daterange;
 use d3rs::py_str::py_float;
 use board_model::preset::{self, Preset, GRAMMAR};
 use board_model::variable::{
-    DefaultValue, InputType, Member, StaticOptions, Variable, VariableDataType,
+    DefaultValue, InputType, Member, OptionValues, StaticOptions, Variable, VariableDataType,
 };
 use board_model::variable_value::{Atom, VariableValue};
 use diagnostic::{diag, Diagnostic};
@@ -185,11 +185,7 @@ fn detect(var: &Variable) -> InputType {
     let options = var.options.as_ref();
     let has_options = options.is_some_and(|o| {
         o.query.is_some()
-            || match &o.r#static {
-                Some(StaticOptions::Strings(s)) => !s.is_empty(),
-                Some(StaticOptions::Numbers(n)) => !n.is_empty(),
-                None => false,
-            }
+            || o.r#static.as_ref().is_some_and(|options| !options.is_empty())
     });
     board_model::variable::InputSignals {
         list_default: matches!(var.default, Some(DefaultValue::List(_))),
@@ -484,8 +480,12 @@ fn require_preset(d: &Declared, name: &str) -> Result<Preset, Diagnostic> {
     preset::parse(name).ok_or_else(|| invalid(d, preset::not_a_preset(name)))
 }
 
-/// A preset dated on the clock, as ISO days with no start for `before_previous`.
-fn window(d: &Declared, name: &str, clock: &Clock) -> Result<(Option<String>, String), Diagnostic> {
+/// A preset dated on the clock, as ISO days; an open end is `None`.
+fn window(
+    d: &Declared,
+    name: &str,
+    clock: &Clock,
+) -> Result<(Option<String>, Option<String>), Diagnostic> {
     let preset = require_preset(d, name)?;
     let (y, m, day) = clock.today;
     let today = i16::try_from(y)
@@ -499,7 +499,7 @@ fn window(d: &Declared, name: &str, clock: &Clock) -> Result<(Option<String>, St
             clock.week_start.into(),
         )
         .map_err(|e| invalid(d, format!("preset {name} is out of range: {e}")))?;
-    Ok((start.map(|s| s.to_string()), end.to_string()))
+    Ok((start.map(|s| s.to_string()), end.map(|e| e.to_string())))
 }
 
 /// A select, radio or multiselect value as its `data_type` types it.
@@ -539,7 +539,7 @@ fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> 
             let (start, end) = window(d, name, clock)?;
             Ok(Val::List(vec![
                 start.map_or(Val::Null, Val::Date),
-                Val::Date(end),
+                end.map_or(Val::Null, Val::Date),
             ]))
         }
         (InputType::Daterange, Val::List(ends)) if ends.len() == 2 => ends
@@ -562,7 +562,7 @@ fn for_queries(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> 
 }
 
 /// `normalize_render_values` for one variable: a multiselect as a list, a daterange preset as
-/// its ISO ends (a blank start for `before_previous`), the rest as set.
+/// its ISO ends (a blank one where the window is open), the rest as set.
 fn for_render(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> {
     match v {
         _ if d.is(InputType::Multiselect) => Ok(Val::List(members(v))),
@@ -570,7 +570,7 @@ fn for_render(d: &Declared, v: &Val, clock: &Clock) -> Result<Val, Diagnostic> {
             let (start, end) = window(d, name, clock)?;
             Ok(Val::List(vec![
                 Val::Str(start.unwrap_or_default()),
-                Val::Str(end),
+                Val::Str(end.unwrap_or_default()),
             ]))
         }
         _ => Ok(v.clone()),
@@ -703,9 +703,9 @@ pub fn check_declaration(name: &str, var: &Variable) -> Result<(), Diagnostic> {
         typed,
         var.options.as_ref().and_then(|o| o.r#static.as_ref()),
     ) {
-        let options: Vec<Val> = match options {
-            StaticOptions::Strings(words) => words.iter().cloned().map(Val::Str).collect(),
-            StaticOptions::Numbers(numbers) => numbers
+        let options: Vec<Val> = match options.values() {
+            OptionValues::Strings(words) => words.iter().cloned().map(Val::Str).collect(),
+            OptionValues::Numbers(numbers) => numbers
                 .iter()
                 .map(|n| n.as_i64().map_or_else(|| Val::Float(n.as_f64().unwrap_or(f64::NAN)), Val::Int))
                 .collect(),

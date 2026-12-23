@@ -83,8 +83,7 @@ pub struct TitleBlock {
 /// `wrap-two`), each extra line advancing the title block by
 /// `fontSize + 2` — Vega's default text lineHeight.
 ///
-/// `cased_title` is the title with `font.case` already applied (the case
-/// is applied at spec-build time; the subtitle never takes one).
+/// `cased_title` and `cased_subtitle` have their own `font.case` already applied.
 /// The wrap, the ink and the clip measure each row shaped in the face it paints in.
 ///
 /// `title_font_size` is the size the title PAINTS at (the width-resolved
@@ -93,7 +92,7 @@ pub struct TitleBlock {
 /// number, so a title fits exactly when it paints within its limit.
 pub fn wrap_title_block(
     cased_title: Option<&str>,
-    subtitle: Option<&str>,
+    cased_subtitle: Option<&str>,
     style: Option<&TitleStyle>,
     title_font_size: f64,
     avail_w: f64,
@@ -121,7 +120,7 @@ pub fn wrap_title_block(
     // The subtitle falls back to the title's paint size when its slot carries none.
     let sub_fs = sub_style.and_then(|f| f.font.size).unwrap_or(title_font_size);
     let sub_font = painted(sub_style.map_or(&default_font, |f| &f.font), sub_fs, "sans-serif")?;
-    let (wrap_sub_lines, subtitle_truncated) = match (subtitle, limit) {
+    let (wrap_sub_lines, subtitle_truncated) = match (cased_subtitle, limit) {
         (None, _) => (vec![], false),
         (Some(sub), None) => (vec![sub.to_string()], false),
         (Some(sub), Some(limit)) => {
@@ -331,8 +330,9 @@ pub struct FrameTitle {
     style: Option<TitleStyle>,
     /// The size the title paints at.
     pub font_size: f64,
-    /// The title with `font.case` applied.
+    /// The title with its `font.case` applied.
     pub text: Option<String>,
+    /// The subtitle with its own applied.
     subtitle: Option<String>,
 }
 
@@ -352,21 +352,21 @@ impl FrameTitle {
         let style = effective_title_style(title_font, title_style)
             .or_else(|| title_style.cloned());
         let font_size = painted_title_size(title.is_some() || subtitle.is_some(), style.as_ref())?;
-        let text = title
-            .map(|t| {
-                let case = style.as_ref().and_then(|s| s.font.case.as_deref()).unwrap_or("none");
-                display_text::case::apply_case(t, case)
-            })
-            .transpose()?;
+        let cased = |text: Option<&str>, font: Option<&Font>| {
+            let case = font.and_then(|font| font.case.as_deref()).unwrap_or("none");
+            text.map(|text| display_text::case::apply_case(text, case)).transpose()
+        };
+        let text = cased(title, style.as_ref().map(|s| &s.font))?;
+        let subtitle = cased(subtitle, style.as_ref().and_then(|s| s.subtitle.as_ref()).map(|s| &s.font))?;
         let block = wrap_title_block(
             text.as_deref(),
-            subtitle,
+            subtitle.as_deref(),
             style.as_ref(),
             font_size,
             wrap_w,
             fonts,
         )?;
-        Ok(FrameTitle { block, style, font_size, text, subtitle: subtitle.map(str::to_string) })
+        Ok(FrameTitle { block, style, font_size, text, subtitle })
     }
 
     /// `WARN-CHART-TITLE-TRUNCATED` for each row the pre-pass cut.

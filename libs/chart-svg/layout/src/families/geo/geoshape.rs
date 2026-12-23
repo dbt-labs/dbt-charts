@@ -186,7 +186,7 @@ fn painted_key(key: &MapKey, paint: impl Fn(usize) -> Result<String, Diagnostic>
             .map(|(label, index)| Ok((label.clone(), paint(index.parse().map_err(|_| diag::err_internal("a painted key's fill names its index"))?)?)))
             .collect::<Result<Vec<_>, Diagnostic>>()
     };
-    Ok(MapKey::Symbols(SymbolKey { entries: painted(&symbols.entries)?, folded: painted(&symbols.folded)?, ..symbols.clone() }))
+    Ok(MapKey::Symbols(Box::new(SymbolKey { entries: painted(&symbols.entries)?, folded: painted(&symbols.folded)?, ..SymbolKey::clone(symbols) })))
 }
 
 /// A map drawn at least this many pixels wide draws its region borders at twice their width, so they hold their weight against
@@ -421,7 +421,7 @@ fn plan(context: &Context, card: &GeoshapeCard, book: &FontBook, title: Option<C
                 }
                 _ => geo.fill.clone(),
             };
-            Some(MapKey::Symbols(with_no_results(symbols, label, fill)))
+            Some(MapKey::Symbols(Box::new(with_no_results(symbols, label, fill))))
         }
         _ => None,
     };
@@ -487,12 +487,14 @@ fn draw(card: &GeoshapeCard, plan: &Plan, book: &FontBook, (w, h): (f64, f64)) -
     let stroke = geo.stroke.as_ref().map(|stroke| (stroke.color.as_str(), stroke.width));
     let item_role = display_text::language::tr("aria.role_geoshape", None, &[]).map_err(internal)?;
     let container = display_text::language::tr("aria.container_shape", None, &[]).map_err(internal)?;
-    // A region: its path in `layer`, with the paint of its layer and, in the overlay, Vega-Lite's description of it.
+    // Under the x-ray, a region's key, which tells apart two regions its description (its value alone) cannot.
+    let key = |feature: usize| format!("{scope}.{feature}");
+    // A region: its path in `layer`, with the paint of its layer and, in the overlay, Vega-Lite's description of it (and its key).
     let shape = |layer: usize, feature: usize, fill: Option<&str>, label: Option<&str>, own: Option<&StrokePatch>| {
         let path = plan.paths[feature].as_ref()?;
         let mut attrs = Attrs::new();
         if let Some(label) = label {
-            attrs = attrs.set("aria-label", label).set("role", "graphics-symbol").set("aria-roledescription", item_role.as_str());
+            attrs = attrs.set("aria-label", label).set("role", "graphics-symbol").set("aria-roledescription", item_role.as_str()).set_if(geo.xray.is_some(), "data-dbt-key", key(feature));
         }
         if let Some(fill) = fill {
             attrs = attrs.set("fill", fill);
@@ -584,6 +586,36 @@ fn draw(card: &GeoshapeCard, plan: &Plan, book: &FontBook, (w, h): (f64, f64)) -
             }
         }
         let outlines: Vec<Node> = edges.into_iter().chain(std::mem::take(&mut outlines)).collect();
+        // The x-ray's values: each region's at the point of its largest piece farthest from the piece's edge, horizontal
+        // distances counted at half, where the value fits there; a region too small for its value prints none.
+        if let Some(xray) = &geo.xray {
+            let ink = crate::plot::cartesian::Ink::of(&xray.face)?;
+            let mut values = Vec::new();
+            for (at, region) in choropleth.regions.iter().enumerate() {
+                let (Some(text), Some(Some(path)), Some(fill)) = (&region.value, plan.paths.get(region.feature), region.fill.as_deref().or(tint_of(at))) else { continue };
+                let Some(((x, y), room)) = pole(path, X_WEIGHT) else { continue };
+                let width = book.advance(text, &ink.font()).map_err(diag::err_internal)?;
+                if room < (width / 2.0 * X_WEIGHT).max(ink.size / 2.0) {
+                    continue;
+                }
+                // A value takes the canvas or the text ink, whichever reads on its fill (as a bar's label does); where that clears no
+                // text contrast, the text ink on a canvas ground.
+                let text_ink = ink.color.as_str();
+                let over = crate::plot::bar_labels::ink_over(&geo.canvas, text_ink, fill)?;
+                let (paint, ground) = match dbt_charts_color::wcag_contrast(&over, fill).map_err(diag::err_internal)? >= dbt_charts_color::TEXT_MIN_RATIO {
+                    true => (over, false),
+                    false => (text_ink.to_string(), true),
+                };
+                if ground {
+                    let pad = xray.inset;
+                    values.push(Node::rect(Role::Xray, (x - width / 2.0 - pad, y - ink.size / 2.0 - pad, width + 2.0 * pad, ink.size + 2.0 * pad), Attrs::new().set("fill", geo.canvas.as_str())));
+                }
+                let baseline = crate::plot::label::vega_baseline(y, crate::plot::label::Baseline::Middle, ink.size);
+                let bounds = scene::Bounds { x1: x - width / 2.0, y1: y - ink.size / 2.0, x2: x + width / 2.0, y2: y + ink.size / 2.0 };
+                values.push(Node::text(Role::Xray, (x, baseline), ink.inked(&paint).attrs(Some("middle")).set("data-dbt-on", key(region.feature)), text.as_str(), bounds));
+            }
+            layers.push(crate::plot::xray::values(values, xray.on_hover));
+        }
         if !outlines.is_empty() {
             // Outside the knockout mask, which would cut the outlines along every shared border.
             let mut attrs = Attrs::new().set("class", "mark-shape role-mark layer_2_marks");
@@ -621,6 +653,74 @@ fn draw(card: &GeoshapeCard, plan: &Plan, book: &FontBook, (w, h): (f64, f64)) -
     Ok(Node::new(Role::Chrome, Attrs::new().set("class", "marks"), Shape::Svg { extent: Extent { width: w, height: h }, children: nodes }))
 }
 
+/// How much a horizontal distance counts toward a region value's room: the value is wider than it is tall.
+const X_WEIGHT: f64 = 0.5;
+/// The point of `path`'s largest ring farthest from that ring's edge, with horizontal distances counted at `x_weight`, and
+/// that distance: the pole of inaccessibility, found to within a pixel by splitting cells, the most promising first. `None`
+/// for a path with no closed area.
+fn pole(path: &PathData, x_weight: f64) -> Option<((f64, f64), f64)> {
+    let mut rings: Vec<Vec<(f64, f64)>> = Vec::new();
+    for command in path.commands() {
+        match *command {
+            PathCommand::M(x, y) => rings.push(vec![(x * x_weight, y)]),
+            PathCommand::L(x, y) | PathCommand::C(.., x, y) | PathCommand::A { x, y, .. } => rings.last_mut()?.push((x * x_weight, y)),
+            PathCommand::Z => {}
+        }
+    }
+    let area = |ring: &[(f64, f64)]| ring.iter().zip(ring.iter().cycle().skip(1)).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f64>().abs() / 2.0;
+    let ring = rings.into_iter().filter(|ring| ring.len() >= 3).max_by(|a, b| area(a).total_cmp(&area(b)))?;
+    // Signed distance from a point to the ring's edge: positive inside.
+    let distance = |(px, py): (f64, f64)| {
+        let mut inside = false;
+        let mut least = f64::INFINITY;
+        for (a, b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            if (a.1 > py) != (b.1 > py) && px < (b.0 - a.0) * (py - a.1) / (b.1 - a.1) + a.0 {
+                inside = !inside;
+            }
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let t = if dx == 0.0 && dy == 0.0 { 0.0 } else { (((px - a.0) * dx + (py - a.1) * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0) };
+            least = least.min((px - a.0 - t * dx).hypot(py - a.1 - t * dy));
+        }
+        if inside { least } else { -least }
+    };
+    let (x1, x2) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+    let (y1, y2) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p.1), hi.max(p.1)));
+    let size = (x2 - x1).min(y2 - y1);
+    if size <= 0.0 {
+        return None;
+    }
+    // A cell: its center, half its side, its center's distance, and the most any point in it could reach.
+    let cell = |c: (f64, f64), h: f64| {
+        let d = distance(c);
+        (c, h, d, d + h * std::f64::consts::SQRT_2)
+    };
+    let mut queue = Vec::new();
+    let mut x = x1;
+    while x < x2 {
+        let mut y = y1;
+        while y < y2 {
+            queue.push(cell((x + size / 2.0, y + size / 2.0), size / 2.0));
+            y += size;
+        }
+        x += size;
+    }
+    let mut best = cell(((x1 + x2) / 2.0, (y1 + y2) / 2.0), 0.0);
+    while let Some(at) = queue.iter().enumerate().max_by(|a, b| a.1 .3.total_cmp(&b.1 .3)).map(|(at, _)| at) {
+        let (c, h, d, max) = queue.swap_remove(at);
+        if d > best.2 {
+            best = (c, h, d, max);
+        }
+        if max - best.2 <= 1.0 {
+            continue;
+        }
+        let h = h / 2.0;
+        for (dx, dy) in [(-h, -h), (h, -h), (-h, h), (h, h)] {
+            queue.push(cell((c.0 + dx, c.1 + dy), h));
+        }
+    }
+    (best.2 > 0.0).then_some(((best.0 .0 / x_weight, best.0 .1), best.2))
+}
+
 impl Family for GeoshapeCard<'_> {
     type Decisions = ();
 
@@ -635,5 +735,35 @@ impl Family for GeoshapeCard<'_> {
             let node = draw(self, &plan, book, (c.width, height))?;
             Ok((plan.plot, node, plan.diagnostics().to_vec()))
         })
+    }
+}
+
+#[cfg(test)]
+mod pole_tests {
+    use super::pole;
+    use scene::{PathCommand, PathData};
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> Vec<PathCommand> {
+        vec![PathCommand::M(x, y), PathCommand::L(x + w, y), PathCommand::L(x + w, y + h), PathCommand::L(x, y + h), PathCommand::Z]
+    }
+
+    #[test]
+    fn a_square_holds_its_value_at_its_center() {
+        let ((x, y), room) = pole(&PathData(rect(0.0, 0.0, 40.0, 40.0)), 1.0).unwrap();
+        assert!((x - 20.0).abs() <= 1.0 && (y - 20.0).abs() <= 1.0 && (room - 20.0).abs() <= 1.0, "{x} {y} {room}");
+    }
+
+    #[test]
+    fn the_largest_piece_holds_the_value_and_horizontal_room_counts_at_half() {
+        let mut both = rect(0.0, 0.0, 10.0, 10.0);
+        both.extend(rect(100.0, 0.0, 80.0, 20.0));
+        let ((x, y), room) = pole(&PathData(both), 0.5).unwrap();
+        assert!((x - 140.0).abs() <= 2.0 && (y - 10.0).abs() <= 1.0, "in the larger piece's middle: {x} {y}");
+        assert!((room - 10.0).abs() <= 1.0, "its height bounds it, its width counted at half: {room}");
+    }
+
+    #[test]
+    fn a_path_with_no_area_has_no_pole() {
+        assert!(pole(&PathData(vec![PathCommand::M(0.0, 0.0), PathCommand::L(10.0, 0.0)]), 0.5).is_none());
     }
 }

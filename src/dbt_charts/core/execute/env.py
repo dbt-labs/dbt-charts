@@ -102,6 +102,7 @@ def build_exec_env(
     file_materializer: FileSourceMaterializer | None = None,
     file_materializer_factory: Callable[[], FileSourceMaterializer] | None = None,
     extra_routes: Mapping[str, Backend] | None = None,
+    routes: Mapping[str, Backend] | None = None,
 ) -> ExecEnv:
     """Build an ExecEnv with the standard backends.
 
@@ -144,7 +145,13 @@ def build_exec_env(
         extra_routes: Caller-supplied backends by source kind, replacing the
             default route of any kind they name. The env owns them:
             ``close_env`` closes each.
+        routes: The complete backend map by source kind: no DuckDB, SQLite or
+            warehouse backend is built, so a kind not named is
+            ERR-ADAPTER-UNAVAILABLE. The env owns them. Cannot be combined with
+            ``extra_routes``.
     """
+    if routes is not None and extra_routes is not None:
+        raise ValueError("routes is the complete map; it cannot take extra_routes.")
     from dbt_charts.core.execute.backends.duckdb_local import DuckDBBackend
     from dbt_charts.core.execute.backends.sqlite import SqliteBackend
     from dbt_charts.core.execute.file_source_materializer import (
@@ -169,7 +176,9 @@ def build_exec_env(
             else resolve_local_file_materializer_factory(project, file_materializer)
         ),
         backends=BackendRegistry(
-            {
+            routes
+            if routes is not None
+            else {
                 **warehouse_routes(max_workers),
                 "duckdb": DuckDBBackend(
                     data_dir=data_dir,

@@ -3,9 +3,10 @@
 //! and bind labels a button with.
 
 pub const GRAMMAR: &str = "today, yesterday, last_<N>_<unit>, previous_<N>_<unit>, \
-before_previous_<N>_<unit>, this_<unit>, <unit>_to_date (units: days, weeks, months, quarters, \
-years, singular or plural; this_ and _to_date take week, month, quarter or year; fiscal_ may \
-precede quarter or year, e.g. this_fiscal_quarter, last_4_fiscal_quarters)";
+before_previous_<N>_<unit>, trailing_<N>_<unit>, this_<unit>, <unit>_to_date, all_time (units: \
+days, weeks, months, quarters, years, singular or plural; this_ and _to_date take week, month, \
+quarter or year; fiscal_ may precede quarter or year except after trailing_, e.g. \
+this_fiscal_quarter, last_4_fiscal_quarters)";
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
@@ -14,8 +15,10 @@ pub enum Kind {
     Last,
     Previous,
     BeforePrevious,
+    Trailing,
     This,
     ToDate,
+    AllTime,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -36,8 +39,10 @@ impl Kind {
             Kind::Last => "last",
             Kind::Previous => "previous",
             Kind::BeforePrevious => "before_previous",
+            Kind::Trailing => "trailing",
             Kind::This => "this",
             Kind::ToDate => "to_date",
+            Kind::AllTime => "all_time",
         }
     }
 }
@@ -97,7 +102,8 @@ fn calendar_unit(text: &str) -> Option<(Unit, bool)> {
     (!fiscal || matches!(unit, Unit::Quarter | Unit::Year)).then_some((unit, fiscal))
 }
 
-/// The rest of `last_`, `previous_` and `before_previous_`: `<N>_[fiscal_]<unit>[s]`.
+/// The rest of `last_`, `previous_`, `before_previous_` and `trailing_`: `<N>_[fiscal_]<unit>[s]`.
+/// `trailing_` ends today wherever a fiscal period opens, so it takes no `fiscal_`.
 fn rolling(text: &str, kind: Kind) -> Option<Preset> {
     let (n, tail) = text.split_once('_')?;
     let mut digits = n.chars();
@@ -110,7 +116,7 @@ fn rolling(text: &str, kind: Kind) -> Option<Preset> {
         None => (false, tail),
     };
     let unit = unit_of(unit, true)?;
-    let allowed = !fiscal || matches!(unit, Unit::Quarter | Unit::Year);
+    let allowed = !fiscal || (kind != Kind::Trailing && matches!(unit, Unit::Quarter | Unit::Year));
     allowed.then_some(Preset {
         kind,
         unit,
@@ -129,6 +135,7 @@ pub fn parse(name: &str) -> Option<Preset> {
     match name {
         "today" => return Some(calendar(Kind::Today, (Unit::Day, false))),
         "yesterday" => return Some(calendar(Kind::Yesterday, (Unit::Day, false))),
+        "all_time" => return Some(calendar(Kind::AllTime, (Unit::Day, false))),
         _ => {}
     }
     if let Some(rest) = name.strip_prefix("before_previous_") {
@@ -139,6 +146,9 @@ pub fn parse(name: &str) -> Option<Preset> {
     }
     if let Some(rest) = name.strip_prefix("last_") {
         return rolling(rest, Kind::Last);
+    }
+    if let Some(rest) = name.strip_prefix("trailing_") {
+        return rolling(rest, Kind::Trailing);
     }
     if let Some(rest) = name.strip_prefix("this_") {
         return calendar_unit(rest).map(|u| calendar(Kind::This, u));

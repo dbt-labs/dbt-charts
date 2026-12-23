@@ -9,15 +9,15 @@
 //!   in the width that padding leaves, and drawn at that height whatever its cell's.
 //! - A plain table of text columns is inset like a KPI's, slotted at the height the table draws at
 //!   in the width its padding leaves; its wrapper carries the chart canvas as `Slot.canvas`.
-//! - A direct-mode pie or donut is slotted at `pie_content_height`, the board's pie aspect ratio at
-//!   the slot width clamped to the board's own `charts.min_height`/`max_height`, never the
-//!   family's, plus the card and family padding. The wrapper's selection boxes sit around the
+//! - A direct-mode pie or donut is slotted at `pie_content_height`, the chart's pie aspect ratio at
+//!   the slot width clamped to the chart's own `min_height`/`max_height`, else the board's
+//!   `charts.` ones, never the family's, plus the card and family padding. The wrapper's selection boxes sit around the
 //!   chart's own `<svg>` and its canvas is `Pie.canvas`. A pie the size stage draws beside or under
 //!   its table (hybrid, full table) is slotted at the height its wheel and table compose to
 //!   (`pie_height`). A pie on an unsized board hugs its family's preferred width, grown to hold its plain
 //!   title on one line unless its own `style:` pins the width.
 //! - A geoshape base map is slotted at the geo family's aspect ratio at the slot width, clamped to
-//!   the board's `charts.min_height`/`max_height`, plus the card and family padding
+//!   the chart's own `min_height`/`max_height`, else the board's, plus the card and family padding
 //!   (`geoshape_natural_height`), and takes spare height as a plot does. Its canvas is
 //!   `Geoshape.canvas`. In a `cols` row it takes the row's title shift as a pie does; a geoshape placed
 //!   twice is refused.
@@ -89,9 +89,9 @@ pub(crate) struct Slot<'a> {
     /// The style of this placement: the chart's own `style:` folded over the scope it sits in,
     /// whose family slot is the chart's whole total family style.
     pub placed: &'a Style,
-    /// The chart's own `style:` tier, read only for a failed plot: the failed-chart height
-    /// takes its `aspect_ratio`, `min_height` and `max_height` off the normalized chart.
-    own: Option<&'a StylePatch>,
+    /// The chart's own `style:` tier, whose `min_height` and `max_height` win over the board's; a failed plot
+    /// takes its `aspect_ratio` here too.
+    own: &'a StylePatch,
     /// What it bound to, which a callout's natural height wraps.
     drawn: &'a Result<Family, Failure>,
     /// What it bound to, whole: a plot's floor is asked of it (`PlotCard`).
@@ -339,7 +339,7 @@ fn walk(&self, body: &'a BoardBody, at: &ItemId, parent_level: u32, closed: bool
                 let chart = board.body.charts.get(id.as_str()).ok_or_else(|| diag::err_internal(format!("chart {id} is not in the board")))?;
                 let drawn = bound.charts().get(&placement.id).ok_or_else(|| diag::err_internal(format!("chart {id} at {} is not bound", placement.id)))?;
                 let placed = styles.at(&placement.id)?;
-                let own = if drawn.family.is_err() { Some(styles.own_at(&placement.id)?) } else { None };
+                let own = styles.own_at(&placement.id)?;
                 let mut slot = slot(SlotOf { context: &styles.context, body, chart, placed, own, at: &placement.id, id, bound: drawn }, facts.style(body)?, matches!(chart, ModelChart::Kpi(_)) && row_labeled(board, &placement.id)?)?;
                 slot.authored_in = styles.chart_boards.get(id).cloned();
                 slot.resolve_failed = run.chart_errors.contains_key(id);
@@ -474,7 +474,7 @@ struct SlotOf<'a, 'b> {
     body: &'a BoardBody,
     chart: &'a ModelChart,
     placed: &'a Style,
-    own: Option<&'a StylePatch>,
+    own: &'a StylePatch,
     at: &'b ItemId,
     id: &'b ChartId,
     bound: &'a bound::Chart,
@@ -603,6 +603,7 @@ pub(crate) struct ChartSite<'a> {
     pub body: &'a BoardBody,
     pub chart: &'a ModelChart,
     pub placed: &'a Style,
+    pub own: &'a StylePatch,
     pub id: &'a str,
     /// Which of the chart's drawn placements this is, in drawing order (`next_placement`); sizing reads none.
     pub placement: usize,
@@ -634,7 +635,7 @@ impl Heights {
 
 impl<'a> Slot<'a> {
     pub(crate) fn site(&self) -> Result<ChartSite<'_>, Diagnostic> {
-        Ok(ChartSite { context: self.context, body: self.body, chart: self.chart, placed: self.placed, id: self.facts.id.as_str(), placement: 0, title_width: self.tier()?, cut: None })
+        Ok(ChartSite { context: self.context, body: self.body, chart: self.chart, placed: self.placed, own: self.own, id: self.facts.id.as_str(), placement: 0, title_width: self.tier()?, cut: None })
     }
 
     /// The width whose tier picks this placement's title face.
@@ -644,20 +645,19 @@ impl<'a> Slot<'a> {
 }
 
 /// `pie_content_height` plus the padding around it (`pie_box`) for a drawn pie: the placement's pie
-/// aspect ratio. The family's `min_height` and `max_height` are not read: the sizing reads
-/// `chart_defaults` alone. This is the slot the wheel alone is drawn in; its mode is decided in
+/// aspect ratio in the chart's own height range. This is the slot the wheel alone is drawn in; its mode is decided in
 /// [`pie_mode_height`]'s box.
 pub(crate) fn pie_natural_height(site: &ChartSite, heights: &Heights, width: f64) -> Result<f64, Diagnostic> {
     pie_slot(site, heights, width, site.placed.charts.pie.aspect_ratio)
 }
 
-/// A pie's `content_slot` at `aspect`: its authored height, else `aspect` at `width`.
+/// A pie's `content_slot` at `aspect`: its authored height, else `aspect` at `width` in its own height range.
 fn pie_slot(site: &ChartSite, heights: &Heights, width: f64, aspect: f64) -> Result<f64, Diagnostic> {
     let padding = &site.placed.charts.pie.base.padding;
     let (ModelChart::Pie(chart) | ModelChart::Donut(chart)) = site.chart else {
         return Err(diag::err_internal("a pie's chart is a pie or donut"));
     };
-    content_slot(site.body, chart.radial.height.map(|h| h.get()), aspect, None, heights, width, (padding.top, padding.bottom))
+    content_slot(site.body, chart.radial.height.map(|h| h.get()), aspect, pie_sizing(site.own), heights, width, (padding.top, padding.bottom))
 }
 
 /// The box the size stage decides a pie's mode in (`pie_box`): `pie_content_height` over the board's
@@ -689,13 +689,13 @@ pub(crate) fn geo_style<'a>(placed: &'a Style, chart: &ModelChart) -> Result<&'a
 /// A map's slot height: its authored height, else the geo family's aspect ratio at `width`, clamped, in the card
 /// and chart padding.
 pub(crate) fn geoshape_natural_height(site: &ChartSite, heights: &Heights, width: f64) -> Result<f64, Diagnostic> {
-    let own = geo_style(site.placed, site.chart)?;
-    let authored = match site.chart {
-        ModelChart::Geoshape(chart) | ModelChart::Map(chart) => chart.map.height,
-        ModelChart::PointMap(chart) | ModelChart::BubbleMap(chart) => chart.map.height,
+    let geo = geo_style(site.placed, site.chart)?;
+    let (authored, own) = match site.chart {
+        ModelChart::Geoshape(chart) | ModelChart::Map(chart) => (chart.map.height, &site.own.charts.geoshape.geo),
+        ModelChart::PointMap(chart) | ModelChart::BubbleMap(chart) => (chart.map.height, &site.own.charts.point_map.geo),
         _ => return Err(diag::err_internal("only a map chart has a natural height")),
     };
-    content_slot(site.body, authored.map(|h| h.get()), own.aspect_ratio, None, heights, width, (own.base.padding.top, own.base.padding.bottom))
+    content_slot(site.body, authored.map(|h| h.get()), geo.aspect_ratio, geo_sizing(own), heights, width, (geo.base.padding.top, geo.base.padding.bottom))
 }
 
 /// A custom chart's slot height (`custom_chart_height` and the vertical inset): its aspect ratio at the width the
@@ -705,7 +705,7 @@ pub(crate) fn custom_natural_height(site: &ChartSite, heights: &Heights, width: 
     let ModelChart::Custom(chart) = site.chart else { return Err(diag::err_internal("only a custom chart is sized by `custom_chart_height`")) };
     let pad = &site.placed.charts.padding;
     let own = (chart.style.aspect_ratio, chart.style.min_height, chart.style.max_height);
-    content_slot(site.body, None, 0.0, Some(own), heights, width - 2.0 * heights.card_padding - pad.left - pad.right, (pad.top, pad.bottom))
+    content_slot(site.body, None, 0.0, own, heights, width - 2.0 * heights.card_padding - pad.left - pad.right, (pad.top, pad.bottom))
 }
 
 /// The card a bound pie is laid out and drawn as, in the card and chart padding: painted under `site`, sized
@@ -751,22 +751,21 @@ pub(crate) fn point_map_card<'a>(site: &ChartSite<'a>, heights: &Heights, map: &
 
 /// A chart whose query failed is slotted at its content height inside the card and the board's
 /// chart padding. A plot reads its own `aspect_ratio`, `min_height` and
-/// `max_height` first, as the normalized chart carries them; a pie's own `style:` is not
-/// read, since the resolved chart that carries it is what is missing.
+/// `max_height` first, as the normalized chart carries them; a pie takes its board's aspect ratio in its own height range.
 fn failed_height(slot: &Slot, style: &StylePatch, width: f64) -> Result<f64, Diagnostic> {
     let board = total_style(slot.body)?;
     let padding = (leaf(style.charts.padding.top, "style.charts.padding.top")?, leaf(style.charts.padding.bottom, "style.charts.padding.bottom")?);
     let (authored, family, own) = match slot.chart {
-        ModelChart::Pie(c) | ModelChart::Donut(c) => return content_slot(slot.body, c.radial.height.map(|h| h.get()), board_pie_aspect(slot.body, slot.chart)?, None, &Heights::of_patch(style)?, width, padding),
-        ModelChart::Scatter(c) => (c.cartesian.height, board.charts.scatter.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.scatter.cartesian.painted))),
-        ModelChart::Bar(c) | ModelChart::Funnel(c) => (c.cartesian.height, board.charts.bar.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.bar.cartesian.painted))),
-        ModelChart::Histogram(c) => (c.cartesian.height, board.charts.histogram.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.bar.cartesian.painted))),
-        ModelChart::Line(c) => (c.cartesian.height, board.charts.line.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.line.cartesian.painted))),
-        ModelChart::Area(c) => (c.cartesian.height, board.charts.area.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.area.cartesian.painted))),
-        ModelChart::Heatmap(c) => (c.cartesian.height, board.charts.heatmap.cartesian.painted.aspect_ratio, slot.own.map(|own| own_sizing(&own.charts.heatmap.cartesian.painted))),
-        ModelChart::Geoshape(c) | ModelChart::Map(c) => (c.map.height, board.charts.geoshape.geo.aspect_ratio, slot.own.map(|own| (own.charts.geoshape.geo.aspect_ratio.as_ref().copied(), None, None))),
-        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => (c.map.height, board.charts.point_map.geo.aspect_ratio, slot.own.map(|own| (own.charts.point_map.geo.aspect_ratio.as_ref().copied(), None, None))),
-        ModelChart::Custom(c) => (None, 0.0, Some((c.style.aspect_ratio, c.style.min_height, c.style.max_height))),
+        ModelChart::Pie(c) | ModelChart::Donut(c) => return content_slot(slot.body, c.radial.height.map(|h| h.get()), board_pie_aspect(slot.body, slot.chart)?, pie_sizing(slot.own), &Heights::of_patch(style)?, width, padding),
+        ModelChart::Scatter(c) => (c.cartesian.height, board.charts.scatter.cartesian.painted.aspect_ratio, own_sizing(&slot.own.charts.scatter.cartesian.painted)),
+        ModelChart::Bar(c) | ModelChart::Funnel(c) => (c.cartesian.height, board.charts.bar.cartesian.painted.aspect_ratio, own_sizing(&slot.own.charts.bar.cartesian.painted)),
+        ModelChart::Histogram(c) => (c.cartesian.height, board.charts.histogram.cartesian.painted.aspect_ratio, own_sizing(&slot.own.charts.bar.cartesian.painted)),
+        ModelChart::Line(c) => (c.cartesian.height, board.charts.line.cartesian.painted.aspect_ratio, own_sizing(&slot.own.charts.line.cartesian.painted)),
+        ModelChart::Area(c) => (c.cartesian.height, board.charts.area.cartesian.painted.aspect_ratio, own_sizing(&slot.own.charts.area.cartesian.painted)),
+        ModelChart::Heatmap(c) => (c.cartesian.height, board.charts.heatmap.cartesian.painted.aspect_ratio, own_sizing(&slot.own.charts.heatmap.cartesian.painted)),
+        ModelChart::Geoshape(c) | ModelChart::Map(c) => (c.map.height, board.charts.geoshape.geo.aspect_ratio, geo_sizing(&slot.own.charts.geoshape.geo)),
+        ModelChart::PointMap(c) | ModelChart::BubbleMap(c) => (c.map.height, board.charts.point_map.geo.aspect_ratio, geo_sizing(&slot.own.charts.point_map.geo)),
+        ModelChart::Custom(c) => (None, 0.0, (c.style.aspect_ratio, c.style.min_height, c.style.max_height)),
         _ => return Err(diag::err_internal("only a pie, a plot or a custom chart is slotted by its content height")),
     };
     content_slot(slot.body, authored.map(|h| h.get()), family, own, &Heights::of_patch(style)?, width, padding)
@@ -779,12 +778,20 @@ fn own_sizing(painted: &board_model::style::chart_base::PaintedChartStyleBasePat
     (painted.aspect_ratio.as_ref().copied(), painted.min_height.as_ref().copied(), painted.max_height.as_ref().copied())
 }
 
+/// A pie's own height range; its caller resolves its aspect ratio.
+fn pie_sizing(own: &StylePatch) -> OwnSizing {
+    (None, own.charts.pie.min_height.as_ref().copied(), own.charts.pie.max_height.as_ref().copied())
+}
+
+fn geo_sizing(geo: &board_model::style::chart_base::GeoChartStylePatch) -> OwnSizing {
+    (geo.aspect_ratio.as_ref().copied(), geo.min_height.as_ref().copied(), geo.max_height.as_ref().copied())
+}
+
 /// `get_chart_content_height` and the card padding around it: the chart's own `height`, else its own
 /// aspect ratio, else the family's (the board's global one when that is 0) at `width`, clamped to the
 /// chart's own height range, else the board's, else `default_chart_height` when `width` or the ratio is
 /// not positive.
-fn content_slot(body: &BoardBody, authored: Option<f64>, family_aspect: f64, own: Option<OwnSizing>, heights: &Heights, width: f64, (top, bottom): (f64, f64)) -> Result<f64, Diagnostic> {
-    let (own_aspect, own_min, own_max) = own.unwrap_or_default();
+fn content_slot(body: &BoardBody, authored: Option<f64>, family_aspect: f64, (own_aspect, own_min, own_max): OwnSizing, heights: &Heights, width: f64, (top, bottom): (f64, f64)) -> Result<f64, Diagnostic> {
     let aspect = match own_aspect {
         Some(own) => own,
         None if family_aspect != 0.0 => family_aspect,
@@ -1276,7 +1283,6 @@ impl<'a, F: EngineFacts> Adapter<'_, 'a, F> {
                 let title = chart_title_metrics(slot, &slot.placed.charts.title, (slot.title, slot.subtitle, None), width, (left, right, top), self.book)?;
                 return Ok(NaturalPlan { height, title });
             }
-            // A map's slot is its content height (`get_chart_content_height`: the geo family's aspect ratio at this width, clamped to the board's range) inside the card and chart padding.
             (Ok(Family::Geoshape(geo)), ModelChart::Geoshape(_) | ModelChart::Map(_)) => {
                 let style = self.facts.style(slot.body)?;
                 let heights = Heights::of_patch(style)?;
@@ -1466,8 +1472,7 @@ fn failed_title_style<'s>(slot: &'s Slot, failure: &Failure, root: &'s Style) ->
 
 /// The title face a failed chart's title draws in over `style` (`own_title_fonts`).
 fn failed_title_face(slot: &Slot, style: &Style) -> Result<ChartTitleStyle, Diagnostic> {
-    let own = slot.own.ok_or_else(|| diag::err_internal("a failed chart's slot carries its own style"))?;
-    bind::failed::title_style(slot.chart, own, style, slot.facts.id.as_str())
+    bind::failed::title_style(slot.chart, slot.own, style, slot.facts.id.as_str())
 }
 
 /// A failed chart's card: no padding inset, its text from the failure.

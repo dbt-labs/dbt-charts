@@ -634,9 +634,9 @@ fn draw(card: &HeatmapCard, c: &Constraints<Decisions>, env: &Env, book: &FontBo
                 let flow = entry_flow(&legend_base, !across, || wrap_columns(&legend_base, &[] as &[&str], width, book))?;
                 Ok(Key::Symbols(SideLegend::discs(placement, flow, &entries, legend_title, &legend_base, book).map_err(Unfit::side)?))
             }
-            HeatColoring::Gradient { min, max, ticks, colors } => Ok(Key::Bar(GradientLegend::over_ladder(context, (colors, (*min, *max)), (ticks, &heat.gradient_labels), (&legend_base, legend_title), (placement, across), &gradient_id, book, unit)?)),
+            HeatColoring::Gradient { min, max, ticks, colors } => Ok(Key::Bar(GradientLegend::over_ladder(context, (colors, (*min, *max)), (ticks, &heat.gradient_labels), (&legend_base, legend_title, &heat.legend.tick), (placement, across), &gradient_id, book, unit)?)),
             HeatColoring::Dates { scale, ends } => {
-                let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: legend_base.clone(), plain: true, placement, format: None };
+                let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: legend_base.clone(), plain: true, placement, format: None, tick: heat.legend.tick.clone() };
                 Ok(Key::Bar(GradientLegend::lay_out(context, &key, &gradient_id, book, unit)?.labels_outside_block()))
             }
             HeatColoring::Categories { domain, fills } => {

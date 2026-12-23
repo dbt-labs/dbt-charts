@@ -678,11 +678,11 @@ impl HeatmapCard<'_> {
             match (&symbols, &heat.coloring) {
                 (Some(symbols), _) => Ok(Some(Key::Symbols(symbols.clone()))),
                 (None, HeatColoring::Gradient { min, max, ticks, colors }) if drawn => {
-                    let bar = GradientLegend::over_ladder(context, (colors, (*min, *max)), (ticks, &heat.gradient_labels), (&heat.legend.style.base, legend_title), (placement, !vertical), &gradient_id, book, plot)?;
+                    let bar = GradientLegend::over_ladder(context, (colors, (*min, *max)), (ticks, &heat.gradient_labels), (&heat.legend.style.base, legend_title, &heat.legend.tick), (placement, !vertical), &gradient_id, book, plot)?;
                     Ok(Some(Key::Bar(bar)))
                 }
                 (None, HeatColoring::Dates { scale, ends }) if drawn => {
-                    let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: heat.legend.style.base.clone(), plain: true, placement, format: None };
+                    let key = GradientKey { scale: scale.clone(), ends: ends.clone(), title: legend_title.map(str::to_string), base: heat.legend.style.base.clone(), plain: true, placement, format: None, tick: heat.legend.tick.clone() };
                     Ok(Some(Key::Bar(GradientLegend::lay_out(context, &key, &gradient_id, book, plot)?.labels_outside_block())))
                 }
                 (None, _) => Ok(None),

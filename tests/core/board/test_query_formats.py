@@ -107,9 +107,9 @@ def test_axis_labels_format_beats_the_column_format() -> None:
 def test_a_numeric_x_axis_takes_its_columns_format() -> None:
     chart = "    type: scatter\n    x: orders\n    y: revenue\n"
     formats = "    formats:\n      orders: currency\n"
-    assert "1,600" in _tick_labels(_board(chart, formats=""))
+    assert "1,500" in _tick_labels(_board(chart, formats=""))
     ticks = _tick_labels(_board(chart, formats=formats))
-    assert "$1,600" in ticks, ticks
+    assert "$1,500" in ticks, ticks
 
 
 def test_a_board_level_affix_only_kpi_format_still_prints_its_affix() -> None:

@@ -268,7 +268,9 @@ fn titled(chart_id: &str, (text, subtitle, cut): (&str, Option<&str>, Option<&Cu
     let sub_face = &slot.base.subtitle;
     let sub_family = sub_face.font.family.as_str();
     let sub_italic = sub_face.font.style.as_str() == "italic";
-    let sub_fitted = subtitle
+    let sub_cased = subtitle.map(|text| display_text::case::apply_case(text, sub_face.font.case.as_str())).transpose().map_err(diag::err_internal)?;
+    let sub_fitted = sub_cased
+        .as_deref()
         .map(|text| Ok::<_, Diagnostic>(TitleText { text, font: painted_font(sub_family, &sub_features, sub_face.font.size, &sub_face.font.weight, sub_italic)?, max_lines: sub_face.max_lines }))
         .transpose()?;
     let fitted = (!text.is_empty()).then_some(fitted);

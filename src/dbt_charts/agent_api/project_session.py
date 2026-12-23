@@ -75,6 +75,7 @@ class ProjectSession:
     _resolver: SourceResolver | None
     _file_materializer: FileSourceMaterializer | None
     _extra_routes_factory: Callable[[], dict[str, Backend]] | None
+    _routes_factory: Callable[[], dict[str, Backend]] | None
 
     def __init__(
         self,
@@ -100,6 +101,7 @@ class ProjectSession:
         self._resolver = None
         self._file_materializer = file_materializer
         self._extra_routes_factory = None
+        self._routes_factory = None
 
     @classmethod
     def open(
@@ -152,6 +154,7 @@ class ProjectSession:
         allow_external_access_in_readonly: bool = False,
         file_materializer: FileSourceMaterializer | None = None,
         extra_routes_factory: Callable[[], dict[str, Backend]] | None = None,
+        routes_factory: Callable[[], dict[str, Backend]] | None = None,
     ) -> Self:
         """Construct a ProjectSession from a pre-built Project.
 
@@ -174,7 +177,19 @@ class ProjectSession:
         the env closes its backends and ``refresh()`` builds a new env:
         each build gets backends of its own. Passing it alongside an injected
         ``env`` raises: that env is already composed.
+
+        ``routes_factory`` is the same contract for the complete backend map
+        (see ``build_exec_env(routes=)``): nothing else is built or reachable.
+        It cannot be combined with ``extra_routes_factory`` or an injected
+        ``env``.
         """
+        if routes_factory is not None and (
+            env is not None or extra_routes_factory is not None
+        ):
+            raise ValueError(
+                "routes_factory cannot be combined with an injected env or "
+                "extra_routes_factory; it is the complete route map."
+            )
         if env is not None and extra_routes_factory is not None:
             raise ValueError(
                 "extra_routes_factory cannot be combined with an injected "
@@ -191,6 +206,7 @@ class ProjectSession:
         session._duckdb_config = duckdb_config
         session._allow_external_access_in_readonly = allow_external_access_in_readonly
         session._extra_routes_factory = extra_routes_factory
+        session._routes_factory = routes_factory
         return session
 
     def __enter__(self) -> Self:
@@ -236,6 +252,7 @@ class ProjectSession:
                 if self._extra_routes_factory is None
                 else self._extra_routes_factory()
             ),
+            routes=None if self._routes_factory is None else self._routes_factory(),
         )
 
     def refresh(self) -> None:

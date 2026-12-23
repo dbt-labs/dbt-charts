@@ -23,9 +23,12 @@ use crate::family::{Constraints, Height, Layout};
 use crate::geom::Rect;
 use crate::plot::cartesian::{canvas_hex, plot_height};
 use crate::plot::placement::{grid_obstacle, obstacles, place_value_labels, CaptionSpot, Field, LabelReq, Obstacle, Priority};
+use crate::plot::tear::snap;
 use crate::vega_bounds::Bounds;
 
 const FRAME_TICK: f64 = 4.0;
+/// The halo every mark keeps from a gridline: the x-ray's grid stops this far past a point's glyph.
+const GRID_HALO: f64 = 3.0;
 const LABEL_GAP: f64 = 3.0;
 const X_LABEL_DROP: f64 = 12.0;
 const X_TITLE_DROP: f64 = 26.0;
@@ -123,10 +126,6 @@ fn text_node(book: &FontBook, role: Role, at: (f64, f64), anchor: &str, face: &F
     let attrs = Attrs::new().set("text-anchor", anchor).vega("font-family", face.family.as_str()).num("font-size", face.size).set("font-style", if face.italic { "italic" } else { "normal" }).set("font-weight", weight_css(&face.weight)).set("fill", face.color.as_str()).font_features(&face.features);
     let ink = crate::text::line_ink(at, width(book, face, body)?, face.size, anchor);
     Ok(Node::text(role, at, attrs, body, ink))
-}
-
-fn crisp(v: f64) -> f64 {
-    v.round() + 0.5
 }
 
 fn axis<'a>(id: &str, ends: &'a bind::bound::FrameEnds, style: &'a bind::bound::AxisStyle, title: Option<&'a str>) -> Result<Axis<'a>, Diagnostic> {
@@ -229,8 +228,8 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
     let canvas = canvas_hex(frame);
 
     let mut body = title.nodes(m.title_pos, (plot_left, plot_top));
-    let fy = crisp(plot_top + ph);
-    let (xl, xh) = (crisp(px(x.ends.extent.0)), crisp(px(x.ends.extent.1)));
+    let fy = snap(plot_top + ph);
+    let (xl, xh) = (snap(px(x.ends.extent.0)), snap(px(x.ends.extent.1)));
     body.push(Node::line(Role::Axis, (xl - 0.5, fy), (xh + 0.5, fy), x.line.clone()));
     let mut diagnostics = diagnostics;
     let x_apart = (xh - xl).abs() >= (x_ws[0] + x_ws[1]) / 2.0;
@@ -248,8 +247,8 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
     if let Some((face, text)) = x.title {
         body.push(text_node(book, Role::Axis, (plot_left + pw / 2.0, fy + FRAME_TICK + X_TITLE_DROP), "middle", face, text)?);
     }
-    let fx = crisp(plot_left);
-    let (yl, yh) = (crisp(py(y.ends.extent.0)), crisp(py(y.ends.extent.1)));
+    let fx = snap(plot_left);
+    let (yl, yh) = (snap(py(y.ends.extent.0)), snap(py(y.ends.extent.1)));
     body.push(Node::line(Role::Axis, (fx, yl + 0.5), (fx, yh - 0.5), y.line.clone()));
     let y_label_dy = y.labels.size * MIDDLE_DROP;
     let y_apart = (yh - yl).abs() >= y.labels.size;
@@ -264,8 +263,11 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             body.push(text_node(book, Role::Axis, (fx - FRAME_TICK - LABEL_GAP, at + y_label_dy), "end", y.labels, label)?);
         }
     }
+    let mut y_title = None;
     if let Some((face, text)) = y.title {
-        body.push(text_node(book, Role::Axis, (content_left, yh - TITLE_OVER_FRAME), "start", face, text)?);
+        let node = text_node(book, Role::Axis, (content_left, yh - TITLE_OVER_FRAME), "start", face, text)?;
+        y_title = node.bounds();
+        body.push(node);
     }
 
     let multi = !spec.symbols.is_empty();
@@ -291,19 +293,65 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         }
     }
 
+    // The x-ray's frame geometry: where the frame's lines, ticks and labels stand, and its end labels' boxes. Its gridlines go
+    // under the points.
+    let xray_frame = styles.xray.as_ref().map(|_| {
+        let x_label_y = fy + FRAME_TICK + X_LABEL_DROP;
+        let y_label_x = fx - FRAME_TICK - LABEL_GAP;
+        let mut ends = Vec::new();
+        for (at, w) in [xl, xh].iter().zip(x_ws) {
+            ends.push(scene::Bounds { x1: at - w / 2.0, y1: x_label_y - x.labels.size, x2: at + w / 2.0, y2: x_label_y + x.labels.size / 4.0 });
+        }
+        for (at, w) in [yl, yh].iter().zip(y_ws) {
+            ends.push(scene::Bounds { x1: y_label_x - w, y1: at + y_label_dy - y.labels.size, x2: y_label_x, y2: at + y_label_dy + y.labels.size / 4.0 });
+        }
+        crate::plot::xray::Frame { x_line: fy, y_line: fx, x_label_y, y_label_x, y_label_dy, ends }
+    });
+    let glyphs = layer.panels[0]
+        .iter()
+        .enumerate()
+        .map(|(index, datum)| {
+            let bind::bound::Pos::Num(xv) = datum.x else { return Err(diag::err_internal(format!("chart {} has a point with no number x under its range frame", card.id))) };
+            let drawn = &plane.series()[datum.series];
+            let role = Role::Mark { layer: 0, series: multi.then(|| drawn.display.clone()), datum: Some(index) };
+            let aria = aria_attrs(Some(&datum.tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?;
+            let (ring, mark) = point_nodes(glyph_of(datum.series), &drawn.paint.css(), &canvas, halo, (px(xv), py(datum.y1)), role, aria);
+            Ok((ring, linked(datum.href.as_ref(), point.link_open, mark)))
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let mut scale_over = None;
+    if let (Some(xray), Some(frame)) = (&styles.xray, &xray_frame) {
+        // A tick on a data end adds no gridline to the count: the frame's line and label already stand there.
+        let thin = |ticks: &[(f64, String)], (lo, hi): (f64, f64)| {
+            let ends = ticks.iter().filter(|(value, _)| *value == lo || *value == hi).count();
+            crate::plot::xray::thinned(ticks, |(value, _)| *value, xray.lines + ends).into_iter().cloned().collect::<Vec<_>>()
+        };
+        let (x_scale, y_scale) = (thin(&spec.scale.0, spec.x.extent), thin(&spec.scale.1, spec.y.extent));
+        let x_ticks: Vec<(f64, &str)> = x_scale.iter().map(|(value, text)| (px(*value), text.as_str())).collect();
+        let y_ticks: Vec<(f64, &str)> = y_scale.iter().map(|(value, text)| (py(*value), text.as_str())).collect();
+        let zeros = (x_scale.iter().any(|(value, _)| *value == 0.0).then(|| px(0.0)), y_scale.iter().any(|(value, _)| *value == 0.0).then(|| py(0.0)));
+        let plot = scene::Bounds { x1: plot_left, y1: plot_top, x2: plot_left + pw, y2: plot_top + ph };
+        // The halo separates a point from a gridline: the line stops that far past the point's own glyph.
+        let points: Vec<scene::Bounds> = scene::marks(&glyphs.iter().map(|(_, mark)| mark.clone()).collect::<Vec<_>>())
+            .iter()
+            .map(|mark| mark.bounds)
+            // A line stops around the y title as it does around a point.
+            .chain(y_title)
+            .map(|b| scene::Bounds { x1: b.x1 - GRID_HALO, y1: b.y1 - GRID_HALO, x2: b.x2 + GRID_HALO, y2: b.y2 + GRID_HALO })
+            .collect();
+        let (under, over) = crate::plot::xray::frame_scale(xray, (&x_ticks, &y_ticks), zeros, frame, (plot, &points), book)?;
+        body.push(under);
+        scale_over = Some(over);
+    }
+
     // Points after the frame, so a point on the frame lies on it, its ring between.
-    for (index, datum) in layer.panels[0].iter().enumerate() {
-        let bind::bound::Pos::Num(xv) = datum.x else { return Err(diag::err_internal(format!("chart {} has a point with no number x under its range frame", card.id))) };
-        let at = (px(xv), py(datum.y1));
-        let drawn = &plane.series()[datum.series];
-        let role = Role::Mark { layer: 0, series: multi.then(|| drawn.display.clone()), datum: Some(index) };
-        let aria = aria_attrs(Some(&datum.tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?;
-        let (ring, mark) = point_nodes(glyph_of(datum.series), &drawn.paint.css(), &canvas, halo, at, role, aria);
-        let mark = linked(datum.href.as_ref(), point.link_open, mark);
+    for (ring, mark) in glyphs {
         body.extend(ring);
         body.push(mark_group("symbol", "marks", vec![mark]).map_err(diag::err_internal)?);
     }
 
+    // The x-ray's scale over the points.
+    body.extend(scale_over.take());
     // Each point's name where the frame names its points: the seats the value labels' law finds, clear of every point and name.
     if let Some(face) = &spec.names {
         let anchors: Vec<(f64, f64)> = layer.panels[0]

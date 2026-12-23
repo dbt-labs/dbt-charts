@@ -889,24 +889,40 @@ pub(crate) fn layer_drawn_labels(placed: &Placed<'_>, layer: &board_model::chart
     Ok((Some(labels), true))
 }
 
+/// `style` with its points drawn as `marks.point` authors them; each `auto` leaf is left to the density and the series. An authored
+/// `shape` is not read: the key draws every point a circle.
+pub(crate) fn pointed(style: LineStyle, point: &PointMarkStyle) -> Result<LineStyle, Diagnostic> {
+    Ok(LineStyle {
+        point_size: authored_point_size(&point.size),
+        point_color: authored_point_color(point),
+        ring: point_ring(point)?,
+        point_opacity: (point.opacity != 1.0).then_some(point.opacity),
+        point_stroke_width: match point.stroke_width {
+            Engine::Rule(_) => None,
+            Engine::Value(width) => Some(width),
+        },
+        ..style
+    })
+}
+
 /// The authored `marks.point.size` (the point's area in square pixels, 0 drawing none); `auto` leaves it to the density.
-pub(crate) fn authored_point_size(size: &Engine<f64, Auto>) -> Option<f64> {
+fn authored_point_size(size: &Engine<f64, Auto>) -> Option<f64> {
     match size {
         Engine::Rule(_) => None,
         Engine::Value(size) => Some(*size),
     }
 }
 
-/// A layer point's authored `marks.point.color`; none wears the series' color.
-pub(crate) fn authored_point_color(point: &PointMarkStyle) -> Option<String> {
+/// A point's authored `marks.point.color`; none wears the series' color.
+fn authored_point_color(point: &PointMarkStyle) -> Option<String> {
     match &point.color {
         Engine::Rule(_) => None,
         Engine::Value(color) => Some(color.as_str().to_string()),
     }
 }
 
-/// A hollow layer point's interior (`filled: false`); none fills itself.
-pub(crate) fn point_ring(point: &PointMarkStyle) -> Result<Option<String>, Diagnostic> {
+/// A hollow point's interior (`filled: false`); none fills itself.
+fn point_ring(point: &PointMarkStyle) -> Result<Option<String>, Diagnostic> {
     if point.filled { Ok(None) } else { cartesian::point_interior(point.fill.as_ref()).map(Some) }
 }
 
@@ -964,7 +980,7 @@ pub(crate) fn read_stroke(stroke: &StrokeStyle, curve: d3rs::shape::Curve, halo_
         Some(Engine::Value(join)) => join,
         Some(Engine::Rule(_)) => return Err(diag::err_internal("an `auto` stroke join survives the cascade, which reads it as unset")),
     };
-    Ok(LineStyle { halo_pad, curve, width, dash: bound::Dash::authored(dashes_of(stroke)), point_size: None, unfit_dash: None, cap, join, connect: false, x_padding: 0.0, ink: EdgeInk::Series, point_color: None, ring: None, labels: None, clip: false, cut: None, link_open: LinkOpen::Page, patches: Default::default(), point_ceiling: None, band_step: None, fill_between: None })
+    Ok(LineStyle { halo_pad, curve, width, dash: bound::Dash::authored(dashes_of(stroke)), point_size: None, unfit_dash: None, cap, join, connect: false, x_padding: 0.0, ink: EdgeInk::Series, point_color: None, ring: None, point_opacity: None, point_stroke_width: None, labels: None, clip: false, cut: None, link_open: LinkOpen::Page, patches: Default::default(), point_ceiling: None, band_step: None, fill_between: None })
 }
 
 /// The board's line marks under a `type: line` layer (`_layers.py`: the layer merges the line family's
@@ -987,18 +1003,15 @@ pub(crate) fn layer_style(placed: &Placed<'_>, layer: &board_model::chart::layer
         bound::BandStep { dated: false, disconnected, share: if disconnected { marks.line.disconnected_width } else { 1.0 }, cap }
     });
     let curve = shape_curve(marks.line.curve);
-    let (point_color, ring) = (authored_point_color(&marks.point), point_ring(&marks.point)?);
     // The engine fits a disconnected step's dash to each plateau, which fails for a list it cannot compile.
     if let (Some(raw), true) = (stroke.dasharray.as_ref().map(|raw| raw.as_str()), band_step.is_some_and(|step| step.disconnected)) {
         crate::dash::parse("layer", raw, true).map_err(unsupported)?;
     }
-    Ok(LineStyle { ink: ink_of(&stroke.color), point_size: authored_point_size(&marks.point.size), point_color, ring, band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? })
+    pointed(LineStyle { ink: ink_of(&stroke.color), band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? }, &marks.point)
 }
 
 /// The line mark's leaves (`line/layout.rs`: the curve, `stroke.width`, `cap`,
-/// `join` and `dasharray`, and `halo_pad`), and `marks.point.size`. A `connect:` column (`ordered`) never breaks a path at a gap, as `marks.line.connect` does not. `marks.point`'s color, shape, stroke width, opacity
-/// and `filled` paint no line's point in the engine (a conditional rule's patch carries those), so they
-/// are not read here. What the engine reads and the bind does not model
+/// `join` and `dasharray`, and `halo_pad`), and its points' (`pointed`). A `connect:` column (`ordered`) never breaks a path at a gap, as `marks.line.connect` does not. What the engine reads and the bind does not model
 /// refuses by name.
 /// The area fill's opacity, which a fill between series takes when none is authored.
 const FILL_BETWEEN_OPACITY: f64 = 0.16;
@@ -1026,7 +1039,7 @@ pub(crate) fn line_style(marks: &LineChartMarksStyle, ordered: bool) -> Result<L
         (Engine::Value(false), Some(raw)) => crate::dash::parse("line", raw, true).err(),
         _ => None,
     };
-    Ok(LineStyle { point_size: authored_point_size(&marks.point.size), connect: ordered || matches!(line.connect, Engine::Value(true)), band_step: matches!(line.connect, Engine::Value(false)).then_some(bound::BandStep { dated: false, disconnected: true, share: line.disconnected_width, cap: line.disconnected_cap }), unfit_dash, ..read_stroke(&stroke, shape_curve(line.curve), line.halo_pad, (LineCap::Round, LineJoin::Round))? })
+    pointed(LineStyle { connect: ordered || matches!(line.connect, Engine::Value(true)), band_step: matches!(line.connect, Engine::Value(false)).then_some(bound::BandStep { dated: false, disconnected: true, share: line.disconnected_width, cap: line.disconnected_cap }), unfit_dash, ..read_stroke(&stroke, shape_curve(line.curve), line.halo_pad, (LineCap::Round, LineJoin::Round))? }, &marks.point)
 }
 
 /// The field that splits a chart's series: its `color:`, else (`pattern_series`) its `pattern:` where that names neither axis, so the
@@ -2168,6 +2181,7 @@ pub(crate) fn plotted(
         annotation::retext(context, &mut annotations, placed.public_id, &cartesian::annotation_format(&y_axis)?, p.formats(context))?;
     }
     let (mut axis_styles, [x_shown, mut y_shown]) = cartesian::axes(context, &p, Some(whole_domain.as_ref().unwrap_or(&y_axis.domain)), placed.scope, family, x_type == ChannelType::Quantitative, false, !railed, true, railed && pile.is_none(), !layers.is_empty() && !layers.iter().any(|layer| layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())))?;
+    axis_styles.xray = cartesian::xray(&p.style.charts, run.env.page_runtime);
     cartesian::check_mirror(mirror || axis_styles.y[0].mirror, crate::mirror::Facts { chart_id: placed.public_id, multiples: fields.multiples.is_some(), layered: !layers.is_empty(), own_scale: crate::layer_axis::pins_a_side(layers), measures: measures.as_deref().unwrap_or(&[]), rail: railed })?;
     // The engine ignores an authored `axis_x.ticks.offset` on a time x.
     if x_type == ChannelType::Temporal {
@@ -3389,7 +3403,7 @@ fn number_x(family: &str, p: &Prelude<'_>, placed: &Placed<'_>, xs: &[Key], base
         };
         let target = cartesian::count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
         let rungs = format
-            .unbaked_rungs(context, &context.number_locale, (all_lo, all_hi), target, p.x_ladder.min_step(), &labeling, false)?
+            .label_unbaked(context, &context.number_locale, d3rs::ticks::vega_ticks(all_lo, all_hi, target, p.x_ladder.min_step()), &labeling, false)?
             .into_iter()
             .map(|rung| Ok(bound::Rung { value: along(rung.value).map_err(&internal)?, ..rung }))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -3411,7 +3425,7 @@ fn number_x(family: &str, p: &Prelude<'_>, placed: &Placed<'_>, xs: &[Key], base
             header: cells.into_iter().map(|(_, text)| text).collect(),
         });
     }
-    domain.ladder = x_ladder(context, (cartesian::count(&p.x_ladder)?.unwrap_or(Count::Auto).target(), p.x_ladder.min_step()), &domain, &format, &labeling)?;
+    domain.ladder = x_ladder(context, (cartesian::count(&p.x_ladder)?.and_then(Count::authored), p.x_ladder.min_step()), &domain, &format, &labeling)?;
     if p.x_ladder.domain_has_text() {
         cartesian::collapse_to_start(&mut domain, "a line's x domain")?;
     }
@@ -3579,7 +3593,7 @@ pub(crate) fn bind_plotted(
                 // One legend above the panels reads across the whole grid.
                 asks_top_strip: (fields.multiples.is_some() || layered) && names_legends && (!railed || lines.legend_beside_rail),
                 authored_gradient: false,
-                authored: AuthoredLegend { style: lines.derived.legend.clone(), visible: lines.derived.key_visible, boxed: lines.derived.legend_boxed },
+                authored: AuthoredLegend { style: lines.derived.legend.clone(), visible: lines.derived.key_visible, boxed: lines.derived.legend_boxed, tick: lines.derived.key_tick.clone() },
                 top_fit: None,
                 crowd: None,
                 asked_endpoints: lines.derived.asked_endpoints,

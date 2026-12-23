@@ -913,6 +913,8 @@ pub struct Geoshape {
     pub link_open: LinkOpen,
     /// `style.tints`: each region paints the flat tint of its ramp step.
     pub tints: Option<Tints>,
+    /// The x-ray's look, where the theme turns it on: each region's value, shown on card hover.
+    pub xray: Option<Box<Xray>>,
 }
 
 /// A map's `style.tints`: the sequential pattern ramp a region's value steps through, drawn as flat tints.
@@ -1092,8 +1094,8 @@ pub struct MapPattern {
 /// A choropleth's legend: a categorical map's symbols, or a gradient map's color bar.
 #[derive(Debug, Clone)]
 pub enum MapKey {
-    Symbols(SymbolKey),
-    Gradient(GradientKey),
+    Symbols(Box<SymbolKey>),
+    Gradient(Box<GradientKey>),
 }
 
 /// Which way a symbol legend's entries run along its strip.
@@ -1144,6 +1146,7 @@ pub struct GradientKey {
     pub placement: Placement,
     /// The format a number scale's labeled values print in (`column_key_format`); `None` on a dated scale.
     pub format: Option<crate::formats::ResolvedFormat>,
+    pub tick: crate::legend::KeyTick,
 }
 
 /// How a choropleth is colored.
@@ -1169,6 +1172,8 @@ pub struct Region {
     /// What a `style.conditional` rule sets of this region's stroke, over the map's own: a color alone draws no width, a width alone
     /// the map's color.
     pub stroke: StrokePatch,
+    /// The value the x-ray prints in the region; none where the x-ray is off or the map paints categories.
+    pub value: Option<String>,
 }
 
 /// The stroke color and width a conditional rule sets on one region.
@@ -1821,10 +1826,15 @@ pub struct RangeFrame {
     pub key: Option<FrameKey>,
     /// The authored cap on a key name's width, which a wider name is refused for.
     pub key_max_width: Option<f64>,
+    /// The x-ray's scale on the x and y frames. Empty where the x-ray is off.
+    pub scale: (FrameTicks, FrameTicks),
     /// The face the frame names each point beside it in, drawing no key: a chart whose series hold one point each, laid out
     /// so only where every name finds a clear seat (`Plane::overlay_attempt`).
     pub names: Option<Face>,
 }
+
+/// A frame's x-ray scale: each tick's value and its text, spelled as the frame spells its ends.
+pub type FrameTicks = Vec<(f64, String)>;
 
 /// A range frame's key: one row of glyph and name, left aligned over the y title.
 #[derive(Debug, Clone, PartialEq)]
@@ -3331,6 +3341,7 @@ pub struct AuthoredLegend {
     pub visible: bool,
     /// Whether the engine paints a box behind it: a border, or a background other than the chart's canvas.
     pub boxed: bool,
+    pub tick: crate::legend::KeyTick,
 }
 
 /// A legend: its entries ordered and labeled.
@@ -3429,13 +3440,14 @@ pub struct AxisStyles {
     pub x: AxisStyle,
     pub y: Vec<AxisStyle>,
     /// The value scale shown while the pointer is over the card (`style.charts.hover_emphasis.details`), `None` where the theme keeps it off.
-    pub xray: Option<Xray>,
+    /// Boxed: every frame that carries a plane carries its axis styles, and the x-ray is large.
+    pub xray: Option<Box<Xray>>,
     /// A bar chart's: how far past its bars the zero rule runs where no value scale is drawn beside it
     /// (`hover_emphasis.details.overhang`, whether or not the x-ray is on).
     pub bar_overhang: Option<f64>,
 }
 
-/// The x-ray: a bar chart's value scale over its marks, gridlines and the scale labels beside them.
+/// The x-ray: a chart's value scale over its marks, gridlines and the scale labels beside them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Xray {
     pub grid: Line,
@@ -3677,7 +3689,9 @@ pub struct BarStyle {
     /// The x-ray's value in each stacked segment, hidden at rest and shown while the card is hovered; held apart from
     /// `labels` so nothing that places or sizes by the resting labels reads it. `None` where the x-ray is off or the bars
     /// do not stack.
-    pub xray_values: Option<BarLabels>,
+    pub xray_values: Option<Box<BarLabels>>,
+    /// Empty but on a 100% stack.
+    pub xray_shares: Box<XrayShares>,
     /// How a linked bar's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
     /// A bar on a time scale: how it is sized and how far the scale's range stands off the plot's edges.
@@ -3899,6 +3913,15 @@ pub enum LabelKind {
     /// A stack's totals above its piles (`total_label`, or anchored labels on a stack): never flipped or hidden, and
     /// not stamped as value labels.
     Total,
+}
+
+/// A 100% stack's x-ray beyond each segment's share alone (`BarStyle.xray_values`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct XrayShares {
+    /// The share, then the count, each on a line of its own about the segment's middle, for a segment that holds both.
+    pub lines: Vec<BarLabels>,
+    /// Each column's total, standing over it while it is hovered: one layer on a page that ships the hover runtime, else none.
+    pub totals: Vec<BarLabels>,
 }
 
 /// One text layer over a bar: how its labels sit and read, and the labels themselves. The face is what the engine
@@ -4146,10 +4169,14 @@ pub struct LineStyle {
     /// What the series line is stroked in. A line chart's is always [`EdgeInk::Series`]: its authored stroke
     /// color is the series' own paint. An area edge and a bar's line layer read it.
     pub ink: EdgeInk,
-    /// A layer's authored `marks.point.color`, which its points paint in over the series' own.
+    /// The authored `marks.point.color`, which the points paint in over the series' own.
     pub point_color: Option<String>,
-    /// A layer's hollow points (`marks.point.filled: false`): the interior inside a ring in the series' color, as wide as the stroke.
+    /// Hollow points (`marks.point.filled: false`): the interior inside a ring in the series' color.
     pub ring: Option<String>,
+    /// The authored `marks.point.opacity` (`None` when opaque) and ring `stroke_width` of the chart's own points. A layer's points
+    /// are opaque, ringed as wide as its stroke.
+    pub point_opacity: Option<f64>,
+    pub point_stroke_width: Option<f64>,
     /// `marks.line.connect: true` joins the points across a large gap in x, which the line breaks at otherwise.
     pub connect: bool,
     /// The authored `axis_x.scale.padding` of a continuous x, in pixels: it replaces the edge pad the x range keeps off each plot
@@ -4578,11 +4605,11 @@ pub struct PadCut {
 pub enum PaddedRounding {
     /// d3's nice at count 10 (a bar's numeric x): the ladder stays a count target.
     Niced,
-    /// The same widening and nice, its ladder re-ticked at Vega's count `target` (a scatter's x, which the engine leaves unbaked).
-    NicedAt { target: usize, min_step: Option<f64> },
-    /// No rounding (a scatter x with `scale.nice: false`): the domain is the widened extent and its ladder is the
-    /// unbaked rungs d3 ticks at Vega's count `target`, printed as Vega prints them.
-    Unrounded { target: usize, min_step: Option<f64> },
+    /// The same widening and nice, its ladder re-picked over the result (a scatter's x, which the engine leaves unbaked), at an
+    /// authored `count`.
+    NicedAt { count: Option<usize>, min_step: Option<f64> },
+    /// No rounding (a scatter x with `scale.nice: false`): the domain is the widened extent and its ladder re-picked over it.
+    Unrounded { count: Option<usize>, min_step: Option<f64> },
     /// `axis`'s domain and ladder as bound: a torn scatter x, which only the tear widens.
     Fitted,
     /// A measure axis' pad over its [`ValueDomain::unrounded`] extent (`unauthored_measure_domain`): the pad alone, the ladder as bound.
@@ -4661,8 +4688,8 @@ impl PaddedAxis {
     /// The axis on a plot `width` px across. The ladder is the fitted domain's: a tear adds room, not rungs.
     pub fn at(&self, context: &Context, width: f64) -> Result<ValueAxis, diagnostic::Diagnostic> {
         let mut domain = self.domain_at(context, width)?;
-        if let PaddedRounding::Unrounded { target, min_step } | PaddedRounding::NicedAt { target, min_step } = &self.rounding {
-            domain.ladder = crate::families::scatter::x_ladder(context, (*target, *min_step), &self.fitted_at(context, width)?, &self.axis.format, &self.axis.labeling)?;
+        if let PaddedRounding::Unrounded { count, min_step } | PaddedRounding::NicedAt { count, min_step } = &self.rounding {
+            domain.ladder = crate::families::scatter::x_ladder(context, (*count, *min_step), &self.fitted_at(context, width)?, &self.axis.format, &self.axis.labeling)?;
         }
         Ok(ValueAxis { domain, ..self.axis.clone() })
     }
@@ -4918,16 +4945,11 @@ pub enum Ladder {
     /// `ticks.count` set (or `"auto"` = 6): size-free, except that an `auto` ladder carries the ladder of every step it may draw at, for layout to
     /// pick from by the plot's length (`FixedLadder::at_length`).
     Fixed(FixedLadder),
-    /// An independent panel's ladder: `count` is the authored or baked `ticks.count`, else layout picks the count from the plot length.
+    /// A ladder layout picks over the domain it settles: the step picker's at the authored `ticks.count`, else by the plot's
+    /// length (`d3rs::ticks::spacing_ticks`), never finer than `min_step` (a count axis's is 1).
     BySize { min_step: Option<f64>, count: Option<usize> },
-    /// d3's ticks at `count` over `over`, a panel's exact extent, though the scale then rounds out past it: a layer merging an
-    /// independent panel's scale turns `nice` on after the ladder was picked, and the rungs are never picked again from the plot's length.
-    Picked { min_step: Option<f64>, count: usize, over: Extent },
-    /// d3's ticks at this count over the domain layout settles: size-free, but the domain is not.
-    Counted(usize),
-    /// A count axis (a histogram's): like `BySize`, but never more rungs than the domain's top
-    /// count, and at least one (`tickCount: max(1, min(ceil(height / 40), top))`).
-    Counts,
+    /// A bar's numeric x: [`Ladder::BySize`]'s rungs, each spelled on its own.
+    Counted(Option<usize>),
     /// A log axis's rungs: d3's loggish ticks at the count Vega ticks it at, each carrying its text. Not
     /// size-dependent, and (the engine bakes no ladder for it) no floor to read. `cadence` is set when the
     /// rungs are d3's own, so layout picks which print by mantissa cadence; clear when the author chose the
@@ -5024,14 +5046,16 @@ pub struct Rung {
     pub pad: Option<Pad>,
 }
 
-/// The invisible padding a rung's `text` wears: it is measured in the labels' face, so bind cannot spell it.
+/// The invisible padding a rung's `text` wears at byte `at`, where its digits end and any suffix starts, so a column
+/// stands its digits on one decimal mark and its suffixes in one lane. It is measured in the labels' face, so bind cannot
+/// spell it.
 #[derive(Debug, Clone, PartialEq)]
-pub enum Pad {
-    /// A ruler's non-anchor tick: at byte `at` of the text, the width of the magnitude word (`compose_suffix_reservation`).
-    Suffix { at: usize, word: String },
-    /// A column of mixed decimal depths (`ResolvedTickLabel.decimal_pad_table`): the table built at `precision` closes the
-    /// text, its entry chosen by the text's own fractional digits (`format_y_label`).
-    Decimals { precision: usize },
+pub struct Pad {
+    pub at: usize,
+    /// The deepest fraction in the column, whose width a shallower number pads to; 0 where every depth agrees.
+    pub precision: usize,
+    /// The magnitude word whose width the rung reserves (`compose_suffix_reservation`): a ruler's tick that does not wear it.
+    pub reserve: Option<String>,
 }
 
 /// A rung's printed text and its padding, before it meets its tick value.

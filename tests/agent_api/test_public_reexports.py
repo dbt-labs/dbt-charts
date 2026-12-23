@@ -1,5 +1,9 @@
 import dbt_charts.agent_api as agent_api
+from dbt_charts.core.column_types import ColumnType
 from dbt_charts.core.diagnostics import Diagnostic
+from dbt_charts.core.execute.backends.base import Backend
+from dbt_charts.core.execute.backends.host import HostBackend, HostQuery, HostRows
+from dbt_charts.core.execute.backends.typed_fetch import cursor_rows
 from dbt_charts.core.execute.cache_backend import QueryResultCache
 from dbt_charts.core.execute.observability import WarehouseObserver
 from dbt_charts.core.execute.source_resolver import (
@@ -68,11 +72,23 @@ def test_execution_seams_are_reexported() -> None:
     assert agent_api.AllowlistedSourceResolver is AllowlistedSourceResolver
     assert agent_api.QueryResultCache is QueryResultCache
     assert agent_api.WarehouseObserver is WarehouseObserver
+    assert agent_api.Backend is Backend
+    assert agent_api.HostBackend is HostBackend
+    assert agent_api.HostQuery is HostQuery
+    assert agent_api.HostRows is HostRows
+    assert agent_api.cursor_rows is cursor_rows
+    assert agent_api.ColumnType is ColumnType
     for name in (
         "SourceResolver",
         "DefaultSourceResolver",
         "AllowlistedSourceResolver",
         "QueryResultCache",
         "WarehouseObserver",
+        "Backend",
+        "HostBackend",
+        "HostQuery",
+        "HostRows",
+        "cursor_rows",
+        "ColumnType",
     ):
         assert name in agent_api.__all__, f"{name} missing from __all__"

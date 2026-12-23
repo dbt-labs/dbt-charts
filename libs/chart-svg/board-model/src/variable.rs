@@ -28,6 +28,7 @@ use crate::ids::QueryName;
 use crate::query::Query;
 use crate::rule::Auto;
 use crate::string_enum;
+use indexmap::IndexMap;
 use regex::Regex;
 use std::sync::OnceLock;
 use model_core::{
@@ -54,27 +55,43 @@ string_enum!(
     }
 );
 
-/// Option values written out: all strings or all numbers (one type).
+/// The values of a written-out option list: all strings or all numbers (one type).
 #[derive(Debug, Clone, PartialEq)]
-pub enum StaticOptions {
+pub enum OptionValues {
     Strings(Vec<String>),
     Numbers(Vec<Number>),
 }
 
+/// Options written out: their values, and the text of each one the author labeled.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StaticOptions {
+    values: OptionValues,
+    /// Aligned with `values`; `None` draws the value itself.
+    labels: Vec<Option<String>>,
+}
+
 impl StaticOptions {
+    pub fn values(&self) -> &OptionValues {
+        &self.values
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.labels.is_empty()
+    }
+
     /// The options when they are text, `None` for numbers.
     pub fn strings(&self) -> Option<&[String]> {
-        match self {
-            Self::Strings(s) => Some(s),
-            Self::Numbers(_) => None,
+        match &self.values {
+            OptionValues::Strings(s) => Some(s),
+            OptionValues::Numbers(_) => None,
         }
     }
 
     /// The option values as Python's `str(value)` spells them.
     pub fn spelled(&self) -> Vec<String> {
-        match self {
-            Self::Strings(s) => s.clone(),
-            Self::Numbers(n) => n
+        match &self.values {
+            OptionValues::Strings(s) => s.clone(),
+            OptionValues::Numbers(n) => n
                 .iter()
                 .map(|n| match n.as_f64().filter(|_| n.is_f64()) {
                     Some(float) => pyrepr::float_repr(float),
@@ -83,45 +100,127 @@ impl StaticOptions {
                 .collect(),
         }
     }
+
+    /// The label of each labeled option, by its value as [`Self::spelled`] spells it.
+    pub fn labels(&self) -> IndexMap<String, String> {
+        self.spelled()
+            .into_iter()
+            .zip(&self.labels)
+            .filter_map(|(value, label)| Some((value, label.clone()?)))
+            .collect()
+    }
+
+    /// What the values say a detected select should draw as ([`refine_options`]). A label asks to be
+    /// read, and a slider or a checkbox has nowhere to draw one.
+    pub fn refined(&self) -> Option<Refinement> {
+        if self.labels.iter().any(Option::is_some) {
+            return None;
+        }
+        refine_options(&self.spelled())
+    }
+}
+
+/// One written-out text option whose control shows `label` where the query reads `value`.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct LabeledText {
+    /// What the control sends to queries and page links.
+    pub value: String,
+    /// What the control shows for it.
+    pub label: String,
+}
+
+/// One written-out numeric option whose control shows `label` where the query reads `value`.
+#[derive(Debug, Clone, PartialEq, Model)]
+pub struct LabeledNumber {
+    /// What the control sends to queries and page links.
+    pub value: f64,
+    /// What the control shows for it.
+    pub label: String,
+}
+
+const NUMBER: TypeExpr = TypeExpr::Either(
+    &TypeExpr::Scalar(Scalar::Int),
+    &TypeExpr::Scalar(Scalar::Float),
+);
+const LABELED_TEXT: TypeExpr = TypeExpr::Ref("LabeledText", <LabeledText as Model>::info);
+const LABELED_NUMBER: TypeExpr = TypeExpr::Ref("LabeledNumber", <LabeledNumber as Model>::info);
+
+/// One entry of `options.static` as its value and label. The value is the one written: a number
+/// keeps its int or float spelling.
+fn read_option(node: &Node, cx: &mut Cx) -> Option<(Value, Option<String>)> {
+    if !matches!(node.kind, Kind::Map(_)) {
+        return Some((node.to_json(), None));
+    }
+    let written = node.to_json();
+    let given = |key: &str| written.get(key).filter(|v| !v.is_null()).cloned();
+    if let Some(key) = ["value", "label"].into_iter().find(|key| given(key).is_none()) {
+        cx.invalid(node.span, format!("an option written as a mapping needs `{key}`: write {{value, label}}, or the bare value to show the value itself"));
+        return None;
+    }
+    // Both keys are written, so one left unset was refused, and reported, as it was read.
+    let root = &model_core::At::ROOT;
+    let value = given("value")?;
+    let label = match &value {
+        Value::String(_) => LabeledText::build(<LabeledText as FromNode>::whole(node, cx)?, root).ok()?.label,
+        Value::Number(_) => LabeledNumber::build(<LabeledNumber as FromNode>::whole(node, cx)?, root).ok()?.label,
+        other => {
+            cx.invalid(node.span, format!("an option's value must be text or a number, got {}", pyrepr::py_repr(other)));
+            return None;
+        }
+    };
+    if label.trim().is_empty() {
+        cx.invalid(node.span, "an option's label must not be blank; write the bare value to show the value itself");
+        return None;
+    }
+    Some((value, Some(label)))
 }
 
 impl ReadScalar for StaticOptions {
     fn read(node: &Node, cx: &mut Cx) -> Option<Self> {
-        let Value::Array(items) = node.to_json() else {
+        let Kind::Seq(entries) = &node.kind else {
             cx.invalid(
                 node.span,
                 "options.static must be a list of strings or of numbers",
             );
             return None;
         };
-        let bad = |cx: &mut Cx| {
+        let read: Vec<_> = entries.iter().map(|entry| read_option(entry, cx)).collect();
+        let (items, labels): (Vec<Value>, Vec<_>) = read.into_iter().collect::<Option<Vec<_>>>()?.into_iter().unzip();
+        let values = if items.iter().all(Value::is_string) {
+            OptionValues::Strings(items.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
+        } else if items.iter().all(Value::is_number) {
+            OptionValues::Numbers(items.iter().filter_map(|v| v.as_number().cloned()).collect())
+        } else {
             cx.invalid(
                 node.span,
                 format!(
                     "options.static must be all strings or all numbers (one type), got {}",
-                    pyrepr::py_repr(&Value::Array(items.clone()))
+                    pyrepr::py_repr(&Value::Array(items))
                 ),
             );
-            None
+            return None;
         };
-        if items.iter().all(Value::is_string) {
-            let strings = items.iter().filter_map(|v| v.as_str().map(str::to_string));
-            return Some(Self::Strings(strings.collect()));
+        for ((item, label), entry) in items.iter().zip(&labels).zip(entries) {
+            if items.iter().zip(&labels).any(|(other, other_label)| other == item && other_label != label) {
+                cx.invalid(entry.span, format!("options.static lists {} twice with different labels", pyrepr::py_repr(item)));
+                return None;
+            }
         }
-        if items.iter().all(Value::is_number) {
-            let numbers = items.iter().filter_map(|v| v.as_number().cloned());
-            return Some(Self::Numbers(numbers.collect()));
-        }
-        bad(cx)
+        Some(Self { values, labels })
     }
 }
 
 impl Spell for StaticOptions {
     fn spell(&self) -> Value {
-        match self {
-            Self::Strings(s) => s.spell(),
-            Self::Numbers(n) => Value::Array(n.iter().cloned().map(Value::Number).collect()),
-        }
+        let values = match &self.values {
+            OptionValues::Strings(s) => s.iter().map(Spell::spell).collect::<Vec<_>>(),
+            OptionValues::Numbers(n) => n.iter().cloned().map(Value::Number).collect(),
+        };
+        let entry = |(value, label): (Value, &Option<String>)| match label {
+            Some(label) => serde_json::json!({"value": value, "label": label}),
+            None => value,
+        };
+        Value::Array(values.into_iter().zip(&self.labels).map(entry).collect())
     }
 }
 
@@ -139,11 +238,8 @@ impl Leaf for StaticOptions {
     type Patch = Option<StaticOptions>;
     const MERGE: Merge = Merge::Override;
     const EXPR: TypeExpr = TypeExpr::Either(
-        &TypeExpr::List(&TypeExpr::Scalar(Scalar::Str)),
-        &TypeExpr::List(&TypeExpr::Either(
-            &TypeExpr::Scalar(Scalar::Int),
-            &TypeExpr::Scalar(Scalar::Float),
-        )),
+        &TypeExpr::List(&TypeExpr::Either(&TypeExpr::Scalar(Scalar::Str), &LABELED_TEXT)),
+        &TypeExpr::List(&TypeExpr::Either(&NUMBER, &LABELED_NUMBER)),
     );
 }
 model_core::build_leaf!(StaticOptions);
@@ -258,7 +354,7 @@ model_core::build_leaf!(VariableQuery);
 /// Where a select's options come from.
 #[derive(Debug, Clone, PartialEq, Model)]
 pub struct VariableOptions {
-    /// Option values that are not in the data, written out: all strings or all numbers. Numeric options type the value the control sends back as a number unless data_type says otherwise.
+    /// Option values that are not in the data, written out: all strings or all numbers. Write an entry as {value, label} to show other text than the value the query reads. Numeric options type the value the control sends back as a number unless data_type says otherwise.
     #[model(absent = "options come from the query")]
     pub r#static: Option<StaticOptions>,
     /// Query name or SQL text whose result rows provide option values.
@@ -516,7 +612,7 @@ impl Member {
             (Some(VariableDataType::Date), _) => Self::Date,
             (Some(VariableDataType::Boolean), _) => Self::Boolean,
             (Some(_), _) => Self::Text,
-            (None, Some(StaticOptions::Numbers(n))) if !n.is_empty() => Self::Number,
+            (None, Some(options)) if !options.is_empty() && options.strings().is_none() => Self::Number,
             (None, _) => Self::Text,
         }
     }
@@ -614,9 +710,6 @@ fn try_parse_numbers(values: &[String]) -> Option<Vec<f64>> {
 impl Variable {
     /// The non-empty static options.
     pub fn static_options(&self) -> Option<&StaticOptions> {
-        self.options.as_ref().and_then(|o| o.r#static.as_ref()).filter(|options| match options {
-            StaticOptions::Strings(v) => !v.is_empty(),
-            StaticOptions::Numbers(v) => !v.is_empty(),
-        })
+        self.options.as_ref().and_then(|o| o.r#static.as_ref()).filter(|options| !options.is_empty())
     }
 }

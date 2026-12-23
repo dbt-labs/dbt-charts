@@ -358,7 +358,12 @@
         });
         const recedable = grouped.filter(isRecedableMark);
         const bars = grouped.filter(function (el) { return el.getAttribute('data-dct-role') === 'bar'; });
-        return { byIdentity: byIdentity, symbols: symbols, recedable: recedable, bars: bars, labels: labels };
+        /*{# An x-ray value belongs to the mark whose key it names (`data-dbt-on`, `markKeyOf`). #}*/
+        const byKey = new Map(recedable.map(function (el) { return [markKeyOf(el), el]; }));
+        const described = Array.prototype.filter.call(scope.querySelectorAll('[data-dbt-on]'), function (el) {
+            return byKey.has(el.getAttribute('data-dbt-on'));
+        }).map(function (el) { return { text: el, mark: byKey.get(el.getAttribute('data-dbt-on')) }; });
+        return { byIdentity: byIdentity, symbols: symbols, recedable: recedable, bars: bars, labels: labels, described: described };
     }
 
     /*{# Groups every data mark in the chart whose IDENTITY (header value) #}*/
@@ -535,13 +540,21 @@
 
     /*{# Whether the cursor is inside a line or area chart's plot: between its #}*/
     /*{# first and last time point, within the y axis's height. A line answers #}*/
-    /*{# there whatever is under the pointer, at the nearest time point. #}*/
+    /*{# there whatever is under the pointer, at the nearest time point. A #}*/
+    /*{# chart that draws its value scale only on hover has an empty y axis at #}*/
+    /*{# rest; its x-ray's gridlines, hidden but laid out, span the plot instead. #}*/
     function inConnectedPlot(chartEl, x, y) {
         if (!isConnectedChart(chartEl)) return false;
         const spans = Array.prototype.map.call(chartEl.querySelectorAll('.mark-line, .mark-area'), function (el) { return el.getBoundingClientRect(); });
         const left = Math.min.apply(null, spans.map(function (r) { return r.left; }));
         const right = Math.max.apply(null, spans.map(function (r) { return r.right; }));
-        return x >= left && x <= right && yAxisBands(chartEl).some(function (band) { return y >= band.top && y <= band.bottom; });
+        const axes = yAxisBands(chartEl);
+        const grid = Array.prototype.map.call(chartEl.querySelectorAll('.role-xray-over line'), function (el) { return el.getBoundingClientRect(); });
+        const bands = axes.length || !grid.length ? axes : [{
+            top: Math.min.apply(null, grid.map(function (r) { return r.top; })),
+            bottom: Math.max.apply(null, grid.map(function (r) { return r.bottom; })),
+        }];
+        return x >= left && x <= right && bands.some(function (band) { return y >= band.top && y <= band.bottom; });
     }
 
     /*{# The mark a stamped label under the cursor belongs to: a name above a #}*/
@@ -730,6 +743,7 @@
         }
         state.activeMark = null;
         state.tooltip.style.display = 'none';
+        showShares(state, []);
         clearHoverEmphasis(state);
     }
 
@@ -1128,12 +1142,18 @@
         state.emphasis.preview = null;
     }
 
+    /*{# A mark's key: its `data-dbt-key` where the engine stamps one (a map region, whose description, its value #}*/
+    /*{# alone, two regions can share), else its description. #}*/
+    function markKeyOf(el) {
+        return el.getAttribute('data-dbt-key') || el.getAttribute('aria-label');
+    }
+
     function clearHoverEmphasis(state) {
         repaint(state, new Map());
         clearDrawn(state);
     }
 
-    /*{# `keptLabels` is a set of raw aria-label strings, not nodes. The engine #}*/
+    /*{# `keptLabels` is a set of raw mark keys (`markKeyOf`), not nodes. The engine #}*/
     /*{# stamps every sublayer of one datum with the BYTE-IDENTICAL label, so #}*/
     /*{# matching on the string keeps a bar, its own value label, and its #}*/
     /*{# invisible hover band lit together with no sublayer bookkeeping at #}*/
@@ -1166,7 +1186,7 @@
         const owners = [];
         index.recedable.forEach(function (el) {
             if (!isVisibleAtRest(el)) return;
-            const kept = !!keptLabels[el.getAttribute('aria-label')];
+            const kept = !!keptLabels[markKeyOf(el)];
             if (kept) owners.push(markOwner(el));
             const inkedMark = el.hasAttribute('data-dbt-ink');
             if (kept && inkedMark) inked.push(el);
@@ -1177,6 +1197,33 @@
                 });
             }
         });
+        /*{# A value printed on a mark recedes with it: against the mark's receded #}*/
+        /*{# color it takes whichever of the text ink and the canvas reads better, #}*/
+        /*{# mixed toward that color to the theme's recede contrast, so it stays #}*/
+        /*{# legible and as quiet as its mark. #}*/
+        if (owners.length) {
+            index.described.forEach(function (pair) {
+                /*{# An x-ray segment value is a hidden group with its ground: it #}*/
+                /*{# prints on the hovered column only. #}*/
+                if (pair.text.tagName === 'g') {
+                    if (keptLabels[markKeyOf(pair.mark)]) next.set(pair.text, { visibility: 'visible' });
+                    return;
+                }
+                const fill = pair.mark.getAttribute('fill');
+                if (keptLabels[markKeyOf(pair.mark)] || !isColor(fill)) return;
+                const share = recedeShare(fill, background, 1, soft);
+                const ground = rgbOf(background);
+                const receded = 'rgb(' + rgbOf(fill).map(function (v, i) { return Math.round(share * v + (1 - share) * ground[i]); }).join(', ') + ')';
+                const on = luminanceOf(rgbOf(receded));
+                const contrast = function (color) {
+                    const lum = luminanceOf(rgbOf(color));
+                    return (Math.max(lum, on) + 0.05) / (Math.min(lum, on) + 0.05);
+                };
+                const textInk = active.hoverEmphasis.textInk;
+                const ink = textInk && contrast(textInk) >= contrast(background) ? textInk : background;
+                next.set(pair.text, { fill: recededPaint(ink, receded, 1, soft) });
+            });
+        }
         /*{# A line chart has no lit mark to name an owner, so nothing fades. #}*/
         if (owners.length) {
             index.labels.forEach(function (label) {
@@ -2679,6 +2726,20 @@
     /*{# folds rows from the end into "+N", sized from two measured heights. #}*/
     /*{# It keeps at least two rows and the "+N", so a viewport shorter than #}*/
     /*{# that clips. #}*/
+    /*{# A 100% stack's hovered column shows its total over it. #}*/
+    function showShares(state, marks) {
+        (state.shared || []).forEach(function (el) { el.style.visibility = ''; });
+        state.shared = [];
+        const chart = marks.length ? marks[0].closest('.dbt-chart') : null;
+        if (!chart) return;
+        const keys = marks.map(markKeyOf);
+        Array.prototype.forEach.call(chart.querySelectorAll('.role-xray-total [data-dbt-on]'), function (el) {
+            if (keys.indexOf(el.getAttribute('data-dbt-on')) < 0) return;
+            el.style.visibility = 'visible';
+            state.shared.push(el);
+        });
+    }
+
     function showTooltip(state, mark, event, svg) {
         const entries = parseAriaLabel(mark.getAttribute('aria-label'));
         if (!entries.length) {
@@ -2720,6 +2781,7 @@
             return;
         }
         draw(matches.length);
+        showShares(state, (useXUnified ? matches : [lone]).map(function (m) { return m.mark; }));
         state.tooltip.style.display = 'block';
         if (useXUnified && matches.length > 3) {
             const room = window.innerHeight - 2 * TOOLTIP_EDGE_PX;
@@ -2742,12 +2804,12 @@
         /*{# being pointed at. #}*/
         const kept = {};
         if (useXUnified) {
-            matches.forEach(function (m) { kept[m.mark.getAttribute('aria-label')] = true; });
+            matches.forEach(function (m) { kept[markKeyOf(m.mark)] = true; });
         } else {
             /*{# The node under the cursor is often an invisible hover band #}*/
             /*{# painted above its own bar, but it carries that bar's label #}*/
             /*{# verbatim -- so keying on the label needs no unwrapping. #}*/
-            kept[lone.mark.getAttribute('aria-label')] = true;
+            kept[markKeyOf(lone.mark)] = true;
         }
         applyHoverEmphasis(state, mark, kept);
         applyHoverMarkers(state, mark, useXUnified ? matches : [{ mark: lone.mark }]);

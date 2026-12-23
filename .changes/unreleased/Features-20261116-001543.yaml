@@ -1,0 +1,3 @@
+kind: Features
+body: A daterange takes `trailing_<N>_<unit>` presets for the N units ending today, so `trailing_1_years` is the past 12 months and reads 1Y on a button row, and an `all_time` preset with no date bounds, usable as a button (ALL) or a default.
+time: 2026-11-16T00:15:43.966074-08:00

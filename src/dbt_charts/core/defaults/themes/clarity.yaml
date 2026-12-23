@@ -14,10 +14,6 @@ style:
   # design.
   palettes:
     category: editorial-10
-    # The blue sequential ramp. Bound as a
-    # role so the heatmap/geoshape gradients below and any `sequence[N]` token
-    # read the same palette.
-    sequence: dbt-seq-blue
   roles:
     muted: chrome[8]
   # Board/card border — subtle gray when a board opts into a visible border.
@@ -109,13 +105,12 @@ style:
         # shadow off and relies on a hard outline for its utilitarian look.
         width: 0.0
     kpi:
-      # KPI value font is a serif on clarity-voiced themes — narrative type
-      # for the headline number, its affix, and its glyph, while the label
-      # stays on the sans and the support row on the tabular sans (`_base`).
+      # KPI value font is a serif on clarity-voiced themes (`_base` binds
+      # `value.font` to `body`, which is Source Serif 4 here); `glyph` and
+      # `arrow` switch from `_base`'s `label` to `body` so narrative type
+      # carries through the indicator, while the card label stays on the sans
+      # and the support row on the tabular sans (`_base`).
       value:
-        font:
-          extends: body
-          size: 24
         glyph:
           font:
             extends: body

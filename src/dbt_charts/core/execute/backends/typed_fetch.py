@@ -34,7 +34,8 @@ from dbt_charts.core.column_types import (
 from dbt_charts.core.constants.fetch import FETCH_CHUNK_ROWS
 from dbt_charts.core.diagnostics.codes import ERR_RESULT_NO_TYPE_READER
 from dbt_charts.core.diagnostics.execution import ExecutionError
-from dbt_charts.core.dialects import SQLDialect
+from dbt_charts.core.dialects import SQLDialect, get_dialect
+from dbt_charts.core.execute.backends.host import HostQuery, HostRows
 from dbt_charts.core.execute.duckdb_types import duckdb_column_type, typed_rows
 from dbt_charts.core.execute.query_result import RowFetchLimit, take
 from dbt_charts.core.execute.result import arrow_columns
@@ -169,15 +170,7 @@ def _read(
         if description is None:
             return TypedRows([], [], [], None)
         declared = family.declare(connections, description) if family.declare else {}
-        resolve = (
-            partial(family.resolve, zone=zone)
-            if family.session_zone
-            else family.resolve
-        )
-        slots = [
-            declared[column[1]] if column[1] in declared else resolve(column)
-            for column in description
-        ]
+        slots = _slots_of(family, description, declared, zone)
         if described is not None:
             if len(described) != len(description):
                 raise _no_reader(
@@ -205,6 +198,56 @@ def _read(
         if family.close_cursor:
             cursor.close()
     return TypedRows(columns, rows, [kind for kind, _ in slots], reason)
+
+
+def _slots_of(
+    family: _Family,
+    description: Sequence[Description],
+    declared: dict[Cell, _Slot],
+    zone: ZoneInfo,
+) -> list[_Slot]:
+    resolve = (
+        partial(family.resolve, zone=zone) if family.session_zone else family.resolve
+    )
+    return [
+        declared[column[1]] if column[1] in declared else resolve(column)
+        for column in description
+    ]
+
+
+def cursor_rows(
+    dialect: str,
+    cursor: Driver,
+    query: HostQuery,
+) -> HostRows:
+    """The result a host already executed on its own DB-API *cursor*, typed and
+    decoded as the dbt path does.
+
+    Reads at most ``query.max_rows`` rows before returning, so the host may close
+    its cursor as soon as this returns.
+
+    Raises:
+        ExecutionError: ERR-RESULT-NO-TYPE-READER for a dialect with no cursor
+            reader, or one that needs dbt's connection to type its columns.
+    """
+    family = _FAMILIES.get(dialect)
+    if family is None or family.describe or family.declare or family.retry:
+        raise _no_reader(f"the {dialect} dialect has no cursor reader for column types")
+    description = cursor.description
+    if description is None:
+        return HostRows([], [], [])
+    slots = _slots_of(family, description, {}, ZoneInfo(query.time_zone))
+    decoders = [decode for _, decode in slots]
+    streams = get_dialect(dialect).cursor_supports_driver_limit
+    fetch = cursor.fetchmany if streams else _fetchmany_over(cursor.fetchall())
+    rows: list[tuple[Cell, ...]] = []
+    while len(rows) < query.max_rows and (
+        chunk := fetch(min(FETCH_CHUNK_ROWS, query.max_rows - len(rows)))
+    ):
+        rows.extend(_decoded(family, description, decoders, chunk))
+    return HostRows(
+        [column[0] for column in description], [kind for kind, _ in slots], rows
+    )
 
 
 def _fetchmany_over(

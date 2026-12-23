@@ -199,6 +199,14 @@ impl Ink {
         Self { plain, ..self }
     }
 
+    /// This face with tabular figures, as a column of numbers sets them.
+    pub(crate) fn tabular(mut self) -> Self {
+        if !self.features.iter().any(|feature| feature == "tnum") {
+            self.features.push("tnum".to_string());
+        }
+        self
+    }
+
     pub(crate) fn inked(&self, color: &str) -> Self {
         Self { color: color.to_string(), ..self.clone() }
     }
@@ -1351,6 +1359,8 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
     let scale_bands = matches!(bands, Bands::Scale { .. });
     let unmeasured = matches!(&bands, Bands::Scale { plot, .. } if plot.orient() == Orient::Horizontal && plot.layers().len() > 1 && plot.layers()[0].panels.iter().all(Vec::is_empty));
     let wrap = if let Bands::Scale { wrap, .. } = &bands { *wrap } else { Wrap::No };
+    // Names under columns (never a calendar's), which wrap before they turn.
+    let columns = matches!(&bands, Bands::Scale { plot, scale, wrap: Wrap::No } if plot.orient() == Orient::Vertical && plot.layers()[0].mark == Mark::Bars && matches!(&scale.kind, ScaleKind::Band(domain) if domain.grain().is_none()));
     let kind = match &bands {
         Bands::Scale { scale, .. } => match &scale.kind {
             ScaleKind::Band(domain) if domain.grain().is_some() && matches!(&bands, Bands::Scale { plot, .. } if plot.mark_style().bars.as_ref().is_some_and(|bars| bars.point.is_some())) => DateAxis::Point,
@@ -1462,7 +1472,23 @@ pub(crate) fn band_axis<'a>(bands: Bands<'a>, style: &AxisStyle, parts: &'a Part
     let (text, text_raw) = if parts.labels_hidden { (&[][..], &[][..]) } else { (text, text_raw) };
     let labels = BandLabels { text, font: parts.labels.font(), overlap, limit: parts.limit, tilt_width, offset, beside: if side == Side::Right { parts.block } else { 0.0 }, periods: periods.map(|periods| Periods { centers: &periods.centers, bands: periods.bands }), parity: parity.then_some(parts.min_gap), align: parts.authored_align };
     let raw = if parts.measures_raw { text_raw } else { text };
-    let axis = BandAxis::new_over(&labels, raw, env.book).map_err(diag::err_internal)?;
+    let mut axis = BandAxis::new_over(&labels, raw, env.book).map_err(diag::err_internal)?;
+    let own_turn = matches!(labels.overlap, Overlap::Flat | Overlap::Tilt(_)) && (axis.angle() != 0.0 || axis.collides());
+    if columns && side == Side::Bottom && !parity && own_turn {
+        // Each name on up to two lines inside its column, a word space short of its neighbor; a name two lines cannot
+        // hold leaves the axis as it was.
+        let column = edge_width / text.len() as f64 - env.book.run(" ", &labels.font).map(|run| run.advance)?;
+        let fits = |name: &str| Ok(env.book.run(name, &labels.font).map(|run| run.advance)? <= column.min(parts.limit));
+        let mut rows = Vec::with_capacity(text.len());
+        for name in text {
+            let lines = crate::plot::rail::lined_label(name, &fits, &|rest| Ok(rest.to_string()), false, 2).map_err(diag::err_internal)?;
+            rows.extend(lines.map(|lines| lines.join(&LINE_SEP.to_string())));
+        }
+        if rows.len() == text.len() {
+            let lined = BandLabels { text: &rows, overlap: Overlap::Unchecked, ..labels };
+            axis = BandAxis::new_over(&lined, &rows, env.book).map_err(diag::err_internal)?;
+        }
+    }
     if below && (side == Side::Top) != (parts.edge == Edge::Top) {
         return Err(diag::err_internal("a band axis stands on the edge its style names"));
     }
@@ -1752,7 +1778,9 @@ fn y_clearance(plot: &bound::Plane, y: &YAxis, inks: &[(Option<usize>, scene::Bo
 /// What the walked styles draw that is not ported here is refused by name; those refusals are
 /// plain `Diagnostic::refused`, allowlisted as invariants until a caller reaches them.
 pub fn plan(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, env: &Env) -> Result<PlotPlan, Diagnostic> {
-    laid_out(chart, heading, cell, None, None, None, env)
+    let planned = laid_out(chart, heading, cell, None, None, None, env)?;
+    crate::observed::axes(env.chart_id, planned.axes.clone());
+    Ok(planned)
 }
 
 /// [`plan`] of a plot with a support strip, whose view width a render before it settled on when
@@ -2337,7 +2365,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         _ => {
             // A facet's area is no line plot, yet its panel keeps the same edge pad off a number x.
             let inset = line_metrics.or(panel.and_then(|panel| panel.marks)).map_or(EdgePad::default(), |metrics| metrics.pad);
-            XAxis::Value(axis(x_first, &x_parts, true, env)?.shaped_parity(horizontal).inset(inset).torn(LineTear::bar(plot)))
+            XAxis::Value(axis(x_first, &x_parts, true, env)?.shaped_parity(horizontal).bin_edges(histogram).inset(inset).torn(LineTear::bar(plot)))
         }
     };
 
@@ -2386,7 +2414,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             (ScaleKind::Time(domain), Some(words)) => Ok(XAxis::Time(time_axis(domain, &along, &x_parts, Size { width, height: cell.height }, width, time_edge(cell.width, width)?, env, words, points, bar_time, spans_buckets, time_rail_w(plot, rail.as_ref()))?)),
             (ScaleKind::Linear(_), _) => {
                 let inset = line_metrics.map_or(EdgePad::default(), |metrics| metrics.pad);
-                Ok(XAxis::Value(axis(x_first, &x_parts, true, env)?.shaped_parity(horizontal).inset(inset).torn(LineTear::bar(plot).or_else(|| LineTear::scatter_x(plot)))))
+                Ok(XAxis::Value(axis(x_first, &x_parts, true, env)?.shaped_parity(horizontal).bin_edges(histogram).inset(inset).torn(LineTear::bar(plot).or_else(|| LineTear::scatter_x(plot)))))
             }
             _ => Ok(XAxis::Band(band_axis(Bands::Scale { plot, scale: x_scale, wrap: x_wrap }, &along, &x_parts, if x_parts.edge == Edge::Top { Side::Top } else { Side::Bottom }, (width, edge_of(width)?), false, env)?)),
         }
@@ -2634,7 +2662,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     };
     // A horizontal bar's silent value axis places its rungs for the x-ray alone.
     let silent_rungs = match (&x_axis, &x_final.kind) {
-        (XAxis::Silent, ScaleKind::Linear(_)) if xray_of(plot).is_some() && panel.is_none() => Some(place_x(context, &axis(x_final, &x_parts, true, env)?.shaped_parity(horizontal), at, x_parts.offset)?.rungs),
+        (XAxis::Silent, ScaleKind::Linear(_)) if xray_of(plot).is_some() => Some(place_x(context, &axis(x_final, &x_parts, true, env)?.shaped_parity(horizontal), at, x_parts.offset)?.rungs),
         _ => None,
     };
     let x = match &x_axis {
@@ -2908,9 +2936,9 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let spacing = if crate::spacing::recording() { chart_spacing(&plot_box, horizontal, (&x_parts, &y_parts), (&x, &y), block.as_ref().map(|(title, _)| (title, heading_at, size.width - padding.left - padding.right)), legend.as_ref().filter(|(legends, _)| !legends.floats()).map(|(legends, origin)| legends.spacing((plot_box.x + origin.0, plot_box.y + origin.1)))) } else { Vec::new() };
     // The x-ray's scale stands on the value axis's rungs, each spelled whole in the values' own register, so a currency axis puts
     // its symbol on every one, as its value labels carry it.
-    // A scale of numbers only: a time axis or a measure of dates reads its own labels, and a facet panel draws no x-ray.
+    // A scale of numbers only: a time axis or a measure of dates reads its own labels.
     let planned = match (horizontal, silent_rungs, &x) {
-        _ if xray_of(plot).is_none() || panel.is_some() => None,
+        _ if xray_of(plot).is_none() => None,
         (true, Some(silent), _) => Some((x_final, silent)),
         (true, None, XPlanned::Value(planned)) => Some((x_final, planned.placement.rungs.clone())),
         (true, None, XPlanned::Time(_)) => None,
@@ -3696,9 +3724,10 @@ pub fn draw(plot: &bound::Plane,
         }
     }
     children.extend(plan.rail_labels.iter().cloned());
-    let xray = xray_scale(plot, plan, &inner, book)?;
+    let (under, xray) = xray_layers(plot, xray_scale(plot, plan, &inner, book, true)?);
     let overflows = xray.is_some();
     // The scale paints last, over the axes.
+    lay_under_marks(&mut inner, under);
     inner.extend(xray);
     // A layer on a value axis of its own wraps the plot in a unit of its own: its tick stubs lead the gridlines, not follow them.
     let stubbed = crate::contract::tick_stubs_under_marks(inner);
@@ -3729,32 +3758,107 @@ pub fn draw(plot: &bound::Plane,
     Ok(Drawn { nodes: vec![root], warnings, unnamed })
 }
 
-/// The x-ray a plot draws: a bar plot's, where the theme turns it on.
-fn xray_of(plot: &bound::Plane) -> Option<&bind::bound::Xray> {
+/// The x-ray a plot draws: a bar, line or area plot's, where the theme turns it on.
+pub(crate) fn xray_of(plot: &bound::Plane) -> Option<&bind::bound::Xray> {
     let style = plot.axis_styles().xray.as_ref()?;
-    matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)).then_some(style)
+    matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars | Mark::Lines(_) | Mark::Areas(_))).then_some(style)
 }
 
 fn base_bar_bounds(nodes: &[Node]) -> Vec<scene::Bounds> {
     scene::marks(nodes).iter().filter(|mark| mark.layer == 0).map(|mark| mark.bounds).collect()
 }
 
-/// A bar plot's x-ray over its base layer's bars, at the value axis's rungs.
-fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontBook) -> Result<Option<Node>, Diagnostic> {
+/// A plot's x-ray over its base layer's marks, at the value axis's rungs: a bar's extent is its base layer's bars, which
+/// cut its gridlines; a line's or an area's is its drawn paths' and its later layers' marks, not its own points or hover
+/// targets, and cuts none. Its labels are printed only where `labeled`: small multiples share one scale, printed by the panel that paints the value axis.
+pub(crate) fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontBook, labeled: bool) -> Result<Option<Node>, Diagnostic> {
     let Some(style) = xray_of(plot) else { return Ok(None) };
-    let bars = base_bar_bounds(inner);
     let Some(rungs) = plan.xray_rungs.as_ref() else { return Ok(None) };
-    let edge = plot.mark_style().bars.as_ref().and_then(|bars| bars.outline.as_ref()).map_or(0.0, |(_, width)| width / 2.0);
-    let axes = plot.axis_styles();
-    let side = match plan.horizontal {
-        true => axes.x.side,
-        false => axes.y.first().ok_or_else(|| diag::err_internal("a column plot has a value axis"))?.side,
+    let drawn = scene::marks(inner);
+    let (extent, bars): (Option<scene::Bounds>, Vec<(scene::Bounds, f64)>) = match plot.layers().first().map(|layer| &layer.mark) {
+        Some(Mark::Bars) => {
+            // A bar's ink: a painted outline reaches half its width past the bar's edge, a canvas-colored one is a knockout
+            // that takes half its width from inside it. The outline is on the bar's rect, or, for a bar ringed open along the
+            // zero line, on a path of its own over the same box.
+            let knockout = plot.mark_style().bars.as_ref().and_then(|bars| bars.outline.as_ref()).map_or(0.0, |(_, width)| width / 2.0);
+            let painted = |stroke: &str| stroke != "none" && !stroke.eq_ignore_ascii_case(&plan.canvas);
+            let rings: Vec<(scene::Bounds, f64)> = scene::drawn(inner, |role| matches!(role, Role::Chrome))
+                .iter()
+                .filter(|node| matches!(node.node.shape, Shape::Path(_)) && node.paint("stroke").is_some_and(painted))
+                .map(|node| (node.bounds, node.paint_num("stroke-width").unwrap_or(1.0) / 2.0))
+                .collect();
+            let same = |a: &scene::Bounds, b: &scene::Bounds| (a.x1 - b.x1).abs() + (a.x2 - b.x2).abs() + (a.y1 - b.y1).abs() + (a.y2 - b.y2).abs() < 0.05;
+            let bars: Vec<(scene::Bounds, f64)> = drawn.iter().filter(|mark| mark.layer == 0).map(|mark| {
+                let own = mark.attrs.get("stroke").filter(|stroke| painted(stroke)).map(|_| mark.attrs.get_num("stroke-width").unwrap_or(0.0) / 2.0);
+                let ring = || rings.iter().find(|ring| same(&ring.0, &mark.bounds)).map(|ring| ring.1);
+                (mark.bounds, own.or_else(ring).unwrap_or(-knockout))
+            }).collect();
+            (bars.iter().map(|(bar, _)| *bar).reduce(scene::Bounds::union), bars)
+        }
+        // A later layer's marks (an in-progress month's dots past the line) stand inside the scale too.
+        _ => (drawn.iter().filter(|mark| matches!(mark.shape, Shape::Path(_)) || mark.layer > 0).map(|mark| mark.bounds).reduce(scene::Bounds::union), Vec::new()),
     };
-    let resting: Vec<scene::Bounds> = scene::walk(inner)
-        .filter(|(node, _)| matches!(node.role, scene::Role::Label))
-        .filter_map(|(node, map)| Some(node.bounds()?.transformed(&map)))
-        .collect();
-    xray::scale(style, side, rungs, &bars, edge, &resting, plan.name_cap_top, plot.baselines().zero, book)
+    let Some(extent) = extent else { return Ok(None) };
+    let axes = plot.axis_styles();
+    let side = match (plan.horizontal, plot.layers().first().map(|layer| &layer.mark)) {
+        (true, _) => axes.x.side,
+        // A line's scale stands in its start values' column, whichever side its value axis takes.
+        (false, Some(Mark::Lines(_))) => Edge::Left,
+        (false, _) => axes.y.first().ok_or_else(|| diag::err_internal("a column plot has a value axis"))?.side,
+    };
+    xray::scale(style, side, rungs, (extent, &bars), &resting_boxes(inner), labeled, plan.name_cap_top, plot.baselines().zero, (&plot.context().number_locale.locale, book))
+}
+
+/// A plot's x-ray `scale` as the nodes to draw under its marks and the group to draw over them: a line's or an area's
+/// gridlines draw under its fills and patterns, its labels over; a bar's gridlines stop at each bar's ink
+/// and draw over it whole, the zero line covering the bars' base.
+pub(crate) fn xray_layers(plot: &bound::Plane, scale: Option<Node>) -> (Option<Node>, Option<Node>) {
+    match (scale, xray_of(plot)) {
+        (Some(scale), Some(style)) if !matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Bars)) => {
+            let (under, over) = xray::gridlines_apart(scale, style.on_hover);
+            (Some(under), Some(over))
+        }
+        (scale, _) => (None, scale),
+    }
+}
+
+/// Lays `under` into `nodes` just ahead of the first node that draws a mark or a mark's halo, and gives the index it took:
+/// a halo cuts the gridlines it crosses.
+pub(crate) fn lay_under_marks(nodes: &mut Vec<Node>, under: Option<Node>) -> Option<usize> {
+    let under = under?;
+    let mark_group = |node: &Node| node.attrs.get("class").is_some_and(|class| class.starts_with("mark-"));
+    let at = nodes.iter().position(|node| mark_group(node) || !scene::marks(std::slice::from_ref(node)).is_empty()).unwrap_or(nodes.len());
+    nodes.insert(at, under);
+    Some(at)
+}
+
+/// The boxes of every label drawn at rest under `nodes`, in their frame.
+fn resting_boxes(nodes: &[Node]) -> Vec<scene::Bounds> {
+    scene::walk(nodes)
+        .filter(|(node, _)| matches!(node.role, Role::Label))
+        .flat_map(|(node, map)| letter_boxes(node).or_else(|| node.bounds().map(|b| vec![b])).unwrap_or_default().into_iter().map(move |b| b.transformed(&map)))
+        .collect()
+}
+
+/// The box of each letter's ink when `node` is a name set along its line, a `<tspan>` per letter turned on its baseline;
+/// the name's own box would take the whole stretch its slope sweeps. A letter's advance runs to the next letter's start,
+/// the last one's to the name's ink edge.
+fn letter_boxes(node: &Node) -> Option<Vec<scene::Bounds>> {
+    let scene::Shape::Text { bounds, runs, .. } = &node.shape else { return None };
+    let starts = runs.iter().map(|run| match run {
+        scene::Run::Tspan { x: Some(x), y: Some(y), attrs, .. } => Some((*x, *y, attrs.get_num("rotate")?.to_radians().sin_cos())),
+        _ => None,
+    }).collect::<Option<Vec<_>>>()?;
+    let size = node.attrs.get_num("font-size")?;
+    let above = crate::text_ink::baseline_rise(size, "alphabetic");
+    let below = size - above;
+    let last = starts.last()?;
+    let (sin, cos) = last.2;
+    let end = (bounds.x2 - last.0 - (above * sin).max(-below * sin)) / cos;
+    let advances = starts.windows(2).map(|pair| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1)).chain([end]);
+    Some(starts.iter().zip(advances).filter_map(|(&(x, y, (sin, cos)), advance)| {
+        scene::Bounds::of_points([(0.0, -above), (advance, -above), (advance, below), (0.0, below)].map(|(along, across)| (x + along * cos - across * sin, y + along * sin + across * cos)))
+    }).collect())
 }
 
 /// The spacing a plan applies, in the card's coordinates: the header's gap to the plot and each axis's label and title

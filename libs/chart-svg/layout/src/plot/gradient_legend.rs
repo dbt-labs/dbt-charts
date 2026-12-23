@@ -25,12 +25,15 @@ use bind::legend_position::Placement;
 use board_model::style::legend::LegendStyleBase;
 use bind::color_scale::{unit_position, ContinuousColor};
 use bind::legend_numerals::{legend_numerals, LegendNumeral};
+use bind::legend::KeyTick;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
-use measure::baseline_shift;
+use measure::{baseline_shift, optical_middle_drop};
 use scene::{Attrs, Bounds, Node, Role, Shape};
 
 use super::cartesian::Ink;
+use crate::chrome::axis_ladder::column_text;
+use crate::chrome::axis_ticks::value_stubs;
 use super::label::close;
 use super::legend::{ink, inset, reserved_origin, right_origin, Backdrop, OFFSET, TITLE_PADDING};
 use crate::contract::legend_label_attrs;
@@ -150,6 +153,12 @@ pub struct GradientLegend {
     /// Each label's shaped width, which a horizontal bar's row places by.
     label_widths: Vec<f64>,
     label_ink: Ink,
+    /// An upright bar's numbers stand on one decimal mark, ending at one edge; dates and a row's labels read from their start.
+    column: bool,
+    /// Half a digit's height, which an upright bar's end numbers reach past its ends.
+    overhang: f64,
+    /// The tick an upright bar's numbers hang from.
+    tick: KeyTick,
     /// The bar's gap to its labels (`legend.label.padding`).
     offset: f64,
     title: Option<(Ink, String)>,
@@ -184,7 +193,7 @@ impl GradientLegend {
         let side = key.placement.edge;
         let across = !bind::legend::runs_vertical(&key.base, side);
         let length = bar_length(side, across, plot, key.placement.overlay);
-        Self::build(context, (&key.scale, key.ends.as_deref(), key.format.as_ref()), (key.placement, across), &key.base, id, (label_ink, key.base.label.element.padding), title, book, length)
+        Self::build(context, (&key.scale, key.ends.as_deref(), key.format.as_ref()), (key.placement, across), (&key.base, &key.tick), id, (label_ink, key.base.label.element.padding), title, book, length)
     }
 
     fn horizontal(&self) -> bool {
@@ -194,7 +203,7 @@ impl GradientLegend {
     /// A bar over a ladder the family already bound: `colors` paints it, `values` are labeled `labels`
     /// (a heatmap's own ticks, formatted by its tooltip format), under `title` in the walked `base` faces, on `side`
     /// upright or `across` it, beside a `plot`.
-    pub fn over_ladder(context: &Context, (colors, range): (&ContinuousColor, (f64, f64)), (values, labels): (&[f64], &[LegendNumeral]), (base, title): (&LegendStyleBase, Option<&str>), (placement, across): (Placement, bool), id: &str, book: &FontBook, plot: Size) -> Result<Self, Diagnostic> {
+    pub fn over_ladder(context: &Context, (colors, range): (&ContinuousColor, (f64, f64)), (values, labels): (&[f64], &[LegendNumeral]), (base, title, tick): (&LegendStyleBase, Option<&str>, &KeyTick), (placement, across): (Placement, bool), id: &str, book: &FontBook, plot: Size) -> Result<Self, Diagnostic> {
         let label_ink = ink(&base.label.element.font)?.plain(true);
         let title = title.map(|text| Ok::<_, Diagnostic>((ink(&base.title.element.font)?.plain(true), text.to_string()))).transpose()?;
         let stops = match colors.baked_stops() {
@@ -202,19 +211,26 @@ impl GradientLegend {
             None => stops(context, colors)?,
         };
         let length = bar_length(placement.edge, across, plot, placement.overlay);
-        Self::assemble((placement, across), base, id, stops, range, (values.to_vec(), labels.to_vec()), (label_ink, base.label.element.padding), title, book, length)
+        Self::assemble(context, (placement, across), (base, tick), id, stops, range, (values.to_vec(), labels.to_vec()), (label_ink, base.label.element.padding), title, book, length)
     }
 
-    fn build(context: &Context, (scale, ends, format): (&ContinuousColor, Option<&[f64]>, Option<&ResolvedFormat>), (placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, ink: (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
+    fn build(context: &Context, (scale, ends, format): (&ContinuousColor, Option<&[f64]>, Option<&ResolvedFormat>), (placement, across): (Placement, bool), (base, tick): (&LegendStyleBase, &KeyTick), id: &str, ink: (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
         let ladder = ladder(context, scale, ends, format, length)?;
-        Self::assemble((placement, across), base, id, stops(context, scale)?, (scale.lo, scale.hi), ladder, ink, title, book, length)
+        Self::assemble(context, (placement, across), (base, tick), id, stops(context, scale)?, (scale.lo, scale.hi), ladder, ink, title, book, length)
     }
 
-    fn assemble((placement, across): (Placement, bool), base: &LegendStyleBase, id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<LegendNumeral>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
+    fn assemble(context: &Context, (placement, across): (Placement, bool), (base, tick): (&LegendStyleBase, &KeyTick), id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<LegendNumeral>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
         // Every run of the bar is shaped at the face's default weight, a bold title included
         // (`measure_shaped`).
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: Some(400.0), italic: false, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
-        let labels: Vec<String> = labels.iter().map(|label| label.as_ref().to_string()).collect();
+        let column = !across && !labels.iter().any(LegendNumeral::is_date);
+        let label_ink = if across { label_ink } else { label_ink.tabular() };
+        let labels = labels
+            .iter()
+            .map(|label| column_text(context, label.as_ref(), label.pad().filter(|_| column), (label_ink.family(), label_ink.features()), book))
+            .collect::<Result<Vec<_>, _>>()?;
+        // From a value down to the baseline that optically centers a number on it: half the cap height.
+        let overhang = if across { 0.0 } else { baseline_shift("middle", label_ink.size) + optical_middle_drop(book.cap_height_em(label_ink.family()).map_err(diag::err_internal)?, label_ink.size) };
         let label_widths = labels.iter().map(|label| advance(label, &label_ink)).collect::<Result<Vec<_>, _>>()?;
         let widest = label_widths.iter().copied().fold(0.0_f64, f64::max);
         let title_width = title.as_ref().map(|(face, text)| advance(text, face)).transpose()?;
@@ -223,7 +239,7 @@ impl GradientLegend {
         } else {
             title_width.unwrap_or(0.0).max(THICKNESS + offset + widest).ceil()
         };
-        Ok(Self { placement, across, id: named_for(id, &stops), stops, length, range, values, labels, label_widths, label_ink, offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
+        Ok(Self { placement, across, id: named_for(id, &stops), stops, length, range, values, labels, label_widths, label_ink, column, overhang, tick: tick.clone(), offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
     }
 
     /// A horizontal bar whose box holds no labels: a date bar's ladder is drawn at paint, by
@@ -239,7 +255,7 @@ impl GradientLegend {
     /// The box `(width, height)`: `ceil(max(title, bar + offset + widest label))` wide, the bar under a title band of
     /// `titleFontSize + titlePadding`.
     pub fn size(&self) -> (f64, f64) {
-        let (width, height) = if self.horizontal() { (self.width, self.band() + THICKNESS + self.offset + self.label_ink.size) } else { (self.width, self.band() + self.length) };
+        let (width, height) = if self.horizontal() { (self.width, self.band() + THICKNESS + self.offset + self.label_ink.size) } else { (self.width, self.band() + self.length + 2.0 * self.overhang) };
         (width + 2.0 * self.pad, height + 2.0 * self.pad)
     }
 
@@ -301,40 +317,36 @@ impl GradientLegend {
             nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), labels));
             return nodes;
         }
+        let bar_y = bar_y + self.overhang;
         nodes.push(Node::rect(Role::Legend, (x, bar_y, THICKNESS, self.length), Attrs::new().set("fill", format!("url(#{})", self.id))));
         let (label_x, size) = (x + THICKNESS + self.offset, self.label_ink.size);
         let (min, max) = self.range;
-        // A label at the bar's bottom end tucks inside as `bottom`, one at the top end as `top`, every other `middle`.
-        let placed: Vec<(&str, f64)> = self
+        // Each label stands optically centered on its value, the end ones reaching past the bar.
+        let placed: Vec<f64> = self
             .values
             .iter()
             .map(|&value| {
                 let t = unit_position(value, min, max);
-                let baseline = if t <= 0.0 { "bottom" } else if t >= 1.0 { "top" } else { "middle" };
-                (baseline, bar_y + if t.is_nan() { 0.0 } else { self.length * (1.0 - t) })
+                bar_y + if t.is_nan() { 0.0 } else { self.length * (1.0 - t) }
             })
             .collect();
-        // Every label starts at one x, so only the vertical gaps decide an overlap.
-        let ink: Vec<Bounds> = placed
-            .iter()
-            .map(|&(baseline, y)| {
-                let top = match baseline {
-                    "bottom" => y - size,
-                    "top" => y,
-                    _ => y - size / 2.0,
-                };
-                Bounds { x1: label_x, y1: top, x2: label_x + 1.0, y2: top + size }
-            })
-            .collect();
+        // Every label shares one column, so only the vertical gaps decide an overlap.
+        let ink: Vec<Bounds> = placed.iter().map(|&y| Bounds { x1: label_x, y1: y - size / 2.0, x2: label_x + 1.0, y2: y + size / 2.0 }).collect();
+        let kept = ends_kept(&ink);
+        // An end tick sits flush: its stroke stops at the bar's end instead of straddling it.
+        let half = self.tick.width / 2.0;
+        let ticked = placed.iter().zip(&kept).filter_map(|(&y, &shown)| shown.then_some(y.max(bar_y + half).min(bar_y + self.length - half)));
+        nodes.extend(value_stubs((&self.tick.color, self.tick.width), ticked, x + THICKNESS, 1.0, self.tick.length, &[]));
+        let widest = self.label_widths.iter().copied().fold(0.0_f64, f64::max);
+        let (anchor, anchor_x) = if self.column { ("end", label_x + widest) } else { ("start", label_x) };
         let labels = self
             .labels
             .iter()
             .zip(&self.label_widths)
-            .zip(&placed)
-            .zip(ends_kept(&ink))
-            .map(|(((text, width), &(baseline, y)), shown)| {
-                let at = (label_x, y + baseline_shift(baseline, size));
-                Node::text(Role::Label, at, self.label_ink.attrs(Some("start")).set_if(!shown, "opacity", "0"), text.as_str(), crate::text::line_ink(at, *width, size, "start"))
+            .zip(placed.iter().zip(kept))
+            .map(|((text, width), (&y, shown))| {
+                let at = (anchor_x, y + self.overhang);
+                Node::text(Role::Label, at, self.label_ink.attrs(Some(anchor)).set_if(!shown, "opacity", "0"), text.as_str(), crate::text::line_ink(at, *width, size, anchor))
             })
             .collect();
         nodes.push(Node::group(Role::Legend, legend_label_attrs(None, false), labels));
@@ -344,7 +356,7 @@ impl GradientLegend {
 
 /// The values a bar `length` long labels and their text: `ends` when the chart pins them (a repeat, `NaN` included, is one
 /// entry), else the scale's ticks, its two ends when there are fewer than three (one when they coincide). Each prints at the
-/// precision the tick step implies (`legend_ladder`).
+/// precision the tick step implies ([`legend_numerals`]).
 fn ladder(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, format: Option<&ResolvedFormat>, length: f64) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
     ladder_at(context, scale, ends, format, ((length / 100.0).floor() as usize * 2).max(2))
 }
@@ -435,13 +447,17 @@ mod tests {
         bind::formats::column_format(bind::formats::Kind::Number, bind::formats::Tiers::default(), bind::formats::Formats::new(&context.number_locale, None), None, None, &[]).unwrap()
     }
 
+    fn tick() -> KeyTick {
+        KeyTick { color: "#999999".into(), width: 1.5, length: 4.0 }
+    }
+
     fn base() -> LegendStyleBase {
         board_model::fixtures::resolved_style("clarity").unwrap().charts.key.legend.base.clone()
     }
 
     fn legend(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, id: &str, title: Option<&str>, plot_height: f64) -> GradientLegend {
         let title = title.map(|text| (face("'Inter Variable', Inter, sans-serif", 12.0, "#313233"), text.to_string()));
-        GradientLegend::build(context, (scale, ends, Some(&number(context))), (Placement::RIGHT, false), &base(), id, (face("'Q', \"R\"", 11.0, "#626366"), 8.0), title, &book(), plot_height.clamp(LENGTH_MIN, LENGTH_MAX)).unwrap()
+        GradientLegend::build(context, (scale, ends, Some(&number(context))), (Placement::RIGHT, false), (&base(), &tick()), id, (face("'Q', \"R\"", 11.0, "#626366"), 8.0), title, &book(), plot_height.clamp(LENGTH_MIN, LENGTH_MAX)).unwrap()
     }
 
     /// A bar with the values and labels it is given, which a scale would not give it.
@@ -457,6 +473,9 @@ mod tests {
             labels: labels.iter().map(|label| label.to_string()).collect(),
             label_widths: vec![0.0; labels.len()],
             label_ink: face("'Q', \"R\"", 11.0, "#626366"),
+            column: true,
+            overhang: 4.0,
+            tick: tick(),
             offset: 8.0,
             title: title.map(|text| (face("'Inter Variable', Inter, sans-serif", 12.0, "#313233"), text.to_string())),
             title_width: title.map(|text| text.len() as f64 * 6.0),
@@ -533,11 +552,14 @@ mod tests {
     fn a_bar_is_as_long_as_its_plot_is_tall_between_64_and_200() {
     let context = &Context::default();
         let scale = blues((0.0, 30.0));
-        let length = |plot_height| legend(context, &scale, None, "g", None, plot_height).size().1;
+        let length = |plot_height| {
+            let laid = legend(context, &scale, None, "g", None, plot_height);
+            laid.size().1 - 2.0 * laid.overhang
+        };
         assert_eq!((length(30.0), length(150.0), length(900.0)), (64.0, 150.0, 200.0));
     }
 
-    /// A column's declared format prints each labeled value as a plain axis tick (`legend_ladder`'s `paint_tick`): the symbol on
+    /// A column's declared format prints each labeled value as a value axis ticks it: the symbol on
     /// every value, the zero bare.
     #[test]
     fn a_declared_format_prints_every_label() {
@@ -593,11 +615,39 @@ mod tests {
     fn the_box_is_as_wide_as_its_title_or_its_labels_and_sits_past_the_plot() {
     let context = &Context::default();
         let scale = blues((0.0, 30.0));
-        let widest = book().run("30", &Font { weight: Some(400.0), italic: false, ..face("'Q', \"R\"", 11.0, "#626366").font() }).unwrap().advance;
-        assert_eq!(legend(context, &scale, None, "g", None, 200.0).size(), ((16.0 + 8.0 + widest).ceil(), 200.0));
+        let widest = book().run("30", &Font { weight: Some(400.0), italic: false, ..face("'Q', \"R\"", 11.0, "#626366").tabular().font() }).unwrap().advance;
+        let bare = legend(context, &scale, None, "g", None, 200.0);
+        let reached = 2.0 * bare.overhang;
+        assert_eq!(bare.size(), ((16.0 + 8.0 + widest).ceil(), 200.0 + reached));
         let titled = legend(context, &scale, None, "g", Some("A title much wider than the bar and its labels"), 200.0);
         assert!(titled.size().0 > 100.0);
-        assert_eq!(titled.size().1, 200.0 + 12.0 + 5.0);
+        assert_eq!(titled.size().1, 200.0 + 12.0 + 5.0 + reached);
         assert_eq!(titled.origin(Size { width: 400.5, height: 200.0 }, Insets::ZERO), (419.0, 0.0));
+    }
+
+    /// RJ 2026-12-22: a color bar's numbers stand on one decimal mark, ticked, the end ones centered on the bar's ends.
+    #[test]
+    fn a_bars_end_numbers_center_on_its_ends_and_its_numbers_end_in_one_column() {
+        let context = &Context::default();
+        let laid = legend(context, &blues((0.0, 1.5)), None, "g", None, 200.0);
+        let svg = print(&laid.nodes((0.0, 0.0), "#ffffff"));
+        let each = |pattern: &str| regex::Regex::new(pattern).unwrap().captures_iter(&svg).map(|c| c[1].to_string()).collect::<Vec<_>>();
+        let number = |text: &str| text.parse::<f64>().unwrap();
+        let top = number(&each(r#"<rect[^>]* y="([^"]+)""#)[0]);
+        let drop = baseline_shift("middle", 11.0) + optical_middle_drop(book().cap_height_em("'Q', \"R\"").unwrap(), 11.0);
+        let baselines: Vec<f64> = each(r#"<text x="[^"]+" y="([^"]+)""#).iter().map(|y| number(y)).collect();
+        let first = baselines.iter().copied().fold(f64::MAX, f64::min);
+        let last = baselines.iter().copied().fold(f64::MIN, f64::max);
+        assert!((first - drop - top).abs() < 0.05 && (last - drop - (top + 200.0)).abs() < 0.05, "{svg}");
+        assert!((top - drop).abs() < 0.05, "the box holds the top number's upper half: {svg}");
+        assert!(each(r#"<text [^>]*text-anchor="([a-z]+)""#).iter().all(|anchor| anchor == "end"), "{svg}");
+        assert_eq!(svg.matches("<line ").count(), baselines.len(), "one tick per label: {svg}");
+        // RJ 2026-12-23: the end ticks sit flush, their outer edges on the bar's ends; the ticks between stand on their values.
+        let ticks: Vec<f64> = each(r#"<line [^>]*y1="([^"]+)""#).iter().map(|y| number(y)).collect();
+        let half = tick().width / 2.0;
+        let (highest, lowest) = (ticks.iter().copied().fold(f64::MAX, f64::min), ticks.iter().copied().fold(f64::MIN, f64::max));
+        assert!((highest - half - top).abs() < 0.01 && (lowest + half - (top + 200.0)).abs() < 0.01, "{svg}");
+        assert!(ticks.iter().any(|y| (y - (top + 200.0 * (1.0 - 0.5 / 1.5))).abs() < 0.01), "{svg}");
+        assert_eq!(laid.size().1, 200.0 + 2.0 * laid.overhang);
     }
 }

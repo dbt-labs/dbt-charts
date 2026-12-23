@@ -501,7 +501,7 @@ fn preset_windows(board: &Board, host: &normalize::host_facts::HostFacts, docume
         .map(|name| {
             let preset = board_model::preset::parse(name).ok_or_else(|| format!("preset windows: {name} is outside the preset grammar"))?;
             let (start, end) = normalize::daterange::window(preset, today, i64::from(clock.fiscal_start_month), i64::from(clock.week_start)).map_err(|e| format!("preset windows: {name}: {e}"))?;
-            Ok((name.to_string(), [start.map_or_else(String::new, |d| d.to_string()), end.to_string()]))
+            Ok((name.to_string(), [start, end].map(|end| end.map_or_else(String::new, |d| d.to_string()))))
         })
         .collect()
 }

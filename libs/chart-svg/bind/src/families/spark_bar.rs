@@ -73,7 +73,7 @@ pub fn bind(context: &Context, id: &ChartId, chart: &SparkBarChart, style: &Spar
     let datetime = y.as_ref().is_some_and(|y| matches!(dataset.schema.0.get(y), Some(ColumnType::Datetime | ColumnType::DatetimeTz)));
     let mut bound = Vec::with_capacity(visible.len());
     for (i, row) in visible.iter().enumerate() {
-        let label = label(row, y.as_deref(), datetime, i + 1)?;
+        let label = display_text::case::apply_case(&label(row, y.as_deref(), datetime, i + 1)?, style.font.case.as_str()).map_err(diag::err_internal)?;
         let (value, count) = match row.get(&x) {
             Some(Value::Number(n)) => (n.as_f64().ok_or_else(|| diag::err_internal(format!("the number {n} is not a double")))?, count_text(context, n)?),
             // A tagged non-finite magnitude draws no bar and prints as the float it is; any other null is missing, and prints as a table's null does.

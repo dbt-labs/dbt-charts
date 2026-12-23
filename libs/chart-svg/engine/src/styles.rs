@@ -183,12 +183,15 @@ fn histogram_total(placed: &Resolved<Style>, own: &<Style as model_core::Leaf>::
     placed.apply(&layer).map_err(|e| diag::err_internal(format!("a histogram's own style folds over its family's: {e:?}")))
 }
 
-/// A pie's or table's title style is the family's own `title` patch, with the chart's, over the board's
+/// A pie's, table's, map's or scatter's title style is the family's own `title` patch, with the chart's, over the board's
 /// `charts.title` (`merge_chart_style`'s `_FAMILY_THEN_LOCAL_FIELDS`), leaf by leaf: the title slot every
-/// stage reads is `charts.title`.
+/// stage reads is `charts.title`. A scatter's range frame reads it; every other plot walks its title tiers in `bind`.
 fn family_titled(folded: &Resolved<Style>, family: Option<&str>) -> Result<Style, Diagnostic> {
     let title = match family { Some("pie" | "donut") => folded.total.charts.pie.titled.title.as_ref(),
         Some("table") => folded.total.charts.table.titled.title.as_ref(),
+        Some("scatter") => folded.total.charts.scatter.cartesian.titled.title.as_ref(),
+        Some("geoshape" | "map") => folded.total.charts.geoshape.geo.titled.title.as_ref(),
+        Some("point_map" | "bubble_map") => folded.total.charts.point_map.geo.titled.title.as_ref(),
         _ => None,
     };
     let Some(title) = title else { return Ok((*folded.total).clone()) };

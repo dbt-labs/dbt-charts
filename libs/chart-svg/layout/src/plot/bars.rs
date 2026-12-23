@@ -956,21 +956,9 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
             layer_at += 1;
         }
     }
-    // The x-ray's segment values paint last through the same law; a facet panel draws no x-ray.
-    if let (Some(values), Some(xray)) = (style.xray_values.as_ref().filter(|_| !in_facet), plot.axis_styles().xray.as_ref()) {
-        for (layer, sites) in label_layers(plot, panel, datums, &spots, (style, std::slice::from_ref(values)), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))? {
-            let mut sites = sites_of(&sites);
-            if layer.inside_only {
-                sites.retain(|site| !resting.contains(&site.label.row));
-                if sites.is_empty() {
-                    continue;
-                }
-            }
-            let earlier = rephased.len();
-            let (xray_nodes, _, _) = value_labels(layer, horizontal, &sites, &at, size, None, layer_at, (canvas, &under, &strikes), &mut Seats::of(&under, &strikes), &mut rephased, book, style.link_open)?;
-            rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
-            labels.push(crate::plot::xray::values(xray_nodes, xray.on_hover));
-        }
+    // The x-ray's segment values paint last through the same law.
+    if let (Some(values), Some(xray)) = (style.xray_values.as_ref(), plot.axis_styles().xray.as_ref()) {
+        labels.extend(xray_labels(plot, panel, datums, &spots, (style, values, xray.on_hover, &resting), (size, cell), &at, (&paints, &decors), (horizontal, layer_at), (canvas, &under, &strikes), (&mut nodes, &mut rephased, patterns), book)?);
     }
     if let (Some((law, linear)), Some(torn_style)) = (&mut torn, style.torn.as_ref()) {
         law.set_labeled(labeled);
@@ -1274,8 +1262,85 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
     Ok(layers)
 }
 
+/// The x-ray's segment values over a bar plot, and a 100% stack's hovered totals.
+fn xray_labels(plot: &Plane, panel: usize, datums: &[Datum], spots: &Spots, (style, values, on_hover, resting): (&BarStyle, &BarLabels, bool, &[bind::bound::RowRef]), (size, cell): (Size, Size), at: &dyn Fn(f64) -> f64, (paints, decors): (&[PatternPaint], &HashMap<usize, (LabelOn, SceneBounds, Option<Tiling>)>), (horizontal, layer_at): (bool, usize), (canvas, under, strikes): (&str, &[DataMark], &[crate::plot::placement::Obstacle]), (marks, rephased, patterns): (&mut Vec<Node>, &mut Vec<crate::plot::bar_labels::Rephase>, &crate::pattern::PatternPlan), book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
+    let mut labels = Vec::new();
+    // A value's knockout moves its bar's tile through the bars' one phase record, so its dot covers sit on the dots drawn.
+    let mut print = |layer: &BarLabels, sites: &[Site]| -> Result<Vec<Node>, Diagnostic> {
+        let earlier = rephased.len();
+        let (nodes, _, _) = value_labels(layer, horizontal, sites, at, size, None, layer_at, (canvas, under, strikes), &mut Seats::of(under, strikes), rephased, book, style.link_open)?;
+        rephase_marks(marks, patterns, &rephased[earlier..])?;
+        Ok(nodes)
+    };
+    // A 100% stack's segment says its share over its count where it holds both lines, its share alone elsewhere.
+    let lines = label_layers(plot, panel, datums, spots, (style, &style.xray_shares.lines), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))?;
+    let lines: Vec<(&BarLabels, Vec<Site>)> = lines.iter().map(|(layer, parts)| (*layer, sites_of(parts))).collect();
+    for (layer, parts) in label_layers(plot, panel, datums, spots, (style, std::slice::from_ref(values)), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
+        let mut sites = sites_of(&parts);
+        // A value that rests reads there: hover prints only those left off.
+        if layer.inside_only {
+            sites.retain(|site| !resting.contains(&site.label.row));
+            if sites.is_empty() {
+                continue;
+            }
+        }
+        if lines.is_empty() {
+            labels.push(crate::plot::xray::segment_values(print(layer, &sites)?, on_hover));
+            continue;
+        }
+        let mut nodes = Vec::new();
+        for site in &sites {
+            let mut own = Vec::new();
+            for (line, line_sites) in &lines {
+                own.push((*line, *line_sites.iter().find(|own| own.label.row == site.label.row).ok_or_else(|| diag::err_internal("a share's line has no site"))?));
+            }
+            // Where every line prints, the lines are one label: they stand on one knockout around all their ink.
+            let mut inks = Vec::new();
+            // A line with nothing to say (a count that restates its share) leaves the share alone.
+            for (line, line_site) in own.iter().filter(|(_, line_site)| line_site.label.text.is_some()) {
+                let (said, _, _) = value_labels(line, horizontal, std::slice::from_ref(line_site), at, size, None, layer_at, (canvas, under, strikes), &mut Seats::of(under, strikes), &mut Vec::new(), book, style.link_open)?;
+                if !said.iter().any(says) {
+                    break;
+                }
+                inks.extend(scene::texts(&said));
+            }
+            if inks.len() < own.len() {
+                nodes.extend(print(layer, std::slice::from_ref(site))?);
+                continue;
+            }
+            let ink = inks.iter().skip(1).fold(inks[0], |all, line| all.union(*line));
+            for (at_line, (line, line_site)) in own.iter().enumerate() {
+                let block = crate::plot::bar_labels::Block { ink, line: inks[0].y2 - inks[0].y1, opens: at_line == 0 };
+                nodes.extend(print(line, &[Site { block: Some(block), ..*line_site }])?);
+            }
+        }
+        labels.push(crate::plot::xray::segment_values(nodes, on_hover));
+    }
+    // Hovered, a 100% stack's column total stands over it, hidden until the page shows it.
+    for (layer, sites) in label_layers(plot, panel, datums, spots, (style, &style.xray_shares.totals), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
+        labels.push(crate::plot::xray::hovered(print(layer, &sites_of(&sites))?));
+    }
+    Ok(labels)
+}
+
+/// Whether `node` prints any text: a label the fit blanked still stands, empty, for its bar.
+fn says(node: &Node) -> bool {
+    fn run_says(run: &scene::Run) -> bool {
+        match run {
+            scene::Run::Chars(chars) => !chars.text.trim().is_empty(),
+            scene::Run::Title(_) => false,
+            scene::Run::Tspan { runs, .. } => runs.iter().any(run_says),
+        }
+    }
+    match &node.shape {
+        scene::Shape::Text { runs, .. } => runs.iter().any(run_says),
+        scene::Shape::Group(children) | scene::Shape::Link(children) => children.iter().any(says),
+        _ => false,
+    }
+}
+
 fn sites_of<'a>(parts: &'a [SiteParts<'a>]) -> Vec<Site<'a>> {
-    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect, tiling), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, tiling: tiling.as_ref(), series: *series }).collect()
+    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect, tiling), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, tiling: tiling.as_ref(), series: *series, block: None }).collect()
 }
 
 /// For each label layer of a bar plot on a plot of `size` in a cell of `cell`, whether its labels crowd in any panel: small
@@ -1562,20 +1627,24 @@ fn base_hover_label(plot: &Plane, panel: usize, datum: &Datum) -> Result<String,
 
 /// A datum's hover text: its category's header, then the tooltip's rows.
 pub fn hover_label(plot: &Plane, panel: usize, datum: &Datum) -> Result<String, Diagnostic> {
-    // A dated band's bind heads each hover with its date: the band's own text is an ISO bucket start. So does a point scale of dates', whose
-    // text is the axis label, and a
-    // time scale's, and a linear x's hover names its x among its rows.
-    if plot.mark_style().bars.as_ref().is_some_and(|bars| bars.point.is_some()) || matches!(&plot.x_scale(panel).kind, bind::bound::ScaleKind::Band(domain) if domain.grain().is_some()) || matches!(&plot.x_scale(panel).kind, ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::Point { .. }) {
-        return Ok(datum.tooltip.text());
-    }
-    // A band whose bind heads the hover with the date its text reads as (a horizontal bar's) names no second header.
-    if datum.tooltip.heads.first().is_some_and(|head| head.marker == ROLE_HEADER) {
+    if bind_heads(plot, panel, datum) {
         return Ok(datum.tooltip.text());
     }
     let Pos::Band(slot) = datum.x else {
         return Err(diag::err_internal(format!("a hover over bars at x {:?}", datum.x)));
     };
     Ok(format!("{ROLE_HEADER}{}; {}", plot_text(plot, panel, slot)?, datum.tooltip.text()))
+}
+
+/// Whether the bind heads a bar's hover itself. A dated band's bind heads each hover with its date: the band's own text is an ISO
+/// bucket start. So does a point scale of dates', whose text is the axis label, and a time scale's, and a linear x's hover names
+/// its x among its rows. A band whose bind heads the hover with the date its text reads as (a horizontal bar's) names no second
+/// header.
+fn bind_heads(plot: &Plane, panel: usize, datum: &Datum) -> bool {
+    plot.mark_style().bars.as_ref().is_some_and(|bars| bars.point.is_some())
+        || matches!(&plot.x_scale(panel).kind, bind::bound::ScaleKind::Band(domain) if domain.grain().is_some())
+        || matches!(&plot.x_scale(panel).kind, ScaleKind::Time(_) | ScaleKind::Linear(_) | ScaleKind::Padded(_) | ScaleKind::Point { .. })
+        || datum.tooltip.heads.first().is_some_and(|head| head.marker == ROLE_HEADER)
 }
 
 fn plot_text(plot: &Plane, panel: usize, slot: usize) -> Result<&str, Diagnostic> {

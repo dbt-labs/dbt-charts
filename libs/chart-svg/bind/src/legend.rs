@@ -38,6 +38,21 @@ pub fn sectioned(entries: &mut [LegendEntry], group_of_series: &[usize], heading
         .collect()
 }
 
+/// The tick a color bar's numbers hang from, in the theme's axis tick look.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyTick {
+    pub color: String,
+    pub width: f64,
+    pub length: f64,
+}
+
+impl KeyTick {
+    pub fn of(style: &board_model::style::style::Style) -> Self {
+        let ticks = &style.charts.axis.ticks.rest;
+        Self { color: ticks.color.as_str().to_string(), width: ticks.width, length: ticks.length }
+    }
+}
+
 /// `decide_legend_direction`: the authored direction, else horizontal along the top and bottom and vertical beside the plot.
 pub fn runs_vertical(base: &LegendStyleBase, edge: LegendEdge) -> bool {
     match base.direction {

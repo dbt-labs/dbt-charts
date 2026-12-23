@@ -133,11 +133,13 @@ pub fn pattern_ground(on: &LabelOn, neutral: &str, canvas: &str) -> Result<(Stri
     Ok((ink.to_string(), ground.clone()))
 }
 
-/// A label's ground rectangle: its [`label_box`] around the middle of its `ink`, kept half a seam inside `mark`. Where the mark
-/// cuts one side short, the other side is cut to match, so the label stays in the middle of its ground.
-fn ground_rect(ink: &Bounds, mark: &Bounds, font_size: f64) -> Bounds {
+/// A label's ground rectangle: its [`label_box`] around the middle of its `ink`, `line` tall a line, grown to the ink's
+/// other lines, kept half a seam inside `mark`. Where the mark cuts one side short, the other side is cut to match, so the label
+/// stays in the middle of its ground.
+fn ground_rect(ink: &Bounds, line: f64, mark: &Bounds, font_size: f64) -> Bounds {
     let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
     let (w, h) = label_box(ink.x2 - ink.x1, font_size);
+    let h = h + (ink.y2 - ink.y1) - line;
     let half = STACK_EDGE_W / 2.0;
     let reach_x = (w / 2.0).min(center.0 - (mark.x1 + half)).min(mark.x2 - half - center.0);
     let reach_y = (h / 2.0).min(center.1 - (mark.y1 + half)).min(mark.y2 - half - center.1);
@@ -150,7 +152,7 @@ fn ground_fill(rect: &Bounds, fill: &str) -> Node {
 
 /// A label's ground: its [`ground_rect`] in `fill`.
 pub fn ground_node(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64) -> Node {
-    ground_fill(&ground_rect(ink, mark, font_size), fill)
+    ground_fill(&ground_rect(ink, ink.y2 - ink.y1, mark, font_size), fill)
 }
 
 /// The canvas a knockout keeps past a dot it removes, so the dot's antialiased edge goes with it.
@@ -165,11 +167,11 @@ pub struct Rephase {
     pub shift: (f64, f64),
 }
 
-/// A label's knockout on a mark of `tiling`: the [`ground_node`] rectangle and, over dots, the tile phase that centers the label
+/// A label's knockout on a mark of `tiling`, its lines `line` tall: the [`ground_node`] rectangle and, over dots, the tile phase that centers the label
 /// ([`crate::pattern::Lattice::seat`]) with each touched dot covered whole inside the mark. A mark phased for an earlier label
 /// (`taken`) keeps its phase.
-pub fn knockout_nodes(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64, tiling: Option<&Tiling>, taken: Option<(f64, f64)>) -> (Vec<Node>, Option<Rephase>) {
-    let rect = ground_rect(ink, mark, font_size);
+pub fn knockout_nodes(fill: &str, (ink, line): (&Bounds, f64), mark: &Bounds, font_size: f64, tiling: Option<&Tiling>, taken: Option<(f64, f64)>) -> (Vec<Node>, Option<Rephase>) {
+    let rect = ground_rect(ink, line, mark, font_size);
     let mut nodes = vec![ground_fill(&rect, fill)];
     let Some(tiling) = tiling else { return (nodes, None) };
     let (shift, dots) = tiling.lattice.seat(tiling.origin, &rect, mark, ink, taken);
@@ -454,6 +456,15 @@ pub fn clear_of_floating_legend(nodes: &mut [Node], legend: Bounds, horizontal: 
     Ok(())
 }
 
+/// Leaves a label's node standing with no text.
+fn blank_text(node: &mut Node) {
+    match &mut node.shape {
+        Shape::Link(children) | Shape::Group(children) => children.iter_mut().for_each(blank_text),
+        Shape::Text { at, .. } => node.shape = Shape::Text { at: *at, bounds: Bounds::empty_at(*at), runs: Vec::new() },
+        _ => {}
+    }
+}
+
 fn clear_label(node: &mut Node, legend: Bounds, horizontal: bool, floor: f64, canvas: &str, (under, frame): (&[DataMark], (f64, f64))) -> Result<(), Diagnostic> {
     if let Shape::Link(children) = &mut node.shape {
         return children.iter_mut().try_for_each(|child| clear_label(child, legend, horizontal, floor, canvas, (under, frame)));
@@ -464,7 +475,7 @@ fn clear_label(node: &mut Node, legend: Bounds, horizontal: bool, floor: f64, ca
     }
     let drop = legend.y2 + LABEL_FIT_PADDING - ink.y1;
     if horizontal || ink.y2 + drop > floor {
-        node.shape = Shape::Text { at: *at, bounds: Bounds::empty_at(*at), runs: Vec::new() };
+        blank_text(node);
         return Ok(());
     }
     at.1 += drop;
@@ -474,7 +485,7 @@ fn clear_label(node: &mut Node, legend: Bounds, horizontal: bool, floor: f64, ca
     let fill = knockout_ink(canvas, &current, under, center)?;
     let ground = ground_at(canvas, under, center)?;
     if dbt_charts_color::wcag_contrast(&fill, &ground).map_err(diag::err_internal)? < LEGIBLE_CONTRAST {
-        node.shape = Shape::Text { at: *at, bounds: Bounds::empty_at(*at), runs: Vec::new() };
+        blank_text(node);
     } else {
         node.attrs = std::mem::take(&mut node.attrs).without(&["fill"]).set("fill", &fill);
     }
@@ -549,7 +560,17 @@ pub fn label_center(band_x: f64, step: f64, slot: usize, split: bool, anchor: f6
     sub_band_start(band_x, step, slot, split) + anchor
 }
 
+/// A label of several lines on one bar: the ink of all its lines, one line's ink height, and whether this line draws their
+/// one knockout.
+#[derive(Clone, Copy, Debug)]
+pub struct Block {
+    pub ink: Bounds,
+    pub line: f64,
+    pub opens: bool,
+}
+
 /// One label on its bar: where it centers, the bar's drawn width, the label bind decided and the bar's description.
+#[derive(Clone, Copy)]
 pub struct Site<'a> {
     pub center: f64,
     /// The drawn width of the bar the label names.
@@ -573,6 +594,8 @@ pub struct Site<'a> {
     pub tiling: Option<&'a Tiling>,
     /// The bar's series as a left-out warning names it (`line_labels::series_names`).
     pub series: Option<&'a str>,
+    /// The label is one line of a label of several on its bar: they stand on one knockout, which the first line draws.
+    pub block: Option<Block>,
 }
 
 /// One value label placed on its plot: its site, where its mark sits and which side of its anchor it runs, its
@@ -669,7 +692,8 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
         let inner_segment = layer.stacked && layer.kind != LabelKind::Total && label.segment.is_some() && sites.iter().any(|other| other.center == site.center && drawn(other));
         let (extent, side, blank, ends) = match (label.text.is_none() || muted.is_some(), layer.kind, label.segment) {
             (true, _, _) => (anchor, None, true, None),
-            (_, LabelKind::Total, _) => (anchor, None, false, None),
+            // A total below zero hangs past its stack's end, as one above zero stands past it.
+            (_, LabelKind::Total, _) => (anchor, (label.value < 0.0).then(|| LabelSide::Out((anchor - at(0.0)).signum())), false, None),
             // A ranged label is measured from its span's own start (`LabelLayer::place`): a change row's `top` label is centered on its
             // span, so it needs no end padding, and a span too short for its text flips past its end (`Out`), which is all the side it keeps.
             _ if label.span.is_some() => {
@@ -888,8 +912,8 @@ fn seat_in_order<'a>(face: &'a Outside<'a>, center: f64, (base, tip): (f64, f64)
 /// The first clear seat near a label whose seat past its bar's end (`start`) has none, as an offset from it: a label over the
 /// outermost bar of the plot first shifts outward, keeping its bar's center under it, as far as the canvas free past the plot's
 /// edge ([`Seats::free`]); then a bar in a group rises along the measure axis (`dir`, the bar's growth) until it clears the
-/// group's farthest end, never past another category's bars. Neither move sweeps it across a placed label.
-fn nearby(start: Ink, anchor: (f64, f64), own: Ink, horizontal: bool, dir: f64, size: Size, seats: &Seats) -> Option<(f64, f64)> {
+/// group's farthest end, never past another category's bars unless it is a column's total below zero (`hung`). Neither move sweeps it across a placed label.
+fn nearby(start: Ink, anchor: (f64, f64), own: Ink, horizontal: bool, dir: f64, hung: bool, size: Size, seats: &Seats) -> Option<(f64, f64)> {
     let moved = |(dx, dy): (f64, f64)| Ink::new(start.x1 + dx, start.y1 + dy, start.x2 + dx, start.y2 + dy);
     let swept = |b: &Ink| Ink::new(b.x1.min(start.x1), b.y1.min(start.y1), b.x2.max(start.x2), b.y2.max(start.y2));
     let (before, after) = seats.free;
@@ -912,7 +936,9 @@ fn nearby(start: Ink, anchor: (f64, f64), own: Ink, horizontal: bool, dir: f64, 
     // An outermost bar's label, which shifts outward, may also rise just past the bars it overhangs; any other never rises past
     // another category.
     let outermost = seats.outward(&own, horizontal).is_some();
-    let group = seats.group_end(&own, horizontal, dir).or_else(|| seats.overhung_end(&start, horizontal, dir).filter(|_| outermost));
+    // A total below zero wider than its column steps past a deeper column beside it, one within its clearance included.
+    let reach = if hung { start.expand(CLEAR_PX) } else { start };
+    let group = seats.group_end(&own, horizontal, dir).or_else(|| seats.overhung_end(&reach, horizontal, dir).filter(|_| outermost || hung));
     let rises = group.into_iter().flat_map(|end| (1..).map(move |px| (end, step((dir * px as f64, 0.0)))));
     let rises = rises.take_while(move |&(end, d)| (near(&moved(d)) - end) * dir <= CLEAR_PX).map(|(_, d)| d);
     // Each move stops where it would sweep across a placed label; that stops neither the other move nor the seats after it.
@@ -971,6 +997,14 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
         }
     }
     let mut drawn: Vec<Vec<Node>> = vec![Vec::new(); placed.len()];
+    // A column's up and down sums: the label of one without the other would read as the column's total.
+    let pairs: Vec<(usize, usize)> = (0..placed.len())
+        .filter(|_| labels.kind == LabelKind::Total)
+        .flat_map(|i| (i + 1..placed.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| placed[i].site.center == placed[j].site.center && placed[i].site.label.value * placed[j].site.label.value < 0.0)
+        .collect();
+    let mut left_blank = vec![false; placed.len()];
+    let rows: Vec<_> = placed.iter().map(|label| label.site.label.row).collect();
     let mut items: Vec<Option<_>> = placed.into_iter().zip(own.into_iter().zip(follows).map(|(own, follows)| own.or(follows))).map(Some).collect();
     for index in order {
         let Some((Placed { site, spot, mut side, ink, mut blank, extent, ends, inner_segment }, swap)) = items[index].take() else { continue };
@@ -1040,7 +1074,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
                     });
                     let start = past.or((!over_bar).then_some((spot, home, side)));
                     if let Some((start_spot, start_ink, start_side)) = start.filter(|_| dir != 0.0) {
-                        seated = nearby(start_ink, anchor, own_bar, horizontal, dir, size, seats).map(|(dx, dy)| {
+                        seated = nearby(start_ink, anchor, own_bar, horizontal, dir, labels.kind == LabelKind::Total && !horizontal && site.label.value < 0.0, size, seats).map(|(dx, dy)| {
                             (LabelSpot { x: start_spot.x + dx, y: start_spot.y + dy, ..start_spot }, Ink::new(start_ink.x1 + dx, start_ink.y1 + dy, start_ink.x2 + dx, start_ink.y2 + dy), false, start_side)
                         });
                     }
@@ -1094,17 +1128,30 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
         if let Some((ink, rect)) = held {
             let ground = pattern_ground(on, neutral_outside, canvas)?.1;
             let taken = rephased.iter().find(|done| done.mark == rect).map(|done| done.shift);
-            let (grounds, rephase) = knockout_nodes(&ground, &ink, &rect, labels.size, site.tiling, taken);
-            nodes.extend(grounds.into_iter().map(|ground| linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground)));
-            rephased.extend(rephase.filter(|_| taken.is_none()));
+            let (ink, line) = site.block.map_or((ink, ink.y2 - ink.y1), |block| (block.ink, block.line));
+            if site.block.is_none_or(|block| block.opens) {
+                let (grounds, rephase) = knockout_nodes(&ground, (&ink, line), &rect, labels.size, site.tiling, taken);
+                nodes.extend(grounds.into_iter().map(|ground| linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground)));
+                rephased.extend(rephase.filter(|_| taken.is_none()));
+            }
         }
         if labels.dy.is_none() && spot.baseline == "middle" {
             spot.y += optical;
         }
+        left_blank[index] = blank;
         let text = site.label.text.as_deref().filter(|_| !blank);
         printed.extend(text.map(|_| site.label.row));
         let node = label_node(&spot, (0.0, 0.0), &painted, fill, site.aria, labels.kind != LabelKind::Total, text, ink.filter(|_| !blank)).map_err(diag::err_internal)?;
         nodes.push(linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], node));
+    }
+    for (i, j) in pairs {
+        if left_blank[i] != left_blank[j] {
+            let survivor = if left_blank[i] { j } else { i };
+            drawn[survivor].iter_mut().for_each(blank_text);
+            // Its sum is left out too: not printed, and told with the other.
+            printed.retain(|row| *row != rows[survivor]);
+            left_out.iter_mut().filter(|(name, ..)| name.is_none()).for_each(|(_, out, _)| *out += 1);
+        }
     }
     nodes.extend(drawn.into_iter().flatten());
     left_out.retain(|(_, out, _)| *out > 0);
@@ -1243,7 +1290,7 @@ mod pattern_knockout_tests {
             for step in 0..424 {
                 let (x, y) = if step < 24 { (250.0 + f64::from(step) * 0.37, 28.765 + f64::from(step % 5) * 0.21) } else { (250.0 + f64::from(step % 40) * 0.13, 28.665 + f64::from(step / 40) * 0.1) };
                 let ink = Bounds { x1: x - 6.5, y1: y - 4.0, x2: x + 6.5, y2: y + 4.0 };
-                let (nodes, rephase) = knockout_nodes("#fff", &ink, &mark, 11.0, Some(&tiling), None);
+                let (nodes, rephase) = knockout_nodes("#fff", (&ink, ink.y2 - ink.y1), &mark, 11.0, Some(&tiling), None);
                 let shift = rephase.expect("a tile of dots rephases its mark").shift;
                 assert_eq!((shift.0.fract(), shift.1.fract()), (0.0, 0.0), "{name}: the tile moves by whole pixels, so its dots draw as the bar's other dots do");
                 let rect = nodes[0].bounds().unwrap();
@@ -1270,5 +1317,31 @@ mod pattern_knockout_tests {
                 assert!((top - bottom).abs() <= 1.0, "{name} at {x:.2}: {top:.2} px of opening above the label, {bottom:.2} below");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A down sum wider than its column, 2 px beside a column that runs 2.5 px deeper: it steps down past it, where any other
+    /// label is left out.
+    #[test]
+    fn a_down_sum_steps_past_a_deeper_column_within_its_clearance() {
+        let own = Ink::new(279.8, 179.8, 309.5, 231.6);
+        let deeper = Ink::new(245.1, 190.3, 274.9, 234.0);
+        // A column on each side, so this one is not the outermost and never shifts across.
+        let beyond = Ink::new(314.5, 179.8, 344.2, 225.0);
+        let marks = [own, deeper, beyond].map(DataMark::Box);
+        let mut seats = Seats::of(&marks, &[]);
+        // Each column draws a 2 px outline.
+        seats.outline(&[(own, 1.0), (deeper, 1.0)]);
+        let home = Ink::new(276.8, 235.6, 312.5, 246.6);
+        let anchor = (294.7, 231.6);
+        let size = Size { width: 416.0, height: 292.0 };
+        assert!(!seats.clear(&home, anchor, Some(&Own::Bar { bar: own, horizontal: false })));
+        let step = |hung| nearby(home, anchor, own, false, 1.0, hung, size, &seats);
+        assert!(step(true).is_some_and(|(dx, dy)| dx == 0.0 && dy <= CLEAR_PX), "{:?}", step(true));
+        assert_eq!(step(false), None);
     }
 }

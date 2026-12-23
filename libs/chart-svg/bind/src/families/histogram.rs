@@ -291,7 +291,8 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         zero: Zero::Anchored,
         headroom: 0.0,
         authored: None,
-        ladder: Ladder::Counts,
+        // A count steps by whole units.
+        ladder: Ladder::BySize { min_step: Some(1.0), count: None },
         min: None,
         max: None,
         bounds: Bounds { extent: Extent::new(0.0, top).map_err(bound::Invalid::within("histogram y bounds"))?, reason: BoundsReason::Niced },
@@ -474,7 +475,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         panels: Panels::Single,
         series,
         layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None, name: String::new(), sliced: true }],
-        naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored_gradient: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed }, top_fit: None, crowd: None, asked_endpoints: false },
+        naming: Naming { rail: None, entries: Vec::new(), asks_top_strip: false, authored_gradient: false, authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed, tick: derived.key_tick.clone() }, top_fit: None, crowd: None, asked_endpoints: false },
         legends,
         retired_legends: Vec::new(),
         strip_names_series: false,

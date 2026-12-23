@@ -2,7 +2,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from dbt_charts.core.diagnostics.codes import ERR_MUTATING_SQL
+from dbt_charts.core.diagnostics.codes import (
+    ERR_MUTATING_SQL,
+    ERR_UNPARSEABLE_SQL,
+)
+from dbt_charts.core.diagnostics.registry import ErrorCode
 from dbt_charts.core.execute.compose import ResolvedQuery
 from dbt_charts.core.execute.dbt_utils import DbtRefResolver
 from dbt_charts.core.execute.query_result import (
@@ -153,6 +157,33 @@ def test_guard_refuses_a_statement_rendered_between_jinja_comment_markers(
     assert isinstance(result, QueryResult)
     assert result.error is not None
     assert result.error.code is ERR_MUTATING_SQL
+
+
+@pytest.mark.parametrize(
+    ("sql", "code"),
+    [
+        ("SELECT 1 {{ '{' }}# ; DROP TABLE t; #}", ERR_UNPARSEABLE_SQL),
+        ("SELECT 1 /*{{ '!' }} ; DROP TABLE t */", ERR_MUTATING_SQL),
+    ],
+    ids=["jinja_comment", "executable_comment"],
+)
+def test_guard_refuses_rendered_text_only_the_parser_reads_as_a_comment(
+    sql: str, code: ErrorCode
+) -> None:
+    result = compose_query_fields(
+        SqlQuery(sql=sql),
+        variables={},
+        params=None,
+        source_config=DuckDBSourceConfig(type="duckdb"),
+        dialect_name="mysql",
+        render_dialect=INLINE_PLACEHOLDERS,
+        refs=_refs(),
+        semantic=None,
+    )
+
+    assert isinstance(result, QueryResult)
+    assert result.error is not None
+    assert result.error.code is code
 
 
 def test_pre_rendered_params_pass_through() -> None:

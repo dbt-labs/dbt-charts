@@ -49,6 +49,13 @@ pub fn pad_table_precision(spec: &str) -> Option<usize> {
     Some(parts.precision.unwrap_or(6)).filter(|&precision| precision > 0)
 }
 
+/// The byte where the digits of the label `text` end and its padding goes: past the last digit, ahead of the authored
+/// `suffix`, whose own digits (`m3`, `m²`) are a unit's.
+pub fn digits_end(text: &str, suffix: &str) -> usize {
+    let head = text.strip_suffix(suffix).unwrap_or(text);
+    head.char_indices().rfind(|(_, c)| c.is_numeric()).map_or(head.len(), |(i, c)| i + c.len_utf8())
+}
+
 /// The digit characters
 /// after the locale's `decimal` mark, so a trailing non-digit (an accounting
 /// `)`, a magnitude suffix letter) never inflates the depth.

@@ -16,8 +16,6 @@
 extends: _base
 notes: colorful accents, bold sans type
 style:
-  palettes:
-    sequence: dbt-seq-blue
   roles:
     muted: &mid chrome[8]
   background: dbt-grays.white
@@ -98,9 +96,6 @@ style:
         gradient:
           palette: sequence
     scatter:
-      key:
-        visible: true
-        type: legend
       # Quant×quant keeps even grid weight. `_base` states that as its own 1.5
       # measure width, which stops tracking once a theme goes hairline — restate
       # it against this theme's width so both axes stay matched.
@@ -108,9 +103,6 @@ style:
         grid:
           width: 1
     marks:
-      bar:
-        border:
-          radius: 2
       text:
         font:
           color: *value            # direct data labels = values = max

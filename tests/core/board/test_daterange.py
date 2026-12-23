@@ -220,3 +220,52 @@ def test_the_grammar_text_allows_singular_and_plural_units() -> None:
     from dbt_charts.core.template.daterange import GRAMMAR
 
     assert "singular or plural" in GRAMMAR
+
+
+@pytest.mark.parametrize(
+    ("preset", "start"),
+    [
+        ("trailing_1_day", date(2026, 10, 20)),
+        ("trailing_7_days", date(2026, 10, 14)),
+        ("trailing_2_weeks", date(2026, 10, 7)),
+        ("trailing_1_month", date(2026, 9, 21)),
+        ("trailing_6_months", date(2026, 4, 21)),
+        ("trailing_1_quarter", date(2026, 7, 21)),
+        ("trailing_1_year", date(2025, 10, 21)),
+        ("trailing_3_years", date(2023, 10, 21)),
+    ],
+)
+def test_a_trailing_preset_is_the_units_ending_today(preset: str, start: date) -> None:
+    assert _window(preset) == (start, _TODAY)
+
+
+def test_trailing_1_years_is_not_the_year_to_date() -> None:
+    assert _window("trailing_1_years") != _window("year_to_date")
+    assert _window("trailing_1_years", date(2026, 1, 1)) == (
+        date(2025, 1, 2),
+        date(2026, 1, 1),
+    )
+
+
+def test_a_trailing_month_clamps_to_month_end() -> None:
+    assert _window("trailing_1_month", date(2026, 3, 31)) == (
+        date(2026, 3, 1),
+        date(2026, 3, 31),
+    )
+    assert _window("trailing_1_year", date(2024, 2, 29)) == (
+        date(2023, 3, 1),
+        date(2024, 2, 29),
+    )
+
+
+def test_all_time_has_no_bounds() -> None:
+    assert _window("all_time") == (None, None)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["trailing_0_days", "trailing_days", "trailing_1_fiscal_year", "all_times"],
+)
+def test_the_new_forms_refuse_what_they_do_not_name(name: str) -> None:
+    with pytest.raises(ValueError, match=f"got {name!r}"):
+        parse_daterange_preset(name)

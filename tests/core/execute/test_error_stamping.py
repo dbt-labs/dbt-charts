@@ -44,6 +44,9 @@ ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # plan_reader.py: a derived query's name and base are chosen by the calling
         # code, never authored; a held name or a non-SQL base is a caller bug.
         ("plan_reader.py", "with_derived_query"),
+        # env.py — routes with extra_routes is a host's wiring mistake, chosen by
+        # the calling code, never authored.
+        ("env.py", "build_exec_env"),
         # backends/databricks_connection_manager.py
         (
             "backends/databricks_connection_manager.py",

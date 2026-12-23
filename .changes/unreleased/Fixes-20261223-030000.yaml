@@ -1,0 +1,5 @@
+kind: Fixes
+body: Histogram counts, number x axes, small multiples and 100% areas step like every other value axis, and a bar on a number axis draws tick marks under its labels.
+time: 2026-12-23T03:00:00.000000-08:00
+custom:
+    Issue: ""

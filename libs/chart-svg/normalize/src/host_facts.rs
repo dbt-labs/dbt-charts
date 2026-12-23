@@ -703,6 +703,12 @@ fn placed<'a>(layout: &'a LayoutPatch, pos: &ItemId) -> Vec<(ItemId, Placed<'a>)
     }
 }
 
+/// The value of a spelled `options.static` entry: the entry, or a labeled one's `value`. Hosts check and send values, so a
+/// label never reaches them.
+pub(crate) fn option_value(entry: &Value) -> Value {
+    entry.get("value").unwrap_or(entry).clone()
+}
+
 /// A variable the layout generates: with no label, notes or options query.
 fn generated_variable(name: &str, input: &str, default: Value, options: Vec<Value>) -> HostVariable {
     HostVariable {
@@ -1049,7 +1055,7 @@ impl Structure {
         let static_options: Vec<Value> = options
             .and_then(|o| o.get("static"))
             .and_then(Value::as_array)
-            .cloned()
+            .map(|entries| entries.iter().map(option_value).collect())
             .unwrap_or_default();
         // Static options win, then `options.query`, then the variable's own `query`.
         let query = match static_options.is_empty() {

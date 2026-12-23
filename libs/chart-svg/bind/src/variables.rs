@@ -23,7 +23,7 @@ use column_types::Dataset;
 use board_model::preset::{self, Kind, Preset};
 use board_model::style::variables::PresetsDisplay;
 use indexmap::IndexSet;
-use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, Variable, VariableQuery};
+use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, StaticOptions, Variable, VariableQuery};
 use std::collections::BTreeMap;
 use board_model::variable_value::{Atom, VariableValue};
 use pyrepr::float_repr;
@@ -189,6 +189,8 @@ pub struct Control {
     /// The option values a runtime opens (`ResolvedControl.option_values`), each once in option order. Only a live
     /// board carries them (`RenderEnv::interactive_controls`): the picture draws the committed value alone.
     pub options: Vec<String>,
+    /// The text the menu draws for each option, aligned with `options`; empty when every option draws its value.
+    pub option_labels: Vec<String>,
     /// Each option's count (`options.count_column`) as the number a count sort compares and the text the menu draws, aligned with
     /// `options`; empty unless the variable declares one and the board is live.
     pub option_counts: Vec<(i64, String)>,
@@ -370,7 +372,12 @@ fn control(context: &Context,
     };
     // `_refine`: a select whose input was left to detection draws as the control its option values call for.
     let mut refined_slider = None;
-    let widget = match options.as_deref().filter(|_| styles.input_auto_detected.contains(name)).and_then(refine_options) {
+    let refined = match (styles.input_auto_detected.contains(name), variable.static_options()) {
+        (false, _) => None,
+        (true, Some(statics)) => statics.refined(),
+        (true, None) => options.as_deref().and_then(refine_options),
+    };
+    let widget = match refined {
         // A slider always holds a value, so options a query answers stay a select, where "All" can mean no bound.
         Some(refined) if refined.input == InputType::Slider && (options_queried(variable) || variable.options.as_ref().is_some_and(|o| o.query.is_some())) => widget,
         Some(refined) => {
@@ -424,7 +431,7 @@ fn control(context: &Context,
     let blank = current.is_none_or(|atom| matches!(atom, Atom::Text(text) if text.is_empty()));
     let committed = match listed {
         Some(members) => committed_list(&members.iter().map(Option::as_ref).collect::<Vec<_>>()),
-        None => current.map_or_else(String::new, text_of),
+        None => current.map_or_else(String::new, |atom| held_text(variable, atom)),
     };
     // The word a "no value" reads as: the board's hint, else the language's.
     let unset_label = |id: &str| -> Result<String, Diagnostic> {
@@ -443,6 +450,8 @@ fn control(context: &Context,
     } else {
         Vec::new()
     };
+    let labels = option_labels(variable);
+    let shown = |value: String| labels.get(&value).cloned().unwrap_or(value);
     let mut control = Control {
         name: name.to_string(),
         elsewhere: elsewhere_listed || styles.imported_variables.contains(name),
@@ -459,6 +468,7 @@ fn control(context: &Context,
         overridden: run.overridden.contains(name),
         readout: String::new(),
         segments: Vec::new(),
+        option_labels: if labels.is_empty() { Vec::new() } else { option_list.iter().cloned().map(shown).collect() },
         options: option_list,
         option_counts: if run.env.interactive_controls { option_counts } else { Vec::new() },
         calendar: None,
@@ -536,9 +546,9 @@ fn control(context: &Context,
                 // `_refine` leaves it as it is whatever its options are.
                 if let Some(statics) = statics {
                     let options = statics.spelled();
-                    let chosen = if blank { None } else { Some(text_of(current.expect("not blank"))) };
+                    let chosen = if blank { None } else { Some(held_text(variable, current.expect("not blank"))) };
                     let mut seen = std::collections::BTreeSet::new();
-                    let entries = options.iter().filter(|value| seen.insert(value.as_str())).map(|value| (value.clone(), value.clone()));
+                    let entries = options.iter().filter(|value| seen.insert(value.as_str())).map(|value| (value.clone(), shown(value.clone())));
                     control.segments = segments(run, name, entries, chosen.as_deref(), !variable.required)?;
                 }
             }
@@ -547,24 +557,24 @@ fn control(context: &Context,
                 control.value = if blank {
                     all.clone()
                 } else {
-                    text_of(current.expect("not blank"))
+                    shown(held_text(variable, current.expect("not blank")))
                 };
             } else {
                 let chosen = selection(run.variables.get(name));
                 control.value = match chosen.as_slice() {
                     [] => all.clone(),
-                    [only] => member_text(only),
+                    [only] => shown(member_option_text(variable, only)),
                     [first, ..] => tr(
                         "controls.selection_summary",
                         None,
-                        &[("first", &member_text(first)), ("n", &chosen.len().to_string())],
+                        &[("first", &shown(member_option_text(variable, first))), ("n", &chosen.len().to_string())],
                     )
                     .map_err(diag::err_internal)?,
                 };
                 // The coerced list, so nothing chosen commits `[]`, never an empty text.
                 control.committed = committed_list(&chosen);
                 if let [first, _, rest @ ..] = chosen.as_slice() {
-                    control.readout = format!("{} +{}", member_text(first), rest.len() + 1);
+                    control.readout = format!("{} +{}", shown(member_option_text(variable, first)), rest.len() + 1);
                 }
             }
             control.unset = Some(Unset {
@@ -635,7 +645,7 @@ fn calendar(context: &Context, name: &str, variable: &Variable, widget: Widget, 
     let entry = |id: &str| -> Result<(bool, String), Diagnostic> {
         let preset = preset::parse(id).ok_or_else(|| diag::err_internal(format!("the daterange preset {id} is outside the preset grammar")))?;
         let window = run.preset_windows.get(id).ok_or_else(|| diag::err_internal(format!("the host supplied no window for the preset {id} of variable {name}")))?;
-        let anchored = !matches!(preset.kind, Kind::Today | Kind::Yesterday | Kind::Last);
+        let anchored = !matches!(preset.kind, Kind::Today | Kind::Yesterday | Kind::Last | Kind::Trailing | Kind::AllTime);
         let json = format!(
             r#"{{"id": {}, "label": {}, "range": [{}, {}]}}"#,
             d3rs::py_str::json_string(id),
@@ -680,10 +690,10 @@ fn segments(run: &RunResult, name: &str, entries: impl Iterator<Item = (String, 
 fn preset_label(preset: Preset) -> Result<String, Diagnostic> {
     let unit = if preset.fiscal { format!("fiscal_{}", preset.unit.name()) } else { preset.unit.name().to_string() };
     let words = match preset.kind {
-        Kind::Today | Kind::Yesterday => tr(&format!("controls.{}", preset.kind.name()), None, &[]),
+        Kind::Today | Kind::Yesterday | Kind::AllTime => tr(&format!("controls.{}", preset.kind.name()), None, &[]),
         Kind::This => tr(&format!("controls.this_{unit}"), None, &[]),
         Kind::ToDate => tr(&format!("controls.{unit}_to_date"), None, &[]),
-        Kind::Last | Kind::Previous | Kind::BeforePrevious => {
+        Kind::Last | Kind::Previous | Kind::BeforePrevious | Kind::Trailing => {
             let n = u64::try_from(preset.n).map_err(|e| diag::err_internal(e.to_string()))?;
             let duration = tr(&format!("duration.{unit}"), Some(n), &[]).map_err(diag::err_internal)?;
             tr(&format!("controls.preset_{}", preset.kind.name()), None, &[("duration", &duration)])
@@ -692,7 +702,7 @@ fn preset_label(preset: Preset) -> Result<String, Diagnostic> {
     words.map_err(diag::err_internal)
 }
 
-/// `compact_preset_label`: the button row's ticker text (1D 5D 3M YTD), the same in every
+/// `compact_preset_label`: the button row's ticker text (1D 5D 3M YTD ALL), the same in every
 /// language; forms without a ticker spelling (fiscal, `previous_`, `yesterday`) keep `preset_label`.
 fn compact_preset_label(preset: Preset) -> Result<String, Diagnostic> {
     let letter = match preset.unit {
@@ -707,6 +717,8 @@ fn compact_preset_label(preset: Preset) -> Result<String, Diagnostic> {
     }
     match preset.kind {
         Kind::Today => Ok("1D".to_string()),
+        Kind::AllTime => Ok("ALL".to_string()),
+        Kind::Trailing => Ok(format!("{}{letter}", preset.n)),
         Kind::Last if preset.n > 1 || preset.unit == preset::Unit::Day => Ok(format!("{}{letter}", preset.n)),
         // `last_1_<unit>` is calendar-aligned, so its dates are the unit to date.
         Kind::Last | Kind::ToDate => Ok(format!("{letter}TD")),
@@ -763,6 +775,11 @@ fn member_text(member: &Option<&Atom>) -> String {
     member.map_or_else(|| "None".to_string(), text_of)
 }
 
+/// [`member_text`], read as the option it names ([`held_text`]).
+fn member_option_text(variable: &Variable, member: &Option<&Atom>) -> String {
+    member.map_or_else(|| member_text(&None), |atom| held_text(variable, atom))
+}
+
 /// Python's `str` of a list: each member's `repr`, a date's as `datetime.date`.
 fn list_repr(members: &[Option<Atom>]) -> String {
     let repr = |member: &Option<Atom>| match member {
@@ -800,7 +817,7 @@ fn committed_list(members: &[Option<&Atom>]) -> String {
 }
 
 /// A daterange's drawn text and the value a host commits (`format_variable_display_value`).
-/// The text always reads the resolved dates. A preset-valued range commits its
+/// The text always reads the resolved dates, where there are any. A preset-valued range commits its
 /// preset id (`RunResult::presets`), which keeps a link to it rolling; any other range commits its
 /// pair of ends, empty ends included; a control holding no value commits nothing, or the blank text
 /// it was given.
@@ -819,7 +836,8 @@ fn daterange_text(context: &Context, name: &str, variable: &Variable, run: &RunR
     };
     let open = |end: &Option<String>| end.as_deref().is_none_or(str::is_empty);
     let label = match (open(&start), open(&end)) {
-        (true, true) => unset,
+        // Only `all_time` names no end: a choice made, so it reads by name and not as the unset control.
+        (true, true) => preset.and_then(|id| preset::parse(id)).map_or(Ok(unset), preset_label)?,
         (true, false) => tr("controls.until", None, &[("date", &date_label(context, end.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
         (false, true) => tr("controls.from", None, &[("date", &date_label(context, start.as_deref().unwrap_or_default())?)]).map_err(diag::err_internal)?,
         (false, false) => range_label(context, start.as_deref().unwrap_or_default(), end.as_deref().unwrap_or_default())?,
@@ -1049,11 +1067,12 @@ pub fn filter_text(context: &Context, name: &str, variable: &Variable, run: &Run
     }
     let held = run.variables.get(name);
     if *input == InputType::Multiselect {
-        let chosen: Vec<String> = selection(held).iter().map(member_text).collect();
-        if chosen.is_empty() || chosen == default_members(variable.default.as_ref()) {
+        let chosen = selection(held);
+        if chosen.is_empty() || chosen.iter().map(member_text).collect::<Vec<_>>() == default_members(variable.default.as_ref()) {
             return Ok(None);
         }
-        return Ok(Some(chosen.join(", ")));
+        let labels = option_labels(variable);
+        return Ok(Some(chosen.iter().map(|member| member_option_text(variable, member)).map(|value| labels.get(&value).cloned().unwrap_or(value)).collect::<Vec<_>>().join(", ")));
     }
     let placeholder = variable.placeholder.as_deref().filter(|p| !p.is_empty());
     let unset_label = |id: &str| -> Result<String, Diagnostic> {
@@ -1106,8 +1125,29 @@ pub fn filter_text(context: &Context, name: &str, variable: &Variable, run: &Run
             tr(if checked { "controls.yes" } else { "controls.no" }, None, &[]).map_err(diag::err_internal)?
         }
         InputType::Date | InputType::Datepicker => date_label(context, &text_of(atom))?,
+        InputType::Select | InputType::Radio => {
+            let value = held_text(variable, atom);
+            option_labels(variable).get(&value).cloned().unwrap_or(value)
+        }
         _ => text_of(atom),
     }))
+}
+
+/// [`text_of`] a held value, save a boolean the written-out options spell `true` or `false`: it reads as
+/// that option, so the option is ticked and its label found.
+fn held_text(variable: &Variable, atom: &Atom) -> String {
+    if let (Atom::Bool(on), Some(statics)) = (atom, variable.static_options()) {
+        let written = on.to_string();
+        if statics.strings().is_some_and(|options| options.contains(&written)) {
+            return written;
+        }
+    }
+    text_of(atom)
+}
+
+/// The labels of `variable`'s written-out options, by value.
+fn option_labels(variable: &Variable) -> indexmap::IndexMap<String, String> {
+    variable.static_options().map(StaticOptions::labels).unwrap_or_default()
 }
 
 /// A multiselect default as the members it chooses, as text: unset, blank text or `null` choose none.
@@ -1275,10 +1315,24 @@ mod tests {
             ("previous_3_months", "Previous 3 months"),
             ("previous_1_week", "Previous 1 week"),
             ("before_previous_2_years", "Before previous 2 years"),
+            ("trailing_1_years", "1Y"),
+            ("trailing_1_month", "1M"),
+            ("trailing_6_months", "6M"),
+            ("trailing_2_weeks", "2W"),
+            ("trailing_1_quarter", "1Q"),
+            ("trailing_5_days", "5D"),
+            ("all_time", "ALL"),
         ] {
             let preset = preset::parse(name).unwrap();
             assert_eq!(compact_preset_label(preset).unwrap(), label, "{name}");
         }
+    }
+
+    #[test]
+    fn a_picker_entry_reads_trailing_and_all_time_in_words() {
+        let label = |name| preset_label(preset::parse(name).unwrap()).unwrap();
+        assert_eq!(label("trailing_3_months"), "Trailing 3 months");
+        assert_eq!(label("all_time"), "All time");
     }
 }
 

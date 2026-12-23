@@ -44,16 +44,16 @@ fn in_range(d: Day) -> Result<Day, jiff::Error> {
     }
 }
 
-/// The inclusive `(start, end)` `preset` names on `today`; `before_previous` has no start.
+/// The inclusive `(start, end)` `preset` names on `today`, `None` an open end: `before_previous`
+/// has no start and `all_time` neither end.
 pub fn window(
     preset: Preset,
     today: Day,
     fiscal_start_month: i64,
     week_start: i64,
-) -> Result<(Option<Day>, Day), jiff::Error> {
+) -> Result<(Option<Day>, Option<Day>), jiff::Error> {
     let (start, end) = unchecked(preset, today, fiscal_start_month, week_start)?;
-    start.map(in_range).transpose()?;
-    Ok((start, in_range(end)?))
+    Ok((start.map(in_range).transpose()?, end.map(in_range).transpose()?))
 }
 
 fn unchecked(
@@ -61,23 +61,28 @@ fn unchecked(
     today: Day,
     fiscal_start_month: i64,
     week_start: i64,
-) -> Result<(Option<Day>, Day), jiff::Error> {
+) -> Result<(Option<Day>, Option<Day>), jiff::Error> {
     let (day, Preset { kind, unit, n, fiscal }) = (Span::new().days(1), preset);
     match kind {
-        Kind::Today => return Ok((Some(today), today)),
+        Kind::Today => return Ok((Some(today), Some(today))),
         Kind::Yesterday => {
             let yesterday = today.checked_sub(day)?;
-            return Ok((Some(yesterday), yesterday));
+            return Ok((Some(yesterday), Some(yesterday)));
+        }
+        Kind::AllTime => return Ok((None, None)),
+        // Not calendar-aligned: the N units ending today.
+        Kind::Trailing => {
+            return Ok((Some(shift(today, unit, -n)?.checked_add(day)?), Some(today)));
         }
         _ => {}
     }
     let anchor = if fiscal { fiscal_start_month } else { 1 };
     let start = unit_start(today, unit, anchor, week_start)?;
     Ok(match kind {
-        Kind::ToDate => (Some(start), today),
-        Kind::This => (Some(start), shift(start, unit, 1)?.checked_sub(day)?),
-        Kind::Last => (Some(shift(start, unit, 1 - n)?), today),
-        Kind::Previous => (Some(shift(start, unit, -n)?), start.checked_sub(day)?),
-        _ => (None, shift(start, unit, -n)?.checked_sub(day)?),
+        Kind::ToDate => (Some(start), Some(today)),
+        Kind::This => (Some(start), Some(shift(start, unit, 1)?.checked_sub(day)?)),
+        Kind::Last => (Some(shift(start, unit, 1 - n)?), Some(today)),
+        Kind::Previous => (Some(shift(start, unit, -n)?), Some(start.checked_sub(day)?)),
+        _ => (None, Some(shift(start, unit, -n)?.checked_sub(day)?)),
     })
 }

@@ -856,7 +856,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             if top_strip {
                 style.base.direction = Engine::Value(LegendDirection::Horizontal);
             }
-            AuthoredLegend { style, visible: derived.key_visible && !flat, boxed: derived.legend_boxed }
+            AuthoredLegend { style, visible: derived.key_visible && !flat, boxed: derived.legend_boxed, tick: derived.key_tick.clone() }
         },
         key_visible: derived.key_visible,
         placement,

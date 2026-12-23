@@ -25,8 +25,10 @@ Kind = Literal[
     "last",
     "previous",
     "before_previous",
+    "trailing",
     "this",
     "to_date",
+    "all_time",
 ]
 Unit = Literal["day", "week", "month", "quarter", "year"]
 
@@ -35,21 +37,21 @@ _UNITS: Final[dict[str, Unit]] = {
     unit: unit for unit in ("day", "week", "month", "quarter", "year")
 }
 _ROLLING_KINDS: Final[dict[str, Kind]] = {
-    kind: kind for kind in ("last", "previous", "before_previous")
+    kind: kind for kind in ("last", "previous", "before_previous", "trailing")
 }
 _MONTHS_IN: Final[dict[str, int]] = {"month": 1, "quarter": 3, "year": 12}
 
 GRAMMAR: Final = (
     "today, yesterday, last_<N>_<unit>, previous_<N>_<unit>, "
-    "before_previous_<N>_<unit>, this_<unit>, "
-    "<unit>_to_date (units: days, weeks, months, quarters, years, singular or "
-    "plural; this_ and "
-    "_to_date take week, month, quarter or year; fiscal_ may precede quarter or "
-    "year, e.g. this_fiscal_quarter, last_4_fiscal_quarters)"
+    "before_previous_<N>_<unit>, trailing_<N>_<unit>, this_<unit>, "
+    "<unit>_to_date, all_time (units: days, weeks, months, quarters, years, "
+    "singular or plural; this_ and _to_date take week, month, quarter or year; "
+    "fiscal_ may precede quarter or year except after trailing_, e.g. "
+    "this_fiscal_quarter, last_4_fiscal_quarters)"
 )
 
 _ROLLING = re.compile(
-    r"(?P<kind>last|previous|before_previous)_(?P<n>[1-9]\d*)_"
+    r"(?P<kind>last|previous|before_previous|trailing)_(?P<n>[1-9]\d*)_"
     r"(?P<fiscal>fiscal_)?"
     r"(?P<unit>day|week|month|quarter|year)s?"
 )
@@ -75,12 +77,18 @@ class DaterangePreset:
     n: int = 1
     fiscal: bool = False
 
-    def window(self, clock: BoardClock) -> tuple[date | None, date]:
+    def window(self, clock: BoardClock) -> tuple[date | None, date | None]:
         """The inclusive ``(start, end)`` this preset names on ``clock``.
 
-        ``before_previous`` has no lower bound: its start is ``None``.
+        ``None`` is an open end: ``before_previous`` has no lower bound and
+        ``all_time`` has neither.
         """
         today = clock.today
+        if self.kind == "all_time":
+            return None, None
+        if self.kind == "trailing":
+            # Not calendar-aligned: the N units ending today.
+            return _shift_unit(today, self.unit, -self.n) + _DAY, today
         if self.kind == "today":
             return today, today
         if self.kind == "yesterday":
@@ -132,6 +140,8 @@ def _shift_unit(start: date, unit: Unit, count: int) -> date:
 def _parse(name: str) -> DaterangePreset | None:
     if name == "today" or name == "yesterday":
         return DaterangePreset(name, "day")
+    if name == "all_time":
+        return DaterangePreset("all_time", "day")
     kind: Kind
     n = 1
     if match := _ROLLING.fullmatch(name):
@@ -145,7 +155,7 @@ def _parse(name: str) -> DaterangePreset | None:
         return None
     unit = _UNITS[match["unit"]]
     fiscal = match["fiscal"] is not None
-    if fiscal and unit not in ("quarter", "year"):
+    if fiscal and (unit not in ("quarter", "year") or kind == "trailing"):
         return None
     return DaterangePreset(kind, unit, n, fiscal)
 

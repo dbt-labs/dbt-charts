@@ -1,0 +1,3 @@
+kind: Fixes
+body: A spark bar draws its labels and counts in the `font.weight`, `font.style` and `font.case` you set.
+time: 2026-12-23T06:40:25.368160127Z

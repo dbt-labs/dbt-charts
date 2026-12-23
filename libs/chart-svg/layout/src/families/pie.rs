@@ -58,7 +58,7 @@ use crate::scene_path::scene_path;
 use crate::geom::Rect;
 use crate::text_ink;
 use crate::board::band::TitleShift;
-use crate::family::{Constraints, Family, Height, Layout};
+use crate::family::{Align, Reach, Constraints, Family, Height, Layout};
 use crate::title::{chart_title, ChartTitle, TitleMetrics};
 
 /// `WHEEL_DOMINANCE_MIN_RATIO`: below this fraction of the bare wheel's radius, a labeled mode
@@ -635,6 +635,11 @@ fn fit_inside(label: &Placed, r: f64) -> Option<f64> {
     radial_fit::roomiest_anchor(Wedge { start: label.start, end: label.end, r }, (label.max_w / 2.0, label.block / 2.0), label.gap)
 }
 
+/// The radius `align` lets a wheel draw at most.
+fn ring_cap(align: &Align) -> f64 {
+    align.ring.unwrap_or(f64::INFINITY)
+}
+
 /// One solve of the wheel in `(w, h)` inside `pad`: [`inked`] then [`Inked::fit`].
 fn solve(card: &PieCard, book: &FontBook, size: (f64, f64), pad: (f64, f64, f64, f64), parts: Parts, omit: &[usize], ring: f64) -> Result<Solved, Unsolved> {
     Inked { ring, ..inked(card, book, parts, omit).map_err(Unsolved::Failed)? }.fit(size, pad)
@@ -833,7 +838,7 @@ impl PieCard<'_> {
     pub fn hybrid_sized_mode_warning(&self, book: &FontBook, decisions: &PieDecisions, (w, slot): (f64, f64), shift: TitleShift) -> Result<Option<Diagnostic>, Diagnostic> {
         let PieDecisions::Hybrid(attached) = decisions else { return Ok(None) };
         let whole = framed(self, book, self.title_width, w, self.pad)?;
-        let (plan, _) = self.tabled(book, attached, LABELED, shift, Height::Natural, (f64::INFINITY, None))?;
+        let (plan, _) = self.tabled(book, attached, LABELED, shift, Height::Natural, &Align::default())?;
         Ok(self.sized_mode_warning(book, "hybrid", plan.r, (w, slot), whole.pad, f64::INFINITY))
     }
 
@@ -932,12 +937,12 @@ impl PieCard<'_> {
     /// top padding grows by `body_dy`, the title moves by `body_dy` less the whole pixels
     /// `round(body_dy - title_dy)` the title-to-wheel gap takes, and the wheel's box by all of
     /// `body_dy`. Its `min_height` is the least the wheel and its ink fit.
-    fn direct<'a>(&self, book: &FontBook, w: f64, shift: TitleShift, natural: f64, height: Height, (ring, center): (f64, Option<f64>)) -> Result<(Plan<'a>, f64), Diagnostic> {
+    fn direct<'a>(&self, book: &FontBook, w: f64, shift: TitleShift, natural: f64, height: Height, align: &Align) -> Result<(Plan<'a>, f64), Diagnostic> {
         let pad = self.pad;
         let (padded, lift) = shift.padded(pad);
         let mut frame = framed(self, book, self.title_width, w, padded)?;
         frame.title_at.1 -= lift;
-        let ink = Inked { ring, ..inked(self, book, LABELED, &[])? };
+        let ink = Inked { ring: ring_cap(align), ..inked(self, book, LABELED, &[])? };
         // A direct pie names every slice on the wheel: a height that leaves a label without its seat does not fit.
         let fits = |h: f64| match ink.fit((w, h), frame.pad) {
             Ok(solved) => Ok(solved.dropped.is_empty()),
@@ -963,20 +968,20 @@ impl PieCard<'_> {
         if !drawn.dropped.is_empty() {
             return Err(diag::err_internal(format!("a direct pie drawn {h} tall leaves slices {:?} unnamed", drawn.dropped)));
         }
-        Ok((wheel_plan(self, drawn, frame, None, h, center), min_height))
+        Ok((wheel_plan(self, drawn, frame, None, h, align), min_height))
     }
 
     /// The wheel beside, above or under `attached`: a table pie composes its own canvas, so its
     /// `min_height` is its height, and a `Fill` below or above it is an internal error.
-    fn tabled<'a>(&self, book: &FontBook, attached: &'a Attached, parts: Parts, shift: TitleShift, height: Height, (ring, center): (f64, Option<f64>)) -> Result<(Plan<'a>, f64), Diagnostic> {
+    fn tabled<'a>(&self, book: &FontBook, attached: &'a Attached, parts: Parts, shift: TitleShift, height: Height, align: &Align) -> Result<(Plan<'a>, f64), Diagnostic> {
         refuse_shift(self.chart_id, shift)?;
         let frame = self.table_frame(book, attached)?;
-        let solved = match solve(self, book, (attached.wheel_width, attached.wheel_height), frame.pad, parts, &attached.listed, ring) {
+        let solved = match solve(self, book, (attached.wheel_width, attached.wheel_height), frame.pad, parts, &attached.listed, ring_cap(align)) {
             Ok(solved) => solved,
             Err(Unsolved::NoRoom(why)) => return Err(diag::err_chart_slot_too_small(why)),
             Err(Unsolved::Failed(e)) => return Err(e),
         };
-        let mut plan = wheel_plan(self, solved, frame, Some(attached), 0.0, center);
+        let mut plan = wheel_plan(self, solved, frame, Some(attached), 0.0, align);
         if let Some(authored) = attached.overridden {
             plan.diagnostics.push(crate::plot::legend::width_fallback_warning(self.chart_id, crate::plot::legend::authored_edge(authored), "bottom"));
         }
@@ -1017,8 +1022,7 @@ impl Family for PieCard<'_> {
     /// title to move is an internal error and a table pie takes none. The `align` is honored in none of
     /// its fields.
     fn layout(&self, c: &Constraints<PieDecisions>, book: &FontBook) -> Result<Layout<PieDecisions>, Diagnostic> {
-        crate::family::Align { ring: None, center: None, ..c.align.clone() }.refuse_unhonored("a pie")?;
-        let ring = (c.align.ring.unwrap_or(f64::INFINITY), c.align.center);
+        Align { ring: None, center_x: None, center_y: None, ..c.align.clone() }.refuse_unhonored("a pie")?;
         let (w, shift) = (c.width, c.band.unwrap_or_default());
         let boxes = (self.boxes)(w)?;
         let whole = framed(self, book, self.title_width, w, self.pad)?;
@@ -1035,9 +1039,9 @@ impl Family for PieCard<'_> {
             None => self.decide(book, w, boxes.mode, &whole, shift)?,
         };
         let (mut plan, min_height) = match &decisions {
-            PieDecisions::Direct => self.direct(book, w, shift, boxes.natural, c.height, ring)?,
-            PieDecisions::Hybrid(attached) => self.tabled(book, attached, LABELED, shift, c.height, ring)?,
-            PieDecisions::Full(attached) => self.tabled(book, attached, NO_LABELS, shift, c.height, ring)?,
+            PieDecisions::Direct => self.direct(book, w, shift, boxes.natural, c.height, &c.align)?,
+            PieDecisions::Hybrid(attached) => self.tabled(book, attached, LABELED, shift, c.height, &c.align)?,
+            PieDecisions::Full(attached) => self.tabled(book, attached, NO_LABELS, shift, c.height, &c.align)?,
             PieDecisions::Empty => return Err(diag::err_internal(format!("the pie {} has rows but is frozen as empty", self.chart_id))),
         };
         // A wheel pie drawn in a box other than the one it was decided in keeps its mode, never re-decided; its wheel there may sit
@@ -1046,7 +1050,7 @@ impl Family for PieCard<'_> {
             // The bare wheel is solved in the same shifted padding the drawn wheel is (`direct`).
             let (padded, _) = shift.padded(self.pad);
             let shifted = framed(self, book, self.title_width, w, padded)?;
-            plan.diagnostics.extend(self.sized_mode_warning(book, "direct", plan.r, (w, filled), shifted.pad, ring.0));
+            plan.diagnostics.extend(self.sized_mode_warning(book, "direct", plan.r, (w, filled), shifted.pad, ring_cap(&c.align)));
         }
         let wheel = plan.wheel;
         let (root, data_box, title, diagnostics) = drawn(self, plan, w, book)?;
@@ -1072,21 +1076,24 @@ fn drawn(card: &PieCard, plan: Plan, w: f64, book: &FontBook) -> Result<(Node, R
 /// canvas and the table sits the gap past the wheel's farther ink reach (`ink`: left, right of the
 /// center), so the two sides mirror. A table that would cross the padding stops there and takes
 /// the wheel along, but never past the wheel's far ink: on a card too tight for both, the gap
-/// shrinks.
-fn beside(right: bool, w: f64, pad: (f64, f64), table_w: f64, ink: (f64, f64)) -> (f64, f64) {
+/// shrinks. `to` moves the center, the table with it, as far as the padding holds them: the reach returned.
+fn beside(right: bool, w: f64, pad: (f64, f64), table_w: f64, ink: (f64, f64), to: Option<f64>) -> (Reach, f64) {
     let gap = SIDE_TABLE_INK_GAP;
     // Solved for a right table; a left one is its mirror image.
-    let solve = |(pad_far, pad_table): (f64, f64), (near, far): (f64, f64)| {
+    let solve = |(pad_far, pad_table): (f64, f64), (near, far): (f64, f64), to: Option<f64>| {
         let half = near.max(far);
         let edge = w - pad_table - table_w - gap;
-        let x = if w / 2.0 + half > edge { (edge - half).max(pad_far + far) } else { w / 2.0 };
-        (x, (x + half + gap).min(w - pad_table - table_w))
+        let at = if w / 2.0 + half > edge { (edge - half).max(pad_far + far) } else { w / 2.0 };
+        let reach = Reach { at, least: at.min(pad_far + far), most: at.max(edge - half) };
+        let x = to.map_or(at, |to| to.clamp(reach.least, reach.most));
+        (reach, x, (x + half + gap).min(w - pad_table - table_w))
     };
     if right {
-        solve(pad, (ink.1, ink.0))
+        let (reach, x, table_x) = solve(pad, (ink.1, ink.0), to);
+        (Reach { at: x, ..reach }, table_x)
     } else {
-        let (x, table_x) = solve((pad.1, pad.0), ink);
-        (w - x, w - table_x - table_w)
+        let (reach, x, table_x) = solve((pad.1, pad.0), ink, to.map(|to| w - to));
+        (Reach { at: w - x, least: w - reach.most, most: w - reach.least }, w - table_x - table_w)
     }
 }
 
@@ -1097,7 +1104,7 @@ fn beside(right: bool, w: f64, pad: (f64, f64), table_w: f64, ink: (f64, f64)) -
 /// sits the gap past its ink (the slice labels' offset places them), so the sides mirror; a table
 /// that would cross the card's padding stops there and takes the wheel along. The title stays on
 /// the card's own corner.
-fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: Option<&'a Attached>, h: f64, to: Option<f64>) -> Plan<'a> {
+fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: Option<&'a Attached>, h: f64, to: &Align) -> Plan<'a> {
     let wheel = &solved.wheel;
     let mut diagnostics = frame.title.as_ref().map_or_else(Vec::new, |title| title.diagnostics.clone());
     // `WARN-PIE-TOTAL-EXCEEDS-INNER-RADIUS`: the total is drawn over the ring, measured on the hole the wheel draws.
@@ -1115,8 +1122,9 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
         let (top, bottom) = (top.max(-(rise + placed.ink_y.0)), bottom.max(rise + placed.ink_y.1));
         if reach >= 0.0 { (left, right.max(reach + placed.max_w), top, bottom) } else { (left.max(placed.max_w - reach), right, top, bottom) }
     });
-    // The center moves toward its row's line, as far as the plot holds the ink box. A table beside the wheel places itself
-    // off the center, and one that would ride above the plot holds the wheel at `floor` or under it.
+    // The center moves toward the line its row or column shares, as far as the plot holds the ink box. A table beside the
+    // wheel places the pair off the center (`beside`), and one that would ride above the plot holds the wheel at `floor`
+    // or under it.
     let floor = match attached {
         Some(a) if matches!(a.placement, Placement::Left | Placement::Right) => {
             frame.pad.2 + match a.align {
@@ -1128,8 +1136,22 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
         _ => f64::NEG_INFINITY,
     };
     let (highest, lowest) = (wheel.cy.min(solved.plot.y1 + ink.2), wheel.cy.max(solved.plot.y2 - ink.3));
-    let ring = crate::family::Ring { r: wheel.r, center: wheel.cy.max(floor), highest: highest.max(floor), lowest: lowest.max(floor) };
-    let wheel = radial_fit::Wheel { cy: to.map_or(wheel.cy, |to| to.clamp(highest, lowest)), ..*wheel };
+    let y = Reach { at: wheel.cy.max(floor), least: highest.max(floor), most: lowest.max(floor) };
+    let across_card = |a: &Attached, to| {
+        let (width, pad_l, pad_r) = a.across;
+        beside(a.placement == Placement::Right, width, (pad_l, pad_r), a.table_width, (ink.0, ink.1), to)
+    };
+    let (x, cx) = match attached {
+        Some(a) if matches!(a.placement, Placement::Left | Placement::Right) => (across_card(a, None).0, wheel.cx),
+        _ => {
+            let left = attached.map_or(0.0, |a| a.wheel_at.0);
+            let (least, most) = (wheel.cx.min(solved.plot.x1 + ink.0), wheel.cx.max(solved.plot.x2 - ink.1));
+            let cx = to.center_x.map_or(wheel.cx, |to| (to - left).clamp(least, most));
+            (Reach { at: left + cx, least: left + least, most: left + most }, cx)
+        }
+    };
+    let ring = crate::family::Ring { r: wheel.r, x, y };
+    let wheel = radial_fit::Wheel { cx, cy: to.center_y.map_or(wheel.cy, |to| to.clamp(highest, lowest)), ..*wheel };
     let wheel = &wheel;
     // Above or below the wheel the table aligns across the ink box, inside the card's padding.
     let across = |a: &Attached| {
@@ -1161,9 +1183,8 @@ fn wheel_plan<'a>(card: &PieCard, solved: Solved, mut frame: Framed, attached: O
                 LegendAlign::End => wheel.cy + ink.3 - a.height,
             };
             let wheel_y = (frame.pad.2 - table_y).max(0.0);
-            let (width, pad_l, pad_r) = a.across;
-            let (center, table_x) = beside(a.placement == Placement::Right, width, (pad_l, pad_r), a.table_width, (ink.0, ink.1));
-            wheel_at = (center - wheel.cx, wheel_y);
+            let (center, table_x) = across_card(a, to.center_x);
+            wheel_at = (center.at - wheel.cx, wheel_y);
             table_at = (table_x, table_y + wheel_y);
             (wheel_y + a.wheel_height).max(table_y + wheel_y + a.height)
         }
@@ -1376,9 +1397,17 @@ mod tests {
     #[test]
     fn a_table_beside_the_wheel_mirrors_and_keeps_the_far_ink_in_the_card() {
         let (pad, ink) = ((16.0, 16.0), (156.0, 246.0));
-        assert_eq!(beside(true, 1200.0, pad, 200.0, ink), (600.0, 870.0));
-        assert_eq!(beside(false, 1200.0, pad, 200.0, ink), (600.0, 130.0));
-        assert_eq!(beside(false, 700.0, pad, 200.0, ink), (438.0, 16.0));
-        assert_eq!(beside(true, 700.0, pad, 200.0, (246.0, 156.0)), (262.0, 484.0));
+        let placed = |right, w, ink, to| {
+            let (center, table_x) = beside(right, w, pad, 200.0, ink, to);
+            (center.at, table_x)
+        };
+        assert_eq!(placed(true, 1200.0, ink, None), (600.0, 870.0));
+        assert_eq!(placed(false, 1200.0, ink, None), (600.0, 130.0));
+        assert_eq!(placed(false, 700.0, ink, None), (438.0, 16.0));
+        assert_eq!(placed(true, 700.0, (246.0, 156.0), None), (262.0, 484.0));
+        // A column's center line moves the wheel and its table together, no further than the padding holds them.
+        assert_eq!(placed(true, 1200.0, ink, Some(500.0)), (500.0, 770.0));
+        assert_eq!(placed(false, 1200.0, ink, Some(700.0)), (700.0, 230.0));
+        assert_eq!(placed(true, 1200.0, ink, Some(0.0)), (172.0, 442.0));
     }
 }

@@ -131,6 +131,7 @@ if TYPE_CHECKING:
         RenderFormat as RenderFormat,
         render_dashboard as render_dashboard,
     )
+    from dbt_charts.core.column_types import ColumnType as ColumnType
     from dbt_charts.core.config import (
         ProjectSourcesConfig as ProjectSourcesConfig,
     )
@@ -140,6 +141,15 @@ if TYPE_CHECKING:
     )
     from dbt_charts.core.diagnostics import Diagnostic as Diagnostic
     from dbt_charts.core.diagnostics.base import DbtChartsError as DbtChartsError
+    from dbt_charts.core.execute.backends.base import Backend as Backend
+    from dbt_charts.core.execute.backends.host import (
+        HostBackend as HostBackend,
+        HostQuery as HostQuery,
+        HostRows as HostRows,
+    )
+    from dbt_charts.core.execute.backends.typed_fetch import (
+        cursor_rows as cursor_rows,
+    )
     from dbt_charts.core.execute.cache_backend import (
         QueryResultCache as QueryResultCache,
     )
@@ -211,6 +221,12 @@ __all__ = [
     "QueryResultCache",
     "SourceResolver",
     "WarehouseObserver",
+    "Backend",
+    "HostBackend",
+    "HostQuery",
+    "HostRows",
+    "cursor_rows",
+    "ColumnType",
     "DesignNode",
     "DesignProperty",
     "DesignTarget",
@@ -336,6 +352,12 @@ _LAZY_ATTRS: dict[str, tuple[str, str]] = {
     "DbtChartsError": ("dbt_charts.core.diagnostics.base", "DbtChartsError"),
     "Diagnostic": ("dbt_charts.core.diagnostics", "Diagnostic"),
     "QueryResultCache": ("dbt_charts.core.execute.cache_backend", "QueryResultCache"),
+    "Backend": ("dbt_charts.core.execute.backends.base", "Backend"),
+    "HostBackend": ("dbt_charts.core.execute.backends.host", "HostBackend"),
+    "HostQuery": ("dbt_charts.core.execute.backends.host", "HostQuery"),
+    "HostRows": ("dbt_charts.core.execute.backends.host", "HostRows"),
+    "cursor_rows": ("dbt_charts.core.execute.backends.typed_fetch", "cursor_rows"),
+    "ColumnType": ("dbt_charts.core.column_types", "ColumnType"),
     "WarehouseObserver": (
         "dbt_charts.core.execute.observability",
         "WarehouseObserver",

@@ -26,6 +26,14 @@ impl Count {
             Count::N(n) => n,
         }
     }
+
+    /// The count the author set; `auto` picks by the plot's length.
+    pub(crate) fn authored(self) -> Option<usize> {
+        match self {
+            Count::Auto => None,
+            Count::N(n) => Some(n),
+        }
+    }
 }
 
 /// What the axis authors and the format implies.
@@ -181,20 +189,8 @@ fn values_scale(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<Va
     let authored = authored(axis.domain)?;
     let anchored = axis.zero_anchors();
     let (ladder, min, max) = if axis.independent && axis.values.is_none() && (axis.domain.is_none() || axis.nice == Some(true)) {
-        // Layers on a panel's scale share it, and its ladder is the one over the panel's own rows at the fixed count
-        // of 10, which the shared scale then rounds out past (`nice_shared_scale`); layout would re-tick by size.
-        let ladder = if axis.nice == Some(true) {
-            let (near, far) = match authored {
-                Some(authored) => (authored.extent.lo(), authored.extent.hi()),
-                None if anchored => (lo.min(0.0), hi.max(0.0)),
-                None => (lo, hi),
-            };
-            let ticks = d3rs::ticks::vega_ticks(near, far, AUTO_TICK_TARGET, axis.min_step);
-            fixed(ticks, (None, None), None, text)?
-        } else {
-            Ladder::BySize { min_step: axis.min_step, count: None }
-        };
-        (ladder, None, None)
+        // Each panel picks its own rungs by its own length, layers sharing a panel's scale too.
+        (Ladder::BySize { min_step: axis.min_step, count: None }, None, None)
     } else {
         let measure = |step| MeasureAxis {
             headroom: Some(axis.headroom),
@@ -319,8 +315,8 @@ fn normalized_bar(text: RungText) -> Result<ValueDomain, Invalid> {
 
 /// A normalized area stack's domain: `[0, 1]` where an endpoint rail pins it, whatever the author set, else the pair the author wrote
 /// (`authored`; the engine bakes `[0, 1]` where none was: `layout.rs`' `authored_domain`), with no ladder baked
-/// (`_CartesianTickResolution((), None)`) and no tick-step floor (`ay_floors_tick_step`): Vega ticks it by the plot's size, or, under
-/// layers (`counted`), at the theme's count, which the engine keeps there.
+/// (`_CartesianTickResolution((), None)`): layout picks it by the plot's size, in whole percents, or, under
+/// layers (`counted`), at an authored count.
 fn normalized_area(authored: Option<(f64, f64)>, counted: Option<usize>) -> Result<ValueDomain, Invalid> {
     let (first, last) = authored.unwrap_or((0.0, 1.0));
     let extent = Extent::new(first.min(last), first.max(last))?;
@@ -333,7 +329,7 @@ fn normalized_area(authored: Option<(f64, f64)>, counted: Option<usize>) -> Resu
             extent,
             reversed: first > last,
         }),
-        ladder: Ladder::BySize { min_step: None, count: counted },
+        ladder: Ladder::BySize { min_step: Some(printed_unit(true)), count: counted },
         min: None,
         max: None,
         bounds: Bounds {
@@ -545,7 +541,8 @@ pub fn nice_clear_of_data(lo: f64, hi: f64, (data_lo, data_hi): (f64, f64), tick
     }
     let count = d3rs::ticks::vega_tick_count(nice_lo, nice_hi, tick_count, min_step);
     let step = d3rs::ticks::d3_tick_step(nice_lo, nice_hi, count);
-    let clamp_to_zero = |from: f64, to: f64| if from.signum() == to.signum() { to } else { 0.0 };
+    // Rounded as the rungs are, or a rung landing on the stepped end falls outside it.
+    let clamp_to_zero = |from: f64, to: f64| if from.signum() == to.signum() { d3rs::ticks::round10(to) } else { 0.0 };
     (
         if data_lo == nice_lo && nice_lo != 0.0 { clamp_to_zero(nice_lo, nice_lo - step) } else { nice_lo },
         if data_hi == nice_hi && nice_hi != 0.0 { clamp_to_zero(nice_hi, nice_hi + step) } else { nice_hi },
@@ -818,10 +815,8 @@ impl End {
 pub enum StepBy {
     /// The cover ladder bind bakes at `ticks.count` (`d3rs::measure_axis::bake_ticks`).
     Baked,
-    /// The step nearest 80 px apart on the plot (`Ladder::BySize`), or d3's ticks at one per 40 px (`Ladder::Counts`).
+    /// The step picker's, by the plot's length or at an authored count, over the domain layout settles (`Ladder::BySize`, `Ladder::Counted`).
     BySize,
-    /// d3's ticks at a fixed count (`Ladder::Counted`, `Ladder::Picked`).
-    Counted,
     /// A normalized stack's quartiles.
     Quartiles,
     /// `scale.values`.
@@ -839,7 +834,7 @@ impl StepBy {
             StepBy::Baked => Some(4),
             StepBy::BySize => Some(4),
             StepBy::Log => Some(11),
-            StepBy::Counted | StepBy::Quartiles | StepBy::Authored | StepBy::Unticked => None,
+            StepBy::Quartiles | StepBy::Authored | StepBy::Unticked => None,
         }
     }
 }
@@ -896,8 +891,7 @@ pub fn decided(domain: &ValueDomain) -> Decided {
         Ladder::Authored(_) => StepBy::Authored,
         Ladder::Fixed(_) if quartiles => StepBy::Quartiles,
         Ladder::Fixed(_) => StepBy::Baked,
-        Ladder::BySize { .. } | Ladder::Counts => StepBy::BySize,
-        Ladder::Counted(_) | Ladder::Picked { .. } => StepBy::Counted,
+        Ladder::BySize { .. } | Ladder::Counted(_) => StepBy::BySize,
         Ladder::Log { .. } => StepBy::Log,
         Ladder::Dates { .. } | Ladder::None => StepBy::Unticked,
     };
@@ -985,6 +979,11 @@ pub fn refuse_log(chart_id: &str, family: LogUse, count: Option<Count>) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_end_stepped_off_the_data_lands_on_the_step_without_float_noise() {
+        assert_eq!(nice_clear_of_data(0.2, 0.4, (0.2, 0.4), 5, None), (0.15, 0.45));
+    }
 
     /// The engine's branch order: authored, baked pins, zero, the data.
     #[test]
@@ -1389,7 +1388,7 @@ mod tests {
         assert_eq!([End::Zero, End::Mirror, End::Headroom, End::StackTop, End::PercentCap, End::SpansZero, End::Authored, End::NormalizedStack, End::Empty, End::AllEqual].map(End::clause), [14, 15, 16, 17, 18, 19, 22, 23, 24, 20].map(Some));
         assert_eq!([End::Niced, End::ClearOfData, End::Data, End::FirstRung, End::LogPower].map(End::clause), [None; 5]);
         assert_eq!([StepBy::Log, StepBy::BySize].map(StepBy::clause), [Some(11), Some(4)]);
-        assert_eq!([StepBy::Baked, StepBy::Counted, StepBy::Quartiles, StepBy::Authored].map(StepBy::clause), [Some(4), None, None, None]);
+        assert_eq!([StepBy::Baked, StepBy::BySize, StepBy::Quartiles, StepBy::Authored].map(StepBy::clause), [Some(4), Some(4), None, None]);
     }
 
     #[test]

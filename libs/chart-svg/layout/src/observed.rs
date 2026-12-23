@@ -66,6 +66,19 @@ pub(crate) fn axes(chart: &str, records: Vec<crate::plot::value_axis::AxisRecord
     });
 }
 
+/// What panel `index` of `chart`'s value axes decided: a facet lays its panels out in order, so panel 0 starts the chart's list.
+pub(crate) fn panel_axes(chart: &str, index: usize, records: Vec<crate::plot::value_axis::AxisRecord>) {
+    SEEN.with(|seen| {
+        if let Some(seen) = seen.borrow_mut().as_mut() {
+            let axes = seen.axes.entry(chart.to_string()).or_default();
+            if index == 0 {
+                axes.clear();
+            }
+            axes.extend(records);
+        }
+    });
+}
+
 /// Notes `value` under `key` for `chart`'s record of what it drew.
 pub fn note(chart: &str, key: &str, value: Value) {
     SEEN.with(|seen| {

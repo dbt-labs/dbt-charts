@@ -814,7 +814,7 @@ impl Marks<'_> {
                     None => ContinuousColor::sequence(placed.style, lo, hi, placed.key_visible()?)?,
                 };
                 let format = Some(crate::geoshape::column_legend_format(self.board, Some(self.query), placed, field)?);
-                let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format });
+                let key = MapKey::Gradient(Box::new(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format, tick: crate::legend::KeyTick::of(placed.style) }));
                 Ok((Coloring::Gradient { scale }, key, None))
             }
             VegaType::Temporal => {
@@ -823,7 +823,7 @@ impl Marks<'_> {
                 let hi = days.iter().copied().reduce(f64::max).unwrap_or(f64::NAN);
                 let aware = crate::temporal::date_column_aware(self.schema, rows, field).map_err(diag::err_internal)?;
                 let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, lo, hi, aware);
-                let key = MapKey::Gradient(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format: None });
+                let key = MapKey::Gradient(Box::new(GradientKey { scale: scale.clone(), ends: None, title: legend_title, base: vega_faces(placed, GRADIENT_LABEL_OFFSET)?, placement: Placement::RIGHT, plain: true, format: None, tick: crate::legend::KeyTick::of(placed.style) }));
                 Ok((Coloring::Gradient { scale }, key, None))
             }
             VegaType::Nominal | VegaType::Ordinal => {
@@ -864,7 +864,7 @@ impl Marks<'_> {
                 if let (Some((_, note)), Some(last)) = (&fold, entries.last_mut()) {
                     last.0 = note.clone();
                 }
-                let key = MapKey::Symbols(SymbolKey { entries, folded, title: legend_title, base: vega_faces(placed, SYMBOL_LABEL_OFFSET)?, stroke: None, placement: Placement::RIGHT, run: KeyRun::Column, plain: true });
+                let key = MapKey::Symbols(Box::new(SymbolKey { entries, folded, title: legend_title, base: vega_faces(placed, SYMBOL_LABEL_OFFSET)?, stroke: None, placement: Placement::RIGHT, run: KeyRun::Column, plain: true }));
                 Ok((Coloring::Categories { fills, slots }, key, warning))
             }
         }

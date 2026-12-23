@@ -62,7 +62,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("core/config.py", 620): (
         "resolve_cache_boot(project: FilesystemProject) — already FS-typed"
     ),
-    ("core/execute/env.py", 157): (
+    ("core/execute/env.py", 164): (
         "isinstance(project, FilesystemProject)-guarded data_dir computation"
     ),
     ("core/execute/env.py", 71): (
@@ -109,7 +109,7 @@ ALLOWED: dict[tuple[str, int], str] = {
     ("agent_api/_paths.py", 665): (
         "compile_editor_buffer: project = FilesystemProject(file.parent) constructed above"
     ),
-    ("agent_api/project_session.py", 301): (
+    ("agent_api/project_session.py", 318): (
         'ProjectSession.charts_dir: cast("FilesystemProject", self.project)-narrowed'
     ),
     ("agent_api/serve.py", 90): (

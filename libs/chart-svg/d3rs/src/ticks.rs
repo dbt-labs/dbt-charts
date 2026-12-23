@@ -22,12 +22,12 @@ pub fn nice_tick_values(lo: f64, hi: f64, count: usize, min_step: Option<f64>) -
 
 /// [`nice_tick_values`] as a niced color bar takes it: the pick is among 1, 2 and 5, and a 2.5 step only stands in for a picked 2
 /// step, where it lands on both ends the bar draws, so it never adds a label (0 to 92 rounds out to 100 and reads 25s; 0 to 1.42B and
-/// 0 to 1,150 do not). Labels print in k from `k_from`: a gradient's strip key always reads compact (1.4k) from 1,000.
-pub fn key_tick_values(lo: f64, hi: f64, count: usize, min_step: Option<f64>, k_from: f64) -> Vec<f64> {
+/// 0 to 1,150 do not).
+pub fn key_tick_values(lo: f64, hi: f64, count: usize, min_step: Option<f64>) -> Vec<f64> {
     count_ladder(lo, hi, count, min_step, |lo, hi| {
-        let step = count_step(lo, hi, count, min_step, k_from, &[1.0, 2.0, 5.0, 10.0]);
+        let step = count_step(lo, hi, count, min_step, AXIS_K_TIER, &[1.0, 2.0, 5.0, 10.0]);
         let drawn = [(lo / step + 1e-9).floor() * step, (hi / step - 1e-9).ceil() * step];
-        half_for_two(step, drawn, min_step, k_from)
+        half_for_two(step, drawn, min_step, AXIS_K_TIER)
     })
 }
 
@@ -222,12 +222,17 @@ pub fn spacing_ticks(start: f64, stop: f64, min_step: Option<f64>, length: f64, 
     let Some(&step) = pick_by_spacing(&choices, length, hi - lo, spacing).and_then(|at| steps.get(at)) else {
         return vec![start];
     };
-    let slack = (hi - lo) * 1e-9;
-    let mut ticks: Vec<f64> = ticks_at_step(lo, hi, step).into_iter().filter(|t| lo - slack <= *t && *t <= hi + slack).collect();
+    let mut ticks = step_ticks(lo, hi, step);
     if stop < start {
         ticks.reverse();
     }
     ticks
+}
+
+/// The rungs of `step` inside `lo..=hi`, give or take a rounding error.
+pub fn step_ticks(lo: f64, hi: f64, step: f64) -> Vec<f64> {
+    let slack = (hi - lo) * 1e-9;
+    ticks_at_step(lo, hi, step).into_iter().filter(|t| lo - slack <= *t && *t <= hi + slack).collect()
 }
 
 const E10: f64 = 7.0710678118654755; // sqrt(50)
@@ -444,7 +449,7 @@ fn prints_whole_compact(step: f64, unit: f64, top: f64, k_from: f64) -> bool {
 }
 
 // Matches Python's round(x, 10) — removes floating-point noise from step arithmetic.
-fn round10(x: f64) -> f64 {
+pub fn round10(x: f64) -> f64 {
     (x * 1e10).round() / 1e10
 }
 
@@ -605,7 +610,9 @@ mod tests {
     /// RJ 2026-12-21: on a key, a 2.5 step stands in for a 2 step only, where it lands on both ends that step rounds out to.
     #[test]
     fn a_keys_half_step_replaces_only_a_two_step_on_its_ends() {
-        let strip = |hi| key_tick_values(0.0, hi, 6, None, 1e3);
+        let strip = |hi| key_tick_values(0.0, hi, 6, None);
+        // A key prints k where an axis does, from five digits (RJ 2026-12-21), so 250s to 1,000 read whole.
+        assert_eq!(strip(1000.0), [0.0, 250.0, 500.0, 750.0, 1000.0]);
         assert_eq!(strip(92.0), [0.0, 25.0, 50.0, 75.0, 100.0]);
         assert_eq!(strip(1.42e9), [0.0, 5e8, 1e9, 1.5e9]);
         assert_eq!(strip(1150.0), [0.0, 200.0, 400.0, 600.0, 800.0, 1000.0, 1200.0]);

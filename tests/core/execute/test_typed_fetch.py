@@ -25,9 +25,11 @@ from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.execute.backends.dbt_adapter_factory import (
     SUPPORTED_ADAPTER_TYPES,
 )
+from dbt_charts.core.execute.backends.host import HostQuery
 from dbt_charts.core.execute.backends.typed_fetch import (
     _CLIENTS,
     _FAMILIES,
+    cursor_rows,
     fetch_chunks,
     fetch_typed,
 )
@@ -493,6 +495,71 @@ def test_spark_reads_with_fetchall_and_decodes_hive_json_text() -> None:
     )
     assert typed.rows == [(["x", "y"], "[1]")]
     assert typed.types == [JSON, STRING]
+
+
+def _snowflake_desc(*cols: tuple[str, int, int | None]) -> list[tuple[Any, ...]]:
+    return [(name, code, None, None, None, scale, None) for name, code, scale in cols]
+
+
+def _host_query(max_rows: int = 100) -> HostQuery:
+    return HostQuery(sql="select 1", setup_sql=(), time_zone="UTC", max_rows=max_rows)
+
+
+def test_cursor_rows_reads_a_snowflake_cursor_with_declared_types() -> None:
+    # FIXED 0, VARIANT 5, TIMESTAMP_TZ 7
+    instant = datetime.datetime(
+        2026, 1, 1, 9, tzinfo=datetime.timezone(datetime.timedelta(hours=2))
+    )
+    cursor = _Cursor(
+        _snowflake_desc(("n", 0, 0), ("v", 5, None), ("t", 7, None)),
+        [(1, '{"k": [1]}', instant)],
+    )
+
+    host_rows = cursor_rows("snowflake", cursor, _host_query())
+
+    assert host_rows.columns == ["n", "v", "t"]
+    assert host_rows.types == [
+        INTEGER,
+        JSON,
+        ColumnType(kind="datetime_tz"),
+    ]
+    assert list(host_rows.rows) == [
+        (1, {"k": [1]}, datetime.datetime(2026, 1, 1, 7, tzinfo=datetime.UTC))
+    ]
+
+
+def test_cursor_rows_reads_no_more_than_max_rows_before_returning() -> None:
+    cursor = _Cursor(
+        _snowflake_desc(("n", 0, 0)), [(i,) for i in range(FETCH_CHUNK_ROWS + 5)]
+    )
+
+    host_rows = cursor_rows("snowflake", cursor, _host_query(FETCH_CHUNK_ROWS + 2))
+
+    assert cursor.fetchmany_sizes == [FETCH_CHUNK_ROWS, 2]
+    assert host_rows.rows == [(i,) for i in range(FETCH_CHUNK_ROWS + 2)]
+
+
+def test_cursor_rows_uses_fetchall_where_the_dialect_has_no_fetchmany() -> None:
+    cursor = _AllOnlyCursor(_desc(("s", "STRING_TYPE")), [("a",), ("b",)])
+
+    assert list(cursor_rows("spark", cursor, _host_query()).rows) == [("a",), ("b",)]
+
+
+@pytest.mark.parametrize("dialect", ["postgres", "redshift", "sqlserver", "trino"])
+def test_cursor_rows_refuses_a_dialect_that_needs_dbts_connection(
+    dialect: str,
+) -> None:
+    with pytest.raises(ExecutionError) as excinfo:
+        cursor_rows(dialect, _Cursor(_desc(("a", 23)), []), _host_query())
+    assert excinfo.value.code is ERR_RESULT_NO_TYPE_READER
+    assert dialect in str(excinfo.value)
+
+
+def test_cursor_rows_of_a_statement_with_no_result_set_is_empty() -> None:
+    host_rows = cursor_rows("snowflake", _Cursor(None, []), _host_query())
+
+    assert host_rows.columns == [] and host_rows.types == []
+    assert list(host_rows.rows) == []
 
 
 class _RowIterator:

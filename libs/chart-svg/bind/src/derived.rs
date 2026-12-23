@@ -149,6 +149,7 @@ pub struct DerivedChart {
     pub key_visible: bool,
     /// Whether the engine paints a box behind the legend: it has a border, or a background other than the chart's canvas.
     pub legend_boxed: bool,
+    pub key_tick: crate::legend::KeyTick,
     /// The author's `key.type` is `direct` on a family that can draw it, hidden key or not (`Placed::typed_asks`).
     pub asked_endpoints: bool,
 }
@@ -489,7 +490,7 @@ impl<'a> Placed<'a> {
         };
         let background = legend.base.background.as_str();
         let legend_boxed = legend.base.border.width > 0.0 || !(background == "theme.background" || background.eq_ignore_ascii_case(&canvas));
-        Ok(DerivedChart { frame, legend, key_visible, legend_boxed, asked_endpoints: self.typed_asks()? == Some(true) })
+        Ok(DerivedChart { frame, legend, key_visible, legend_boxed, key_tick: crate::legend::KeyTick::of(scope), asked_endpoints: self.typed_asks()? == Some(true) })
     }
 
     /// The chart's canvas (`_canvases`, `merge_chart_style`'s `own_canvas`): its own background, else

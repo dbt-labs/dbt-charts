@@ -516,9 +516,9 @@ pub fn band_format(context: &Context, p: &Prelude<'_>) -> Result<Option<String>,
 }
 
 /// The x-ray, where the theme turns it on: hidden until hovered on a page that ships the hover runtime, else at rest.
-pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtime: bool) -> Option<bound::Xray> {
+pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtime: bool) -> Option<Box<bound::Xray>> {
     let style = &charts.hover_emphasis.details;
-    style.visible.then(|| bound::Xray {
+    style.visible.then(|| Box::new(bound::Xray {
         grid: bound::Line { color: style.color.as_str().to_string(), width: style.grid.width, opacity: 1.0, dash: None },
         zero_width: style.grid.zero_width,
         overhang: style.overhang,
@@ -526,7 +526,7 @@ pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtim
         inset: style.labels.inset,
         face: crate::style::axis_parts::face(&style.labels.font),
         on_hover: page_runtime,
-    })
+    }))
 }
 
 /// The one law the families call for the parts both axes draw, walked over the placing scope
@@ -759,7 +759,7 @@ pub fn takes_ruler(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f6
 /// rung, any other format prints each rung as written, zero bare, and an anchored affix
 /// (`repeat: anchor`) wears the anchor rung alone. A ruler column returns before the mixed-depth
 /// check: the engine bakes a `decimal_pad_table` for it. A
-/// non-ruler column of mixed decimal depths bakes a pad table, which layout measures (`Pad::Decimals`).
+/// non-ruler column of mixed decimal depths bakes a pad table, which layout measures ([`Pad::precision`]).
 pub fn rung_text(context: &Context, format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f64], drawn: &[f64], top_baked: bool) -> Result<Vec<Spelling>, Diagnostic> {
     rung_text_decided(context, format, labeling, (ticks, drawn), ticks, drawn, top_baked)
 }
@@ -774,9 +774,15 @@ fn rung_text_decided(context: &Context, format: &ResolvedFormat, labeling: &Axis
     };
     // An unbaked top leaves the drawn rungs unknown, so the ruler anchors on the magnitude extreme of the whole ladder
     // (`resolved_axis_style`: `drawn_ticks` is every tick when `domain_max` is unset).
-    let spellings = spell(context, format, decided, ticks, drawn, if top_baked { drawn } else { ticks }, top_baked, !labeling.label_expr)?;
+    let spellings = spell(context, format, decided, ticks, drawn, if top_baked { drawn } else { ticks }, top_baked, labeling)?;
     Ok(match pad_precision {
-        Some(precision) => spellings.into_iter().map(|spelling| Spelling { pad: Some(Pad::Decimals { precision }), ..spelling }).collect(),
+        Some(precision) => spellings
+            .into_iter()
+            .map(|spelling| {
+                let at = d3rs::numeral_pad::digits_end(&spelling.text, &format.suffix);
+                Spelling { pad: Some(Pad { at, precision, reserve: None }), ..spelling }
+            })
+            .collect(),
         None => spellings,
     })
 }
@@ -784,21 +790,31 @@ fn rung_text_decided(context: &Context, format: &ResolvedFormat, labeling: &Axis
 /// `ticks` printed under the labeling `decided` chose, which the engine decides once over the axis' whole ladder.
 /// `drawn` is the ladder the ticks sit in (an anchored affix wears its end rung); `ruler_rungs` the ladder a ruler's register is read off.
 #[allow(clippy::too_many_arguments)]
-fn spell(context: &Context, format: &ResolvedFormat, decided: Option<Labeling>, ticks: &[f64], drawn: &[f64], ruler_rungs: &[f64], top_baked: bool, sub_unit_guarded: bool) -> Result<Vec<Spelling>, Diagnostic> {
+fn spell(context: &Context, format: &ResolvedFormat, decided: Option<Labeling>, ticks: &[f64], drawn: &[f64], ruler_rungs: &[f64], top_baked: bool, labeling: &AxisLabeling) -> Result<Vec<Spelling>, Diagnostic> {
     let locale = &context.number_locale;
     let choice = match decided {
-        None => return Ok(affix_text(format, locale, ticks, drawn, sub_unit_guarded)?.into_iter().map(Spelling::plain).collect()),
+        None => return Ok(affix_text(format, locale, ticks, drawn, !labeling.label_expr)?.into_iter().map(Spelling::plain).collect()),
         Some(Labeling::Ruler(choice)) => {
             let ruler = RulerConfig::from_choice(&choice, ruler_rungs, top_baked);
             let word = crate::formats::suffix_at_register(&context.number_locale, ruler.exponent, ruler.register().map_err(diag::err_internal)?).map_err(diag::err_internal)?;
-            return ticks
+            let painted = ticks
                 .iter()
                 .map(|tick| {
                     let at = drawn.iter().position(|d| d == tick).unwrap_or(drawn.len());
-                    let (text, pad_at) = ruler.paint(&context.number_locale, *tick, at, drawn.len(), Some(format)).map_err(diag::err_internal)?;
-                    Ok(Spelling { text, pad: pad_at.map(|at| Pad::Suffix { at, word: word.clone() }) })
+                    ruler.paint(&context.number_locale, *tick, at, drawn.len(), Some(format)).map_err(diag::err_internal)
                 })
-                .collect();
+                .collect::<Result<Vec<_>, Diagnostic>>()?;
+            // Only a column stands on a decimal mark; a horizontal ruler's numbers sit side by side.
+            let deepest = painted.iter().map(|(text, at, _)| d3rs::numeral_pad::fractional_digit_count(&text[..*at], &context.number_locale.locale.decimal)).max();
+            let precision = deepest.filter(|_| labeling.column_forming).unwrap_or(0);
+            return Ok(painted
+                .into_iter()
+                .map(|(text, at, reserves)| {
+                    let reserve = reserves.then(|| word.clone());
+                    let pad = (precision > 0 || reserve.is_some()).then_some(Pad { at, precision, reserve });
+                    Spelling { text, pad }
+                })
+                .collect());
         }
         Some(Labeling::TickLabel(choice)) => choice,
     };
@@ -953,12 +969,12 @@ pub fn rail_text(context: &Context, axis: &ValueAxis, anchor: f64) -> Result<Str
         _ => vec![domain.bounds.extent.lo(), domain.bounds.extent.hi()],
     };
     let decided = tick_label_choice(&axis.format, &axis.labeling, &rungs, &rungs, true)?;
-    let [value] = &spell(context, &axis.format, decided, &[anchor], &[anchor], &rungs, false, false)?[..] else {
+    let [value] = &spell(context, &axis.format, decided, &[anchor], &[anchor], &rungs, false, &AxisLabeling { label_expr: true, column_forming: false, ..axis.labeling.clone() })?[..] else {
         return Err(diag::err_internal("one rung prints as one text"));
     };
     // A magnitude ruler names its word on the value itself (`3M`), where an axis carries it on its anchor rung alone.
     Ok(match &value.pad {
-        Some(Pad::Suffix { word, .. }) => format!("{}{word}", value.text),
+        Some(Pad { reserve: Some(word), .. }) => format!("{}{word}", value.text),
         _ => value.text.clone(),
     })
 }
@@ -1008,8 +1024,8 @@ pub fn stacked_axis(context: &Context,
         ladder.nice(),
     )?;
     let axis = close_open_domain(ladder, axis, &[stack.floor(), stack.tallest()])?;
-    // A layered normalize area keeps the theme's tick count, where an unlayered one ticks by its plot's size.
-    let counted = if layered { count(ladder)?.map(Count::target) } else { None };
+    // A layered normalize area keeps an authored tick count, where an unlayered one ticks by its plot's size.
+    let counted = if layered { count(ladder)?.and_then(Count::authored) } else { None };
     let stacked = printed(
         |ticks, drawn, top_baked| rung_text(context, &format, &labeling, ticks, drawn, top_baked),
         |text| match (stack.mode(), area) {
@@ -1034,10 +1050,10 @@ pub fn stacked_axis(context: &Context,
         Some(pin) => ValueDomain { bounds: bound::Bounds { extent: Extent::new(pin.value, stacked.bounds.extent.hi()).map_err(bound::Invalid::within("a plotted chart"))?, ..stacked.bounds }, ..stacked },
         None => stacked,
     };
-    // A legend view's shown rows refit the pile's axis with no baked ladder (`legend_view::unbake`): the renderer ticks the settled
-    // domain at the theme's count.
+    // A legend view's shown rows refit the pile's axis with no baked ladder (`legend_view::unbake`): layout picks over the settled
+    // domain.
     let stacked = match (unbaked, count(ladder)?) {
-        (true, Some(count)) => ValueDomain { ladder: Ladder::BySize { min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec), count: Some(count.target()) }, ..stacked },
+        (true, Some(count)) => ValueDomain { ladder: Ladder::BySize { min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec), count: count.authored() }, ..stacked },
         _ => stacked,
     };
     value_axis(stacked, format, labeling, true)
@@ -1158,12 +1174,11 @@ pub fn floored_measure_axis(context: &crate::context::Context,
 /// baked ladder, headroom or floor, its rungs picked by layout from the plot's height. Its gutter is sized over
 /// `all`, the chart's whole extent: the engine estimates the labels once over every row, not per panel. `nice` is
 /// `Some(true)` where layers share the panel's scale, which then rounds like any shared scale. A horizontal bar's panels
-/// tick at the baked `ticks.count`, where every other axis ticks by its length.
+/// tick at an authored `ticks.count`, where every other axis ticks by its length.
 #[allow(clippy::too_many_arguments)]
 pub fn independent_measure_axis(context: &crate::context::Context, ladder: &AxisLadder<'_>, zero: Zero, (values, all): (&[f64], Extent), format: ResolvedFormat, mark: domain::Mark, (nice, counted): (Option<bool>, bool), labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
     let axis = domain::Axis { independent: true, ..linear_axis(ladder, zero, &format, mark, nice)? };
-    // A counted ladder takes the axis' `ticks.count`, else the default `auto` one (`tick_count`, 6).
-    let count = counted.then(|| axis.count.map_or(domain::AUTO_TICK_TARGET, domain::Count::target));
+    let count = axis.count.filter(|_| counted).and_then(domain::Count::authored);
     let mut measured = measured(context, ladder, axis, values, format, labeling)?;
     if let (Some(count), Ladder::BySize { count: at, .. }) = (count, &mut measured.domain.ladder) {
         *at = Some(count);
@@ -1449,7 +1464,7 @@ pub fn gradient_key(drawn: bool, top_strip: bool, scale: ContinuousColor, derive
     // A top strip a family forces is one row whatever direction was authored.
     let base = if forced_top { LegendStyleBase { direction: Engine::Rule(Auto::Auto), ..legend.base.clone() } } else { legend.base.clone() };
     let title = (!hides_title(&base, placement.edge, runs_vertical(&base, placement.edge)) && !title.is_empty()).then_some(title);
-    Ok(Some(GradientKey { scale, ends: authored_ends(&base), title, base, plain: false, placement, format }))
+    Ok(Some(GradientKey { scale, ends: authored_ends(&base), title, base, plain: false, placement, format, tick: derived.key_tick.clone() }))
 }
 
 /// A hollow point's ring width: an `auto` width draws no outline.

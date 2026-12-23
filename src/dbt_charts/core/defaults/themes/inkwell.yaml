@@ -120,7 +120,6 @@ style:
         color: *ink
       ticks:
         color: *ink
-        visible: false
       grid:
         visible: false
         color: *ink
@@ -145,8 +144,6 @@ style:
           color: *ink
           size: 11
           weight: 500
-          compact_size: 11
-          compact_weight: 500
       legend:
         border:
           color: *ink
@@ -200,9 +197,7 @@ style:
       bar:
         border:
           radius: 0
-          width: 1
         labels:
-          visible: auto
           preferred: [first, last, max, min, turns]
           stacked: false
           font:
@@ -275,6 +270,9 @@ style:
         color: *ink
 
     histogram:
+      axis_y:
+        title:
+          angle: 0
       marks:
         bar:
           border:
@@ -391,9 +389,6 @@ style:
       tints: *tints
       named: 3
       size_key: baseline
-      marks:
-        point:
-          halo: 1
 
   variables:
     font:

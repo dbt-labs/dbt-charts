@@ -240,6 +240,28 @@ class TestFilterDateRangePresetName:
         assert sql == "CAST(order_ts AS DATE) <= $1"
         assert collector.params == [date(2025, 9, 30)]
 
+    def test_trailing_years_is_the_twelve_months_ending_today(self) -> None:
+        collector = _collector()
+        with board_clock(
+            BoardClock(
+                date(2026, 10, 28), fiscal_start_month=1, week_start=1, time_zone="UTC"
+            )
+        ):
+            sql = self._helper(collector)("d", "trailing_1_years")
+        assert sql == "CAST(d AS DATE) BETWEEN $1 AND $2"
+        assert collector.params == [date(2025, 10, 29), date(2026, 10, 28)]
+
+    def test_all_time_is_no_constraint(self) -> None:
+        collector = _collector()
+        with board_clock(
+            BoardClock(
+                date(2026, 10, 28), fiscal_start_month=1, week_start=1, time_zone="UTC"
+            )
+        ):
+            sql = self._helper(collector)("d", "all_time")
+        assert sql == "1=1"
+        assert collector.params == []
+
     def test_last_months_is_calendar_aligned(self) -> None:
         collector = _collector()
         with board_clock(

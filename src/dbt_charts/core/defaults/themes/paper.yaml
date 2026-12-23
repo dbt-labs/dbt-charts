@@ -9,11 +9,7 @@ style:
   palettes:
     chrome: dbt-creams
     sequence: dbt-seq-brown
-  roles:
-    muted: chrome[8]
   background: chrome[1]
-  font:
-    color: chrome[11]
   # Paper's own rule ink: its muted cream, not the gray rung clarity shares.
   annotations:
     rule:
@@ -21,57 +17,21 @@ style:
         rule:
           stroke:
             color: muted
-  title:
-    # No color pin here — the font cascade carries `font.color`, so titles
-    # and headings read the same ink as prose.
-    subtitle:
-      font:
-        color: chrome[7]
-  border:
-    color: chrome[4]
-  text:
-    # Color inherits from `font.color` (the font cascade) — no pin here so a
-    # board-root style.font.color override reaches prose.
-    code:
-      background: chrome[2]
-      border:
-        color: chrome[4]
-    blockquote:
-      font:
-        color: chrome[8]
-      border:
-        color: chrome[4]
-    divider:
-      color: chrome[4]
-    column:
-      divider:
-        color: chrome[4]
   charts:
     color:
       categorical:
         # Single-series ink rhythm: brown, gold, rust. Warm canvas takes warm
-        # inks; the cycle
-        # threads through yellow-brown → tobacco → red-brown without ever
-        # crossing into cool territory. Stops sit at OKLCH L 0.32–0.35
-        # alongside clarity's cool cycle (matched ink-band weight). Slots 8, 5, 6
-        # of editorial-10 (brown, gold, rust), addressed directly, not through
-        # the rebindable `category` role: a board may rebind `category` to a
-        # palette with fewer than eight stops.
+        # inks; the cycle threads through yellow-brown -> tobacco -> red-brown
+        # without ever crossing into cool territory. Stops sit at OKLCH L
+        # 0.32-0.35 alongside clarity's cool cycle (matched ink-band weight).
+        # Slots 8, 5, 6 of editorial-10 (brown, gold, rust), addressed
+        # directly, not through the rebindable `category` role: a board may
+        # rebind `category` to a palette with fewer than eight stops.
         single_series_palette:
           - editorial-10.8.deep
           - editorial-10.5.deep
           - editorial-10.6.deep
-    # bar.border.color now tracks theme.background via self-reference at the
-    # structural-root level (see _base.yaml), so the cream knockout
-    # falls out of theme.background = cream-025 automatically. No explicit
-    # override needed here.
     marks:
-      rule:
-        stroke:
-          color: chrome[11]
-      text:
-        font:
-          color: chrome[10]
       geoshape:
         # Basemap chrome on a warm canvas. Clarity's equivalent comes from
         # dbt-grays; paper takes its own ladder from dbt-creams so the terrain
@@ -82,117 +42,15 @@ style:
         # ground on a gray canvas reads as a tan continent on cream — a
         # subject competing with the marks rather than ground beneath them.
         fill: chrome[3]
-    axis:
-      grid:
-        # One rung quieter than the measure grid (axis_y below), never more.
-        color: &category_grid chrome[4]
-        threshold:
-          color: chrome[7]
-      line:
-        color: chrome[3]
-      labels:
-        font:
-          color: chrome[8]
-      title:
-        font:
-          # Axis titles in `subtitle` — quieter than chart-title `heading`.
-          # Editorial precedent: axis titles orient, not compete.
-          color: chrome[7]
-    # axis_x cascades from axis — no overrides needed.
     axis_y:
-      grid:
-        color: chrome[5]  # softer grid for the value axis (overrides default gray)
       labels:
         position: above_gridline
-    axis_quantitative:
-      grid:
-        color: chrome[5]
-    key:
-      legend:
-        label:
-          font:
-            color: chrome[8]
-        title:
-          font:
-            color: chrome[10]
-    # Themed sequential default for heatmap/geoshape gradient color — _base's
-    # `blues` measures 1.08:1 contrast against the cream canvas at its light
-    # end (WCAG floor is 3:1), so low-value cells are effectively invisible.
-    # dbt-seq-brown reads warm against the cream canvas instead.
-    geoshape:
-      color:
-        gradient:
-          palette: sequence
-    heatmap:
-      color:
-        gradient:
-          palette: sequence
-    # Standalone spark-bar track on the warm fill gray — `_base` pins the
-    # cool-gray fill, which would sit as a cool cast on the cream canvas.
-    spark_bar:
-      bar:
-        background: chrome[3]
     table:
-      header:
-        divider:
-          color: chrome[11]
-        font:
-          color: chrome[10]
-      row:
-        divider:
-          color: chrome[11]
-        roles:
-          summary:
-            divider:
-              color: chrome[11]
-          total:
-            divider:
-              color: chrome[11]
-        stripe:
-          color: chrome[2]
-      paginator:
-        # Cream-scaffold variant of the default gray ramp — same three-tier
-        # contrast, warm-canvas colors.
-        color_active: chrome[11]
-        color_inactive: chrome[9]
-        color_disabled: chrome[6]
       spark:
         # Spark progress track was renamed to `bar` upstream (single
         # horizontal bar with optional track in `bar_normalize`).
         bar:
           background: chrome[4]
-    tooltip:
-      background: dbt-grays.white
-      label:
-        font:
-          color: chrome[7]
-      value:
-        font:
-          color: chrome[11]
-      border:
-        color: chrome[4]
-        radius: 4.0
     # The drop lines take paper's annotation rule color.
     hover_emphasis:
       drop_line_color: muted
-    support_table:
-      neutral_color: chrome[8]
-      ribbon_color: chrome[8]
-      divider:
-        color: chrome[8]
-      row:
-        divider:
-          color: chrome[8]
-      label:
-        font:
-          color: chrome[8]
-  variables:
-    font:
-      color: chrome[8]
-    placeholder:
-      # Cream-toned hint for warm-canvas themes (overrides `_base`'s
-      # gray disabled token so unselected text stays in the cream ramp).
-      font:
-        color: chrome[6]
-    border:
-      color: chrome[5]

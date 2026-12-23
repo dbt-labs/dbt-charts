@@ -169,6 +169,7 @@ pub fn bind_geoshape(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &R
         href,
         link_open,
         tints,
+        xray: crate::families::cartesian::xray(&placed.style.charts, run.env.page_runtime),
     }))))
 }
 
@@ -466,7 +467,9 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
                 (Some(_), Some(fill)) => (Some(fill), None),
                 (Some(_), None) => (None, Some(n)),
             };
-            regions.push(Region { feature, fill, tint, category: None, label: describe(feature, tooltip.has_affix(), value), stroke: patch.stroke });
+            // The x-ray prints the region's value in its labels' register, where the map draws one.
+            let printed = placed.style.charts.hover_emphasis.details.visible.then(|| tooltip.paint_label(locale, n)).transpose()?;
+            regions.push(Region { feature, fill, tint, category: None, label: describe(feature, tooltip.has_affix(), value), stroke: patch.stroke, value: printed });
         }
         if let Some(tints) = tints {
             // The key lists each step's tint from its lower bound; one value is one step, the ramp's middle, named once. Its fills
@@ -540,7 +543,7 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
         };
         let patch = region_patch(conditional, row, stroke)?;
         let category = category.filter(|_| pattern.is_some() && patch.fill.is_none());
-        regions.push(Region { feature, fill: patch.fill.or(fill), tint: None, category, label: describe(feature, affixed, value), stroke: patch.stroke });
+        regions.push(Region { feature, fill: patch.fill.or(fill), tint: None, category, label: describe(feature, affixed, value), stroke: patch.stroke, value: None });
     }
     // A patterned key's fills are the domain's indexes, which layout paints from the plan.
     let key_fills = if pattern.is_some() { (0..domain.len()).map(|at| at.to_string()).collect() } else { fills.clone() };
@@ -604,7 +607,7 @@ fn map_key(placed: &Placed, base: LegendStyleBase, title: &str, domain: &[String
         _ => None,
     };
     let run = if vertical { KeyRun::Column } else { KeyRun::Row { domain: domain.to_vec() } };
-    let key = MapKey::Symbols(SymbolKey { entries, folded, title: legend_title(&base, placement.edge, vertical, title), base, placement, run, stroke, plain: false });
+    let key = MapKey::Symbols(Box::new(SymbolKey { entries, folded, title: legend_title(&base, placement.edge, vertical, title), base, placement, run, stroke, plain: false }));
     Ok((Some(key), warning))
 }
 
@@ -617,7 +620,7 @@ fn gradient_key(placed: &Placed, base: LegendStyleBase, title: &str, scale: &Con
     // (`apply_geo_choropleth_legend_endpoint_labels`); a nice scale keeps Vega's ticks. (The engine's third case, `nice` unset
     // under a hidden legend, draws no legend.)
     let ends = authored_ends(&base).or_else(|| ((target.min.is_some() && target.max.is_some()) || target.nice == Some(false)).then(|| vec![scale.lo, scale.hi]));
-    Ok(Some(MapKey::Gradient(GradientKey { scale: scale.clone(), ends, title: legend_title(&base, placement.edge, vertical, title), base, placement, plain: false, format: Some(format) })))
+    Ok(Some(MapKey::Gradient(Box::new(GradientKey { scale: scale.clone(), ends, title: legend_title(&base, placement.edge, vertical, title), base, placement, plain: false, format: Some(format), tick: crate::legend::KeyTick::of(placed.style) }))))
 }
 
 /// The geoshape's legend: the board's `charts.key.legend` with the family's patch walked over it (the engine's `merge_legend`).

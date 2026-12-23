@@ -3,7 +3,8 @@
 //! no frame for.
 //!
 //! The axis ends and their labels are data facts, decided here: the domain is d3's `nice` at count 10 over the framed values,
-//! joined to zero unless the axis turns zero off; a label is the axis' authored format, else the house narrative SI at two
+//! joined to zero where the axis's smart-zero verdict includes it. Under the x-ray's grid the end where it is
+//! dropped stands a grid step beyond the data. A label is the axis' authored format, else the house narrative SI at two
 //! significant digits (80, 7.6k, 412k), the two ends told apart by up to two extra digits.
 
 use crate::context::Context;
@@ -11,9 +12,8 @@ use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 
 use crate::plot::domain::{Decided, End, StepBy};
-use crate::bound::{Ladder, SeriesKey, Face, FrameEnds, FrameKey, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, ValueScale};
+use crate::bound::{Zero, Ladder, SeriesKey, Face, FrameEnds, FrameKey, FrameTicks, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, ValueScale};
 use crate::formats::{resolve_format_parts, AuthoredFormat, Formats, ResolvedFormat};
-use crate::plot::zero::Setting;
 use crate::style::axis::AxisLadder;
 use board_model::style::axis::TextAlign;
 use board_model::style::legend::{LegendAlign, LegendDirection, LegendEdge};
@@ -48,13 +48,33 @@ pub(super) fn range_frame(context: &Context, id: &str, plane: &Plane, halo: Opti
     let styles = plane.axis_styles();
     refuse_axis(id, x, &styles.x, (Side::Bottom, &plane.x().kind))?;
     refuse_axis(id, y, &styles.y[0], (Side::Left, &plane.y()[0].kind))?;
-    let (x_ends, y_ends) = (ends(context, id, x, &xs)?, ends(context, id, y, &ys)?);
+    let most = styles.xray.as_ref().map(|xray| xray.lines);
+    let (x_ends, x_scale) = ends(context, id, x, &xs, (zero_of(id, &plane.x().kind)?, most))?;
+    let (y_ends, y_scale) = ends(context, id, y, &ys, (zero_of(id, &plane.y()[0].kind)?, most))?;
     let Some(halo) = halo else {
         return Err(diag::err_scatter_frame_halo(id));
     };
     let (symbols, key) = series_ink(id, plane, symbols, planned)?;
     let key_max_width = plane.naming().authored.style.base.label.max_width;
-    Ok(RangeFrame { x: x_ends, y: y_ends, halo, symbols, key, key_max_width, names: None })
+    Ok(RangeFrame { x: x_ends, y: y_ends, halo, symbols, key, key_max_width, scale: (x_scale, y_scale), names: None })
+}
+
+/// The zero verdict the plane bound for a framed axis: the author's pin, else the smart-zero law.
+fn zero_of(id: &str, kind: &ScaleKind) -> Result<Zero, Diagnostic> {
+    match kind {
+        ScaleKind::Linear(value) => Ok(value.domain.zero),
+        _ => Err(diag::err_internal(format!("chart {id}: a range frame's axis has no value scale"))),
+    }
+}
+
+/// The x-ray's gridlines over `(from, to)`: d3's ticks within the data's `extent`, at the largest count that keeps some
+/// strictly inside and at most `most` of those (else at d3's default count, which layout thins as it thins every x-ray
+/// scale), with that count's step. An end of the data that is a step takes its gridline too, and counts against nothing.
+fn grid((from, to): (f64, f64), extent: (f64, f64), most: usize) -> (Vec<f64>, usize) {
+    let ticks = |count: usize| d3rs::ticks::d3_ticks(from, to, count);
+    let inside = |count: usize| ticks(count).iter().filter(|value| extent.0 < **value && **value < extent.1).count();
+    let count = (1..=10).rev().find(|&count| (1..=most).contains(&inside(count))).unwrap_or(10);
+    (ticks(count).into_iter().filter(|value| extent.0 <= *value && *value <= extent.1).collect(), count)
 }
 
 /// The shapes the frame draws no ink for.
@@ -135,9 +155,15 @@ fn takes_ruler(axis: &Framed<'_>, kind: &ScaleKind) -> Result<bool, Diagnostic> 
     crate::families::cartesian::takes_ruler(format, &value.labeling, &ticks)
 }
 
-/// The domain of a framed axis over the values `(lo, hi)`: d3's `nice` at count 10 over them, joined to zero unless the axis turns
-/// zero off, and the rule behind each end. An authored pair must contain the values and already end on ticks.
-fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<((f64, f64), Decided), Diagnostic> {
+/// A framed axis's domain, the rule behind each end, and the x-ray's ticks on it.
+type FrameDomain = ((f64, f64), Decided, Vec<f64>);
+
+/// The domain of a framed axis over the values `(lo, hi)`, the rule behind each end and the x-ray's ticks. The values are
+/// joined to zero where the axis's smart-zero verdict includes it or they are one, then rounded clear of the data as every
+/// scatter's fitted domain is (`nice_clear_of_data`, count 10). Under the x-ray (`most`: the grid's count) the end nearer a
+/// dropped zero rounds at the grid's count instead, so that plot edge is a gridline's place. An authored pair must contain
+/// the values and already end on ticks.
+fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64), (verdict, most): (Zero, Option<usize>)) -> Result<FrameDomain, Diagnostic> {
     let ladder = axis.ladder;
     let needs = |why: &str| Err(diag::err_scatter_frame_scale(id, axis.name, why));
     if ladder.padding().is_some_and(|padding| padding != 0.0) {
@@ -155,34 +181,56 @@ fn domain(id: &str, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<((f64, f6
             return needs("`scale.continuous.domain` does not contain the data");
         }
         let authored = Decided { low: End::Authored, high: End::Authored, step: StepBy::Unticked };
-        return if crate::plot::domain::nice_ends(pair.0, pair.1) == pair { Ok((pair, authored)) } else { needs("`scale.continuous.domain` does not end on ticks") };
+        let ticks = most.map_or_else(Vec::new, |most| grid(pair, (lo, hi), most).0);
+        return if crate::plot::domain::nice_ends(pair.0, pair.1) == pair { Ok((pair, authored, ticks)) } else { needs("`scale.continuous.domain` does not end on ticks") };
     }
-    let zero = !matches!(ladder.zero_setting(), Some(Setting::Value(false)));
-    let (lo, hi) = crate::plot::domain::nice_ends(if zero { lo.min(0.0) } else { lo }, if zero { hi.max(0.0) } else { hi });
-    let end = |value: f64| if zero && value == 0.0 { End::Zero } else { End::Niced };
-    Ok(((lo, hi), Decided { low: end(lo), high: end(hi), step: StepBy::Unticked }))
+    // One value has no range to fit: it joins zero unless the author turned zero off.
+    let zero = matches!(verdict, Zero::Anchored | Zero::Pinned(true)) || (lo == hi && verdict != Zero::Pinned(false));
+    let (from, to) = if zero { (lo.min(0.0), hi.max(0.0)) } else { (lo, hi) };
+    let fit = |count: usize| crate::plot::domain::nice_clear_of_data(from, to, (lo, hi), count, None);
+    let mut domain = fit(10);
+    let (mut ticks, mut below, mut above) = (Vec::new(), false, false);
+    if let Some(most) = most.filter(|_| from < to) {
+        let count;
+        (ticks, count) = grid((from, to), (lo, hi), most);
+        // The end nearer zero, where zero is dropped, stands on the grid's own step: its gridline is the frame's base.
+        (below, above) = (!zero && lo > 0.0, !zero && hi < 0.0);
+        if below {
+            domain.0 = fit(count).0;
+        }
+        if above {
+            domain.1 = fit(count).1;
+        }
+    }
+    let niced = crate::plot::domain::nice_ends(from, to);
+    let end = |value: f64, niced: f64, grid: bool| match value {
+        0.0 if zero => End::Zero,
+        _ if grid || value != niced => End::ClearOfData,
+        _ => End::Niced,
+    };
+    let (lo, hi) = domain;
+    Ok((domain, Decided { low: end(lo, niced.0, below), high: end(hi, niced.1, above), step: StepBy::Unticked }, ticks))
 }
 
-/// What a framed axis over `values` stands on and says at its two ends.
-fn ends(context: &Context, id: &str, axis: &Framed<'_>, values: &[f64]) -> Result<FrameEnds, Diagnostic> {
+/// What a framed axis over `values` stands on and says at its two ends, and the x-ray's scale on it.
+fn ends(context: &Context, id: &str, axis: &Framed<'_>, values: &[f64], zero: (Zero, Option<usize>)) -> Result<(FrameEnds, FrameTicks), Diagnostic> {
     let extent = values.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)));
-    let (domain, decided) = domain(id, axis, extent)?;
+    let (domain, decided, ticks) = domain(id, axis, extent, zero)?;
     if domain.0 == domain.1 {
         return Err(diag::err_scatter_frame_one_value(id, axis.name));
     }
-    Ok(FrameEnds { domain, extent, labels: end_labels(context, axis, extent)?, decided })
+    let labels: [String; 2] = spelled(context, axis, &[extent.0, extent.1])?.try_into().map_err(|_| diag::err_internal("two ends print as two labels"))?;
+    let scale = ticks.iter().copied().zip(spelled(context, axis, &ticks)?).collect();
+    Ok((FrameEnds { domain, extent, labels, decided }, scale))
 }
 
-/// An axis's two end labels: each end in the authored format, else the two ends as one set at the end-value figures.
-fn end_labels(context: &Context, axis: &Framed<'_>, (lo, hi): (f64, f64)) -> Result<[String; 2], Diagnostic> {
+/// Values on a framed axis as one set: each in the authored format, else at the end-value figures.
+fn spelled(context: &Context, axis: &Framed<'_>, values: &[f64]) -> Result<Vec<String>, Diagnostic> {
     let locale = &context.number_locale;
     match axis.format {
-        Some(authored) => Ok([authored.paint_tick(locale, lo)?, authored.paint_tick(locale, hi)?]),
-        None => {
-            let number = resolve_format_parts(&AuthoredFormat::named("number"), Formats::new(locale, None))?;
-            let [lo, hi]: [String; 2] = number.paint_ends(locale, &[lo, hi])?.try_into().map_err(|_| diag::err_internal("two ends print as two labels"))?;
-            Ok([lo, hi])
-        }
+        Some(authored) => values.iter().map(|&value| authored.paint_tick(locale, value)).collect(),
+        None if values.is_empty() => Ok(Vec::new()),
+        None => resolve_format_parts(&AuthoredFormat::named("number"), Formats::new(locale, None))?.paint_ends(locale, values),
     }
 }
 

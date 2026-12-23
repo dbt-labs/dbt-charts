@@ -2969,7 +2969,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         Ok((nodes, height))
     }
 
-    /// `render_nested_board` for a board without variables, in `style`: its border, its own title and text, then its layout.
+    /// `render_nested_board` for a board without variables, in `style`: its own title and text, its layout, then its border over them.
     fn nested(
         &self,
         placed: &PlacedBoard,
@@ -3151,6 +3151,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             ));
         }
         // `border_rect`: a stroke-only rectangle inset by half the stroke, so the border stays inside the box.
+        let mut border_node = None;
         let color = if stroke > 0.0 {
             leaf(style.border.color.as_ref(), "style.border.color")?.as_str()
         } else {
@@ -3186,7 +3187,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 offset,
                 layout::dash::rect_perimeter(w, h, rx),
             );
-            group.push(Node::new(
+            border_node = Some(Node::new(
                 Role::Chrome,
                 attrs.set_if(live, "data-dbt-flow-bg", ""),
                 Shape::Rect {
@@ -3211,12 +3212,21 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             translated(layout, px(inset_left), px(inset_top + band))
         };
         group.extend(below_variables(below, folds));
+        // The x-ray's scale may run past this nested board's edge, so a board drawing one is not clipped.
+        let xray = scene::walk(&group).any(|(node, _)| node.role == Role::Xray);
+        if !xray {
+            group = layout::board::card::round_clipped(
+                group,
+                (board_width, board_height),
+                radius,
+                live.then_some(placed.item.as_str()),
+            );
+        }
+        group.extend(border_node);
         group.extend(overlay);
         let total_height = board_height + margin_vertical;
         self.board_spacing(&geometry, (placed.width, total_height));
         let children = translated(group, px(margin.left), px(margin.top));
-        // The x-ray's scale may run past this nested board's edge.
-        let xray = scene::walk(&children).any(|(node, _)| node.role == Role::Xray);
         let svg = Node::new(
             Role::Chrome,
             Attrs::new().set_if(live, "data-dbt-flow-box", "").set_if(xray, "overflow", "visible"),

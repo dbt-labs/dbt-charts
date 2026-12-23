@@ -68,7 +68,7 @@ impl Legends {
     fn of(context: &Context, card: &PointMapCard, book: &FontBook, card_width: f64, plot: Size) -> Result<Self, Diagnostic> {
         let gradient_id = format!("geo_grad-{}", placed_scope(card.chart_id, card.placement));
         let color = card.map.color_key.as_ref().filter(|_| card.map.key_visible).map(|key: &MapKey| legend_of(context, key, &gradient_id, book, card_width, plot)).transpose()?;
-        let size = card.map.size_key.as_ref().filter(|_| card.map.key_visible && card.map.baseline_key.is_none()).map(|key| SizeLegend::keyed(key, card.map.opacity, book)).transpose()?;
+        let size = card.map.size_key.as_ref().filter(|_| card.map.key_visible && card.map.baseline_key.is_none()).map(|key| SizeLegend::keyed(context, key, card.map.opacity, book)).transpose()?;
         Ok(Self { color, size })
     }
 

@@ -386,14 +386,15 @@ pub(crate) fn value_axis(context: &Context,
         }
     };
     if baked == Baked::X && !scale.is_log() {
-        let target = count(ladder)?.unwrap_or(Count::Auto).target();
+        let count = count(ladder)?;
+        let target = count.unwrap_or(Count::Auto).target();
         // The engine fits an x to its data only clear of zero a pinned `zero: false` fits whatever the data spans, and a fit across zero stays niced.
         if domain.authored.is_none() && ladder.nice() != Some(false) && (zero == Zero::Pinned(false) || zero == Zero::Free && !cartesian::spans_zero(values)) {
             let data = (domain.extent.lo(), domain.extent.hi());
             let (lo, hi) = domain::nice_clear_of_data(data.0, data.1, data, target, None);
             domain.bounds = Bounds { extent: Extent::new(lo, hi).map_err(crate::bound::Invalid::within(&format!("scatter {what}")))?, reason: BoundsReason::ClearOfData };
         }
-        domain.ladder = x_ladder(context, (target, ladder.min_step()), &domain, &format, &labeling)?;
+        domain.ladder = x_ladder(context, (count.and_then(Count::authored), ladder.min_step()), &domain, &format, &labeling)?;
     }
     if baked == Baked::X && ladder.domain_has_text() {
         cartesian::collapse_to_start(&mut domain, &format!("scatter {what}"))?;
@@ -453,23 +454,31 @@ fn authored_rungs(ladder: &AxisLadder<'_>, baked: Baked) -> Result<Option<Vec<f6
     if baked == Baked::Y { ladder.values() } else { Ok(None) }
 }
 
-/// The engine leaves a scatter x unbaked, and Vega ticks its scale at `ticks.count` (6 when
-/// unset, `scatter.rs`'s `unwrap_or(6.0)`): d3's ticks over the bounds at Vega's count `target`,
-/// each printed as Vega prints an unbaked rung.
-pub(crate) fn x_ladder(context: &Context, (target, min_step): (usize, Option<f64>), domain: &ValueDomain, format: &ResolvedFormat, labeling: &AxisLabeling) -> Result<Ladder, Diagnostic> {
+/// A numeric x's ladder over its bounds, each rung printed as an unbaked one: the step picker's at an authored `count`, else
+/// the ladder of every step the axis may draw at, for layout to pick from by the plot's width.
+pub(crate) fn x_ladder(context: &Context, (count, min_step): (Option<usize>, Option<f64>), domain: &ValueDomain, format: &ResolvedFormat, labeling: &AxisLabeling) -> Result<Ladder, Diagnostic> {
     let bounds = domain.bounds.extent;
     let (lo, hi) = (bounds.lo(), bounds.hi());
-    let rungs = format
-        .unbaked_rungs(context, &context.number_locale, (lo, hi), target, min_step, labeling, domain.max.is_some())?;
-    Ok(Ladder::Fixed(FixedLadder::new(rungs, bounds).map_err(crate::bound::Invalid::within("scatter x ladder"))?))
+    let ladder = |ticks: Vec<f64>| -> Result<FixedLadder, Diagnostic> {
+        let rungs = format.label_unbaked(context, &context.number_locale, ticks, labeling, domain.max.is_some())?;
+        FixedLadder::new(rungs, bounds).map_err(crate::bound::Invalid::within("scatter x ladder"))
+    };
+    let picked = ladder(d3rs::ticks::vega_ticks(lo, hi, count.unwrap_or(domain::AUTO_TICK_TARGET), min_step))?;
+    let steps = match count {
+        Some(_) => Vec::new(),
+        None => d3rs::ticks::candidate_steps(lo, hi, min_step, domain::printed_unit(cartesian::is_percent(format)), d3rs::ticks::AXIS_K_TIER)
+            .into_iter()
+            .map(|step| Ok((step, ladder(d3rs::ticks::step_ticks(lo, hi, step))?)))
+            .collect::<Result<_, Diagnostic>>()?,
+    };
+    Ok(Ladder::Fixed(picked.with_steps(steps)))
 }
 
-/// Whether zero is on a scatter x: an authored domain decides alone, else a pinned or percent-anchored
-/// zero or data that reaches it.
+/// Whether zero is on a scatter x: an authored domain decides alone, else a pinned zero, a percent
+/// axis's anchored one or data that reaches it.
 fn x_holds_zero(axis: &ValueAxis, zero: Zero, percent: bool, values: &[f64]) -> bool {
     match axis.domain.authored {
         Some(authored) => authored.extent.lo() <= 0.0 && 0.0 <= authored.extent.hi(),
-        // The engine bakes `zero: true` on a percent x and on no other inferred one.
         None => zero == Zero::Pinned(true) || (percent && zero == Zero::Anchored) || cartesian::spans_zero(values),
     }
 }
@@ -1466,6 +1475,7 @@ pub fn bind(
         cut_warnings.extend(crate::layer_axis::x_cut_warning(placed.public_id, x_field, drawn.iter().filter_map(|(_, x, _)| x_of(x)), pair, dated)?);
     }
     let (mut axis_styles, [x_shown, y_shown]) = cartesian::axes(context, &p, y_domain, placed.scope, "scatter", x_type == ChannelType::Quantitative, false, true, true, false, !over.is_empty() && !over.iter().any(|layer| layer.layer.base().axis_y.as_ref().is_some_and(|axis| axis.position.is_some())))?;
+    axis_styles.xray = cartesian::xray(&p.style.charts, run.env.page_runtime);
     cartesian::check_mirror(mirror || axis_styles.y[0].mirror, crate::mirror::Facts { chart_id: placed.public_id, multiples: chart.cartesian.multiples.is_some(), layered: !chart.layers.is_empty(), own_scale: crate::layer_axis::pins_a_side(&layers::drawn_layers(&chart.layers)), measures: measures.as_deref().unwrap_or(&[]), rail: false })?;
     // Panels' grid draws their ghost (`facets::mirrors`); a plot alone draws its own.
     axis_styles.y[0].mirror &= matches!(partition.layout, bound::Panels::Single);
@@ -1480,7 +1490,7 @@ pub fn bind(
         None => {
             // Python bakes the zero verdict over the chart's own rows and its annotations: a layer's own x column joins the extent, never the verdict.
             let x_zero_values: Vec<f64> = x_values.iter().chain(&undrawn_xs).copied().chain(annotated_xs.iter().copied()).collect();
-            let x_zero = cartesian::zero_on(p.x_scale, zero::scatter_x(p.x_ladder.zero_setting(), p.x_ladder.domain().is_some(), x_percent, &x_zero_values));
+            let x_zero = cartesian::zero_on(p.x_scale, zero::scatter_x(p.x_ladder.zero_setting(), p.x_ladder.domain().is_some(), &x_zero_values));
             let labeling = cartesian::axis_labeling(&p.x_ladder, placed, "scatter", true, true, &x_format, false, None)?;
             let axis = value_axis(context, &p.x_ladder, p.x_scale, Baked::X, (x_zero, None, None), &x_axis_values, x_format, labeling)?;
             let threshold = threshold_rules(&p.x_ladder)? && x_holds_zero(&axis, x_zero, x_percent, &x_axis_values);
@@ -1503,14 +1513,14 @@ pub fn bind(
             let kind = if let ValueScale::Log { base } = p.x_scale {
                 if authored_pad == 0.0 { ScaleKind::Linear(axis) } else { padded_log(axis, base, &p.x_ladder, Baked::X, None, authored_pad, None)? }
             } else if authored_pad != 0.0 {
-                let target = count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
-                let rounding = if (fitted && nice != Some(false)) || (!fitted && nice == Some(true)) { bound::PaddedRounding::NicedAt { target, min_step: p.x_ladder.min_step() } } else { bound::PaddedRounding::Unrounded { target, min_step: p.x_ladder.min_step() } };
+                let count = count(&p.x_ladder)?.and_then(Count::authored);
+                let rounding = if (fitted && nice != Some(false)) || (!fitted && nice == Some(true)) { bound::PaddedRounding::NicedAt { count, min_step: p.x_ladder.min_step() } } else { bound::PaddedRounding::Unrounded { count, min_step: p.x_ladder.min_step() } };
                 ScaleKind::Padded(bound::PaddedAxis { axis, pad: authored_pad, rounding, tear: None, cut: None })
             } else if nice == Some(false) && fitted {
                 // An unrounded fit keeps `x_edge_pad` pixels off its data (`LinearX::over`).
                 let pad = bound::x_edge_pad(bound::largest_area(point_style(chart, color_field.is_some())?.size.unwrap_or(bound::AUTO_POINT_MAX_AREA), size.as_ref()));
-                let target = count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
-                ScaleKind::Padded(bound::PaddedAxis { axis, pad, rounding: bound::PaddedRounding::Unrounded { target, min_step: p.x_ladder.min_step() }, tear: None, cut: None })
+                let count = count(&p.x_ladder)?.and_then(Count::authored);
+                ScaleKind::Padded(bound::PaddedAxis { axis, pad, rounding: bound::PaddedRounding::Unrounded { count, min_step: p.x_ladder.min_step() }, tear: None, cut: None })
             } else {
                 ScaleKind::Linear(axis)
             };
@@ -2071,7 +2081,7 @@ pub fn bind(
             // theirs stays at the side (the rail check is handed no `has_layers` there).
             asks_top_strip: chart.cartesian.multiples.is_some() && !legends.is_empty() && !(layered && color_field.is_none()),
             authored_gradient: false,
-            authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed },
+            authored: AuthoredLegend { style: derived.legend.clone(), visible: derived.key_visible, boxed: derived.legend_boxed, tick: derived.key_tick.clone() },
             top_fit: None,
             crowd: None,
             asked_endpoints: derived.asked_endpoints,

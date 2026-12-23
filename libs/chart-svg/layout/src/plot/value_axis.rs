@@ -9,11 +9,12 @@
 use bind::context::Context;
 use bind::formats::locale::NumberLocale;
 use bind::formats::ResolvedFormat;
-use bind::bound::{AxisLabeling, BoundsReason, Extent, GutterEstimate, Ladder, Pad, PinReason, Rung, ValueDomain, ValueScale};
+use bind::bound::{AxisLabeling, BoundsReason, Extent, GutterEstimate, Ladder, PinReason, Rung, ValueDomain, ValueScale};
 use d3rs::scale::Continuous;
-use d3rs::ticks::{nice_tick_values, spacing_ticks, Spacing, HORIZONTAL, VERTICAL};
+use d3rs::ticks::{nice_tick_values, vega_ticks, spacing_ticks, Spacing, HORIZONTAL, VERTICAL};
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
+use crate::chrome::axis_ladder::column_text;
 use scene::Bounds;
 
 use crate::labels_expr::speak_tick;
@@ -21,9 +22,10 @@ use crate::chrome::axis_title::extra_title_lines;
 use crate::text_ink;
 use crate::geom::{EdgePad, Insets, Size};
 use crate::plot::label::{
-    drawn_labels, flush_align, log_grid_visible, parity_advance, tilted_anchor, tilted_y_anchor, vega_baseline, vega_line, vega_space,
+    close, drawn_labels, flush_align, log_grid_visible, parity_advance, tilted_anchor, tilted_y_anchor, vega_baseline, vega_line, vega_space,
     vega_turn, Align, Baseline,
 };
+use crate::plot::time_cadence::LABEL_GAP_SPACES_NUMERIC;
 
 /// Which edge of the plot the axis labels hang from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -376,6 +378,9 @@ pub struct ValueAxis<'a> {
     /// Whether a bottom axis judges the parity rule by the labels' shaped advances, as a horizontal bar's does
     /// (`horizontal.rs`: `measure_shaped`); every other axis judges by the upright default weight ([`parity_advance`]).
     shaped_parity: bool,
+    /// A histogram's bin edges: every label shows where each clears its neighbors by a day number's gap
+    /// ([`LABEL_GAP_SPACES_NUMERIC`]), and the overlap rule thins them only where they do not.
+    bin_edges: bool,
     /// The pixels a horizontal axis's range keeps off each plot edge: a line's continuous x seats its
     /// ends there rather than padding its domain, as a scatter's does.
     inset: EdgePad,
@@ -398,23 +403,21 @@ pub(crate) fn default_tick_count(length: f64) -> usize {
     (length / 40.0).ceil() as usize
 }
 
-/// The values `domain`'s ladder ticks over an axis `length` px long, its domain spanning `span` px of it (the gridlines the
-/// spacing law picks sit that far apart), before Vega's `validTicks` drops those outside its
+/// The values `domain`'s ladder ticks over an axis whose domain spans `span` px (the gridlines the spacing law picks sit
+/// that far apart), before Vega's `validTicks` drops those outside its
 /// bounds: the ladder a ruler is decided over. `None` for a ladder of dates, or none.
-pub fn ladder_ticks(domain: &ValueDomain, length: f64, span: f64, spacing: Spacing) -> Option<Vec<f64>> {
+pub fn ladder_ticks(domain: &ValueDomain, span: f64, spacing: Spacing) -> Option<Vec<f64>> {
     let (start, stop) = direction(domain);
     let values = |rungs: &[Rung]| rungs.iter().map(|rung| rung.value).collect();
-    let (start, stop, count, min_step) = match &domain.ladder {
-        Ladder::Authored(rungs) | Ladder::Log { rungs, .. } => return Some(values(rungs)),
-        Ladder::Fixed(fixed) => return Some(values(fixed.at_length(span, (start.min(stop), start.max(stop)), spacing).rungs())),
-        Ladder::BySize { min_step, count: None } => return Some(spacing_ticks(start, stop, *min_step, span, spacing)),
-        Ladder::BySize { min_step, count: Some(count) } => (start, stop, *count, *min_step),
-        Ladder::Picked { min_step, count, over } => (over.lo(), over.hi(), *count, *min_step),
-        Ladder::Counts => (start, stop, default_tick_count(length).min(domain.bounds.extent.hi().floor() as usize).max(1), None),
-        Ladder::Counted(target) => (start, stop, *target, None),
-        Ladder::Dates { .. } | Ladder::None => return None,
-    };
-    Some(d3rs::ticks::vega_ticks(start, stop, count, min_step))
+    match &domain.ladder {
+        Ladder::Authored(rungs) | Ladder::Log { rungs, .. } => Some(values(rungs)),
+        Ladder::Fixed(fixed) => Some(values(fixed.at_length(span, (start.min(stop), start.max(stop)), spacing).rungs())),
+        Ladder::BySize { min_step, count: None } => Some(spacing_ticks(start, stop, *min_step, span, spacing)),
+        Ladder::Counted(None) => Some(spacing_ticks(start, stop, None, span, spacing)),
+        Ladder::BySize { min_step, count: Some(count) } => Some(vega_ticks(start, stop, *count, *min_step)),
+        Ladder::Counted(Some(count)) => Some(vega_ticks(start, stop, *count, None)),
+        Ladder::Dates { .. } | Ladder::None => None,
+    }
 }
 
 /// Which value axis of a plot a [`AxisRecord`] is.
@@ -453,7 +456,7 @@ impl ValueAxis<'_> {
         let length = self.rung_length.unwrap_or(length);
         let step = match domain.ladder {
             Ladder::Log { .. } | Ladder::Dates { .. } => None,
-            _ => ladder_ticks(domain, length, self.domain_span(length), self.spacing()).and_then(|ticks| ticks.windows(2).map(|pair| (pair[1] - pair[0]).abs()).reduce(f64::min)),
+            _ => ladder_ticks(domain, self.domain_span(length), self.spacing()).and_then(|ticks| ticks.windows(2).map(|pair| (pair[1] - pair[0]).abs()).reduce(f64::min)),
         };
         AxisRecord { role, length, low: domain.bounds.extent.lo(), high: domain.bounds.extent.hi(), step, rungs: placed.rungs.iter().map(|rung| rung.value).collect(), decided: bind::plot::domain::decided(domain) }
     }
@@ -462,7 +465,7 @@ impl ValueAxis<'_> {
 /// The format a run of value labels beside `axis` prints in once the axis draws its ladder along `length` px
 /// (`run_label_format`): a ladder that takes no ruler leaves each label its own letter, at the places they share.
 pub fn run_format(run: &bind::bound::LabelRun, axis: &bind::bound::ValueAxis, length: f64, spacing: Spacing) -> Result<bind::formats::ResolvedFormat, Diagnostic> {
-    let ruler = match ladder_ticks(&axis.domain, length, length, spacing) {
+    let ruler = match ladder_ticks(&axis.domain, length, spacing) {
         Some(ticks) => bind::families::cartesian::ruler_exponent(&axis.format, &axis.labeling, &ticks)?,
         None => None,
     };
@@ -521,6 +524,7 @@ impl<'a> ValueAxis<'a> {
             start_outer: false,
             parity_reads_rise: true,
             shaped_parity: false,
+            bin_edges: false,
             inset: EdgePad::default(),
             angle: 0.0,
             tear: None,
@@ -564,6 +568,11 @@ impl<'a> ValueAxis<'a> {
         Self { shaped_parity: shaped, ..self }
     }
 
+    /// The axis over a histogram's bin edges.
+    pub fn bin_edges(self, bin_edges: bool) -> Self {
+        Self { bin_edges, ..self }
+    }
+
     /// The texts of the fixed ladder's rungs inside the domain's `gutter` bounds, which size the gutter in place of
     /// the drawn rungs; `None` where the domain states none.
     fn gutter_rungs(&self, context: &Context) -> Result<Option<Vec<String>>, Diagnostic> {
@@ -578,22 +587,9 @@ impl<'a> ValueAxis<'a> {
         rungs.iter().filter(|r| lo - slack <= r.value && r.value <= hi + slack).map(|r| self.cased(&self.spelled(context, r)?)).collect::<Result<_, _>>().map(Some)
     }
 
-    /// A rung's text with its ruler padding composed: the invisible spaces that match the width of
-    /// the magnitude word an anchor rung wears, measured in the labels' face (`compose_suffix_reservation`).
+    /// A rung's text in its column ([`column_text`]), measured in the labels' face.
     fn spelled(&self, context: &Context, rung: &Rung) -> Result<String, Diagnostic> {
-        let family = self.labels.font.family;
-        match &rung.pad {
-            None => Ok(rung.text.clone()),
-            Some(Pad::Suffix { at, word }) => {
-                let reservation = measure::reservation::compose_suffix_reservation(&self.book.stack_measurer(family), word, family, self.labels.font.features).map_err(diag::err_internal)?;
-                Ok(format!("{}{reservation}{}", &rung.text[..*at], &rung.text[*at..]))
-            }
-            Some(Pad::Decimals { precision }) => {
-                let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&self.book.stack_measurer(family), family, self.labels.font.features).map_err(diag::err_internal)?;
-                let table = d3rs::numeral_pad::build_decimal_pad_table(*precision, &digit_unit, &dot_unit);
-                Ok(format!("{}{}", rung.text, crate::chrome::axis_ladder::axis_decimal_pad(context, &table, &rung.text)))
-            }
-        }
+        column_text(context, &rung.text, rung.pad.as_ref(), (self.labels.font.family, self.labels.font.features), self.book)
     }
 
     /// The rungs of a stack's fixed ladder that lie past its flush-pinned top or its tallest total, which are not drawn. An authored
@@ -715,7 +711,7 @@ impl<'a> ValueAxis<'a> {
         };
         let ValueLabels { format, locale, labeling, .. } = self.labels;
         let span = self.domain_span(length);
-        let ticks = || ladder_ticks(self.domain, length, span, self.spacing()).expect("a numeric ladder ticks");
+        let ticks = || ladder_ticks(self.domain, span, self.spacing()).expect("a numeric ladder ticks");
         let rungs = match &self.domain.ladder {
             Ladder::Authored(rungs) => inside(rungs),
             Ladder::Fixed(fixed) => inside(fixed.at_length(span, (lo, hi), self.spacing()).rungs()),
@@ -727,7 +723,7 @@ impl<'a> ValueAxis<'a> {
                 }
                 _ => rungs,
             }),
-            Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counts => inside(&format.label_unbaked(context, locale, ticks(), labeling, self.domain.max.is_some())?),
+            Ladder::BySize { .. } => inside(&format.label_unbaked(context, locale, ticks(), labeling, self.domain.max.is_some())?),
             Ladder::Counted(_) => inside(&format.counted_rungs(locale, ticks(), labeling)?),
             Ladder::Dates { count } => crate::time_ladder::zone_instants(context, lo, hi, count.unwrap_or_else(|| default_tick_count(length)), None)
                 .map_err(diag::err_internal)?
@@ -759,6 +755,10 @@ impl<'a> ValueAxis<'a> {
         let mut candidates = vec![lo, hi];
         for count in ESTIMATE_COUNTS {
             candidates.extend(nice_tick_values(lo, hi, count, None));
+        }
+        // The picker never steps finer than an axis's `min_step`, so a rung between its units is never drawn.
+        if let Ladder::BySize { min_step: Some(unit), .. } = self.domain.ladder {
+            candidates.retain(|value| ((value / unit).round() * unit - value).abs() <= unit * 1e-9);
         }
         if let Some(base) = log_base {
             candidates.retain(|value| *value > 0.0);
@@ -941,7 +941,7 @@ impl<'a> ValueAxis<'a> {
             .map(|text| self.book.run(text, &painted).map(|run| run.advance).map_err(diag::err_internal))
             .try_fold(0.0_f64, |widest, width| Ok::<_, Diagnostic>(widest.max(width?)))?
             .min(limit);
-        let by_size = matches!(self.domain.ladder, Ladder::BySize { .. } | Ladder::Picked { .. } | Ladder::Counted(_)) || self.labels.estimate.is_some_and(|estimate| estimate.unbaked || estimate.log_base.is_some());
+        let by_size = matches!(self.domain.ladder, Ladder::BySize { .. } | Ladder::Counted(_)) || self.labels.estimate.is_some_and(|estimate| estimate.unbaked || estimate.log_base.is_some());
         // A turned label anchors where Vega-Lite's default puts a label of its angle, and the gutter reaches
         // the widest turned ink (`histogram/layout.rs`, `y_ink_gutter`), which only the gutter laws that
         // count the clamped widest label can take its place.
@@ -1327,7 +1327,15 @@ impl<'a> ValueAxis<'a> {
             };
             placed.push((value, text, (x, numeral), align, ink, space));
         }
-        let mut shown = drawn_labels(self.domain, &placed.iter().map(|p| p.0).collect::<Vec<_>>(), &placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), &vega, min_gap);
+        let every_edge_fits = self.bin_edges && {
+            let gap = LABEL_GAP_SPACES_NUMERIC * parity_advance(self.book, " ", &font)?;
+            vega.windows(2).all(|pair| !close(&pair[0], &pair[1], gap))
+        };
+        let mut shown = if every_edge_fits {
+            vec![true; placed.len()]
+        } else {
+            drawn_labels(self.domain, &placed.iter().map(|p| p.0).collect::<Vec<_>>(), &placed.iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), &vega, min_gap)
+        };
         if hidden {
             shown.iter_mut().for_each(|drawn| *drawn = false);
         }

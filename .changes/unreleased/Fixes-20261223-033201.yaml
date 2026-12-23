@@ -1,0 +1,3 @@
+kind: Fixes
+body: Stacked columns with values on both sides of zero print an up sum and a down sum instead of one net total.
+time: 2026-12-23T03:32:01.102764-08:00

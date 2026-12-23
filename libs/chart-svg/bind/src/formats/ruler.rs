@@ -74,8 +74,8 @@ impl RulerConfig {
 }
 
 impl RulerConfig {
-    /// The label of tick `idx` of `total`, without its reservation, and the byte offset at which
-    /// the reservation pad sits in it (`None`: the tick reserves nothing). A repeat ruler's every
+    /// The label of tick `idx` of `total` without its padding, the byte offset at which its digits end, and whether it
+    /// reserves the magnitude word's width there. A repeat ruler's every
     /// non-zero tick wears the word; an anchor ruler's anchor does, and every other tick (the
     /// anchor too, at zero) pads for it, between its digits and any trailing currency or affix.
     pub fn paint(
@@ -85,7 +85,7 @@ impl RulerConfig {
         idx: usize,
         total: usize,
         labels_format: Option<&ResolvedFormat>,
-    ) -> Result<(String, Option<usize>), String> {
+    ) -> Result<(String, usize, bool), String> {
         let divisor = 10f64.powi(self.exponent);
         let is_anchor = if self.anchor_at_start {
             idx == 0
@@ -145,33 +145,20 @@ impl RulerConfig {
         let trail = if carries_prefix { trail } else { String::new() };
         let tail = if carries_prefix { authored_suffix } else { "" };
         let word = suffix_at_register(locale, self.exponent, self.register()?)?;
+        let at = numeral.len();
         if self.mode == "repeat" {
             // Repeat mode's `suffix_present` is `datum.value !== 0` — every
             // non-zero tick, not just the anchor — at the ruler's own register
             // (`ResolvedRulerAxis.suffix_string`).
-            return Ok((
-                if value == 0.0 {
-                    numeral
-                } else {
-                    format!("{numeral}{word}{trail}{tail}")
-                },
-                None,
-            ));
+            let text = if value == 0.0 { numeral } else { format!("{numeral}{word}{trail}{tail}") };
+            return Ok((text, at, false));
         }
-        if is_anchor {
-            // The anchor's unit suffix yields to the reservation padding when
-            // the anchor value is 0 — mirroring the labelExpr `(index === a ?
-            // format(v, "$<spec>") : format(v, "<spec>")) + (v !== 0 && index
-            // === a ? "<suffix_string>" : "<pad>")`.
-            if value == 0.0 {
-                let at = numeral.len();
-                Ok((numeral, Some(at)))
-            } else {
-                Ok((format!("{numeral}{word}{trail}{tail}"), None))
-            }
+        // The anchor wears the word, unless it is zero: the unit suffix then yields to the reservation padding as on every
+        // other tick (`(v !== 0 && index === a ? "<suffix_string>" : "<pad>")`).
+        if is_anchor && value != 0.0 {
+            Ok((format!("{numeral}{word}{trail}{tail}"), at, false))
         } else {
-            let at = numeral.len();
-            Ok((format!("{numeral}{trail}{tail}"), Some(at)))
+            Ok((format!("{numeral}{trail}{tail}"), at, true))
         }
     }
 }

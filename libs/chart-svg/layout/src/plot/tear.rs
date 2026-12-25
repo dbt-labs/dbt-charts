@@ -16,7 +16,7 @@
 
 use bind::bound::{Ladder, Mark, Plane, ScaleKind, TornBaseline, ValueDomain};
 pub use bind::plot::tear::{pad, torn_edge_value, widen_past, RUNG_CLEARANCE};
-use scene::{Attrs, Node, PathCommand, PathData, Role};
+use scene::{PathCommand, PathData};
 
 use diagnostic::Diagnostic;
 
@@ -323,20 +323,6 @@ pub(crate) fn snap(position: f64) -> f64 {
 /// `amplitude` px, seeded by the torn edge's `value` so a chart tears the same way every time.
 pub fn tear_cubics(amplitude: f64, along: (f64, f64), edge: f64, inward: f64, value: f64) -> Vec<Cubic> {
     ragged_to(along, edge, inward, amplitude, value.to_bits())
-}
-
-/// The torn baseline's stroke: the tear replacing a gridline.
-pub fn torn_node(cubics: &[Cubic], vertical: bool, ink: &str, width: f64) -> Node {
-    Node::path(
-        Role::Grid,
-        torn_path(cubics, vertical),
-        Attrs::new().set("class", "torn-baseline").set("fill", "none").set("stroke", ink).num("stroke-width", width),
-    )
-}
-
-/// Whether a tick's `value` is the torn `edge`, up to float noise.
-pub fn same_value(value: f64, edge: f64) -> bool {
-    (value - edge).abs() <= 1e-9 * edge.abs().max(1.0)
 }
 
 /// A torn edge across `along` as (along, across) points: paper torn at two scales, a slow wander

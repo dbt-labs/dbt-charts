@@ -134,15 +134,29 @@ impl PlotCard<'_> {
 
     /// The layout, and the series its plot's in-plot names left to a key (none where the plot draws no names).
     pub(crate) fn laid(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
-        let attempt = |reserve: f64| diagnostic::collect(|| self.laid_reserving(c, book, strip_hidden, reserve));
-        let (mut laid, mut warned) = attempt(0.0);
-        // The x-ray's labels stay out of the next card: where they would pass half the gap to it, the plot gives up the
-        // width they pass it by, at rest as on hover. The narrower plot is measured again and may give up once more.
+        let attempt = |reserve: f64, standoff: f64| diagnostic::collect(|| self.laid_reserving(c, book, strip_hidden, (reserve, standoff)));
+        let (mut laid, mut warned) = attempt(0.0, 0.0);
+        // The x-ray's labels stand where a value axis would, at rest as on hover: a right legend stands off past them.
+        let labels_right = |laid: &Layout<Decisions>| {
+            let labels = scene::drawn(&laid.nodes, |role| matches!(role, scene::Role::Xray));
+            labels.iter().filter(|drawn| matches!(drawn.node.shape, scene::Shape::Text { .. })).map(|drawn| drawn.bounds.x2).fold(0.0, f64::max)
+        };
+        let mut standoff = 0.0;
+        if let Ok(first) = &laid {
+            let plot_right = first.0.data_box.x + first.0.data_box.width;
+            let legend_beside = scene::drawn(&first.0.nodes, |role| matches!(role, scene::Role::Legend)).iter().any(|drawn| drawn.bounds.x1 >= plot_right);
+            let past = (labels_right(&first.0) - plot_right).ceil();
+            if legend_beside && past > 0.0 {
+                if let (Ok(wider), warnings) = attempt(0.0, past) {
+                    standoff = past;
+                    (laid, warned) = (Ok(wider), warnings);
+                }
+            }
+        }
+        // They stay out of the next card: where they would pass half the gap to it, the plot gives up the width they pass it
+        // by. The narrower plot is measured again and may give up once more.
         if let (Some(room), Ok(first)) = (self.room.right, &laid) {
-            let past = |laid: &Layout<Decisions>| {
-                let labels = scene::drawn(&laid.nodes, |role| matches!(role, scene::Role::Xray));
-                labels.iter().filter(|drawn| matches!(drawn.node.shape, scene::Shape::Text { .. })).map(|drawn| drawn.bounds.x2).fold(0.0, f64::max) - (c.width + room)
-            };
+            let past = |laid: &Layout<Decisions>| labels_right(laid) - (c.width + room);
             let (mut over, mut reserve) = (past(&first.0), 0.0);
             for _ in 0..2 {
                 if over <= 0.0 {
@@ -150,7 +164,7 @@ impl PlotCard<'_> {
                 }
                 reserve += over.ceil();
                 // A plot with no width left to give keeps the last layout that drew.
-                let (Ok(narrower), warnings) = attempt(reserve) else { break };
+                let (Ok(narrower), warnings) = attempt(reserve, standoff) else { break };
                 over = past(&narrower.0);
                 (laid, warned) = (Ok(narrower), warnings);
             }
@@ -159,8 +173,8 @@ impl PlotCard<'_> {
         laid
     }
 
-    /// [`Self::laid`] with `right_reserve` pixels more kept right of the plot.
-    fn laid_reserving(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool, right_reserve: f64) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
+    /// [`Self::laid`] with `right_reserve` pixels more kept right of the plot and a right legend `legend_standoff` further out.
+    fn laid_reserving(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool, (right_reserve, legend_standoff): (f64, f64)) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
         if let Some(named) = crate::plot::named_layout::named(self, c, book, strip_hidden)? {
             return Ok((named, Vec::new()));
         }
@@ -191,7 +205,7 @@ impl PlotCard<'_> {
         };
         let canvas = canvas_hex(frame);
         let heading = (self.chart.title.is_some() || self.chart.subtitle.is_some() || self.cut.is_some()).then_some(Heading { chart_id: self.id, style: self.style, title: &frame.title, tier: self.title_width, cut: self.cut });
-        let env = |legend: Strip| Env { book, context: self.context, rule, card_padding: self.card_padding, x_inset, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false, right_reserve };
+        let env = |legend: Strip| Env { book, context: self.context, rule, card_padding: self.card_padding, x_inset, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false, right_reserve, legend_standoff };
         let natural = plot_height(frame, crate::plot::bars::torn_growth(plane, frame.sizing.height), self.card_padding, c.width)?;
         // A horizontal bar's pane also grows to the height its categories need (`horizontal.rs`: `payload_height.max(derived)`).
         let natural = if plane.support().is_some() { natural.max(horizontal_floor(plane)?.unwrap_or(0.0)) } else { natural };
@@ -253,7 +267,7 @@ impl PlotCard<'_> {
             // `title_shift.rs::shift_vega_payload`: the padding carries the shift less the whole pixels the title's offset takes back
             // (`facet::draw` adds them there), so the title lands near its own shift and the plot a body shift lower.
             let ((left, right, top, bottom), lift) = band.padded((frame.padding.left, frame.padding.right, frame.padding.top, frame.padding.bottom));
-            let padding = Insets { top: top - lift + self.card_padding, right: right + self.card_padding, bottom: bottom + self.card_padding, left: left + self.card_padding };
+            let padding = Insets { top: top - lift + self.card_padding, right: right + self.card_padding + right_reserve, bottom: bottom + self.card_padding, left: left + self.card_padding };
             // The sizing render at the estimate is kept as the card's box once it overshoots by more than
             // `SIZING_CLAMP_PX`, and the box is then the canvas of the render at that height.
             // A card still at that box keeps the render; one moved away from it draws again at its own height.

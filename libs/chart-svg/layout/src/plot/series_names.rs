@@ -9,7 +9,7 @@ use crate::plot::placement::{
 use crate::vega_bounds::Bounds;
 use diagnostic::{codes, Diagnostic};
 use serde_json::json;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -191,6 +191,7 @@ pub enum Outcome {
     TooThin,
 }
 
+#[derive(Clone)]
 struct Cand {
     b: Bounds,
     glyphs: Option<Glyphs>,
@@ -244,6 +245,30 @@ impl Cand {
     fn acceptable(&self) -> bool {
         self.misfit < EPS && !self.foreign && self.overlap < EPS
     }
+
+    /// The seat with `obstacles` added to what it is scored against: what it covers and clears of them.
+    fn among(self, obstacles: &[Obstacle]) -> Cand {
+        let inks: Option<Vec<curve::Quad>> = self.glyphs.as_ref().map(|glyphs| glyphs.iter().map(|(_, q)| *q).collect());
+        let area = |o: &Obstacle| match &inks {
+            Some(inks) => ink_overlap(inks, o),
+            None => o.overlap(&self.b),
+        };
+        let gap = |o: &Obstacle| match &inks {
+            Some(inks) => inks.iter().map(|q| o.gap(&curve::quad_bounds(q))).fold(FAR, f64::min),
+            None => o.gap(&self.b),
+        };
+        let (mut overlap, mut clear, mut grid) = (self.overlap, self.clear, self.grid);
+        for o in obstacles {
+            if o.faint {
+                grid += area(o);
+            } else if o.hard() && o.stroke.is_none() {
+                // The boxes a name keeps off: strokes are the runs' business, fills and gridlines may be crossed.
+                overlap += area(o);
+                clear = clear.min(gap(o));
+            }
+        }
+        Cand { overlap, clear, grid, ..self }
+    }
 }
 
 fn cmp_eps(a: f64, b: f64) -> Ordering {
@@ -254,61 +279,74 @@ fn cmp_eps(a: f64, b: f64) -> Ordering {
     }
 }
 
-/// Places every name against `field`. The name with the fewest acceptable spots goes first;
-/// each placed name joins `field.obstacles` for the rest.
-///
-/// A name with an acceptable spot at its `prefer_x` goes before the rest, so no other name's
-/// pick takes the spot first.
-///
-/// Among acceptable spots the law is, in order: the spot at the name's `prefer_x`, if any; not
-/// against a plot side (`Law::inset`); not straight beside a slope; centered on the stretch its
-/// line runs alone, by half the label height, up to `ALONE_CAP_FONT_SIZES` each side; along its line or
-/// beside a level stretch, not straight beside a stretch that leans; straight over the peak or dip of its
-/// line that stands out most; a band name centered where its band is thickest; the most open room
-/// around the box, by the label height; above its line where the name prefers above; the least
-/// gridline under the ink; farthest in x from names already placed; a name along its line
-/// nearest it; highest above the plot's baseline; then nearest the plot's center,
-/// leftmost, topmost.
-pub fn place_series_names(names: &[Name], field: &mut Field, follow: bool) -> Vec<Outcome> {
-    let along: Vec<Along> = names.iter().map(|n| Along::of(n, follow)).collect();
-    let mut out: Vec<Option<Outcome>> = names.iter().map(unreadable_band).collect();
-    let mut order: Vec<(bool, usize, usize)> = (0..names.len())
-        .filter(|&i| out[i].is_none())
-        .map(|i| {
-            let cands = candidates(&names[i], &along[i], names, field);
-            (
-                !cands.iter().any(|c| c.preferred && c.acceptable()),
-                cands.iter().filter(|c| c.acceptable()).count(),
-                i,
-            )
-        })
-        .collect();
-    order.sort_unstable();
-    let mut named: Vec<Bounds> = vec![];
-    for (_, _, i) in order {
-        let cands = candidates(&names[i], &along[i], names, field);
-        let law = Law::new(field.plot, names[i].size.1, &named);
-        let best = cands
-            .iter()
-            .reduce(|a, b| if law.beats(b, a) { b } else { a })
-            .expect("a name has candidates");
-        let spot = Spot {
-            b: best.b,
-            glyphs: best.glyphs.clone(),
-        };
-        named.push(spot.b);
-        field
-            .obstacles
-            .extend(spot.boxes().into_iter().map(Obstacle::label));
-        out[i] = Some(if best.acceptable() {
-            Outcome::Placed(spot)
-        } else {
-            Outcome::Collides(spot)
-        });
+/// The names of one plot against its `field`, with each name's seats worked out as they are first
+/// asked for: every pass over the names, straight or along their lines, reads the same seats.
+pub struct SeriesNames<'a> {
+    names: &'a [Name],
+    field: &'a Field,
+    worked: Vec<Worked<'a>>,
+}
+
+impl<'a> SeriesNames<'a> {
+    pub fn of(names: &'a [Name], field: &'a Field) -> Self {
+        SeriesNames { names, field, worked: names.iter().map(|n| Worked::of(n, names, field)).collect() }
     }
-    out.into_iter()
-        .map(|o| o.expect("every name has an outcome"))
-        .collect()
+
+    /// Places every name against the field. The name with the fewest acceptable spots goes first;
+    /// each placed name is an obstacle for the rest.
+    ///
+    /// A name with an acceptable spot at its `prefer_x` goes before the rest, so no other name's
+    /// pick takes the spot first.
+    ///
+    /// Among acceptable spots the law is, in order: the spot at the name's `prefer_x`, if any; not
+    /// against a plot side (`Law::inset`); not straight beside a slope; centered on the stretch its
+    /// line runs alone, by half the label height, up to `ALONE_CAP_FONT_SIZES` each side; along its line or
+    /// beside a level stretch, not straight beside a stretch that leans; straight over the peak or dip of its
+    /// line that stands out most; a band name centered where its band is thickest; the most open room
+    /// around the box, by the label height; above its line where the name prefers above; the least
+    /// gridline under the ink; farthest in x from names already placed; a name along its line
+    /// nearest it; highest above the plot's baseline; then nearest the plot's center,
+    /// leftmost, topmost.
+    pub fn place(&self, follow: bool) -> Vec<Outcome> {
+        let (names, worked, field) = (self.names, &self.worked, self.field);
+        let mut placed: Vec<Obstacle> = vec![];
+        let mut out: Vec<Option<Outcome>> = names.iter().map(unreadable_band).collect();
+        let mut order: Vec<(bool, usize, usize)> = (0..names.len())
+            .filter(|&i| out[i].is_none())
+            .map(|i| {
+                let cands = candidates(&names[i], &worked[i], &placed, follow);
+                (
+                    !cands.iter().any(|c| c.preferred && c.acceptable()),
+                    cands.iter().filter(|c| c.acceptable()).count(),
+                    i,
+                )
+            })
+            .collect();
+        order.sort_unstable();
+        let mut named: Vec<Bounds> = vec![];
+        for (_, _, i) in order {
+            let cands = candidates(&names[i], &worked[i], &placed, follow);
+            let law = Law::new(field.plot, names[i].size.1, &named);
+            let best = cands
+                .iter()
+                .reduce(|a, b| if law.beats(b, a) { b } else { a })
+                .expect("a name has candidates");
+            let spot = Spot {
+                b: best.b,
+                glyphs: best.glyphs.clone(),
+            };
+            named.push(spot.b);
+            placed.extend(spot.boxes().into_iter().map(Obstacle::label));
+            out[i] = Some(if best.acceptable() {
+                Outcome::Placed(spot)
+            } else {
+                Outcome::Collides(spot)
+            });
+        }
+        out.into_iter()
+            .map(|o| o.expect("every name has an outcome"))
+            .collect()
+    }
 }
 
 /// Names follow their lines only where they all still clear: a name along its line takes no spot
@@ -407,28 +445,53 @@ fn runs_y_at(runs: &[Vec<(f64, f64)>], x: f64) -> f64 {
     lerp_at(run, x)
 }
 
+/// How far `own` stands above or below `other` at `x`, where both run.
+fn gap_at(own: &[Vec<(f64, f64)>], other: &[Vec<(f64, f64)>], x: f64) -> Option<f64> {
+    let at = |runs: &[Vec<(f64, f64)>]| runs.iter().find(|r| r[0].0 <= x && x <= r[r.len() - 1].0).map(|r| lerp_at(r, x));
+    at(own).zip(at(other)).map(|(a, b)| a - b)
+}
+
+/// Another series' line beside a name's own.
+struct Other<'a> {
+    runs: &'a [Vec<(f64, f64)>],
+    /// `gap_at` at every vertex of either line, ascending in x.
+    gaps: Vec<(f64, Option<f64>)>,
+}
+
+impl<'a> Other<'a> {
+    fn of(own: &[Vec<(f64, f64)>], runs: &'a [Vec<(f64, f64)>]) -> Self {
+        let mut xs: Vec<f64> = own.iter().chain(runs).flatten().map(|p| p.0).collect();
+        xs.sort_by(f64::total_cmp);
+        Other { runs, gaps: xs.into_iter().map(|x| (x, gap_at(own, runs, x))).collect() }
+    }
+}
+
 /// Whether `other` runs within `within` pixels of `own` anywhere from `x1` to `x2`, or crosses it there: a name over that
 /// stretch reads as either line's. Measured at the ends and at every vertex of either line between them; two lines that
 /// swap sides between two of those cross, however far apart they are at each.
-fn runs_together(own: &[Vec<(f64, f64)>], other: &[Vec<(f64, f64)>], x1: f64, x2: f64, within: f64) -> bool {
-    let at = |runs: &[Vec<(f64, f64)>], x: f64| runs.iter().find(|r| r[0].0 <= x && x <= r[r.len() - 1].0).map(|r| lerp_at(r, x));
-    let mut xs: Vec<f64> = own.iter().chain(other).flatten().map(|p| p.0).filter(|x| x1 < *x && *x < x2).collect();
-    xs.extend([x1, x2]);
-    xs.sort_by(f64::total_cmp);
-    let gaps: Vec<Option<f64>> = xs.iter().map(|&x| at(own, x).zip(at(other, x)).map(|(a, b)| a - b)).collect();
-    gaps.iter().flatten().any(|gap| gap.abs() < within) || gaps.windows(2).any(|pair| matches!(pair, [Some(a), Some(b)] if a.signum() != b.signum()))
+fn runs_together(own: &[Vec<(f64, f64)>], other: &Other, x1: f64, x2: f64, within: f64) -> bool {
+    let from = other.gaps.partition_point(|(x, _)| x.total_cmp(&x1) != Ordering::Greater);
+    let between = other.gaps[from..].iter().take_while(|(x, _)| x.total_cmp(&x2) == Ordering::Less).filter(|(x, _)| x1 < *x && *x < x2).map(|(_, gap)| *gap);
+    let mut before: Option<f64> = None;
+    for gap in [gap_at(own, other.runs, x1)].into_iter().chain(between).chain([gap_at(own, other.runs, x2)]) {
+        if gap.is_some_and(|gap| gap.abs() < within || before.is_some_and(|before| before.signum() != gap.signum())) {
+            return true;
+        }
+        before = gap;
+    }
+    false
 }
 
 /// A name ranks by how far past its ends its line stays alone; a seat beside a shared stretch (`Cand::shares`) ranks
 /// after every other but stays acceptable, so a crowded plot keeps its names.
-fn own_stretch(n: &Name, own: &[Vec<(f64, f64)>], others: &[&[Vec<(f64, f64)>]], c: Cand) -> Cand {
+fn own_stretch(n: &Name, own: &[Vec<(f64, f64)>], others: &[Other], c: Cand) -> Cand {
     let font = n.size.1;
     let alone = alone_past(own, others, (c.b.x1, c.b.x2), font / 2.0, ALONE_CAP_FONT_SIZES * font);
     Cand { alone, ..c }
 }
 
 /// How far past each end of `x1..x2` `own` runs clear of every line in `others` (`runs_together`), up to `cap`.
-fn alone_past(own: &[Vec<(f64, f64)>], others: &[&[Vec<(f64, f64)>]], (x1, x2): (f64, f64), within: f64, cap: f64) -> f64 {
+fn alone_past(own: &[Vec<(f64, f64)>], others: &[Other], (x1, x2): (f64, f64), within: f64, cap: f64) -> f64 {
     let mut d = 0.0;
     while d < cap && !others.iter().any(|other| runs_together(own, other, x1 - d - STEP, x2 + d + STEP, within)) {
         d += STEP;
@@ -450,18 +513,6 @@ fn overflow(b: &Bounds, room: &Bounds) -> f64 {
         + (b.y2 - room.y2).max(0.0)
 }
 
-/// The boxes a name keeps off: strokes are the runs' business, fills and gridlines may be crossed.
-fn solid(field: &Field) -> impl Iterator<Item = &Obstacle> {
-    field
-        .obstacles
-        .iter()
-        .filter(|o| o.hard() && o.stroke.is_none())
-}
-
-fn obstacle_overlap(b: &Bounds, field: &Field) -> f64 {
-    solid(field).map(|o| o.overlap(b)).sum()
-}
-
 /// The area the obstacle `o`, padded, shares with the boxes around `inks` that it truly meets.
 fn ink_overlap(inks: &[curve::Quad], o: &Obstacle) -> f64 {
     inks.iter()
@@ -471,11 +522,12 @@ fn ink_overlap(inks: &[curve::Quad], o: &Obstacle) -> f64 {
         .sum()
 }
 
-fn runs_ink_distance(runs: &[Vec<(f64, f64)>], q: &curve::Quad) -> f64 {
+/// How near `runs` come to the ink `q`, where nearer than `within`; `within` otherwise.
+fn runs_ink_distance(runs: &[Vec<(f64, f64)>], q: &curve::Quad, within: f64) -> f64 {
     // The ink lies inside its box, so the box's distance bounds the ink's from below: a segment
     // no nearer by box than the best so far needs no exact test.
     let b = curve::quad_bounds(q);
-    let mut best = f64::INFINITY;
+    let mut best = within;
     for run in runs {
         let segments: Vec<((f64, f64), (f64, f64))> = match run.as_slice() {
             [only] => vec![(*only, *only)],
@@ -497,7 +549,9 @@ fn boxes(x: f64, tops: &[f64], (w, h): (f64, f64)) -> Vec<Bounds> {
         .collect()
 }
 
-fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Cand> {
+/// Every seat of `n`, scored against its field and the names `placed` so far.
+fn candidates(n: &Name, worked: &Worked, placed: &[Obstacle], follow: bool) -> Vec<Cand> {
+    let field = worked.field;
     let plot = Bounds::new(0.0, 0.0, field.plot.0, field.plot.1);
     match &n.geometry {
         Geometry::Line(runs) => {
@@ -508,14 +562,7 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                 data[data.len() - 1].min(plot.x2),
                 plot.y2,
             );
-            let others: Vec<&[Vec<(f64, f64)>]> = names
-                .iter()
-                .filter(|o| o.owner != n.owner)
-                .filter_map(|o| match &o.geometry {
-                    Geometry::Line(runs) => Some(runs.as_slice()),
-                    Geometry::Band(_) => None,
-                })
-                .collect();
+            let (others, clearly) = (worked.others.as_slice(), if n.one_ink { CLEARLY_OWN } else { 1.0 });
             // At an author's x a name stands off its line over the box's whole width, not just at
             // x, and by the pad measured square to the line, so a sloped line lifts it. Each spot
             // scores how far it moved from centered at its usual height: the lift plus any
@@ -557,31 +604,27 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                 preferred: prefer.is_some(),
                 centered: prefer.is_some_and(|x| ((b.x1 + b.x2) / 2.0 - x).abs() < EPS),
                 moved,
-                ..own_stretch(n, runs, &others, line_cand(&[curve::box_quad(&b)], None, runs, &others, &extent, field, n.size.1, if n.one_ink { CLEARLY_OWN } else { 1.0 }))
+                ..worked.beside(&b, || own_stretch(n, runs, others, line_cand(&[curve::box_quad(&b)], None, runs, others, &extent, n.size.1, clearly))).among(placed)
             };
             // The twins along the line beside `x`, centered on it: a line's points can block the
             // name right against it, so it stands off a little further only then.
             let twins = |k: usize, x: f64, below: bool| {
                 let mut twins: Vec<Cand> = vec![];
-                for (off, glyphs) in along.at(n, k, x, below).iter().cloned() {
-                    let inks: Vec<curve::Quad> = glyphs.iter().map(|(_, q)| *q).collect();
-                    let twin = Cand {
-                        off,
-                        below,
-                        ..own_stretch(n, runs, &others, line_cand(&inks, Some(glyphs), runs, &others, &extent, field, n.size.1, if n.one_ink { CLEARLY_OWN } else { 1.0 }))
-                    };
-                    // A name rounding a corner of its line bends where the line does not: near one
-                    // it sits straight. The smooth it is drawn along reaches past its ends.
-                    let reach = curve::MAX_DRAW_SMOOTH_FONT_SIZES * n.size.1;
-                    if corner_near(
-                        runs,
-                        twin.b.x1 - reach,
-                        twin.b.x2 + reach,
-                        n.size.1,
-                        n.size.0,
-                    ) {
+                for (off, glyphs, seat) in worked.along(n, k, x, below, follow).iter() {
+                    let seat = seat.get_or_init(|| {
+                        let inks: Vec<curve::Quad> = glyphs.iter().map(|(_, q)| *q).collect();
+                        // A name rounding a corner of its line bends where the line does not: near one
+                        // it sits straight. The smooth it is drawn along reaches past its ends.
+                        let (b, reach) = (ink_bounds(&inks), curve::MAX_DRAW_SMOOTH_FONT_SIZES * n.size.1);
+                        (!corner_near(runs, b.x1 - reach, b.x2 + reach, n.size.1, n.size.0)).then(|| {
+                            let twin = own_stretch(n, runs, others, line_cand(&inks, Some(glyphs.clone()), runs, others, &extent, n.size.1, clearly));
+                            Cand { off: *off, below, ..twin }.among(&field.obstacles)
+                        })
+                    });
+                    let Some(seat) = seat else {
                         break;
-                    }
+                    };
+                    let twin = seat.clone().among(placed);
                     let fits = twin.acceptable();
                     twins.push(twin);
                     if fits {
@@ -657,7 +700,7 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                 preferred: prefer.is_some(),
                 centered: prefer.is_some_and(|x| ((b.x1 + b.x2) / 2.0 - x).abs() < EPS),
                 moved: prefer.map_or(0.0, |x| ((b.x1 + b.x2) / 2.0 - x).abs()),
-                ..band_cand(b, runs, &extent, field)
+                ..worked.beside(&b, || band_cand(b, runs, &extent)).among(placed)
             };
             sample_xs(&data)
                 .into_iter()
@@ -690,49 +733,68 @@ fn curves_by_char(text: &str) -> bool {
 /// A run as drawn and turned over, for names above it and below it: below the line is above it
 /// with the plot turned over, so the same smooth, lift and offset serve both.
 type Chains = (curve::Chain, curve::Chain);
-/// The names along a line at one spot, each with how far past the nearest it stands off.
-type Twins = Rc<Vec<(f64, Glyphs)>>;
+/// The names along a line at one spot: each with how far past the nearest it stands off, and its seat
+/// once asked for, `None` near a corner of the line.
+type Twins = Rc<Vec<(f64, Glyphs, OnceCell<Option<Cand>>)>>;
 
-/// A line name's runs as chains, and each spot along them already worked out: where a name
-/// can sit along its line never depends on what is placed, and every pass over the candidates
-/// asks again.
-struct Along {
-    /// `None` when names stay straight.
-    chains: Option<Vec<Chains>>,
-    spots: RefCell<HashMap<(usize, u64, bool), Twins>>,
+/// A name's seats in its `field`, each worked out once: where a name can sit, and how that seat reads
+/// against the lines and the field, never depends on the names placed, and every pass over the
+/// candidates asks again.
+struct Worked<'a> {
+    field: &'a Field,
+    /// Every other series' line.
+    others: Vec<Other<'a>>,
+    /// A line name's runs as chains, made for the first pass that follows lines.
+    chains: OnceCell<Vec<Chains>>,
+    along: RefCell<HashMap<(usize, u64, bool), Twins>>,
+    /// The seats beside a line or inside a band, by the box asked for.
+    beside: RefCell<HashMap<[u64; 4], Cand>>,
 }
 
-impl Along {
-    fn of(n: &Name, follow: bool) -> Self {
-        let chains = match &n.geometry {
-            Geometry::Line(runs) if follow => Some(
-                runs.iter()
-                    .map(|r| {
-                        let turned: Vec<(f64, f64)> = r.iter().copied().map(flip(true)).collect();
-                        (curve::Chain::new(r), curve::Chain::new(&turned))
-                    })
-                    .collect(),
-            ),
-            _ => None,
+impl<'a> Worked<'a> {
+    fn of(n: &Name, names: &'a [Name], field: &'a Field) -> Self {
+        let others = match &n.geometry {
+            Geometry::Line(own) => names
+                .iter()
+                .filter(|o| o.owner != n.owner)
+                .filter_map(|o| match &o.geometry {
+                    Geometry::Line(runs) => Some(Other::of(own, runs)),
+                    Geometry::Band(_) => None,
+                })
+                .collect(),
+            Geometry::Band(_) => vec![],
         };
-        Along {
-            chains,
-            spots: RefCell::new(HashMap::new()),
-        }
+        Worked { field, others, chains: OnceCell::new(), along: RefCell::default(), beside: RefCell::default() }
     }
 
-    /// `along_line` for run `k` at `x`, worked out once.
-    fn at(&self, n: &Name, k: usize, x: f64, below: bool) -> Twins {
-        let Some(chains) = &self.chains else {
+    /// `along_line` for run `k` at `x`, worked out once; none where names stay straight.
+    fn along(&self, n: &Name, k: usize, x: f64, below: bool, follow: bool) -> Twins {
+        let Geometry::Line(runs) = &n.geometry else {
             return Rc::default();
         };
+        if !follow {
+            return Rc::default();
+        }
+        let chains = self.chains.get_or_init(|| {
+            runs.iter()
+                .map(|r| {
+                    let turned: Vec<(f64, f64)> = r.iter().copied().map(flip(true)).collect();
+                    (curve::Chain::new(r), curve::Chain::new(&turned))
+                })
+                .collect()
+        });
         let key = (k, x.to_bits(), below);
-        if let Some(spot) = self.spots.borrow().get(&key) {
+        if let Some(spot) = self.along.borrow().get(&key) {
             return Rc::clone(spot);
         }
-        let spot = Rc::new(along_line(n, &chains[k], x, below));
-        self.spots.borrow_mut().insert(key, Rc::clone(&spot));
+        let spot: Twins = Rc::new(along_line(n, &chains[k], x, below).into_iter().map(|(off, glyphs)| (off, glyphs, OnceCell::new())).collect());
+        self.along.borrow_mut().insert(key, Rc::clone(&spot));
         spot
+    }
+
+    /// The seat `work` makes of the box `b`, worked out and scored against the field once.
+    fn beside(&self, b: &Bounds, work: impl FnOnce() -> Cand) -> Cand {
+        self.beside.borrow_mut().entry([b.x1, b.y1, b.x2, b.y2].map(f64::to_bits)).or_insert_with(|| work().among(&self.field.obstacles)).clone()
     }
 }
 
@@ -802,6 +864,15 @@ fn along_line(n: &Name, chains: &Chains, x: f64, below: bool) -> Vec<(f64, Glyph
         .collect()
 }
 
+/// The box around `inks`.
+fn ink_bounds(inks: &[curve::Quad]) -> Bounds {
+    let mut b = curve::quad_bounds(&inks[0]);
+    for q in &inks[1..] {
+        b.union(&curve::quad_bounds(q));
+    }
+    b
+}
+
 /// A line name's candidate inking `inks`: one box when straight, a turned box per glyph along the
 /// line.
 /// A name along its line clears its own chain by construction (`curve::lift`), so only a straight
@@ -810,38 +881,26 @@ fn line_cand(
     inks: &[curve::Quad],
     glyphs: Option<Glyphs>,
     own: &[Vec<(f64, f64)>],
-    others: &[&[Vec<(f64, f64)>]],
+    others: &[Other],
     room: &Bounds,
-    field: &Field,
     font: f64,
     clearly: f64,
 ) -> Cand {
-    let mut b = curve::quad_bounds(&inks[0]);
-    for q in &inks[1..] {
-        b.union(&curve::quad_bounds(q));
-    }
+    let b = ink_bounds(inks);
     // A straight box is its own ink: the box tests read it exactly, and cheaper.
     let straight = glyphs.is_none();
-    let distance = |runs: &[Vec<(f64, f64)>], q: &curve::Quad| {
-        if straight {
-            runs_box_distance(runs, &b)
+    // Only a line nearer than its stroke's pad, or than every line before it, changes what is read of
+    // it: `runs_ink_distance` skips the exact test for the rest.
+    let (mut clear, mut stroke_hits) = (FAR, usize::from(straight && runs_box_distance(own, &b) < LINE_PAD));
+    for other in others {
+        let near = if straight {
+            runs_box_distance(other.runs, &b)
         } else {
-            runs_ink_distance(runs, q)
-        }
-    };
-    let overlap = |o: &Obstacle| {
-        if straight {
-            o.overlap(&b)
-        } else {
-            ink_overlap(inks, o)
-        }
-    };
-    let to_others: Vec<Vec<f64>> = others.iter().map(|runs| inks.iter().map(|q| distance(runs, q)).collect()).collect();
-    let stroke_hits = to_others
-        .iter()
-        .filter(|to_inks| to_inks.iter().any(|d| *d < LINE_PAD))
-        .count()
-        + usize::from(straight && distance(own, &inks[0]) < LINE_PAD);
+            inks.iter().fold(clear.max(LINE_PAD), |near, q| runs_ink_distance(other.runs, q, near))
+        };
+        stroke_hits += usize::from(near < LINE_PAD);
+        clear = clear.min(near);
+    }
     let mean = |pts: &[(f64, f64)]| {
         let n = pts.len() as f64;
         (
@@ -861,24 +920,14 @@ fn line_cand(
         // A path drawn exactly on the name's own is no rival.
         let nearest_other = others
             .iter()
-            .filter(|runs| **runs != own)
-            .map(|runs| runs_distance(runs, p))
+            .filter(|other| other.runs != own)
+            .map(|other| runs_distance(other.runs, p))
             .fold(FAR, f64::min);
         nearer_foreign(margin * runs_distance(own, p), nearest_other)
     });
     // A crossing just past the name's end reads as the next line's: only the name's body must run alone.
     let trim = font / 4.0;
     let shares = others.iter().any(|other| runs_together(own, other, b.x1 + trim, b.x2 - trim, font / 2.0));
-    let clear = inks
-        .iter()
-        .enumerate()
-        .flat_map(|(i, q)| {
-            to_others
-                .iter()
-                .map(move |to_inks| to_inks[i])
-                .chain(solid(field).map(|o| o.gap(&curve::quad_bounds(q))))
-        })
-        .fold(FAR, f64::min);
     let (rise, crests) = if straight {
         let rise = (runs_y_at(own, b.x2) - runs_y_at(own, b.x1)).abs();
         // Its sides differing a little is no lean: a straight name reads level over a crest.
@@ -896,16 +945,11 @@ fn line_cand(
         askew: rise >= LEVEL_RISE_FONT_SIZES,
         leans: rise >= LEAN_RISE_FONT_SIZES && crests == 0.0,
         crest: crests,
-        overlap: solid(field).map(overlap).sum(),
+        overlap: 0.0,
         clear,
         shares,
         alone: FAR,
-        grid: field
-            .obstacles
-            .iter()
-            .filter(|o| o.faint)
-            .map(overlap)
-            .sum(),
+        grid: 0.0,
         thick: 0.0,
         preferred: false,
         centered: false,
@@ -982,7 +1026,7 @@ pub fn band_window(b: &Bounds, runs: &[(f64, f64, f64)]) -> (f64, f64) {
 }
 
 /// A band name sits in the vertical window the band keeps open across the box's whole width.
-fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) -> Cand {
+fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds) -> Cand {
     let at = |pick: fn(&(f64, f64, f64)) -> f64, x: f64| {
         lerp_at(&runs.iter().map(|r| (r.0, pick(r))).collect::<Vec<_>>(), x)
     };
@@ -998,16 +1042,11 @@ fn band_cand(b: Bounds, runs: &[(f64, f64, f64)], room: &Bounds, field: &Field) 
         askew: false,
         leans: false,
         crest: 0.0,
-        overlap: obstacle_overlap(&b, field),
-        clear: (slack / 2.0).min(solid(field).map(|o| o.gap(&b)).fold(FAR, f64::min)),
+        overlap: 0.0,
+        clear: (slack / 2.0).min(FAR),
         shares: false,
         alone: FAR,
-        grid: field
-            .obstacles
-            .iter()
-            .filter(|o| o.faint)
-            .map(|o| o.overlap(&b))
-            .sum(),
+        grid: 0.0,
         thick: at(|r| r.2, (b.x1 + b.x2) / 2.0) - at(|r| r.1, (b.x1 + b.x2) / 2.0),
         preferred: false,
         centered: false,
@@ -1081,7 +1120,7 @@ impl<'a> Law<'a> {
         Self::bucket(nearest, SPREAD_STEP_SHARE * self.plot.0)
     }
 
-    /// Smaller sorts first, by the law on `place_series_names` after its preferred spot.
+    /// Smaller sorts first, by the law on `SeriesNames::place` after its preferred spot.
     fn order(&self, a: &Cand, b: &Cand) -> Ordering {
         // Where a line stands apart, the name has more room: every label height of it counts.
         let open = |c: &Cand| Self::bucket(c.clear, self.label_height);
@@ -1130,6 +1169,7 @@ mod tests {
             plot,
             obstacles: vec![],
             paths: vec![],
+            hover_scale: vec![],
         }
     }
 
@@ -1208,11 +1248,7 @@ mod tests {
     fn a_name_on_a_gentle_slope_runs_along_it_clear_of_the_stroke_and_a_level_line_keeps_it_straight(
     ) {
         let rise = vec![(0.0, 180.0), (400.0, 60.0)];
-        let out = place_series_names(
-            &line_names(std::slice::from_ref(&rise), 60.0),
-            &mut field(PLOT),
-            true,
-        );
+        let out = SeriesNames::of(&line_names(std::slice::from_ref(&rise), 60.0), &field(PLOT)).place(true);
         let Outcome::Placed(spot) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -1232,7 +1268,7 @@ mod tests {
             );
         }
         let level = vec![(0.0, 100.0), (400.0, 100.0)];
-        let out = place_series_names(&line_names(&[level], 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&[level], 60.0), &field(PLOT)).place(true);
         let Outcome::Placed(spot) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -1246,7 +1282,7 @@ mod tests {
         let mut f = field(PLOT);
         f.obstacles
             .push(Obstacle::grid(Bounds::new(0.0, 89.5, 220.0, 90.5), false));
-        let out = place_series_names(&line_names(&[level], 60.0), &mut f, true);
+        let out = SeriesNames::of(&line_names(&[level], 60.0), &f).place(true);
         let b = placed(&out[0]);
         assert!(b.x1 > 220.0 || b.y2 < 90.0 || b.y1 > 90.0, "{b:?}");
     }
@@ -1258,7 +1294,7 @@ mod tests {
         let mut f = field(PLOT);
         f.obstacles
             .push(Obstacle::grid(Bounds::new(0.0, 169.5, 220.0, 170.5), false));
-        let b = placed(&place_series_names(&names, &mut f, true)[0]);
+        let b = placed(&SeriesNames::of(&names, &f).place(true)[0]);
         assert!(b.x1 >= 220.0, "{b:?}");
     }
 
@@ -1276,7 +1312,7 @@ mod tests {
                 lerp_at(&rise, x + 10.0) - 8.0,
             ))
         }));
-        let out = place_series_names(&line_names(std::slice::from_ref(&rise), 60.0), &mut f, true);
+        let out = SeriesNames::of(&line_names(std::slice::from_ref(&rise), 60.0), &f).place(true);
         let Outcome::Placed(spot) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -1298,7 +1334,7 @@ mod tests {
         let paths: Vec<Vec<(f64, f64)>> = [20.0, 80.0, 190.0]
             .map(|y| vec![(0.0, y), (400.0, y)])
             .to_vec();
-        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         let middle = placed(&out[1]);
         assert!(middle.y1 >= 80.0, "below, in the wider gap: {middle:?}");
     }
@@ -1308,7 +1344,7 @@ mod tests {
         // Two lines 6 px apart the whole way: every stretch is shared. A shared stretch ranks last, never blocks: the
         // names still seat, above the upper line and below the lower one.
         let level = |y: f64| vec![(0.0, y), (400.0, y)];
-        let out = place_series_names(&line_names(&[level(100.0), level(106.0)], 60.0), &mut field(PLOT), false);
+        let out = SeriesNames::of(&line_names(&[level(100.0), level(106.0)], 60.0), &field(PLOT)).place(false);
         assert!(out.iter().all(|o| matches!(o, Outcome::Placed(_))), "{out:?}");
     }
 
@@ -1317,7 +1353,7 @@ mod tests {
         // A line that crosses another on its left half and runs alone on its right: the name seats on the right.
         let own = vec![(0.0, 100.0), (400.0, 100.0)];
         let crosser = vec![(0.0, 60.0), (100.0, 140.0), (200.0, 60.0), (220.0, 20.0), (400.0, 20.0)];
-        let out = place_series_names(&line_names(&[own, crosser], 60.0), &mut field(PLOT), false);
+        let out = SeriesNames::of(&line_names(&[own, crosser], 60.0), &field(PLOT)).place(false);
         let name = placed(&out[0]);
         assert!(name.x1 >= 200.0, "beside the crossings, not its stretch alone: {name:?}");
     }
@@ -1328,7 +1364,7 @@ mod tests {
         let level = vec![(0.0, 100.0), (400.0, 100.0)];
         let mut gridded = field(PLOT);
         gridded.obstacles.push(Obstacle::grid(Bounds::new(0.0, 89.5, 400.0, 90.5), false));
-        let above = placed(&place_series_names(&line_names(&[level], 60.0), &mut gridded, true)[0]);
+        let above = placed(&SeriesNames::of(&line_names(&[level], 60.0), &gridded).place(true)[0]);
         assert!(above.y2 <= 100.0, "above: {above:?}");
     }
 
@@ -1343,7 +1379,7 @@ mod tests {
             })
             .collect();
         for (line, width) in [(slope, 24.0), (peak, 60.0)] {
-            let out = place_series_names(&line_names(&[line], width), &mut field(PLOT), true);
+            let out = SeriesNames::of(&line_names(&[line], width), &field(PLOT)).place(true);
             let Outcome::Placed(spot) = &out[0] else {
                 panic!("{:?}", out[0])
             };
@@ -1355,7 +1391,7 @@ mod tests {
     fn a_name_never_tilts_past_forty_degrees_and_follows_a_line_just_past_thirty() {
         // Nothing but a steep ramp: the name has nowhere level to go.
         let steep = vec![(100.0, 195.0), (200.0, 5.0)];
-        let out = place_series_names(&line_names(&[steep], 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&[steep], 60.0), &field(PLOT)).place(true);
         let (Outcome::Placed(spot) | Outcome::Collides(spot)) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -1365,12 +1401,7 @@ mod tests {
         // About 31°: one of two crossing lines, which name alike.
         let rise = vec![(0.0, 190.0), (300.0, 10.0), (400.0, 10.0)];
         let n = &line_names(&[rise], 60.0)[0];
-        let cands = candidates(
-            n,
-            &Along::of(n, true),
-            std::slice::from_ref(n),
-            &field(PLOT),
-        );
+        let cands = candidates(n, &Worked::of(n, std::slice::from_ref(n), &field(PLOT)), &[], true);
         assert!(cands.iter().any(|c| c.glyphs.is_some() && c.acceptable()));
     }
 
@@ -1382,12 +1413,7 @@ mod tests {
                 (180.0, 195.0 - 180.0 * degrees.to_radians().tan()),
             ];
             let n = &line_names(&[line], 60.0)[0];
-            candidates(
-                n,
-                &Along::of(n, true),
-                std::slice::from_ref(n),
-                &field(PLOT),
-            )
+            candidates(n, &Worked::of(n, std::slice::from_ref(n), &field(PLOT)), &[], true)
             .into_iter()
             .filter_map(|c| c.glyphs.map(|g| (c.off, g)))
             .collect::<Vec<_>>()
@@ -1411,12 +1437,7 @@ mod tests {
     fn a_name_along_its_line_only_adds_to_the_straight_boxes_it_could_take() {
         let rise = vec![(0.0, 180.0), (400.0, 60.0)];
         let n = &line_names(&[rise], 60.0)[0];
-        let cands = candidates(
-            n,
-            &Along::of(n, true),
-            std::slice::from_ref(n),
-            &field(PLOT),
-        );
+        let cands = candidates(n, &Worked::of(n, std::slice::from_ref(n), &field(PLOT)), &[], true);
         let straight = cands.iter().filter(|c| c.glyphs.is_none()).count();
         assert_eq!(straight, 6 * sample_xs(&[0.0, 400.0]).len());
         assert!(cands.iter().any(|c| c.glyphs.is_some()));
@@ -1460,7 +1481,7 @@ mod tests {
                     )));
             }
         }
-        let out = place_series_names(&names, &mut f, true);
+        let out = SeriesNames::of(&names, &f).place(true);
         for o in &out {
             let Outcome::Placed(spot) = o else {
                 panic!("{o:?}")
@@ -1473,11 +1494,12 @@ mod tests {
     fn every_sample_beside_a_gentle_line_has_its_twin_along_it() {
         let rise = vec![(0.0, 150.0), (400.0, 100.0)];
         let n = &line_names(&[rise], 60.0)[0];
-        let along = Along::of(n, true);
-        let cands = candidates(n, &along, std::slice::from_ref(n), &field(PLOT));
+        let f = field(PLOT);
+        let worked = Worked::of(n, std::slice::from_ref(n), &f);
+        let cands = candidates(n, &worked, &[], true);
         let spots = sample_xs(&[0.0, 400.0])
             .into_iter()
-            .flat_map(|x| [false, true].map(|below| along.at(n, 0, x, below).len()))
+            .flat_map(|x| [false, true].map(|below| worked.along(n, 0, x, below, true).len()))
             .filter(|count| *count > 0)
             .count();
         assert!(spots > 0);
@@ -1498,7 +1520,7 @@ mod tests {
                 geometry: Geometry::Line(vec![rise.clone()]),
                 one_ink: true, prefer_x: None,
             };
-            let out = place_series_names(std::slice::from_ref(&n), &mut field(PLOT), true);
+            let out = SeriesNames::of(std::slice::from_ref(&n), &field(PLOT)).place(true);
             let (Outcome::Placed(spot) | Outcome::Collides(spot)) = &out[0] else {
                 panic!("{text:?}: {:?}", out[0])
             };
@@ -1629,7 +1651,7 @@ mod tests {
                 }
             })
             .collect();
-        let out = place_series_names(&names, &mut field((540.0, 290.0)), true);
+        let out = SeriesNames::of(&names, &field((540.0, 290.0))).place(true);
         for (n, o) in names.iter().zip(&out) {
             let Outcome::Placed(spot) = o else {
                 panic!("{}: {o:?}", n.text)
@@ -1647,7 +1669,6 @@ mod tests {
     #[test]
     fn a_crest_outranks_open_room_and_more_room_counts_by_the_label_height() {
         let line = vec![vec![(0.0, 100.0), (400.0, 100.0)]];
-        let plot = Bounds::new(0.0, 0.0, PLOT.0, PLOT.1);
         let at = |y: f64, clear: f64, crest: f64| Cand {
             clear,
             crest,
@@ -1656,8 +1677,7 @@ mod tests {
                 None,
                 &line,
                 &[],
-                &plot,
-                &field(PLOT),
+                &Bounds::new(0.0, 0.0, PLOT.0, PLOT.1),
                 14.0, CLEARLY_OWN)
         };
         let law = Law::new(PLOT, 14.0, &[]);
@@ -1689,7 +1709,7 @@ mod tests {
         let paths: Vec<Vec<(f64, f64)>> = [20.0, 80.0, 190.0]
             .map(|y| vec![(0.0, y), (400.0, y)])
             .to_vec();
-        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         let (top, middle) = (placed(&out[0]), placed(&out[1]));
         assert!(top.y2 <= 20.0, "the top line is named above it: {top:?}");
         assert!(
@@ -1723,8 +1743,7 @@ mod tests {
                 one_ink: true, prefer_x: None,
             })
             .collect();
-        let along = Along::of(&names[0], true);
-        let cands = candidates(&names[0], &along, &names, &field((447.0, 270.0)));
+        let cands = candidates(&names[0], &Worked::of(&names[0], &names, &field((447.0, 270.0))), &[], true);
         assert!(cands.iter().any(|c| c.glyphs.is_some()));
         for glyphs in cands.iter().filter_map(|c| c.glyphs.as_ref()) {
             let angles = glyphs.iter().map(|(g, _)| g.angle);
@@ -1752,14 +1771,12 @@ mod tests {
             (469.6, 60.4),
         ]];
         let b = Bounds::new(438.2 - 16.0, 3.0, 438.2 + 16.0, 17.0);
-        let plot = Bounds::new(0.0, 0.0, 493.0, 292.0);
         let c = line_cand(
             &[curve::box_quad(&b)],
             None,
             &core,
             &[],
-            &plot,
-            &field((493.0, 292.0)),
+            &Bounds::new(0.0, 0.0, 493.0, 292.0),
             14.0, CLEARLY_OWN);
         assert!(
             !c.leans && !c.askew,
@@ -1780,8 +1797,7 @@ mod tests {
                 None,
                 &line,
                 &[],
-                &plot,
-                &field((493.0, 292.0)),
+                &Bounds::new(0.0, 0.0, 493.0, 292.0),
                 14.0, CLEARLY_OWN)
         };
         assert!(cand(3.0).crest == 0.0 && cand(10.0).crest > 0.0);
@@ -1799,8 +1815,7 @@ mod tests {
                 None,
                 &line,
                 &[],
-                &plot,
-                &field((493.0, 292.0)),
+                &Bounds::new(0.0, 0.0, 493.0, 292.0),
                 14.0, CLEARLY_OWN)
         };
         let dip = {
@@ -1816,8 +1831,7 @@ mod tests {
                 None,
                 &line,
                 &[],
-                &plot,
-                &field((493.0, 292.0)),
+                &Bounds::new(0.0, 0.0, 493.0, 292.0),
                 14.0, CLEARLY_OWN)
         };
         assert!(peak.crest > 0.0 && (peak.crest - dip.crest).abs() < EPS);
@@ -1853,7 +1867,7 @@ mod tests {
         let slope = vec![(0.0, 160.0), (400.0, 60.0)];
         let names = line_names(&[slope], 81.0);
         let place = |follow: bool| {
-            let mut out = place_series_names(&names, &mut field(PLOT), follow);
+            let mut out = SeriesNames::of(&names, &field(PLOT)).place(follow);
             if let (true, Some(Outcome::Placed(spot))) = (follow, out.first().cloned()) {
                 out[0] = Outcome::Collides(spot);
             }
@@ -1875,7 +1889,7 @@ mod tests {
         let zigzag: Vec<(f64, f64)> = (0..=20)
             .map(|k| (f64::from(k) * 20.0, if k % 2 == 0 { 140.0 } else { 100.0 }))
             .collect();
-        let out = place_series_names(&line_names(&[zigzag], 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&[zigzag], 60.0), &field(PLOT)).place(true);
         let (Outcome::Placed(spot) | Outcome::Collides(spot)) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -1899,8 +1913,8 @@ mod tests {
     #[test]
     fn two_crossing_lines_each_name_clears_every_stroke_and_stays_nearer_its_own() {
         let paths = crossing();
-        let mut f = field(PLOT);
-        let out = place_series_names(&line_names(&paths, 60.0), &mut f, true);
+        let f = field(PLOT);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &f).place(true);
         for (i, o) in out.iter().enumerate() {
             let Outcome::Placed(spot) = o else {
                 panic!("series {i} is {o:?}")
@@ -1921,7 +1935,7 @@ mod tests {
     fn a_name_reads_clearly_nearer_its_own_line_than_any_other() {
         let values = [[40.0, 42.0, 30.0, 22.0, 18.0], [3.0, 5.0, 7.0, 9.0, 16.0], [20.0, 22.0, 18.0, 16.0, 14.0], [12.0, 11.0, 13.0, 12.0, 12.0], [2.0, 3.0, 3.0, 4.0, 5.0]];
         let paths: Vec<Vec<(f64, f64)>> = values.iter().map(|series| series.iter().enumerate().map(|(x, v)| (128.0 * x as f64, 128.0 - 2.84 * v)).collect()).collect();
-        let out = place_series_names(&line_names(&paths, 42.0), &mut field((512.0, 128.0)), true);
+        let out = SeriesNames::of(&line_names(&paths, 42.0), &field((512.0, 128.0))).place(true);
         for (i, o) in out.iter().enumerate() {
             let Outcome::Placed(spot) = o else { continue };
             let c = match &spot.glyphs {
@@ -1939,7 +1953,7 @@ mod tests {
     #[test]
     fn lines_drawn_on_one_path_both_take_their_names() {
         let path = vec![(0.0, 100.0), (400.0, 100.0)];
-        let out = place_series_names(&line_names(&[path.clone(), path], 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&[path.clone(), path], 60.0), &field(PLOT)).place(true);
         assert!(out.iter().all(|o| matches!(o, Outcome::Placed(_))));
     }
 
@@ -1947,7 +1961,7 @@ mod tests {
     fn crossing_lines_split_the_plot_high_line_names_its_left_low_line_its_right() {
         // paths[1] (EMEA) starts high and falls; paths[0] (North America) starts low and rises.
         let paths = crossing();
-        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         let (north_america, emea) = (placed(&out[0]), placed(&out[1]));
         let inset = side_inset(PLOT.0, 14.0);
         assert!(emea.x2 < PLOT.0 / 2.0, "EMEA {emea:?}");
@@ -1964,7 +1978,7 @@ mod tests {
     fn a_name_keeps_off_the_plot_sides_when_an_interior_spot_is_acceptable() {
         // The line is highest and most open at its right end, which is against the side.
         let paths = vec![vec![(0.0, 180.0), (400.0, 20.0)]];
-        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         let inset = side_inset(PLOT.0, 14.0);
@@ -1983,7 +1997,7 @@ mod tests {
             (200.0, 60.0),
             (400.0, 60.0),
         ]];
-        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         let (Outcome::Placed(spot) | Outcome::Collides(spot)) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -2000,7 +2014,7 @@ mod tests {
         let paths: Vec<Vec<(f64, f64)>> = [40.0, 100.0, 160.0]
             .map(|y| vec![(0.0, y), (400.0, y)])
             .to_vec();
-        let out = place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         let xs: Vec<f64> = out
             .iter()
             .map(|o| (placed(o).x1 + placed(o).x2) / 2.0)
@@ -2034,8 +2048,8 @@ mod tests {
     #[test]
     fn each_stacked_name_lies_wholly_inside_its_own_band() {
         let names = bands(&[60.0, 40.0, 30.0]);
-        let mut f = field(PLOT);
-        let out = place_series_names(&names, &mut f, true);
+        let f = field(PLOT);
+        let out = SeriesNames::of(&names, &f).place(true);
         for (n, o) in names.iter().zip(&out) {
             let b = placed(o);
             assert!(matches!(o, Outcome::Placed(_)), "{o:?}");
@@ -2067,7 +2081,7 @@ mod tests {
             geometry: Geometry::Band(runs),
             one_ink: true, prefer_x: None,
         }];
-        let out = place_series_names(&names, &mut field(PLOT), true);
+        let out = SeriesNames::of(&names, &field(PLOT)).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!(((b.x1 + b.x2) / 2.0 - 300.0).abs() < EPS, "{b:?}");
@@ -2080,7 +2094,7 @@ mod tests {
         let rule = Bounds::new(0.0, 84.0, 400.0, 84.0);
         let mut f = field(PLOT);
         f.obstacles.push(Obstacle::annotation(rule));
-        let out = place_series_names(&line_names(&paths, 60.0), &mut f, true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &f).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         let gap = (rule.y1 - b.y2).max(b.y1 - rule.y2);
@@ -2095,7 +2109,7 @@ mod tests {
         let band = Bounds::new(0.0, 0.0, 400.0, 28.0);
         let mut f = field((400.0, 90.0));
         f.obstacles.push(Obstacle::annotation(band));
-        let out = place_series_names(&line_names(&paths, 60.0), &mut f, true);
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &f).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!(b.y1 > 40.0, "{b:?}");
@@ -2130,14 +2144,22 @@ mod tests {
         ];
         // The line of A sits at y=60; the joined B segment (150,20)-(250,100) crosses it at x=200,
         // and its box region (x 170..230) would be refused if the segment counted.
-        let mut f = field((400.0, 120.0));
-        let out = place_series_names(&names, &mut f, true);
+        let f = field((400.0, 120.0));
+        let out = SeriesNames::of(&names, &f).place(true);
         assert!(
             out.iter().all(|o| matches!(o, Outcome::Placed(_))),
             "{out:?}"
         );
         let open = |b: Bounds| runs_box_distance(&[vec![(150.0, 20.0), (250.0, 100.0)]], &b);
-        let reaches_gap = candidates(&names[0], &Along::of(&names[0], true), &names, &f)
+        let labels: Vec<Obstacle> = out
+            .iter()
+            .flat_map(|o| match o {
+                Outcome::Placed(spot) | Outcome::Collides(spot) => spot.boxes(),
+                Outcome::Thin | Outcome::TooThin => vec![],
+            })
+            .map(Obstacle::label)
+            .collect();
+        let reaches_gap = candidates(&names[0], &Worked::of(&names[0], &names, &f), &labels, true)
             .iter()
             .any(|c| c.acceptable() && c.b.x1 > 160.0 && c.b.x2 < 240.0 && open(c.b) < LINE_PAD);
         assert!(reaches_gap, "a name beside the gap is acceptable");
@@ -2164,16 +2186,16 @@ mod tests {
 
     #[test]
     fn an_acceptable_spot_at_the_preferred_x_wins_over_the_law() {
-        let unpreferred = placed(&place_series_names(&flat(None), &mut field(PLOT), true)[0]);
+        let unpreferred = placed(&SeriesNames::of(&flat(None), &field(PLOT)).place(true)[0]);
         assert!(!holds(&unpreferred, 330.0), "{unpreferred:?}");
-        let out = place_series_names(&flat(Some(330.0)), &mut field(PLOT), true);
+        let out = SeriesNames::of(&flat(Some(330.0)), &field(PLOT)).place(true);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!(centered_on(&placed(&out[0]), 330.0), "{:?}", out[0]);
     }
 
     #[test]
     fn a_preferred_x_at_the_plot_side_centers_as_near_as_the_plot_allows() {
-        let out = place_series_names(&flat(Some(PLOT.0)), &mut field(PLOT), true);
+        let out = SeriesNames::of(&flat(Some(PLOT.0)), &field(PLOT)).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!((b.x2 - PLOT.0).abs() < EPS, "{b:?}");
@@ -2189,7 +2211,7 @@ mod tests {
             geometry: Geometry::Line(vec![vec![(0.0, 190.0), (400.0, 10.0)]]),
             one_ink: true, prefer_x: Some(200.0),
         }];
-        let out = place_series_names(&names, &mut field(PLOT), false);
+        let out = SeriesNames::of(&names, &field(PLOT)).place(false);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!(centered_on(&placed(&out[0]), 200.0), "{:?}", out[0]);
     }
@@ -2205,7 +2227,7 @@ mod tests {
             geometry: Geometry::Line(vec![vec![(0.0, 100.0), (200.0, 100.0), (400.0, 20.0)]]),
             one_ink: true, prefer_x: Some(200.0),
         }];
-        let b = placed(&place_series_names(&names, &mut field(PLOT), false)[0]);
+        let b = placed(&SeriesNames::of(&names, &field(PLOT)).place(false)[0]);
         assert!(centered_on(&b, 200.0), "{b:?}");
         assert!(b.y1 > 100.0, "below the line: {b:?}");
     }
@@ -2222,7 +2244,7 @@ mod tests {
             geometry: Geometry::Line(vec![vec![(100.0, 190.0), (300.0, -170.0)]]),
             one_ink: true, prefer_x: Some(200.0),
         }];
-        let b = placed(&place_series_names(&names, &mut field(PLOT), true)[0]);
+        let b = placed(&SeriesNames::of(&names, &field(PLOT)).place(true)[0]);
         assert!(
             (b.x1 - 200.0).abs() < EPS || (b.x2 - 200.0).abs() < EPS,
             "{b:?}"
@@ -2234,7 +2256,7 @@ mod tests {
         let mut f = field(PLOT);
         f.obstacles
             .push(Obstacle::label(Bounds::new(280.0, 0.0, 318.0, PLOT.1)));
-        let out = place_series_names(&flat(Some(330.0)), &mut f, true);
+        let out = SeriesNames::of(&flat(Some(330.0)), &f).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!((b.x1 - 330.0).abs() < EPS, "{b:?}");
@@ -2245,7 +2267,7 @@ mod tests {
         let mut f = field(PLOT);
         f.obstacles
             .push(Obstacle::label(Bounds::new(300.0, 0.0, 360.0, PLOT.1)));
-        let out = place_series_names(&flat(Some(330.0)), &mut f, true);
+        let out = SeriesNames::of(&flat(Some(330.0)), &f).place(true);
         let b = placed(&out[0]);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!(b.x2 <= 300.0 || b.x1 >= 360.0, "{b:?}");
@@ -2253,8 +2275,8 @@ mod tests {
 
     #[test]
     fn a_preferred_x_no_run_covers_adds_no_spot() {
-        let unpreferred = place_series_names(&flat(None), &mut field(PLOT), true);
-        let off_the_data = place_series_names(&flat(Some(900.0)), &mut field(PLOT), true);
+        let unpreferred = SeriesNames::of(&flat(None), &field(PLOT)).place(true);
+        let off_the_data = SeriesNames::of(&flat(Some(900.0)), &field(PLOT)).place(true);
         assert_eq!(unpreferred, off_the_data);
     }
 
@@ -2262,7 +2284,7 @@ mod tests {
     fn a_name_pinned_on_a_gentle_line_follows_the_line_at_its_preferred_x() {
         let mut names = line_names(&[vec![(0.0, 160.0), (400.0, 80.0)]], 60.0);
         names[0].prefer_x = Some(200.0);
-        let out = place_series_names(&names, &mut field(PLOT), true);
+        let out = SeriesNames::of(&names, &field(PLOT)).place(true);
         let Outcome::Placed(spot) = &out[0] else {
             panic!("{:?}", out[0])
         };
@@ -2277,7 +2299,7 @@ mod tests {
     fn a_band_name_honors_its_preferred_x() {
         let mut names = bands(&[60.0]);
         names[0].prefer_x = Some(330.0);
-        let out = place_series_names(&names, &mut field(PLOT), true);
+        let out = SeriesNames::of(&names, &field(PLOT)).place(true);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
         assert!(centered_on(&placed(&out[0]), 330.0), "{:?}", out[0]);
     }
@@ -2292,7 +2314,7 @@ mod tests {
         ];
         let mut names = line_names(&paths, 60.0);
         names[1].prefer_x = Some(200.0);
-        let out = place_series_names(&names, &mut field(PLOT), true);
+        let out = SeriesNames::of(&names, &field(PLOT)).place(true);
         assert!(centered_on(&placed(&out[1]), 200.0), "{:?}", out[1]);
         assert!(matches!(out[1], Outcome::Placed(_)), "{:?}", out[1]);
     }
@@ -2300,8 +2322,8 @@ mod tests {
     #[test]
     fn a_band_shorter_than_the_text_is_thin_and_one_under_two_pixels_is_too_thin() {
         let names = bands(&[60.0, 9.0, 1.5]);
-        let mut f = field(PLOT);
-        let out = place_series_names(&names, &mut f, true);
+        let f = field(PLOT);
+        let out = SeriesNames::of(&names, &f).place(true);
         assert!(matches!(out[0], Outcome::Placed(_)));
         assert_eq!(out[1], Outcome::Thin);
         assert_eq!(out[2], Outcome::TooThin);
@@ -2322,7 +2344,7 @@ mod tests {
             geometry: Geometry::Band(runs),
             one_ink: true, prefer_x: None,
         }];
-        let out = place_series_names(&names, &mut field(PLOT), true);
+        let out = SeriesNames::of(&names, &field(PLOT)).place(true);
         assert!(matches!(out[0], Outcome::Collides(_)), "{:?}", out[0]);
     }
 
@@ -2336,8 +2358,8 @@ mod tests {
                 ]
             })
             .collect();
-        let mut f = field((400.0, 40.0));
-        let out = place_series_names(&line_names(&paths, 60.0), &mut f, true);
+        let f = field((400.0, 40.0));
+        let out = SeriesNames::of(&line_names(&paths, 60.0), &f).place(true);
         assert!(
             out.iter().all(|o| matches!(o, Outcome::Collides(_))),
             "{out:?}"
@@ -2345,9 +2367,32 @@ mod tests {
     }
 
     #[test]
+    fn seats_worked_out_for_one_pass_place_the_names_of_the_next_as_fresh_ones_do() {
+        let mut names = line_names(
+            &[
+                vec![(0.0, 180.0), (150.0, 150.0), (400.0, 40.0)],
+                vec![(0.0, 30.0), (200.0, 90.0), (400.0, 170.0)],
+                vec![(0.0, 100.0), (120.0, 60.0), (260.0, 130.0), (400.0, 110.0)],
+            ],
+            60.0,
+        );
+        names[0].prefer_x = Some(300.0);
+        names.push(Name { owner: 3, size: (60.0, 14.0), text: TEN.into(), edges: even(60.0), geometry: Geometry::Band(vec![(0.0, 150.0, 200.0), (400.0, 120.0, 200.0)]), one_ink: true, prefer_x: None });
+        let crowded = Field { obstacles: vec![Obstacle::mark(Bounds::new(270.0, 70.0, 340.0, 115.0)), Obstacle::grid(Bounds::new(0.0, 99.5, 400.0, 100.5), false)], ..field(PLOT) };
+        for f in [field(PLOT), crowded] {
+            let shared = SeriesNames::of(&names, &f);
+            let passes = [false, true, false, true].map(|follow| shared.place(follow));
+            let fresh = [false, true, false, true].map(|follow| SeriesNames::of(&names, &f).place(follow));
+            assert_eq!(passes, fresh);
+            assert!(passes[1].iter().any(|o| matches!(o, Outcome::Placed(s) if s.glyphs.is_some())), "no name follows its line");
+            assert!(passes[0].iter().all(|o| matches!(o, Outcome::Placed(s) if s.glyphs.is_none())), "a straight pass follows a line");
+        }
+    }
+
+    #[test]
     fn the_same_input_places_the_same_names() {
         let paths = crossing();
-        let run = || place_series_names(&line_names(&paths, 60.0), &mut field(PLOT), true);
+        let run = || SeriesNames::of(&line_names(&paths, 60.0), &field(PLOT)).place(true);
         assert_eq!(run(), run());
     }
 
@@ -2381,7 +2426,7 @@ mod tests {
             n.text = name.into();
             n.edges = (0..=name.len()).map(|k| w * k as f64 / name.len() as f64).collect();
         }
-        let out = place_series_names(&lines, &mut field((585.0, 265.0)), false);
+        let out = SeriesNames::of(&lines, &field((585.0, 265.0))).place(false);
         let west = placed(&out[2]);
         let center = (west.x1 + west.x2) / 2.0;
         assert!((center - 214.7).abs() <= 14.0, "West {west:?} sits off the middle of its stretch");

@@ -38,11 +38,6 @@ pub fn baseline_rise(font_size: f64, baseline: &str) -> f64 {
     -rise(font_size, baseline)
 }
 
-/// How far a `middle`-baselined text hangs above its anchor.
-pub fn middle_rise(font_size: f64) -> f64 {
-    -rise(font_size, "middle")
-}
-
 /// How far inside a numeral's digit run a centered label keeps its anchor.
 const NUMERAL_GUARD: f64 = 2.0;
 

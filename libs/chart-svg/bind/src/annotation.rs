@@ -490,11 +490,6 @@ pub fn bake_one(context: &Context, plotted: Plotted<'_>, annotations: &[Annotati
     Ok((lists.remove(0), gaps))
 }
 
-/// A plot's per-panel annotation lists for a chart with one panel: none where it has no annotation.
-pub fn one_panel(baked: Vec<bound::Annotation>) -> Vec<Vec<bound::Annotation>> {
-    if baked.is_empty() { Vec::new() } else { vec![baked] }
-}
-
 /// `{{ value }}`: the one value a mark prints, y's else x's.
 fn single_value(x: &Option<AnnotationAnchor>, y: &Option<AnnotationAnchor>) -> Option<AnnotationScalar> {
     fn single(anchor: &Option<AnnotationAnchor>) -> Option<AnnotationScalar> {

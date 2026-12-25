@@ -169,7 +169,8 @@ pub fn register(name: &str, spec: ScaleSpec) {
 }
 
 /// Registers how the axis `name` lays out its labels, for the expressions that read `item`.
-pub fn register_axis(name: &str, spec: AxisSpec) {
+#[cfg(test)]
+pub(crate) fn register_axis(name: &str, spec: AxisSpec) {
     VIEW.with(|v| {
         let mut v = v.borrow_mut();
         if v.on {
@@ -179,7 +180,8 @@ pub fn register_axis(name: &str, spec: AxisSpec) {
 }
 
 /// Registers a linear scale over `[lo, hi]`.
-pub fn register_linear(name: &str, lo: f64, hi: f64, span: Span) {
+#[cfg(test)]
+pub(crate) fn register_linear(name: &str, lo: f64, hi: f64, span: Span) {
     register(name, ScaleSpec { kind: Kind::Linear, domain: vec![Val::Num(lo), Val::Num(hi)], span });
 }
 
@@ -188,15 +190,9 @@ fn category_domain(domain: &[String]) -> Result<Vec<Val>, String> {
     domain.iter().map(|c| Val::string(c.clone()).map_err(|e| super::describe(&e, "a category", c))).collect()
 }
 
-/// Registers a point scale over the categories `domain`.
-pub fn register_point(name: &str, domain: &[String], span: Span) -> Result<(), String> {
-    let kind = Kind::Point { padding_outer: 0.0 };
-    register(name, ScaleSpec { kind, domain: category_domain(domain)?, span });
-    Ok(())
-}
-
 /// Registers a time scale over `[lo, hi]` epoch milliseconds, which the render pins to UTC.
-pub fn register_utc(name: &str, lo_ms: f64, hi_ms: f64, span: Span) {
+#[cfg(test)]
+pub(crate) fn register_utc(name: &str, lo_ms: f64, hi_ms: f64, span: Span) {
     register(name, ScaleSpec { kind: Kind::Utc, domain: vec![Val::Date(lo_ms), Val::Date(hi_ms)], span });
 }
 
@@ -217,11 +213,6 @@ pub fn register_point_padded(name: &str, domain: &[String], padding: f64, span: 
     let kind = Kind::Point { padding_outer: padding };
     register(name, ScaleSpec { kind, domain: category_domain(domain)?, span });
     Ok(())
-}
-
-/// Registers a log scale over `[lo, hi]`.
-pub fn register_log(name: &str, lo: f64, hi: f64, span: Span) {
-    register(name, ScaleSpec { kind: Kind::Log, domain: vec![Val::Num(lo), Val::Num(hi)], span });
 }
 
 /// Registers a band scale over the categories `domain`, with d3's padding fractions.
@@ -253,7 +244,8 @@ pub fn with_scale<R>(name: &str, read: impl FnOnce(&mut Scale) -> R) -> Option<R
 }
 
 /// The rows of the chart's one source dataset, as the tuples Vega-Lite's `source_0` holds.
-pub fn set_rows(rows: &[serde_json::Map<String, serde_json::Value>]) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn set_rows(rows: &[serde_json::Map<String, serde_json::Value>]) -> Result<(), String> {
     fn lift(v: &serde_json::Value) -> Result<Val, String> {
         Ok(match v {
             serde_json::Value::Null => Val::Null,
@@ -393,12 +385,4 @@ fn item_of(spec: &AxisSpec, g: &Geom) -> Val {
         ("limit", num(style.limit)),
     ];
     Val::Object(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
-}
-
-/// An anchor name a family paints with, as the `&'static str` an [`AxisSpec`] holds.
-pub fn anchor(name: &str) -> Result<&'static str, String> {
-    ["left", "right", "center", "top", "middle", "bottom"]
-        .into_iter()
-        .find(|known| *known == name)
-        .ok_or_else(|| format!("label anchor {name:?} is not a Vega align or baseline"))
 }

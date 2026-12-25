@@ -68,18 +68,6 @@ impl TimePart {
             TimePart::HourOfDay => base as f64 + f64::from(clock_hour(day)) / 24.0,
         }
     }
-
-    /// The strftime spec Vega-Lite's own axis format paints the part with
-    /// (`timeUnitSpecifier`).
-    pub fn format_spec(self) -> &'static str {
-        match self {
-            TimePart::MonthOfYear => "%b",
-            TimePart::DayOfWeek => "%a",
-            TimePart::DayOfMonth => "%d",
-            TimePart::DayOfYear => "%j",
-            TimePart::HourOfDay => "%H:00",
-        }
-    }
 }
 
 impl TimeUnit {
@@ -88,18 +76,6 @@ impl TimeUnit {
     /// only grains `resolve_cartesian_x_type` flips to ordinal under one).
     pub fn is_fiscal_sensitive(self) -> bool {
         matches!(self, TimeUnit::Year | TimeUnit::YearQuarter)
-    }
-
-    /// The calendar unit `ResolvedAxisStyle.grain_formats` keys by
-    /// (`GRAIN_FORMAT_NAMES`); a day has no `date_<grain>` name.
-    pub fn grain_unit(self) -> Option<&'static str> {
-        match self {
-            TimeUnit::Year => Some("year"),
-            TimeUnit::YearQuarter => Some("yearquarter"),
-            TimeUnit::YearMonth => Some("yearmonth"),
-            TimeUnit::YearWeek => Some("yearweek"),
-            TimeUnit::YearMonthDate => None,
-        }
     }
 }
 
@@ -154,18 +130,8 @@ pub fn next_bucket(date: (i32, u8, u8), tu: TimeUnit) -> (i32, u8, u8) {
 }
 
 
-/// `(min, max)` of `days`; `None` for fewer than two or a zero span, which d3 centers instead.
-pub fn extent_of(days: &[f64]) -> Option<(f64, f64)> {
-    if days.len() < 2 {
-        return None;
-    }
-    let d0 = days.iter().copied().fold(f64::INFINITY, f64::min);
-    let dn = days.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    (dn > d0).then_some((d0, dn))
-}
 
-
-/// [`time_unit_floor`] on a day number: the day the enclosing bucket of `tu` starts, a week's the active week start's.
+/// The floor of a day number: the day the enclosing bucket of `tu` starts, a week's the active week start's.
 pub fn floor_day(week_start: u8, day: i64, tu: TimeUnit) -> i64 {
     let (y, m, d) = civil_from_days(day);
     if tu == TimeUnit::YearWeek {
@@ -470,30 +436,6 @@ fn detect_cadence(dates: &[(i32, u8, u8)]) -> Option<TimeUnit> {
     None
 }
 
-/// The engine's `infer_vega_type_from_data` — the
-/// STRUCTURAL gate that decides whether an x field's raw string SHAPE is
-/// even a temporal/date-like candidate before `detect_time_unit`'s own
-/// (looser) semantic parser ever runs. Distinct from `parse_iso_date`: a
-/// bare 4-digit year string like `"1000"` PARSES fine (year, month=1,
-/// day=1) but fails every structural pattern here (no separator at all),
-/// so it never reaches `detect_time_unit` at all and the axis stays
-/// nominal (the engine's own `aria-label` reads
-/// "X-axis for a discrete scale", never temporal) -- unless
-/// `is_year_shaped` first rewrites it.
-///
-/// Samples only the first `min(10, len)` values, as Python's own
-/// `sample_values = ...[:min(10, len(data))]` — this port's caller passes
-/// the DEDUPED x domain rather than the raw row order the engine samples,
-/// which agrees whenever a column's shape is homogeneous (every swept
-/// case's is; a column mixing shapes is not a case either side models).
-pub fn x_values_are_temporal_candidates(values: &[&str]) -> bool {
-    let sample = &values[..values.len().min(10)];
-    if sample.is_empty() {
-        return false;
-    }
-    sample.iter().all(|v| is_standard_date_shape(v) || is_date_like_shape(v))
-}
-
 /// `infer_vega_type_from_data`'s verdict over a field's first ten sampled
 /// cells. A field absent from the first row is nominal; an all-null sample
 /// is vacuously quantitative (`vega_infers_quantitative`). A string cell is
@@ -629,14 +571,6 @@ pub fn x_is_standard_date(types: &ColumnTypes, field: &str, values: &[&str]) -> 
         return Ok(!values.is_empty());
     }
     Ok(x_values_are_standard_dates(values))
-}
-
-/// [`x_values_are_temporal_candidates`] for the x column `field`, as [`x_is_standard_date`].
-pub fn x_is_temporal_candidate(types: &ColumnTypes, field: &str, values: &[&str]) -> Result<bool, String> {
-    if types.get(field)?.is_temporal() {
-        return Ok(!values.is_empty());
-    }
-    Ok(x_values_are_temporal_candidates(values))
 }
 
 /// `is_date_like_string` — the
@@ -1354,52 +1288,6 @@ pub fn complete_ordinal_rows(context: &crate::context::Context,
         }
     }
     Ok(out)
-}
-
-/// Per-index utc-scale position fractions for a temporal domain: the
-/// days normalized over the domain EXTENT — Vega's utc domain
-/// is a min/max field aggregate (`domain: {fields: [...]}` in the compiled
-/// specs), order-independent, so an unsorted or ragged multi-series union
-/// still maps every value inside [0, 1]. `None` when any entry fails to
-/// parse or the extent is degenerate.
-pub fn utc_position_fractions(domain: &Dates) -> Option<Vec<f64>> {
-    let extent = utc_domain_extent(domain)?;
-    domain.day.iter().map(|day| day.map(|day| frac_of(day, extent))).collect()
-}
-
-/// `(min, max)` of a UTC domain in days-since-epoch — [`utc_position_fractions`]'s
-/// extent, exposed so a caller can evaluate OTHER dates' fractions against
-/// the same span (L9: the vertex domain floors to the week start, but the
-/// opener labels' own raw dates are positioned against that floored
-/// extent, not their own). `None` on the same guards as
-/// `utc_position_fractions` (fewer than 2 entries, a parse failure, or a
-/// degenerate span).
-pub fn utc_domain_extent(domain: &Dates) -> Option<(f64, f64)> {
-    let days: Vec<f64> = domain.day.iter().copied().collect::<Option<_>>()?;
-    extent_of(&days)
-}
-
-/// Position fraction of `day` within an `extent` from [`extent_of`]. A day
-/// outside the domain that produced the extent falls outside `[0, 1]`
-/// (Vega drops an axis label whose scale position lands outside the range,
-/// which is the engine's actual behavior for a raw weekly opener past the
-/// floored domain's own end).
-pub fn frac_of(day: f64, extent: (f64, f64)) -> f64 {
-    (day - extent.0) / (extent.1 - extent.0)
-}
-
-/// The instant Vega-Lite's `timeUnit` transform puts a row at: its date
-/// floored to the enclosing bucket of the encoding's grain — a Sunday for
-/// `yearweek` (d3's `utcSunday.floor`), the 1st of the month, of the calendar quarter
-/// or of the year for the coarser grains (`utcyearmonth` and friends floor
-/// to the CALENDAR bucket whatever the fiscal start), the day itself for
-/// `yearmonthdate`. A column grained by position already sits on bucket
-/// starts; one grained by cadence ([`detect_cadence`]) does not, and its
-/// marks, gridlines and scale domain all sit on the floored dates.
-pub fn time_unit_floor(context: &crate::context::Context, (y, m, d): (i32, u8, u8), tu: TimeUnit) -> (String, f64) {
-    let floored = floor_day(context.week_start, days_from_civil(y, m, d), tu);
-    let (fy, fm, fd) = civil_from_days(floored);
-    (format!("{fy:04}-{fm:02}-{fd:02}"), floored as f64)
 }
 
 /// The closest pair of distinct days among `days`, each carrying its own `tag`: the pair a continuous bar's width is

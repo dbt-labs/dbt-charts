@@ -34,7 +34,6 @@ use d3rs::vega_symbol::VegaSymbol;
 use crate::conditional::matching;
 use crate::legend_position::Placement;
 use crate::bound::{Basemap, CategoryExcess, Empty, EmptyCard, Failure, Family, GradientKey, Href, KeyRun, Look, MapKey, Point, PointMap, SizeDomain, SizeFootnote, SizeKey, SizePaint, SizeScale, SymbolKey};
-use crate::legend_numerals::legend_numerals;
 use crate::category_colors::{scale_for, series_colors, CategoryColorScale};
 use crate::color_scale::{ContinuousColor, ScaleTarget};
 use crate::derived::Placed;
@@ -658,17 +657,7 @@ impl Marks<'_> {
         let mark = point_style(placed);
         let size_key = if size_field.is_some() || self.collapse {
             // No drawn row leaves the scale's domain empty: the legend keeps its title alone.
-            let (values, labels) = if size_values.is_empty() {
-                (Vec::new(), Vec::new())
-            } else if self.collapse {
-                // A count keys whole numbers.
-                let mut values = d3rs::ticks::legend_ticks(0.0, size_scale.domain.bounds().1, 5, Some(1.0));
-                values.retain(|&count| count > 0.0);
-                let labels = legend_numerals(context, &size_scale.format, &values, true)?;
-                (values, labels)
-            } else {
-                size_scale.ladder(context)?
-            };
+            let (values, labels) = if size_values.is_empty() { (Vec::new(), Vec::new()) } else { size_scale.ladder(context, self.collapse.then_some(1.0))? };
             let areas = values.iter().map(|&v| size_scale.area(v)).collect();
             let paint = match (mark.filled, color_field.is_some()) {
                 (true, true) => SizePaint::Black,
@@ -889,12 +878,12 @@ mod tests {
     fn a_size_ladder_skips_the_zero_tick_and_groups_thousands() {
     let context = &Context::default();
         let linear = |max: f64| SizeScale { title: String::new(), domain: SizeDomain::of([max], SizeScaleType::Linear), format: crate::formats::ResolvedFormat { spec: ",".to_string(), ..crate::formats::ResolvedFormat::default() }, style: SizeScaleStyle { range: AreaRange { low: 0.0, high: 1000.0 }, r#type: SizeScaleType::Linear }, by_row: Default::default(), footnote: None };
-        let (values, labels) = linear(35.0).ladder(context).unwrap();
+        let (values, labels) = linear(35.0).ladder(context, None).unwrap();
         assert_eq!(values, vec![10.0, 20.0, 30.0]);
         assert_eq!(labels.last().unwrap().as_ref(), "30");
-        let (_, labels) = linear(4_500_000.0).ladder(context).unwrap();
+        let (_, labels) = linear(4_500_000.0).ladder(context, None).unwrap();
         assert_eq!(labels.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), vec!["1,000,000", "2,000,000", "3,000,000", "4,000,000"]);
-        let counts = legend_numerals(context, &linear(1.0).format, &[500.0, 1000.0], true).unwrap();
+        let counts = crate::legend_numerals::legend_numerals(context, &linear(1.0).format, &[500.0, 1000.0], true).unwrap();
         assert_eq!(counts.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), vec!["500", "1,000"]);
     }
 

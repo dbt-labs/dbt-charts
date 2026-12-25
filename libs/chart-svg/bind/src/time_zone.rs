@@ -157,12 +157,6 @@ pub fn named(name: &str) -> Result<TimeZone, jiff::Error> {
     TimeZone::get(name)
 }
 
-/// The payload's IANA zone name.
-pub fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<TimeZone, D::Error> {
-    let name: String = serde::Deserialize::deserialize(deserializer)?;
-    named(&name).map_err(|e| serde::de::Error::custom(format!("time_zone {name:?}: {e}")))
-}
-
 /// The zone a payload without `time_zone` prints in.
 pub fn utc() -> TimeZone {
     TimeZone::UTC

@@ -318,15 +318,6 @@ pub fn mixed_fraction_depths(locale: &NumberLocale, digit_spec: &str, values: &[
     Ok(false)
 }
 
-/// The spec Vega's axes and legends print ticks `step` apart with
-/// ([`d3rs::format::vega_precision_fixed`]): `,f` at d3's default precision where it is NaN.
-pub fn vega_tick_spec(step: f64) -> String {
-    match d3rs::format::vega_precision_fixed(step) {
-        Some(precision) => format!(",.{precision}f"),
-        None => ",f".to_string(),
-    }
-}
-
 /// The value a [`d3_format`] result (`".0f"`, `".1~f"`: no grouping) reads as,
 /// under `locale`'s numerals, decimal mark and minus sign.
 pub fn parse_printed(locale: &NumberLocale, text: &str) -> Result<f64, String> {
@@ -350,6 +341,7 @@ pub fn parse_printed(locale: &NumberLocale, text: &str) -> Result<f64, String> {
 
 /// The en-US definition as a payload carries it, for a `board_style` a test
 /// hand-builds.
+#[cfg(any(test, feature = "test-support"))]
 pub fn en_us_wire() -> serde_json::Value {
     serde_json::from_str(EN_US_WIRE).expect("data/format_locale_en_us.json is valid JSON")
 }

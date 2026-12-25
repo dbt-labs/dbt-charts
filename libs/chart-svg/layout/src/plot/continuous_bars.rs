@@ -1,7 +1,7 @@
 //! The bars of a continuous x: the width ladder a mark's sizing keys feed, a layer's own sizing on the shared scale, the box each
 //! bar stands in, and the warning for bars wider than the closest two x values are apart.
 
-use bind::plot::bar_width::{bar_px, ContinuousWidth};
+use bind::plot::bar_width::ContinuousWidth;
 use diagnostic::{codes, Diagnostic};
 use serde_json::json;
 
@@ -12,37 +12,6 @@ pub struct BarSizing {
     pub gap: Option<f64>,
     pub min_size: Option<f64>,
     pub max_size: Option<f64>,
-}
-
-/// [`ContinuousWidth`] of `sizing`. `gap`/`min_size` are required only when `size` is unset, so a
-/// payload missing one is a contract violation, never a default.
-pub fn continuous_width(sizing: &BarSizing) -> Result<ContinuousWidth, String> {
-    match sizing.size {
-        Some(_) => Ok(ContinuousWidth::ladder(sizing.size, 0.0, 0.0, sizing.max_size)),
-        None => Ok(ContinuousWidth::ladder(
-            None,
-            sizing.gap.ok_or("bar: style.mark.gap absent (theme required when mark.size is unset)")?,
-            sizing.min_size.ok_or("bar: style.mark.min_size absent (theme required when mark.size is unset)")?,
-            sizing.max_size,
-        )),
-    }
-}
-
-/// A bar layer's width on the shared x scale: its own ladder over the closest pair of its own x values, `min_step` in x units.
-pub struct LayerBarSizing {
-    width: ContinuousWidth,
-    min_step: f64,
-}
-
-impl LayerBarSizing {
-    pub fn new(sizing: &BarSizing, min_step: f64) -> Result<Self, String> {
-        Ok(Self { width: continuous_width(sizing)?, min_step })
-    }
-
-    /// The layer's bar width on a plot `plot` px across whose x domain is `domain`.
-    pub fn at(&self, plot: f64, domain: (f64, f64)) -> f64 {
-        bar_px(&self.width, self.min_step, plot, domain)
-    }
 }
 
 /// One bar's horizontal extent in plot pixels, and the x its value label centers on.
@@ -62,16 +31,7 @@ pub fn place_bars(xs: impl IntoIterator<Item = f64>, (x_lo, x_hi): (f64, f64), b
         .collect()
 }
 
-/// `WARN-BAR-BAND-WIDTH-TOO-NARROW` over a numeric x: the bar is wider than
-/// the closest two x values are apart, so neighbors overlap. `min_band_width`
-/// carries that step, and the `continuous` sink param tells the Python sink to
-/// word it for a continuous axis.
-pub fn warn_continuous_bars_overlap(chart_id: &str, sizing: &BarSizing, xs: Vec<f64>, render_width: f64) -> Result<(), String> {
-    continuous_overlap(chart_id, &continuous_width(sizing)?, xs, render_width).into_iter().for_each(diagnostic::warn);
-    Ok(())
-}
-
-/// The warning of [`warn_continuous_bars_overlap`] over a resolved `width` law.
+/// The warning for bars wider than the closest two x values are apart, over a resolved `width` law.
 pub fn continuous_overlap(chart_id: &str, width: &ContinuousWidth, mut xs: Vec<f64>, render_width: f64) -> Option<Diagnostic> {
     xs.sort_by(f64::total_cmp);
     xs.dedup();

@@ -17,7 +17,6 @@
 //! click sets, so the runtime applies it as it stands.
 
 use scene::{Attrs, Node, Role, Shape};
-use serde_json::Value;
 
 use crate::geom::{Insets, Rect};
 use crate::selected::Recede;
@@ -77,19 +76,6 @@ impl LegendView {
         LegendView::new(source, Recede::new(&toggle.recede.0, toggle.recede.1))
     }
 
-    pub fn source(&self) -> &Source {
-        &self.source
-    }
-
-    /// The series whose marks the chart draws: the shown ones of a view param, the ones its rows
-    /// hold under a variable (the query already filtered them).
-    pub fn shows(&self, series: &str) -> bool {
-        match &self.source {
-            Source::Param(view) => view.holds(series),
-            Source::Variable(variable) => variable.shows(series),
-        }
-    }
-
     /// Whether the entry of `series` is at full ink: shown, or held by the variable (or nothing is).
     pub(crate) fn holds(&self, series: &str) -> bool {
         match &self.source {
@@ -101,23 +87,6 @@ impl LegendView {
     pub fn param(&self) -> &str {
         match &self.source {
             Source::Param(variable) | Source::Variable(variable) => &variable.param,
-        }
-    }
-
-    /// The series a linked legend lists whole, in legend order: the variable's options, then the
-    /// rows' series that are none. `None` for a view param.
-    pub fn series(&self) -> Option<&[String]> {
-        match &self.source {
-            Source::Variable(variable) => Some(variable.domain()),
-            Source::Param(_) => None,
-        }
-    }
-
-    /// `series`' position in the legend, the palette slot an unbound scale gives it.
-    pub fn slot(&self, series: &str) -> Option<usize> {
-        match &self.source {
-            Source::Variable(variable) => variable.slot(series),
-            Source::Param(_) => None,
         }
     }
 
@@ -243,19 +212,6 @@ pub fn pin_plot_box<T>(
         return Ok(laid);
     }
     Err(format!("legend view: the plot box {at:?} does not settle on the unviewed chart's {whole:?}").into())
-}
-
-/// The rows a value axis fits: those the view draws, or the whole chart's when it draws none.
-pub fn axis_rows<'a>(
-    whole: Option<&'a [serde_json::Map<String, Value>]>,
-    shown: &'a [serde_json::Map<String, Value>],
-) -> &'a [serde_json::Map<String, Value>] {
-    whole.filter(|_| shown.is_empty()).unwrap_or(shown)
-}
-
-/// Whether the legend view of a chart (if it has one) leaves `series` shown.
-pub fn shown(view: Option<&LegendView>, series: &str) -> bool {
-    view.is_none_or(|view| view.shows(series))
 }
 
 pub const CLEAR_FULL: &str = "\u{d7} CLEAR";
@@ -421,11 +377,6 @@ impl Inset {
         });
         Inset { top: titles.fold(pad_top, f64::max), right, bottom }
     }
-}
-
-/// The series of `domain` a chart's legend view (if it has one) leaves shown: what a grouped band splits among.
-pub fn shown_among(view: Option<&LegendView>, domain: &[String]) -> Vec<String> {
-    domain.iter().filter(|series| shown(view, series)).cloned().collect()
 }
 
 #[cfg(test)]

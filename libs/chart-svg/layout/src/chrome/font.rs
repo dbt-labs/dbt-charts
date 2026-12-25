@@ -93,26 +93,6 @@ impl Font {
             measure::fonts::css_weight_axis(&self.weight_str())?,
         )
     }
-    /// The height of this font's capitals at `size`, read from the face the text paints in.
-    pub fn cap_height(&self, fonts: &FontBook, size: f64) -> Result<f64, String> {
-        let family = self.family_or("sans-serif");
-        let measurer = fonts.measurer_at_weight(measure::stand_in_family(family), &self.weight_str())?;
-        let cap = measurer.cap_height_em().ok_or_else(|| format!("font {family:?} declares no capital height"))?;
-        Ok(cap * size)
-    }
-    /// `text`'s width measured `how`.
-    pub fn measure_as(
-        &self,
-        how: MeasuredAs,
-        fonts: &FontBook,
-        text: &str,
-        size: f64,
-    ) -> Result<f64, String> {
-        match how {
-            MeasuredAs::Vega => fonts.measure_shaped(text, self.family_or("sans-serif"), size),
-            MeasuredAs::Painted => self.measure_weighted(fonts, text, size),
-        }
-    }
     pub fn size_or(&self, d: f64) -> f64 {
         self.size.unwrap_or(d)
     }

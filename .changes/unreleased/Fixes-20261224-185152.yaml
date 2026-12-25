@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'Bar small multiples with `multiples.scale: independent` draw each panel''s zero line without a hover.'
+time: 2026-12-24T18:51:52.394556-08:00

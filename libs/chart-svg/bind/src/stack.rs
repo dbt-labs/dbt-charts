@@ -164,11 +164,6 @@ impl Stack {
         }
     }
 
-    /// The series, baseline first.
-    pub fn order(&self) -> &[String] {
-        &self.order
-    }
-
     /// The drawn `[start, end]` of a cell: a share under `normalize`, floated under `center`. NaN where
     /// the cell has no row.
     pub fn span(&self, slot: usize, column: usize) -> [f64; 2] {
@@ -193,7 +188,8 @@ impl Stack {
     }
 
     /// The cell's raw value, beside its share under `normalize`. NaN where it has no row.
-    pub fn value(&self, slot: usize, column: usize) -> f64 {
+    #[cfg(test)]
+    pub(crate) fn value(&self, slot: usize, column: usize) -> f64 {
         self.values[slot][column]
     }
 

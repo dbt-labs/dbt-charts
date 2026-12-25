@@ -17,7 +17,7 @@ use crate::geom::Size;
 use crate::plot::annotation::DataMark;
 use crate::plot::seat::Seats;
 use crate::plot::bar_labels::{label_node, weight_value, LabelFace, LabelSpot};
-use crate::plot::placement::{
+use crate::plot::placement::{touches,
     segment_box_distance, grid_rows, label_budget, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, repeats_axis_in, level_ends, gutter_spot, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
 };
 use crate::text_ink::{numeral_shift, text_ink};
@@ -51,6 +51,24 @@ fn axis_channel(ticks: &[Tick]) -> Option<(f64, &'static str, f64)> {
     Some((first.x, first.align, ticks.iter().filter(|tick| tick.channel).map(|tick| tick.width).fold(0.0, f64::max)))
 }
 
+/// The amount a printed number stands for, its currency and magnitude suffix read; `None` for text that is not one number.
+fn amount(text: &str, locale: &d3rs::format::Locale) -> Option<f64> {
+    let grouped = locale.grouping.as_ref().map_or(text.to_string(), |grouping| text.replace(&grouping.separator, ""));
+    let plain = locale.currency.iter().filter(|mark| !mark.is_empty()).fold(grouped, |text, mark| text.replace(mark.as_str(), ""));
+    let plain = plain.replace(&locale.decimal, ".").replace(&locale.minus, "-");
+    let (number, scale) = [("k", 1e3), ("K", 1e3), ("M", 1e6), ("B", 1e9), ("G", 1e9), ("T", 1e12), (locale.percent.as_str(), 1e-2)]
+        .into_iter()
+        .find_map(|(suffix, scale)| Some((plain.trim().strip_suffix(suffix)?, scale)))
+        .unwrap_or((plain.trim(), 1.0));
+    number.trim().parse::<f64>().ok().map(|number| number * scale)
+}
+
+/// Marks a theme's turn label until the plot's scale has read it; no render carries it.
+pub(crate) const TURN_KEY: &str = "data-dbt-turn";
+
+/// The anchor of the dot drawn for a label alone, on that label until the plot's scale has read it; no render carries it.
+pub(crate) const DOT_KEY: &str = "data-dbt-dot";
+
 /// One label before it is placed: its datum's pixel, what it prints and measures, and the hover text it announces.
 struct Site {
     /// Its place among the labels, which draw in this order.
@@ -78,6 +96,8 @@ struct Site {
     patch: Option<(Option<String>, Option<String>)>,
     /// The spot of a label on a plateau's band, where it differs from the plot's.
     spot: Option<CaptionSpot>,
+    /// A turn the theme picked, not the author: a static export's gridline takes its place (`cartesian::xray_scale`).
+    turn: bool,
     /// An area's start value whose seat over its point collides: it stands in the start column instead.
     aside: bool,
 }
@@ -114,6 +134,8 @@ pub struct Marks<'a> {
     pub inks: Option<Vec<String>>,
     /// A lone area's first and last values (`bound::AreaStyle::flank_dot`).
     pub flanks: bool,
+    /// That area also prints its high and low (`bound::EndDot::extremes`).
+    pub extremes: bool,
 }
 
 /// The gap within which another line is about as close to a value as the value's own.
@@ -183,6 +205,10 @@ pub struct Late {
     chart_id: String,
     /// Several series start at the plot's first x.
     several_starts: bool,
+    /// The gridlines and numbers chart hover draws over the plot, and how far a value keeps from a gridline.
+    hover_scale: Vec<Bounds>,
+    /// Each number of that scale with its value, and how the chart writes a number.
+    numbers: (Vec<(Bounds, f64)>, Option<d3rs::format::Locale>),
     /// Each series' ink, which a label takes where no color is authored: set beside several series.
     fills: Option<Vec<String>>,
     /// The canvas of an area's fill the labels lie over: with no authored color the ink or the canvas, whichever reads
@@ -201,6 +227,7 @@ pub struct Late {
     /// The free room past the card's left and right edges, which a lone area's end values alone may run into.
     reach: (f64, f64),
     flanks: bool,
+    extremes: bool,
 }
 
 /// The plot width each label past a series' first two takes in its budget at rest (`label_budget`).
@@ -256,7 +283,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
             _ => 0.0,
         };
         let anchor = at(datum)?;
-        sites.push(Site { at: sites.len(), datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None, aside: false });
+        sites.push(Site { at: sites.len(), datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None, turn: site.turn.is_some() && !labels.asked, aside: false });
     }
     let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for site in &sites {
@@ -310,11 +337,14 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         over: None,
         over_area: false,
         after: None,
+        hover_scale: Vec::new(),
+            numbers: (Vec::new(), None),
         unbudgeted,
         spill: 0.0,
         spill_left: 0.0,
         reach: (0.0, 0.0),
         flanks: marks.flanks,
+        extremes: marks.extremes,
     })
 }
 
@@ -376,8 +406,19 @@ impl Late {
     }
 
     /// The labels read over the fills of an area on `canvas`.
+    pub fn keeping(self, (hover_scale, numbers): (Vec<Bounds>, Vec<(Bounds, f64)>), locale: &d3rs::format::Locale) -> Late {
+        Late { hover_scale, numbers: (numbers, Some(locale.clone())), ..self }
+    }
+
     pub fn over_fills(self, canvas: Option<&str>) -> Late {
         Late { over: canvas.map(str::to_string), ..self }
+    }
+
+    /// The box of the scale number standing for the same amount as `text` prints.
+    fn equal_number(&self, text: Option<&str>) -> Option<Bounds> {
+        let (numbers, locale) = &self.numbers;
+        let amount = amount(text?, locale.as_ref()?)?;
+        numbers.iter().find(|(_, value)| (value - amount).abs() <= 1e-9 * value.abs().max(1.0)).map(|(b, _)| *b)
     }
 
     /// Several one-ink lines' end values, and those of them that print (`level_ends`).
@@ -421,9 +462,8 @@ impl Late {
 
     /// The ink of each label at its preferred spot, before the plot's own ink moves it: what the fit unions in.
     pub fn inks(&self) -> Vec<Bounds> {
-        // A lone area's end values spill into the card's own space; they never move the plot.
-        let sites = if self.flanks { &[][..] } else { &self.sites[..] };
-        sites.iter().map(|site| self.ink(site.anchor, site.width, &self.preferred(site))).collect()
+        // A lone area's end values spill into the card's own space and never move the plot; room is reserved for its high and low.
+        self.sites.iter().filter(|site| !self.flanks || (self.extremes && !site.first && !site.last)).map(|site| self.ink(site.anchor, site.width, &self.preferred(site))).collect()
     }
 
     /// What a series name keeps off beside its last value. A last value whose usual spot a gridline drawn at text contrast
@@ -482,7 +522,7 @@ impl Late {
         }
         // An end point beside the value axis may read in that axis' label gutter when the plot has no room for it.
         let channel = axis_channel(axis).filter(|_| self.auto && line);
-        // The gridlines' levels, drawn or only ticked.
+        // The gridlines' levels, drawn or only ticked. A scale the x-ray draws never hides a value: it only moves one.
         let levels: Vec<f64> = grid_rows(plot).into_iter().chain(ticks.iter().map(|(y1, y2, _)| (y1 + y2) / 2.0)).collect();
         let ceiling = |site: &Site| levels.iter().copied().filter(|y| *y < site.anchor.1).fold(f64::NEG_INFINITY, f64::max);
         let gutter_at = |site: &Site| {
@@ -580,20 +620,34 @@ impl Late {
                 });
                 paths[owner].push(site.anchor);
                 let outside = self.starts_outside(site);
-                let level = self.level_ends().is_some_and(|(_, shown)| shown.contains(&site.at));
                 let gutter = gutter_at(site);
+                // A scale number in the column sends a value that does not equal it back to the values that move.
+                let level = self.level_ends().is_some_and(|(_, shown)| shown.contains(&site.at))
+                    && gutter.is_none_or(|gutter| {
+                        let at = self.ink(site.anchor, site.width, &gutter_spot(&gutter, site.radius));
+                        !touches(&self.hover_scale, &at) || self.equal_number(site.text.as_deref()).is_some_and(|number| touches(&[number], &at))
+                    });
                 // It never moves, so its column is its preferred spot.
                 let preferred = gutter.filter(|_| level).map_or(preferred, |gutter| gutter_spot(&gutter, site.radius));
-                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: !level && (self.auto || !line), authored: !self.auto, name: self.named, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter } else { None }, shift: site.shift }
+                // An area leaves its high and low no seat by right: each takes one that touches nothing, or none.
+                let clear = (self.extremes && !site.first && !site.last).then(|| site.value.to_bits());
+                                LabelReq { clear, anchor: site.anchor, width: site.width, preferred, movable: !level && (self.auto || !line), authored: !self.auto, name: self.named, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter } else { None }, shift: site.shift, equal: self.equal_number(site.text.as_deref()), holds: self.over_area && site.first }
             })
             .collect();
         // A point that draws no name is still one a name could be read as belonging to.
         paths.extend(blank.iter().chain(&nameless).map(|site| vec![site.anchor]));
         let beside: Vec<crate::plot::placement::Frame<'_>> = rail.into_iter().collect();
-        let mut field = Field { plot: (plot_w, plot_h), obstacles: obstacles(plot, &beside, canvas)?.into_iter().chain(axis.iter().map(|tick| Obstacle::mark(tick.ink))).collect(), paths };
+        let mut field = Field { plot: (plot_w, plot_h), obstacles: obstacles(plot, &beside, canvas)?.into_iter().chain(axis.iter().map(|tick| Obstacle::mark(tick.ink))).collect(), paths, hover_scale: self.hover_scale.clone() };
         let values: Vec<f64> = kept.iter().map(|site| site.value).collect();
         let series_ix: Vec<usize> = reqs.iter().map(|req| req.owner).collect();
-        let priority = if line { priority_order(&series_ix, &values) } else { Priority::in_order(reqs.len()) };
+        let mut priority = if line { priority_order(&series_ix, &values) } else { Priority::in_order(reqs.len()) };
+        // A tied high or low is tried from its latest point back, a line's tie rule.
+        let tied: Vec<usize> = priority.order.iter().enumerate().filter(|(_, &i)| reqs[i].clear.is_some()).map(|(at, _)| at).collect();
+        let mut latest: Vec<usize> = tied.iter().map(|&at| priority.order[at]).collect();
+        latest.sort_unstable_by(|a, b| b.cmp(a));
+        for (at, i) in tied.into_iter().zip(latest) {
+            priority.order[at] = i;
+        }
         let placed = place_slid(&reqs, &priority, self.font_size, &mut field);
         let spots: Vec<Option<CaptionSpot>> = placed.iter().map(|p| p.map(slid_spot)).collect();
         let face = LabelFace { family: &self.family, features: &self.features, size: self.font_size, weight: &self.weight, slant: self.slant };
@@ -618,6 +672,13 @@ impl Late {
             };
             let fill = site.patch.as_ref().and_then(|(color, _)| color.as_deref()).unwrap_or(picked);
             let label = label_node(&at, (0.0, 0.0), &painted, fill, Some(&site.aria), true, Some(site.text.as_deref().unwrap_or("")), Some(ink.into())).map_err(diag::err_internal)?;
+            let mut label = label;
+            if site.turn {
+                label.attrs = std::mem::take(&mut label.attrs).set(TURN_KEY, "");
+            }
+            if self.anchored_only {
+                label.attrs = std::mem::take(&mut label.attrs).set(DOT_KEY, format!("{} {}", site.anchor.0, site.anchor.1));
+            }
             nodes.push((site.at, linked(site.href.as_ref(), self.open, label)));
         }
         nodes.sort_by_key(|(at, _)| *at);
@@ -636,7 +697,7 @@ impl Late {
         if self.asked && !left_out.is_empty() {
             diagnostic::warn(bind::value_labels::left_out(&self.chart_id, &left_out).with_sink_param("panel", Value::from(self.panel)));
         }
-        if line && self.auto && !self.has_points && owners.len() > 1 {
+        if self.asked && line && self.auto && !self.has_points && owners.len() > 1 {
             warn_value_labels_no_markers(&self.chart_id);
         }
         let group = match &self.law {
@@ -652,7 +713,7 @@ mod tests {
     use super::*;
 
     fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
-        let sites = anchors.iter().enumerate().map(|(at, &anchor)| Site { at, datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None, aside: false }).collect();
+        let sites = anchors.iter().enumerate().map(|(at, &anchor)| Site { at, datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None, turn: false, aside: false }).collect();
         Late {
             sites,
             spot: CaptionSpot::top(),
@@ -684,11 +745,14 @@ mod tests {
             over: None,
             over_area: false,
             after: None,
+            hover_scale: Vec::new(),
+            numbers: (Vec::new(), None),
             unbudgeted: Vec::new(),
             spill: 0.0,
             spill_left: 0.0,
             reach: (0.0, 0.0),
             flanks: false,
+            extremes: false,
         }
     }
 

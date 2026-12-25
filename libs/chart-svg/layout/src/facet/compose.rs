@@ -81,9 +81,7 @@ use ::bind::multiples::Panel;
 use diagnostic::Diagnostic;
 use scene::{Attrs, Node, Role};
 
-use crate::chrome::axis_caption::AxisCaption;
-use crate::contract::AxisChannel;
-use crate::chrome::axis_style::{AxisGrid, AxisStyle, AxisTicks, AxisTitleStyle, XEdge, AXIS_TRANSLATE};
+use crate::chrome::axis_style::{AxisGrid, AxisTicks, AxisTitleStyle, AXIS_TRANSLATE};
 use crate::chrome::font::ShapedWidth;
 use crate::chrome::frame::ChartFrame;
 use crate::facet::budget;
@@ -129,6 +127,31 @@ pub trait FacetXAxis {
     /// The axis at the caller's own `plot_left`/`plot_w`/`plot_bottom`: the panel's own, or the
     /// facet composite's footer-band geometry.
     fn nodes(&self, style: &Self::Style, plot_left: f64, plot_w: f64, edge: (f64, f64), fonts: &Self::Fonts) -> Result<Vec<Node>, String>;
+
+    /// The first and last drawn labels of a plot `plot_w` across; `None` for an axis whose edge labels never turn inward.
+    fn end_labels(&self, _plot_w: f64) -> Result<Option<EdgeLabels>, String> {
+        Ok(None)
+    }
+
+    /// [`Self::nodes`] with the first and the last label turned inward where `flush` says a neighbor stands too close.
+    fn nodes_flushed(&self, _flush: (bool, bool), style: &Self::Style, plot_left: f64, plot_w: f64, edge: (f64, f64), fonts: &Self::Fonts) -> Result<Vec<Node>, String> {
+        self.nodes(style, plot_left, plot_w, edge, fonts)
+    }
+}
+
+/// One edge label of a panel's axis.
+pub struct EdgeLabel {
+    /// How far each of its rows, top first, hangs past the plot.
+    pub hang: Vec<f64>,
+    /// The room its rows would keep to the next label inside the plot, were it turned inward.
+    pub room: f64,
+}
+
+pub struct EdgeLabels {
+    pub first: EdgeLabel,
+    pub last: EdgeLabel,
+    /// The gap the axis keeps between its labels.
+    pub min_gap: f64,
 }
 
 /// The card a facet composes into.
@@ -276,14 +299,6 @@ pub struct GhostCaption {
     pub untitled: String,
 }
 
-impl GhostCaption {
-    /// `caption`'s two descriptions on the y channel; `None` for a caption Vega-Lite drops (`bare`).
-    pub fn of(context: &Context, caption: &AxisCaption) -> Result<Option<Self>, String> {
-        let (titled, untitled) = (caption.describe(context, AxisChannel::Y)?, caption.untitled().describe(context, AxisChannel::Y)?);
-        Ok((!caption.bare).then_some(GhostCaption { titled, untitled }))
-    }
-}
-
 /// A copy of the value axis at `origin` holding `children`, in the group `label` describes; with no
 /// description (an axis Vega-Lite drops) the children stand alone.
 fn copied_axis(label: Option<&str>, origin: (f64, f64), children: Vec<Node>) -> Vec<Node> {
@@ -304,6 +319,8 @@ pub struct PanelGeometry<A> {
     /// The value-axis-gutter overhang, already folded into `ink` above and
     /// reported unfolded here too.
     pub axis_w_overhang: f64,
+    /// How far past its plot the x-ray scale this panel prints reaches.
+    pub scale_reach: f64,
     /// `m.left` — how far this panel's own ink (a y-axis crisp stroke on
     /// bar's band scale, a value-axis-gutter fold plus mark overhang on a
     /// line/area point scale) reaches LEFT of the panel's own PLOT origin,
@@ -368,6 +385,8 @@ pub struct PanelGeometry<A> {
     pub val_label_ys: Vec<f64>,
     /// Each of `val_ticks`' labels' room before its digits (`PlacedRung::gap`).
     pub val_gaps: Vec<f64>,
+    /// The indexes of the `val_ticks` whose labels wait for the x-ray (a 100% stack's value axis between its ends).
+    pub val_hover_only: Vec<usize>,
     /// The mirror ghost's own label for each of `val_ticks` when its format
     /// relabels them; empty when the ghost repeats the primary's.
     pub ghost_labels: Vec<String>,
@@ -451,6 +470,13 @@ fn ghost_label_y(above: bool, row: f64, y: f64, style: &GhostStyle) -> f64 {
     if above { crate::chrome::axis_ticks::above_label_y(&[], row, 0.0, style.val_font_size) } else { y }
 }
 
+impl<A> PanelGeometry<A> {
+    /// `node`, the label at `at` of the value ticks, as the shared value axis paints it.
+    fn value_label(&self, at: usize, node: Node) -> Result<Node, String> {
+        Ok(if self.val_hover_only.contains(&at) { crate::plot::xray::until_hover(node) } else { node })
+    }
+}
+
 /// The labels a panel's mirror ghost paints: its own relabeling, else the primary's.
 fn ghost_texts<A>(geom: &PanelGeometry<A>) -> Vec<(&str, f64)> {
     if geom.ghost_labels.is_empty() {
@@ -489,24 +515,6 @@ pub struct FacetAxes<'a> {
     /// (`mirror_axis.py` keeps `ticks`/`tickSize`).
     pub y_grid: &'a AxisGrid,
     pub y_ticks: &'a AxisTicks,
-}
-
-impl<'a> FacetAxes<'a> {
-    pub fn of(x: &AxisStyle, y: &'a AxisStyle) -> Self {
-        FacetAxes {
-            x_top: x.x_edge() == XEdge::Top,
-            x_labels: if x.labels.visible == Some(false) {
-                XLabels::Hidden { tick_width: x.ticks.width.unwrap_or(1.0) }
-            } else {
-                XLabels::Shown { size: x.labels.font.size_or(11.0) }
-            },
-            y_label_size: y.labels.font.size_or(11.0),
-            y_labels_above: y.labels_above(),
-            y_labels_start_outer: y.labels_start_outer(false),
-            y_grid: &y.grid,
-            y_ticks: &y.ticks,
-        }
-    }
 }
 
 /// A facet's own shape — everything `compose_facet` needs beyond the
@@ -934,6 +942,9 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
     // the ghost mirrors on the opposite edge.
     let composite_axis_reserve =
         if panel_cols_n > 1 && !spec.own_value_axes && !ghost_right { probe[0].axis_w_overhang - left_mark_overhang.get() } else { 0.0 };
+    // A right legend also clears the x-ray scale the last column prints past the grid; the card's edge has its own law
+    // (`Plot::laid`).
+    let composite_axis_reserve = if right_legend_w > 0.0 && panel_cols_n > 1 && !spec.own_value_axes { probe.iter().map(|panel| panel.scale_reach).fold(composite_axis_reserve, f64::max) } else { composite_axis_reserve };
     // The view's right extent: the last column's cell, the shared axis's last label, and a left
     // axis's mirror hung off `row_footer`'s anchor, `ceil(cell x2)`.
     let ghost_right_reach = match &probe[0].mirror_style {
@@ -1288,8 +1299,9 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
                 .zip(&rows)
                 .zip(texts)
                 .zip(slid)
-                .map(|(((&y, &row), label), slide)| ghost_label(fonts, style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
-                .collect::<Result<_, _>>()?;
+                .enumerate()
+                .map(|(at, (((&y, &row), label), slide))| geom.value_label(at, ghost_label(fonts, style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label)?))
+                .collect::<Result<_, String>>()?;
             if above {
                 body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + 0.5, outer_x)?);
             } else {
@@ -1370,6 +1382,25 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
     }
     let last_row_start = tracks.last_row_start();
     let footer_bottom = frame.plot_y(placed.footer_y(tracks));
+    // The panel whose x axis stands over or under a column: what the crowding check measures is what gets drawn.
+    let axis_of = |col_i: usize| {
+        let slot = if top_axis { col_i } else { last_row_start + col_i };
+        &final_panels[slot.saturating_sub(missing)].axis
+    };
+    // Neighboring columns' edge labels keep the gap one axis keeps between its own, row against row. They stay where
+    // turning them would leave less room inside a panel than there is between the two.
+    let ends = (0..panel_cols_n)
+        .map(|col_i| if spec.cell_x_axis { Ok(None) } else { axis_of(col_i).end_labels(panel_w) })
+        .collect::<Result<Vec<_>, String>>()?;
+    let crowded: Vec<bool> = (1..panel_cols_n)
+        .map(|right| {
+            let (Some(before), Some(after)) = (&ends[right - 1], &ends[right]) else { return false };
+            let gap = offsets[right].0 - offsets[right - 1].0 - panel_w;
+            let between = before.last.hang.iter().zip(&after.first.hang).map(|(over, under)| gap - over - under).fold(f64::INFINITY, f64::min);
+            between < before.min_gap && before.last.room >= between && after.first.room >= between
+        })
+        .collect();
+    let flush = |col_i: usize| (col_i > 0 && crowded[col_i - 1], crowded.get(col_i).copied().unwrap_or(false));
     let footer_nodes = || -> Result<Vec<Node>, String> {
         let mut nodes = Vec::new();
         for col_i in 0..panel_cols_n {
@@ -1378,9 +1409,9 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
             }
             if top_axis {
                 let (dx, dy) = offsets[col_i];
-                let axis = &final_panels[col_i.saturating_sub(missing)].axis;
+                let axis = axis_of(col_i);
                 let plot_top_y = frame.plot_y(dy);
-                nodes.extend(axis.nodes(spec.x_style, plot_x(dx), panel_w, (plot_top_y - axis.top_offset(), plot_top_y), fonts)?);
+                nodes.extend(axis.nodes_flushed(flush(col_i), spec.x_style, plot_x(dx), panel_w, (plot_top_y - axis.top_offset(), plot_top_y), fonts)?);
                 continue;
             }
             let slot = last_row_start + col_i;
@@ -1388,7 +1419,7 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
             let footer_left = plot_x(dx);
             // The footer hangs below the cell's ink; its ticks still start on the panel's own plot floor.
             let plot_floor = frame.plot_y(dy) + child_height;
-            nodes.extend(final_panels[slot.saturating_sub(missing)].axis.nodes(spec.x_style, footer_left, panel_w, (footer_bottom, plot_floor), fonts)?);
+            nodes.extend(axis_of(col_i).nodes_flushed(flush(col_i), spec.x_style, footer_left, panel_w, (footer_bottom, plot_floor), fonts)?);
         }
         Ok(nodes)
     };
@@ -1462,8 +1493,9 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
                 .zip(&rows)
                 .zip(texts)
                 .zip(slid)
-                .map(|(((&y, &row), label), slide)| ghost_label(fonts, style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label))
-                .collect::<Result<_, _>>()?;
+                .enumerate()
+                .map(|(at, (((&y, &row), label), slide))| geom.value_label(at, ghost_label(fonts, style, anchor, (label_x + slide, ghost_label_y(above, row, y, style)), label)?))
+                .collect::<Result<_, String>>()?;
             if above {
                 body.push(ghost_gridlines(spec.axis_facts.y_grid, &rows, plot_x(dx) + panel_w + 0.5, label_x)?);
             } else {

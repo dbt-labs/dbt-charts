@@ -84,16 +84,6 @@ impl Expr {
         self.node.reads_view()
     }
 
-    /// Whether the expression reads the chart's datasets.
-    pub fn reads_data(&self) -> bool {
-        self.node.reads_data()
-    }
-
-    /// Whether the expression reads `datum.label`, which costs the caller a format to compute.
-    pub fn uses_label(&self) -> bool {
-        self.node.reads_label()
-    }
-
     /// The lines of text one tick paints.
     pub fn eval_lines(&self, context: &Context, tick: &Tick, env: &EvalEnv) -> Res<Vec<String>> {
         let _evaluation = val::Evaluation::begin(env, context);
@@ -182,8 +172,7 @@ pub fn speak_value(context: &Context, scale: &'static str, src: &str, value: f64
     expr.eval(context, &Tick::at(index, count, Val::Num(value), label), env).map_err(|e| describe(&e, &format!("the tick {value}"), src))
 }
 
-/// A value tick's text under the authored expression `src`, as `AxisLabels::apply_expr_uncased` speaks
-/// it: the expression wins over the composed label, so an authored format (`spec`) keeps only its d3 digits as
+/// A value tick's text under the authored expression `src`: the expression wins over the composed label, so an authored format (`spec`) keeps only its d3 digits as
 /// `datum.label` (`compose_axis_format`) and its affix is dropped.
 pub fn speak_tick(context: &Context, scale: &'static str, src: &str, spec: Option<&str>, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
     let label = match spec {
@@ -390,19 +379,6 @@ fn index_of(key: &str, len: usize) -> Option<usize> {
 }
 
 impl Node {
-    fn reads_data(&self) -> bool {
-        match self {
-            Node::Lit(_) | Node::Num(..) | Node::Datum | Node::Event | Node::Ident(_) | Node::Item => false,
-            Node::Array(items) => items.iter().any(Node::reads_data),
-            Node::Object(props) => props.iter().any(|(_, v)| v.reads_data()),
-            Node::Member(base, key) => base.reads_data() || key.reads_data(),
-            Node::Binary(_, a, b) | Node::Logical(_, a, b) => a.reads_data() || b.reads_data(),
-            Node::Call(name, args) => funcs::reads_data(name) || args.iter().any(Node::reads_data),
-            Node::Unary(_, a) => a.reads_data(),
-            Node::Cond(a, b, c) => a.reads_data() || b.reads_data() || c.reads_data(),
-        }
-    }
-
     fn reads_view(&self) -> bool {
         match self {
             Node::Item => true,
@@ -432,23 +408,6 @@ impl Node {
             Node::Call(_, args) => args.iter().any(Node::reads_item),
             Node::Unary(_, a) => a.reads_item(),
             Node::Cond(a, b, c) => a.reads_item() || b.reads_item() || c.reads_item(),
-        }
-    }
-
-    fn reads_label(&self) -> bool {
-        match self {
-            Node::Datum | Node::Item => true,
-            Node::Lit(_) | Node::Num(..) | Node::Event | Node::Ident(_) => false,
-            Node::Array(items) => items.iter().any(Node::reads_label),
-            Node::Object(props) => props.iter().any(|(_, v)| v.reads_label()),
-            Node::Member(base, key) => match (&**base, &**key) {
-                (Node::Datum, Node::Lit(Val::Str(k))) if k != "label" => false,
-                _ => base.reads_label() || key.reads_label(),
-            },
-            Node::Binary(_, a, b) | Node::Logical(_, a, b) => a.reads_label() || b.reads_label(),
-            Node::Call(_, args) => args.iter().any(Node::reads_label),
-            Node::Unary(_, a) => a.reads_label(),
-            Node::Cond(a, b, c) => a.reads_label() || b.reads_label() || c.reads_label(),
         }
     }
 
@@ -592,12 +551,7 @@ fn wall_clock_env() -> EvalEnv {
     EvalEnv::new(jiff::Timestamp::now().as_millisecond() as f64)
 }
 
-/// The env the render's label expressions evaluate in; [`fresh_env`] starts a fresh one for every render, as a new Vega view has its own clock and stream.
+/// The env the render's label expressions evaluate in.
 pub fn env() -> std::rc::Rc<EvalEnv> {
     ENV.with(|env| env.borrow().clone())
-}
-
-/// Starts the clock and random stream of the render about to run, whatever its expressions read.
-pub fn fresh_env() {
-    ENV.with(|env| *env.borrow_mut() = std::rc::Rc::new(wall_clock_env()));
 }

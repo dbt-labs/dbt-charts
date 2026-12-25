@@ -191,6 +191,11 @@ pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
         "pie" | "donut" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored())],
         "kpi" => vec![("compact_spec", patch.charts.kpi.value.compact.spec.is_authored())],
         "bar" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("preferred_labels", patch.charts.marks.bar.labels.preferred.is_authored() || patch.charts.bar.marks.bar.labels.preferred.is_authored()), ("overlap", patch.charts.bar.overlap.is_authored()), ("value_axis_labels", value_axis_labels_authored(patch))],
+        "area" => {
+            let (marks, area) = (&patch.charts.marks, &patch.charts.area.marks);
+            let visible = [&marks.line.labels, &marks.point.labels, &area.line.labels, &area.point.labels];
+            vec![("area_labels", visible.iter().any(|labels| labels.base.visible.is_authored()))]
+        }
         "line" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("line_labels", patch.charts.marks.line.labels.base.visible.is_authored() || patch.charts.line.marks.line.labels.base.visible.is_authored())],
         _ => Vec::new(),
     };

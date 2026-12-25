@@ -3,6 +3,7 @@
 //! only as chart families demand functions, plus `py_float`, the
 //! numeric-parity primitive every port shares.
 
+#![allow(clippy::disallowed_methods, reason = "d3rs owns the raw tick pickers; the lock in libs/chart-svg/clippy.toml governs their callers")]
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unreachable, clippy::indexing_slicing))]
 
 pub mod invariant;

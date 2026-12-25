@@ -2981,6 +2981,8 @@ pub struct AreaStyle {
 pub struct EndDot {
     pub width: Option<f64>,
     pub halo_pad: f64,
+    /// The high and low print too, each only where its seat touches nothing.
+    pub extremes: bool,
 }
 
 /// The color of a line's stroke where it is not the series' own.
@@ -3118,10 +3120,12 @@ impl SizeScale {
     }
 
     /// The values the size key lists and their labels: d3's five ticks of the domain, less zero, whose circle names no
-    /// size, unless the domain is zero alone, and less any tick whose circle has no area.
-    pub fn ladder(&self, context: &Context) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
+    /// size, unless the domain is zero alone, and less any tick whose circle has no area. `min_step` floors the step: a count
+    /// keys whole numbers.
+    #[allow(clippy::disallowed_methods, reason = "the size key's rungs (SizeScale::ladder)")]
+    pub fn ladder(&self, context: &Context, min_step: Option<f64>) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
         let (low, high) = self.domain.bounds();
-        let ticks = d3rs::ticks::legend_ticks(low, high, 5, None);
+        let ticks = d3rs::ticks::legend_ticks(low, high, 5, min_step);
         let values: Vec<f64> = ticks.into_iter().filter(|&tick| (tick != 0.0 || high == 0.0) && self.area(tick) > 0.0).collect();
         let labels = legend_numerals(context, &self.format, &values, true)?;
         Ok((values, labels))
@@ -3544,6 +3548,8 @@ pub struct Xray {
     pub face: Face,
     /// Hidden at rest and shown while the card is hovered: the page ships the hover runtime. A static render draws it.
     pub on_hover: bool,
+    /// A 100% stack's value axis prints zero and the whole at rest, and the numbers between with the x-ray.
+    pub ends_at_rest: bool,
     /// A scatter point's drops to its frame: the hover drop line's ink, width and dash (`hover_emphasis.drop_line_*`).
     pub drop: (String, f64, Vec<f64>),
 }
@@ -3751,7 +3757,7 @@ pub struct BarStyle {
     /// column's center, no wide (an engine quirk, mirrored).
     pub collapsed: bool,
     /// The series, by index, that take a grouped band's columns once a legend view hides some, in series order
-    /// (`shown_among`); `None` where every series has its own.
+    ///; `None` where every series has its own.
     pub columns_among: Option<Vec<usize>>,
     /// The ink that strokes a legend swatch: the bar border's color, `none` for no stroke.
     pub swatch_stroke: String,
@@ -3772,10 +3778,13 @@ pub struct BarStyle {
     pub folded: bool,
     /// The text layers the engine paints over the bars, in paint order: the value labels, then the stack totals.
     pub labels: Vec<BarLabels>,
-    /// The x-ray's value in each stacked segment, hidden at rest and shown while the card is hovered; held apart from
-    /// `labels` so nothing that places or sizes by the resting labels reads it. `None` where the x-ray is off or the bars
-    /// do not stack.
+    /// The x-ray's values a hover page reads in its bars (stacked segments, and a single series' values left off at rest),
+    /// hidden until its column is hovered; held apart from `labels` so nothing that places or sizes by the resting labels
+    /// reads it. `None` on a static render, where the x-ray is off, or where no bar has one.
     pub xray_values: Option<Box<BarLabels>>,
+    /// The stacked segment values that show with the whole chart: on a page while it is hovered, on a static render at
+    /// rest. A 100% stack's are its shares.
+    pub xray_shown: Option<Box<BarLabels>>,
     /// Some on a 100% stack with an x-ray: each column's total, standing over it while it is hovered; empty off a page that
     /// ships the hover runtime.
     pub xray_totals: Option<Vec<BarLabels>>,
@@ -4043,8 +4052,6 @@ pub struct BarLabels {
     /// The third names a row only a turn picks, by its place in its series' prominence (0 the most): the label budget takes
     /// those in that order. `None` keeps every label where it is.
     pub kept: Option<Vec<(RowRef, usize, Option<usize>)>>,
-    /// A hover's values: a label prints inside its bar or not at all, and a row printed at rest takes none.
-    pub inside_only: bool,
     /// On a hover page, an ordered axis (time, a sequence, numbers on a band) rests on the `kept` labels alone, fitting or not;
     /// named categories keep every label.
     pub anchors_only: bool,
@@ -4915,7 +4922,7 @@ pub struct ValueDomain {
     /// picks `BySize` rungs inside them and never nices.
     pub bounds: Bounds,
     /// Where they differ from `bounds`, the rungs that size a right axis's gutter: resolve's exact ladder of a shared
-    /// scale a layer re-nices after the gutter was measured (`drawn_tick_values`).
+    /// scale a layer re-nices after the gutter was measured.
     pub gutter: Option<Gutter>,
 }
 
@@ -5092,6 +5099,7 @@ impl FixedLadder {
 
     /// The ladder an axis `length` px long draws over the domain `lo..=hi`: of the steps baked, the one whose gridlines sit nearest
     /// `target` px apart (`d3rs::ticks::pick_by_spacing`). This ladder where none was baked (a count the author set).
+    #[allow(clippy::disallowed_methods, reason = "the pick by plot length among baked steps")]
     pub fn at_length(&self, length: f64, (lo, hi): (f64, f64), spacing: d3rs::ticks::Spacing) -> &FixedLadder {
         let slack = (hi - lo) * 1e-9;
         let choices: Vec<(f64, usize, f64)> = self

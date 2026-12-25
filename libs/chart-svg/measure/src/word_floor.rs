@@ -1,7 +1,5 @@
 //! The narrowest a text column can be: the widest word it cannot break.
 
-use crate::{Measure, Typeface};
-
 /// Longer tokens are opaque IDs or base64 chunks that would force a floor no
 /// column could reach.
 const MAX_TOKEN_CHARS: usize = 40;
@@ -63,18 +61,6 @@ pub fn widest_word_with(text: &str, mut width: impl FnMut(&str) -> Result<f64, S
         }
     }
     Ok(widest)
-}
-
-impl Measure<'_> {
-    /// [`widest_word_with`] under the book's measure.
-    pub fn widest_word<'t>(&self, text: &'t str, face: Typeface, size: f64) -> Result<(f64, &'t str), String> {
-        widest_word_with(text, |token| self.fonts.measure_in(token, face, size))
-    }
-
-    /// The width of [`Self::widest_word`].
-    pub fn widest_token(&self, text: &str, face: Typeface, size: f64) -> Result<f64, String> {
-        Ok(self.widest_word(text, face, size)?.0)
-    }
 }
 
 #[cfg(test)]

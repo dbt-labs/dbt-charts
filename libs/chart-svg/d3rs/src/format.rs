@@ -749,20 +749,10 @@ fn exponent(x: f64) -> f64 {
     format!("{:e}", x.abs()).split('e').nth(1).and_then(|e| e.parse::<i32>().ok()).map_or(f64::NAN, f64::from)
 }
 
-/// The `exponent` of the d3-format Vega bundles, which predates 3.1.2: 0 for zero.
-fn vega_exponent(x: f64) -> f64 {
-    if x == 0.0 { 0.0 } else { exponent(x) }
-}
-
 /// d3-format's `precisionFixed(step)` (`precisionFixed.js`): `max(0, -exponent(|step|))`,
 /// `None` where that is NaN (a step of 0 or a non-finite step).
 pub fn precision_fixed(step: f64) -> Option<usize> {
     precision_fixed_by(exponent, step)
-}
-
-/// [`precision_fixed`] under Vega's bundled d3-format, where a step of 0 has precision 0.
-pub fn vega_precision_fixed(step: f64) -> Option<usize> {
-    precision_fixed_by(vega_exponent, step)
 }
 
 fn precision_fixed_by(exponent: fn(f64) -> f64, step: f64) -> Option<usize> {

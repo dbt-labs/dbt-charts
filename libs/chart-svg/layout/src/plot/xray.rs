@@ -19,10 +19,12 @@ use scene::{Attrs, Bounds, Node, Role, Shape};
 pub(crate) const OVER: &str = "role-xray-over";
 /// The class the page runtime shows a scatter point's drops by.
 pub(crate) const DROP: &str = "role-xray-drop";
+/// A stacked segment value that shows with the card (`kept`).
+const END: &str = "role-xray-end";
 /// A 100% stack's hovered column total, which the page shows for the hovered column.
-const TOTAL: &str = "role-xray-total";
+pub(crate) const TOTAL: &str = "role-xray-total";
 /// The least gap between bars, edge to edge, in which a gridline shows; in a tighter one it would read as a stub between them.
-const BAR_GAP: f64 = 8.0;
+const BAR_GAP: f64 = 5.0;
 /// A gap laid out at exactly [`BAR_GAP`] sums a hair to either side of it.
 const BAR_GAP_SLACK: f64 = 0.01;
 /// A 100% stack's hovered column: each segment's share and value, and its total, hidden until the page shows the hovered one's.
@@ -33,17 +35,32 @@ pub(crate) const WEDGE: &str = "role-xray-wedge";
 /// How far a bar's far edge may round from the value it ends on.
 const EDGE: f64 = 0.01;
 
+/// Whether `share` is an end of a 100% stack's scale: zero, or a whole on either side.
+pub(crate) fn at_rest(share: f64) -> bool {
+    share == 0.0 || share.abs() == 1.0
+}
+
+/// `node`, outside the x-ray's groups, hidden until the card is hovered as they are.
+pub(crate) fn until_hover(mut node: Node) -> Node {
+    node.attrs = std::mem::take(&mut node.attrs).set("class", OVER).set("visibility", "hidden");
+    node
+}
+
 /// The x-ray over `marks`, the base layer's extent, at `rungs` (the value axis's, thinned to the theme's most gridlines), its
 /// labels on the value axis's `side`. A gridline runs the extent and the overhang past it, stopping where it would
 /// cross the ink of one of `bars`, a bar plot's base layer (each bar with how far its ink reaches past its edge, less than none where its
 /// outline is a knockout), or a resting
-/// label's box (`resting`); an upright gridline also leaves out its stretch between two bars that both cross it closer
-/// than [`BAR_GAP`]. The zero line
-/// runs whole, past resting labels too, centered on the bars' base so it covers their outline there. A scale label that would meet a resting
-/// label is left out, and every label where the scale is not `labeled`. A plot with a resting zero rule (`ruled`) draws none
-/// of its own. When names sit above horizontal bars, `cap_top` is
+/// label's box; between two bars closer than [`BAR_GAP`] it draws nothing. The zero line
+/// runs whole, past resting labels too, centered on the bars' base so it covers their outline there. Every scale label
+/// prints where the scale is `labeled`. A plot with a resting zero rule (`rule`, its two ends
+/// where it stands upright) draws none of its own. Upright gridlines end where the zero line does, the labels past that end,
+/// unless one would climb into a name. When names sit above horizontal bars, `cap_top` is
 /// where the first name's capitals begin, which the zero line reaches up to.
-pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], (marks, bars): (Bounds, &[(Bounds, f64)]), resting: &[Bounds], labeled: bool, cap_top: Option<f64>, ruled: bool, share: bool, (locale, book): (&d3rs::format::Locale, &FontBook)) -> Result<Option<Node>, Diagnostic> {
+///
+/// `resting` labels stay whatever they meet. Each of `values` carries whether it also gives way to a gridline; the second
+/// return says which of them give way: each that a scale label meets, and each so marked that a gridline does. A value
+/// that keeps its place cuts the gridline it crosses. The third return is each printed number's box and value.
+pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], (marks, bars, tips): (Bounds, &[(Bounds, f64)], &[(f64, f64)]), (resting, values): (&[Bounds], &[(Bounds, bool)]), labeled: bool, cap_top: Option<f64>, rule: Option<(f64, f64)>, share: bool, (locale, book): (&d3rs::format::Locale, &FontBook)) -> Result<(Option<Node>, Vec<bool>, Vec<(Bounds, f64)>), Diagnostic> {
     let ink = Ink::of(&xray.face)?;
     let size = ink.size;
     let (reach, gap) = (xray.overhang, xray.inset);
@@ -65,50 +82,64 @@ pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], (marks, bars)
     let widest = ends.iter().map(|(.., end)| *end).fold(0.0, f64::max);
     // A right-hand column starts clear of the plot, and of a last bar's value hanging past its edge. A line's or an area's
     // column holds its place: its end values stand in it.
-    let right = resting.iter().filter(|label| !bars.is_empty() && label.x1 < marks.x2).map(|label| label.x2).fold(marks.x2 + reach, f64::max);
+    let right = resting.iter().chain(values.iter().map(|(value, _)| value)).filter(|label| !bars.is_empty() && label.x1 < marks.x2).map(|label| label.x2).fold(marks.x2 + reach, f64::max);
     // A 100% stack's full line is its bars' tops carried across the plot, so it takes their outline's width; bars with none
     // leave it a gridline.
     let outline = bars.iter().map(|(_, reach)| 2.0 * reach).fold(0.0, f64::max);
+    // Between bars too close to read a line, a piece shorter than what their two outlines leave clear of a `BAR_GAP` gap is a
+    // fragment.
+    let outlines = 2.0 * bars.iter().map(|(_, reach)| *reach).fold(f64::NEG_INFINITY, f64::max);
+    let least = if bars.is_empty() { reach } else { BAR_GAP - outlines - BAR_GAP_SLACK };
+    // Where the zero line begins and ends on an upright scale: the resting rule's ends, else its own.
+    let bared = (marks.y1 - reach, marks.y2 + reach);
+    let (mut head, foot) = match rule {
+        Some(ends) => ends,
+        None if rungs.iter().any(|rung| rung.value == 0.0) => (cap_top.map_or(bared.0, |cap| cap.min(bared.0)), bared.1),
+        None => bared,
+    };
+    // A gridline that would climb into a name keeps the bars' top, and so do the rest.
+    let climbs = |x: f64| resting.iter().any(|label| label.x1 - xray.grid.width / 2.0 < x && x < label.x2 + xray.grid.width / 2.0 && label.y1 < bared.0 && label.y2 > head);
+    if matches!(side, Side::Top | Side::Bottom) && head < bared.0 && rungs.iter().any(|rung| rung.value != 0.0 && climbs(snap(rung.x))) {
+        head = bared.0;
+    }
+    let upright = matches!(side, Side::Top | Side::Bottom);
+    let mut gone = vec![false; values.len()];
+    let mut numbers = Vec::new();
+    // Each gridline: its level, the whole it spans, what the bars take out of it, and the least piece it keeps.
+    let mut gridlines = Vec::new();
     for (rung, (text_gap, width, end)) in rungs.iter().zip(ends) {
         let zero = rung.value == 0.0;
         let full = share && rung.value == 1.0 && outline > 0.0;
         let stroke = if zero { xray.zero_width } else if full { outline } else { xray.grid.width };
-        let paint = Attrs::new().set("stroke", xray.grid.color.as_str()).num("stroke-width", stroke);
         // A resting label leaves out every gridline but zero that would cross its ink; the inset sets how far the cut runs.
         let near = stroke / 2.0;
-        let (segments, label, at, anchor) = match side {
+        let (level, whole, barred, least, label, at, anchor) = match side {
             Side::Left | Side::Right => {
                 // The full line stands where the bars' outline does, on their edge rather than a pixel row's middle.
                 let y = if zero { rung.y.round() } else if full { rung.y } else { snap(rung.y) };
                 let reaches = if full { EDGE } else { 0.0 };
-                let crossed = bars.iter().filter(|(bar, _)| !zero && bar.y1 - reaches < y && y < bar.y2).map(|(bar, reach)| (bar.x1 - reach, bar.x2 + reach));
-                let labeled = resting.iter().filter(|label| !zero && label.y1 - near < y && y < label.y2 + near).map(|label| (label.x1 - gap, label.x2 + gap));
-                // Between bars too close to read a line, a piece shorter than the gap rule's is a fragment.
-                // What the two outlines leave clear of the gap.
-                let outlines = 2.0 * bars.iter().map(|(_, reach)| *reach).fold(f64::NEG_INFINITY, f64::max);
-                let least = if bars.is_empty() { reach } else { BAR_GAP - outlines - BAR_GAP_SLACK };
-                let segments: Vec<_> = cut((marks.x1 - reach, marks.x2 + reach), crossed.chain(labeled), least).into_iter().map(|(a, b)| ((a, y), (b, y))).collect();
+                let barred: Vec<(f64, f64)> = bars.iter().filter(|(bar, _)| !zero && bar.y1 - reaches < y && y < bar.y2).map(|(bar, reach)| (bar.x1 - reach, bar.x2 + reach)).collect();
+                // On a hovered chart, where the data ends on this gridline beside the scale, the gridline ends under it:
+                // the piece past its halo would read as a minus sign before the number.
+                let meets = |x: f64| xray.on_hover && tips.iter().any(|(end, level)| (end - x).abs() < 0.5 && (level - y).abs() < xray.inset);
+                let whole = match side {
+                    Side::Left if meets(marks.x1) => (marks.x1, marks.x2 + reach),
+                    Side::Right if meets(marks.x2) => (marks.x1 - reach, marks.x2),
+                    _ => (marks.x1 - reach, marks.x2 + reach),
+                };
                 let start = match side {
                     Side::Left => marks.x1 - reach - gap - widest,
                     _ => right + gap,
                 };
                 let x = start + end;
-                let (anchor, x1) = ("end", x - width);
-                let label = Bounds { x1, y1: y - size / 2.0, x2: x1 + width, y2: y + size / 2.0 };
-                (segments, label, (x, vega_baseline(y, Baseline::Middle, size)), anchor)
+                let label = Bounds { x1: x - width, y1: y - size / 2.0, x2: x, y2: y + size / 2.0 };
+                (y, whole, barred, least, label, (x, vega_baseline(y, Baseline::Middle, size)), "end")
             }
             Side::Top | Side::Bottom => {
                 let x = if zero { rung.x.round() - 0.5 } else if full { rung.x } else { snap(rung.x) };
                 let reaches = if full { EDGE } else { 0.0 };
-                let mut crossing: Vec<&(Bounds, f64)> = bars.iter().filter(|(bar, _)| !zero && bar.x1 < x && x < bar.x2 + reaches).collect();
-                crossing.sort_by(|a, b| a.0.y1.total_cmp(&b.0.y1));
-                // Two crossing bars with no other bar between them and a gap under `BAR_GAP` leave the line out of that gap:
-                // it would show only as a stub.
-                let between = crossing.windows(2).filter(|pair| pair[1].0.y1 - pair[0].0.y2 < BAR_GAP - BAR_GAP_SLACK && !bars.iter().any(|(bar, _)| bar.y1 >= pair[0].0.y2 && bar.y2 <= pair[1].0.y1)).map(|pair| (pair[0].0.y2 + pair[0].1, pair[1].0.y1 - pair[1].1));
-                let crossed = crossing.iter().map(|(bar, reach)| (bar.y1 - reach, bar.y2 + reach));
-                let labeled = resting.iter().filter(|label| !zero && label.x1 - near < x && x < label.x2 + near).map(|label| (label.y1 - gap, label.y2 + gap));
-                let top = cap_top.filter(|_| zero).map_or(marks.y1 - reach, |cap| cap.min(marks.y1 - reach));
-                let segments: Vec<_> = cut((top, marks.y2 + reach), crossed.chain(between).chain(labeled), reach).into_iter().map(|(a, b)| ((x, a), (x, b))).collect();
+                let barred: Vec<(f64, f64)> = bars.iter().filter(|(bar, _)| !zero && bar.x1 < x && x < bar.x2 + reaches).map(|(bar, reach)| (bar.y1 - reach, bar.y2 + reach)).collect();
+                let whole = (if zero { cap_top.map_or(head, |cap| cap.min(head)) } else { head }, foot);
                 // The gridline meets the middle of the digits; a prefix or unit hangs outside them.
                 let slide = match DigitRun::of(&rung.text) {
                     Some(run) => text_ink::numeral_centered(&rung.text, run, width, |part| book.advance(part, &ink.font())).map_err(diag::err_internal)?,
@@ -117,29 +148,70 @@ pub(crate) fn scale(xray: &Xray, side: Side, rungs: &[PlacedRung], (marks, bars)
                 let left = x - width / 2.0 + slide;
                 let (label, at) = match side {
                     Side::Top => {
-                        let bottom = marks.y1 - reach - gap;
+                        let bottom = head - gap;
                         (Bounds { x1: left, y1: bottom - size, x2: left + width, y2: bottom }, (x + slide, vega_baseline(bottom, Baseline::Bottom, size)))
                     }
                     _ => {
-                        let top = marks.y2 + reach + gap;
+                        let top = foot + gap;
                         (Bounds { x1: left, y1: top, x2: left + width, y2: top + size }, (x + slide, vega_baseline(top, Baseline::Top, size)))
                     }
                 };
-                (segments, label, at, "middle")
+                (x, whole, barred, least, label, at, "middle")
             }
         };
-        // The resting zero rule stands at zero already: the scale only labels it.
-        lines.extend(segments.into_iter().filter(|_| !(zero && ruled)).map(|(a, b)| Node::line(Role::Xray, a, b, paint.clone())));
-        if labeled && !resting.iter().any(|other| other.x1 < label.x2 && label.x1 < other.x2 && other.y1 < label.y2 && label.y1 < other.y2) {
+        // Whether the gridline runs through `value`. It stops at each bar, so a value printed inside one touches none.
+        let crosses = |value: &Bounds| {
+            let (from, to, low, high) = if upright { (value.x1, value.x2, value.y1, value.y2) } else { (value.y1, value.y2, value.x1, value.x2) };
+            let within = |bar: &Bounds| if upright { bar.x1 < level && level < bar.x2 && bar.y1 <= low && high <= bar.y2 } else { bar.y1 < level && level < bar.y2 && bar.x1 <= low && high <= bar.x2 };
+            !zero && from - near < level && level < to + near && low - gap < whole.1 && high + gap > whole.0 && !bars.iter().any(|(bar, _)| within(bar))
+        };
+        let crowds = |value: &Bounds| value.x1 < label.x2 && label.x1 < value.x2 && value.y1 < label.y2 && label.y1 < value.y2;
+        for (gone, (value, yields)) in gone.iter_mut().zip(values) {
+            *gone |= (labeled && crowds(value)) || (*yields && crosses(value));
+        }
+        if labeled {
+            numbers.push((label, rung.value));
             labels.push(if text_gap > 0.0 {
                 crate::text::gapped(book, Role::Xray, at, ink.attrs(Some(anchor)), &rung.text, text_gap).map_err(diag::err_internal)?
             } else {
                 Node::text(Role::Xray, at, ink.attrs(Some(anchor)), rung.text.as_str(), label)
             });
         }
+        // The resting zero rule stands at zero already: the scale only labels it.
+        if !(zero && rule.is_some()) {
+            gridlines.push((zero, level, whole, barred, least, Attrs::new().set("stroke", xray.grid.color.as_str()).num("stroke-width", stroke), near));
+        }
+    }
+    // Cut once every value's fate is known: one that gives way takes nothing out of a gridline.
+    let held = values.iter().zip(&gone).filter(|((_, yields), gone)| !yields && !**gone).map(|((value, _), _)| value);
+    let cutting: Vec<&Bounds> = resting.iter().chain(held).collect();
+    for (zero, level, whole, barred, least, paint, near) in gridlines {
+        let labeled = cutting.iter().filter_map(|label| {
+            let (from, to, low, high) = if upright { (label.x1, label.x2, label.y1, label.y2) } else { (label.y1, label.y2, label.x1, label.x2) };
+            (!zero && from - near < level && level < to + near).then_some((low - gap, high + gap))
+        });
+        for (a, b) in cut(whole, barred.into_iter().chain(labeled), least) {
+            let (from, to) = if upright { ((level, a), (level, b)) } else { ((a, level), (b, level)) };
+            lines.push(Node::line(Role::Xray, from, to, paint.clone()));
+        }
     }
     lines.extend(labels);
-    Ok(Some(group(lines, xray.on_hover)))
+    Ok((Some(group(lines, xray.on_hover)), gone, numbers))
+}
+
+/// What a value keeps clear of so that `scale` stays whole under it: each number's box, and with `lines` each gridline out
+/// to `inset` past its stroke, where [`scale`] would cut it for a resting label.
+pub(crate) fn hover_ink(scale: &Node, inset: f64, lines: bool) -> Vec<Bounds> {
+    scene::walk(std::slice::from_ref(scale))
+        .filter_map(|(node, map)| {
+            let near = match node.shape {
+                Shape::Line { .. } if lines => inset + node.attrs.get_num("stroke-width").unwrap_or(1.0) / 2.0,
+                Shape::Text { .. } => 0.0,
+                _ => return None,
+            };
+            node.bounds().map(|b| Bounds { x1: b.x1 - near, y1: b.y1 - near, x2: b.x2 + near, y2: b.y2 + near }.transformed(&map))
+        })
+        .collect()
 }
 
 /// The ticks the x-ray draws, each valued by `value`: every `k`-th from zero (else from the first), `k` the least that keeps
@@ -175,9 +247,20 @@ pub(crate) fn values(nodes: Vec<Node>, on_hover: bool) -> Node {
     group(nodes.into_iter().map(|node| xray_role(if on_hover { on_mark(node) } else { node })).collect(), on_hover)
 }
 
-/// A stack's segment values: on a page each is hidden on its own, for the page to show its column's alone.
-pub(crate) fn segment_values(nodes: Vec<Node>, on_hover: bool) -> Node {
-    group(nodes.into_iter().map(|node| xray_role(if on_hover { per_value(node) } else { node })).collect(), on_hover)
+/// The values a hover reads in the bars, hidden until the card is hovered: `columns`' own and `shown`'s.
+pub(crate) fn segment_values(nodes: Vec<Node>) -> Node {
+    group(nodes, true)
+}
+
+/// A hovered column's values: each is hidden on its own, for the page to show its column's alone.
+pub(crate) fn per_column(nodes: Vec<Node>) -> impl Iterator<Item = Node> {
+    nodes.into_iter().map(|node| xray_role(per_value(node)))
+}
+
+/// A value that shows with the card, after the same segment's hovered-column value: the stylesheet hides it while that one
+/// shows.
+pub(crate) fn kept(nodes: Vec<Node>) -> Node {
+    Node::group(Role::Xray, Attrs::new().set("class", END), nodes.into_iter().map(|node| xray_role(on_mark(node))).collect())
 }
 
 /// On a page, each value with the ground and dot covers drawn just ahead of it, as one group hidden until the page shows its
@@ -221,7 +304,7 @@ fn mark_of(node: &Node) -> Option<String> {
     })
 }
 
-/// A 100% stack's column totals, hidden until the page shows the hovered column's. Each carries its column's first segment's
+/// A stack's column totals, hidden until the page shows the hovered column's. Each carries its column's first segment's
 /// description, so the page reads it as a total (`role-xray-total`), never that segment's value.
 pub(crate) fn hovered(totals: Vec<Node>) -> Node {
     let tied = totals.into_iter().map(|node| xray_role(on_mark(node))).collect();

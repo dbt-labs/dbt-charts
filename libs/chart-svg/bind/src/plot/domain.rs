@@ -174,6 +174,7 @@ pub fn scale_for(axis: &Axis, spread: Spread, text: RungText) -> Result<Option<V
 }
 
 /// Independent panels each own their scale and floor, and no baked ladder: layout picks the rungs by size.
+#[allow(clippy::disallowed_methods, reason = "the value axis's step picker")]
 fn values_scale(axis: &Axis, values: &[f64], text: RungText) -> Result<Option<ValueDomain>, Invalid> {
     if values.is_empty() && axis.independent {
         return empty_panel(axis, text).map(Some);
@@ -350,6 +351,7 @@ fn normalized_area(authored: Option<(f64, f64)>, counted: Option<usize>) -> Resu
 
 /// Whether the format's `min_step` leaves a negative floor no baked ladder: the floored ladder
 /// reaches below the unfloored one, or its first step is the floor's own and a negative reach under half of it is a zero, not a row.
+#[allow(clippy::disallowed_methods, reason = "the value axis's step picker")]
 fn ladder_dropped(ticks: &[f64], (tick_min, tick_max, target): (f64, f64, usize), min_step: Option<f64>) -> bool {
     let Some(min_step) = min_step.filter(|_| tick_min < 0.0) else { return false };
     let unfloored = nice_tick_values(tick_min, tick_max, target, None);
@@ -359,6 +361,7 @@ fn ladder_dropped(ticks: &[f64], (tick_min, tick_max, target): (f64, f64, usize)
 
 /// The stacked domain: zero to the headroom top of the tallest total. A floor that would push
 /// a ladder rung below the data leaves the ladder to the plot's size.
+#[allow(clippy::disallowed_methods, reason = "the stacked value axis's step picker")]
 fn stacked_scale(axis: &Axis, (values, domain_floor, annotations, panel_max, flush_top): (&[f64], f64, &[f64], Option<f64>, bool), text: RungText) -> Result<Option<ValueDomain>, Invalid> {
     let Some(data_max) = values.iter().copied().reduce(f64::max) else {
         return Ok(None);
@@ -371,7 +374,7 @@ fn stacked_scale(axis: &Axis, (values, domain_floor, annotations, panel_max, flu
     let authored_domain = authored(axis.domain)?;
     let headroomed = headroom_top(tallest, axis.headroom, axis.percent, (floor, tallest));
     let (tick_min, tick_max) = axis.domain.unwrap_or((floor, headroomed));
-    let baked = |count: Count| nice_tick_values(tick_min, tick_max, count.target(), axis.min_step);
+    let baked = |count: Count| count_ticks((tick_min, tick_max), count.target(), axis.min_step);
     let max = (flush_top && panel_max.is_some() && tallest > 0.0).then_some(Pin { value: headroomed, reason: PinReason::FlushTop });
     let stacked = match authored_domain {
         Some(authored) => Bounds { extent: authored.extent, reason: BoundsReason::Authored },
@@ -442,14 +445,27 @@ fn stacked_scale(axis: &Axis, (values, domain_floor, annotations, panel_max, flu
     let ladder_of = |ticks: Vec<f64>| fixed_to(ticks, (None, drawn_top), ((axis.mark != Mark::Plotted).then(|| bounds.extent.lo()), (!flush_top).then(|| bounds.extent.hi())), None, text);
     // `auto` also bakes the ladder of every step the axis may draw at; layout picks by the plot's length.
     let by_step = match axis.count {
-        Some(Count::Auto) => d3rs::ticks::candidate_steps(tick_min, tick_max, axis.min_step, printed_unit(axis.percent), d3rs::ticks::AXIS_K_TIER)
-            .into_iter()
-            .map(|step| Ok((step, ladder_of(d3rs::ticks::ticks_at_step(tick_min, tick_max, step))?)))
-            .collect::<Result<_, Invalid>>()?,
+        Some(Count::Auto) => step_ladders((tick_min, tick_max), axis, ladder_of)?,
         _ => Vec::new(),
     };
     let pinned = domain(Ladder::Fixed(ladder_of(ticks)?.with_steps(by_step)))?;
     Ok(pinned.map(|domain| ValueDomain { min: floor_pin, ..domain }))
+}
+
+/// The ticks an authored `ticks.count` draws over `range`: the step picker's at that count.
+#[allow(clippy::disallowed_methods, reason = "the value axis's step picker at an authored count")]
+pub fn count_ticks((lo, hi): (f64, f64), count: usize, min_step: Option<f64>) -> Vec<f64> {
+    nice_tick_values(lo, hi, count, min_step)
+}
+
+/// Every step an `auto` axis over `range` may draw at, each with the ladder `ladder_of` makes of its multiples across
+/// `range`: layout picks one by the plot's length (`FixedLadder::at_length`). Ticks on authored ends are the caller's.
+#[allow(clippy::disallowed_methods, reason = "the value axis's step picker")]
+pub fn step_ladders((lo, hi): (f64, f64), axis: &Axis, ladder_of: impl Fn(Vec<f64>) -> Result<FixedLadder, Invalid>) -> Result<Vec<(f64, FixedLadder)>, Invalid> {
+    d3rs::ticks::candidate_steps(lo, hi, axis.min_step, printed_unit(axis.percent), d3rs::ticks::AXIS_K_TIER)
+        .into_iter()
+        .map(|step| Ok((step, ladder_of(d3rs::ticks::ticks_at_step(lo, hi, step))?)))
+        .collect()
 }
 
 /// An independent panel whose rows hold no value: Vega widens its zero-span domain one unit each way and
@@ -540,6 +556,7 @@ pub fn continuous_x(raw: (f64, f64), zero: bool, nice: bool, fit: Option<(usize,
 /// tick step further past a non-zero end a data value still lands on: a dot on the plot edge
 /// reads as clipped, unless the edge is zero. A step past zero stops at zero. An axis that draws
 /// no tick (a count below 1) fits at d3's default count of 10, where its own step is infinite.
+#[allow(clippy::disallowed_methods, reason = "the value axis's end picker")]
 pub fn nice_clear_of_data(lo: f64, hi: f64, (data_lo, data_hi): (f64, f64), tick_count: usize, min_step: Option<f64>) -> (f64, f64) {
     let tick_count = if tick_count == 0 { 10 } else { tick_count };
     let (nice_lo, nice_hi) = d3rs::ticks::d3_nice(lo, hi, tick_count);
@@ -558,6 +575,7 @@ pub fn nice_clear_of_data(lo: f64, hi: f64, (data_lo, data_hi): (f64, f64), tick
 
 /// `(lo, hi)` rounded outward by d3's nice at its default count of 10, whatever the axis's tick count: how every value
 /// axis that rounds its ends rounds them.
+#[allow(clippy::disallowed_methods, reason = "the value axis's end picker")]
 pub fn nice_ends(lo: f64, hi: f64) -> (f64, f64) {
     d3rs::ticks::d3_nice(lo, hi, 10)
 }
@@ -1547,6 +1565,7 @@ mod stacked_tests {
     }
 
     #[test]
+    #[allow(clippy::disallowed_methods, reason = "pins the floor to the picker's own lowest rung")]
     fn a_zero_pinned_area_stack_floors_at_the_ladders_lowest_rung() {
         let area = Axis { mark: Mark::Plotted, ..axis() };
         let pinned = Axis { zero: Zero::Pinned(true), mark: Mark::Plotted, ..axis() };

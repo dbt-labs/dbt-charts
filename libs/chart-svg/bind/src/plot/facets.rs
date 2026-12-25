@@ -49,12 +49,6 @@ pub struct Partition {
     pub layout: Panels,
 }
 
-/// Inside a panel a facet field is constant, so a color channel bound to it has nothing left to
-/// distinguish: it is dropped.
-pub fn panel_color<'a>(color: Option<&'a str>, facets: &Facets) -> Option<&'a str> {
-    color.filter(|field| ![facets.rows, facets.columns].iter().flatten().any(|axis| axis.field == *field))
-}
-
 /// Splits `rows` into panels. No facets, or no rows, is one panel holding every row.
 pub fn partition(rows: &[Map<String, Value>], facets: Option<&Facets>) -> Result<Partition, Diagnostic> {
     let Some(facets) = facets.filter(|_| !rows.is_empty()) else {
@@ -289,12 +283,5 @@ mod tests {
         let err = partition(&r, Some(&facets(axis("r", &rk), axis("c", &ck)))).unwrap_err();
         assert_eq!(err.registered().unwrap().id, "ERR-MULTIPLES-FIELD-NOT-FOUND");
         assert_eq!(err.message().unwrap(), "multiples field(s) c not found in the query result. Available columns: r.");
-    }
-
-    #[test]
-    fn a_color_that_is_a_facet_field_is_dropped_per_panel() {
-        let f = facets(axis("r", &[]), axis("c", &[]));
-        assert_eq!(panel_color(Some("r"), &f), None);
-        assert_eq!(panel_color(Some("k"), &f), Some("k"));
     }
 }

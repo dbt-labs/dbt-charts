@@ -73,7 +73,7 @@ pub(crate) fn draw_plot(chart: &bound::Chart, (chart_id, placement): (&str, usiz
     fill.align.refuse_unhonored("a histogram")?;
     let (rule, x_inset, paint) = family(&layer.mark)?;
     let heading = (chart.title.is_some() || chart.subtitle.is_some() || cut.is_some()).then_some(Heading { chart_id, style: placed, title: &frame.title, tier: title_width, cut });
-    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false, right_reserve: 0.0 };
+    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false, right_reserve: 0.0, legend_standoff: 0.0 };
     let planned = plan(chart, heading.as_ref(), cell, &env)?;
     let drawn = draw(plot, &planned, |plot, size, _off| paint(plot, size, chart_id), book)?;
     Ok((cell.height, drawn.nodes, [planned.diagnostics(), drawn.warnings].concat()))
@@ -123,7 +123,7 @@ pub(crate) fn plot_floor(chart: &bound::Chart, (chart_id, placement): (&str, usi
         return Ok(Some(card.layout(&Constraints { band: Some(band), ..Constraints::natural(width) }, book)?.min_height.max(categories)));
     }
     let (rule, x_inset, _) = family(&layer.mark)?;
-    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false, right_reserve: 0.0 };
+    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false, right_reserve: 0.0, legend_standoff: 0.0 };
     let heading = chart.frame.as_ref().filter(|_| chart.title.is_some() || chart.subtitle.is_some() || cut.is_some()).map(|frame| Heading { chart_id, style: placed, title: &frame.title, tier: title_width, cut });
     Ok(Some(floor(chart, heading.as_ref(), width, &env)?))
 }
@@ -230,6 +230,7 @@ pub(crate) fn plot_height(
         band,
         railless: false,
         right_reserve: 0.0,
+        legend_standoff: 0.0,
     };
     layout::plot::cartesian::plot_height_facts(chart, heading.as_ref(), width, &env)
 }

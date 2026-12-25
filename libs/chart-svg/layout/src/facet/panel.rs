@@ -19,13 +19,6 @@ pub struct FacetLegend {
     pub box_h: f64,
 }
 
-impl FacetLegend {
-    /// The legend at `(x, y)` on the composite.
-    pub fn placed(&self, x: f64, y: f64) -> scene::Node {
-        scene::Node::group(scene::Role::Legend, scene::Attrs::new(), self.nodes.clone()).translate(x, y)
-    }
-}
-
 /// The composite's left-hand placement terms, which depend on how wide the
 /// mirrored value axis's drawn labels are.
 #[derive(Clone, Copy)]

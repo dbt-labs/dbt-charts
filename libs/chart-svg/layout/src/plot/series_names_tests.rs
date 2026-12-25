@@ -421,12 +421,13 @@
                         one_ink: true, prefer_x: None,
                     })
                     .collect();
-                let mut field = Field {
+                let field = Field {
                     plot: PLOT,
                     obstacles: vec![],
                     paths: vec![],
+                    hover_scale: vec![],
                 };
-                let out = place_series_names(&names, &mut field, true);
+                let out = SeriesNames::of(&names, &field).place(true);
                 let unlabeled = out
                     .iter()
                     .filter(|o| matches!(o, Outcome::Thin | Outcome::TooThin))

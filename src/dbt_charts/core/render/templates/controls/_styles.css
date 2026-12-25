@@ -763,6 +763,18 @@
     pointer-events: none;
 }
 
+{# A value that would meet the scale gives way to it while the chart is
+   hovered; hovering its own mark brings it back. #}
+.dbt-chart:hover [data-dbt-hide-on-hover] {
+    visibility: hidden;
+}
+
+{# A stacked segment value that shows with the card gives way to the hovered
+   column's value of the same segment, printed just ahead of it. #}
+.dbt-chart :has(> g[data-dbt-on][style*="visibility: visible"]) + .role-xray-end {
+    visibility: hidden;
+}
+
 .dbt-chart text::selection {
     background: rgba(102, 126, 234, 0.25);
 }

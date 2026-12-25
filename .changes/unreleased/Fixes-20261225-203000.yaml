@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'A stacked bar with a torn outlier draws in a theme that fills its bars with patterns, as `inkwell` does; and a theme''s stack totals give way to the anchored labels a chart asks for, where they were an error'
+time: 2026-12-25T12:30:00.000000-08:00

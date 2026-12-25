@@ -493,8 +493,9 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         None => facets::partition(&dataset.rows, None)?,
     };
     // The panels a facet narrows hold their own bands: a columns-only facet
-    // narrows x, and a y narrows when the extra axis fits the card, which only layout knows.
-    let narrows_x = multiples.is_some_and(|multiples| multiples.rows.is_none() && narrows(&partition.panels, &dataset.rows, p.x_field));
+    // narrows x, and a y narrows when the extra axis fits the card, which only layout knows. A date x never narrows: its
+    // panels line up bucket for bucket.
+    let narrows_x = x_grain.is_none() && multiples.is_some_and(|multiples| multiples.rows.is_none() && narrows(&partition.panels, &dataset.rows, p.x_field));
     let narrows_y = multiples.is_some() && narrows(&partition.panels, &dataset.rows, p.y_field);
     // `source` is the rows a date x sorted; `source_of` names each one's row of the query, which the partition indexes.
     let mut query_panel = vec![PanelId(0); dataset.rows.len()];

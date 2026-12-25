@@ -366,7 +366,7 @@ pub fn late_labels(plot: &bound::Plane, panel: usize, size: Size, (book, chart_i
     }).collect());
     let area = point_area(plot, size)?;
     let radius = |datum: &Datum| VegaSymbol::radius(style.patches.get(&datum.row.0).and_then(|patch| patch.size).unwrap_or_else(|| area_of(area, sizes.as_ref(), datum)));
-    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Points { group: crate::plot::rules::labels_group(plot) }, drawn: true, labeled_only: false, radius: &radius, one_ink: false, names: crate::plot::line_labels::series_names(plot.series()), inks: None, flanks: false };
+    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Points { group: crate::plot::rules::labels_group(plot) }, drawn: true, labeled_only: false, radius: &radius, one_ink: false, names: crate::plot::line_labels::series_names(plot.series()), inks: None, flanks: false, extremes: false };
     let datums = layer.panels.get(panel).ok_or_else(|| diag::err_internal(format!("no panel {panel}")))?;
     let late = crate::plot::line_labels::plan(context, labels, panel, datums, at, marks, size, fills, match &plot.y()[y_scale].kind {
         ScaleKind::Linear(axis) => Some(axis),

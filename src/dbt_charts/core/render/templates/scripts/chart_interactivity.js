@@ -337,6 +337,34 @@
         return null;
     }
 
+    /*{# Past `groupLimit` rows a card names the hovered mark alone. #}*/
+    function isGrouped(matches) {
+        return matches.length > 1 && matches.length <= active.tooltipStyle.groupLimit;
+    }
+
+    /*{# A small multiple hovers as one: each other panel holding the hovered mark's x (a heat map's #}*/
+    /*{# cell) hovers it too, without a card, from its own series' mark, else another's. A panel #}*/
+    /*{# without that x stays at rest, and a scatter's points share no x to match. #}*/
+    function linkedHovers(svg, chartEl, mark, entries) {
+        const cell = mark.closest('.role-scope.cell');
+        if (!cell || !markHeaderEntry(entries) || chartEl.getAttribute('data-chart-type') === 'scatter') return [];
+        const own = panelScope(mark, chartEl);
+        const identity = headerKey(entries);
+        const seriesOf = function (rows) { const series = markSeriesEntry(rows); return series ? series.value : null; };
+        const hovers = [];
+        Array.prototype.forEach.call(cell.children, function (panel) {
+            if (panel === own) return;
+            const at = (markIndex(panel).byIdentity.get(identity) || []).filter(function (c) { return !isImputed(c.entries); });
+            const same = at.filter(function (c) { return seriesOf(c.entries) === seriesOf(entries); });
+            const pool = same.length ? same : at;
+            const twin = pool.find(function (c) { return c.mark.getAttribute('data-dct-role') === mark.getAttribute('data-dct-role'); }) || pool[0];
+            if (!twin) return;
+            const matches = collectMatchingMarks(svg, twin.mark, twin.entries);
+            hovers.push({ mark: twin.mark, lit: isGrouped(matches) ? matches : [twin] });
+        });
+        return hovers;
+    }
+
     /*{# What a hover reads off a scope's (a chart's or one facet panel's) #}*/
     /*{# labeled marks, gathered in one pass on its first hover: the marks #}*/
     /*{# are static after render, and rescanning a large chart on every #}*/
@@ -767,7 +795,9 @@
             /*{# it wrote, so clearing is "put back what I touched"; `drawn` #}*/
             /*{# holds the overlay nodes it inserted, `raised` the series nodes #}*/
             /*{# it lifted out of place, and `lifted` the groups that hold them. #}*/
-            emphasis: { painted: new Map(), drawn: [], raised: [], lifted: [], preview: null },
+            emphasis: { painted: new Map(), drawn: [], raised: [], lifted: [], undo: [], preview: null },
+            /*{# Each panel's `{ mark, lit, directStack }`, the hovered one first. #}*/
+            hovers: [],
         };
         window.__dbtChartsChartHoverState = state;
 
@@ -876,8 +906,12 @@
         const printed = printedBoxes(state, card, from, to);
         const lines = card ? linePoints(state) : [];
         const bars = card ? barBoxes(state) : [];
-        /*{# A spot's cost, in order: the names and values it covers, then whether a line runs under it, then #}*/
-        /*{# the bar ends it covers. A bar's body costs nothing. #}*/
+        /*{# The marks lit in a small multiple's other panels; `beside` is set only by a mark's card. #}*/
+        const lit = (state.beside ? state.hovers.slice(1) : []).reduce(function (boxes, hover) {
+            return boxes.concat(hover.lit.map(function (m) { return m.mark.getBoundingClientRect(); }));
+        }, []);
+        /*{# A spot's cost, in order: the names and values it covers, then the other panels' lit marks, then #}*/
+        /*{# whether a line runs under it, then the bar ends it covers. A bar's body costs nothing. #}*/
         const cost = function (left, top) {
             const inside = function (b) { return b.right > left && b.left < left + rect.width && b.bottom > top && b.top < top + rect.height; };
             const x0 = left - (card ? card.left : 0);
@@ -888,9 +922,9 @@
                 return overlaps && !(b.left <= x0 && b.right >= x0 + rect.width && b.top <= y0 && b.bottom >= y0 + rect.height);
             }).length;
             /*{# Once placed in this card, bar ends no longer move it: they change column by column. #}*/
-            return prev ? [printed.filter(inside).length, crossed ? 1 : 0, 0] : [printed.filter(inside).length, crossed ? 1 : 0, ends];
+            return [printed.filter(inside).length, lit.filter(inside).length, crossed ? 1 : 0, prev ? 0 : ends];
         };
-        const cheaper = function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2]; };
+        const cheaper = function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]; };
         let best = null;
         const each = function (left, top) {
             if (flush && y >= top && y <= top + rect.height && x >= left && x <= left + rect.width) return;
@@ -976,7 +1010,7 @@
         state.activeMark = null;
         state.beside = null;
         state.card = null;
-        state.directStack = false;
+        state.hovers = [];
         state.tooltip.style.display = 'none';
         if (dotLayer) dotLayer.replaceChildren();
         showShares(state, []);
@@ -1543,7 +1577,7 @@
         const inside = from.inverse();
         const holes = [];
         let later = false;
-        edge.ownerSVGElement.querySelectorAll('[data-dct-role="bar"]').forEach(function (bar) {
+        panelScope(mark, mark.closest('.dbt-chart')).querySelectorAll('[data-dct-role="bar"]').forEach(function (bar) {
             if (bar === mark) { later = true; return; }
             if (!later || !bar.parentNode.getScreenCTM()) return;
             const b = bar.getBBox();
@@ -1578,6 +1612,8 @@
         state.emphasis.raised = [];
         state.emphasis.lifted.forEach(function (el) { el.remove(); });
         state.emphasis.lifted = [];
+        state.emphasis.undo.reverse().forEach(function (restore) { restore(); });
+        state.emphasis.undo = [];
         state.emphasis.preview = null;
     }
 
@@ -1592,17 +1628,32 @@
         clearDrawn(state);
     }
 
-    /*{# `keptLabels` is a set of raw mark keys (`markKeyOf`), not nodes. The engine #}*/
+    /*{# `kept` is a set of raw mark keys (`markKeyOf`), not nodes. The engine #}*/
     /*{# stamps every sublayer of one datum with the BYTE-IDENTICAL label, so #}*/
     /*{# matching on the string keeps a bar, its own value label, and its #}*/
     /*{# invisible hover band lit together with no sublayer bookkeeping at #}*/
     /*{# all -- the case that needed a repeat-count heuristic when marks had #}*/
     /*{# to be cloned above a veil instead. #}*/
-    function applyHoverEmphasis(state, mark, keptLabels) {
+    function applyHoverEmphasis(state) {
         clearDrawn(state);
         const next = new Map();
-        planHoverEmphasis(state, mark, keptLabels, next);
+        planHovers(state, next, null);
         repaint(state, next);
+    }
+
+    /*{# Plans every panel's hover (`state.hovers`), each keeping its own lit marks unless `kept` #}*/
+    /*{# names the marks for all of them. The legend and series names belong to the whole chart, so #}*/
+    /*{# they fade once, against every panel's lit series together. #}*/
+    function planHovers(state, next, kept) {
+        let owners = [];
+        state.hovers.forEach(function (hover) {
+            const own = {};
+            hover.lit.forEach(function (m) { own[markKeyOf(m.mark)] = true; });
+            owners = owners.concat(planHoverEmphasis(state, hover, kept || own, next));
+        });
+        if (!owners.length) return;
+        const chartEl = state.hovers[0].mark.closest('.dbt-chart');
+        fadeOtherSeries(next, chartEl, chartBackground(chartEl), owners, !!chartEl.querySelector(OFF_CHART));
     }
 
     /*{# A magnitude-colored chart fades no tint, its tint being its value: in a #}*/
@@ -1689,21 +1740,23 @@
         next.set(pair.text, { fill: recededPaint(ink, receded, 1, soft) });
     }
 
-    function planHoverEmphasis(state, mark, keptLabels, next) {
-        if (!active.hoverEmphasis.visible) return;
+    /*{# Returns the owners of the marks it kept lit. #}*/
+    function planHoverEmphasis(state, hover, keptLabels, next) {
+        const mark = hover.mark;
+        if (!active.hoverEmphasis.visible) return [];
         const chartEl = mark.closest('.dbt-chart');
-        if (!chartEl) return;
+        if (!chartEl) return [];
         if (isMagnitudeColored(chartEl)) {
             const type = chartEl.getAttribute('data-chart-type');
             if ((type === 'heatmap' || type === 'geoshape') && lightInkOf(chartEl)) ditherOtherCells(next, chartEl, mark);
             if (type !== 'heatmap' || !lightInkOf(chartEl)) outlineHovered(state, chartEl, mark);
-            return;
+            return [];
         }
         /*{# A chart with bars off the chart has the board faded around it #}*/
         /*{# (showOffChart), so its own marks recede only part way. #}*/
         const soft = !!chartEl.querySelector(OFF_CHART);
         const background = chartBackground(mark);
-        if (!background) return;
+        if (!background) return [];
 
         /*{# Candidates are scoped to the hovered mark's own facet PANEL, not #}*/
         /*{# the whole chart -- a small-multiples facet packs every panel's #}*/
@@ -1743,7 +1796,7 @@
                 /*{# column only, save a stack's segment value where its box gives them. #}*/
                 if (pair.text.tagName === 'g') {
                     const segment = !pair.text.closest('.role-xray-total') && parseAriaLabel(pair.mark.getAttribute('aria-label')).some(function (entry) { return entry.role === 'total'; });
-                    if (keptLabels[markKeyOf(pair.mark)] && (!segment || state.directStack)) next.set(pair.text, { visibility: 'visible' });
+                    if (keptLabels[markKeyOf(pair.mark)] && (!segment || hover.directStack)) next.set(pair.text, { visibility: 'visible' });
                     return;
                 }
                 if (keptLabels[markKeyOf(pair.mark)]) return;
@@ -1761,7 +1814,6 @@
                 }
                 emphasize(next, label, background, kept, soft);
             });
-            fadeOtherSeries(next, chartEl, background, owners, soft);
         }
         if (dimmed.length) {
             /*{# A bar's value label sits beside the mark groups, so `index.labels` misses it. #}*/
@@ -1802,6 +1854,7 @@
             });
             if (Object.keys(paints).length) next.set(el, paints);
         });
+        return owners;
     }
 
     /*{# Fades the names and key entries of series no lit mark belongs to. #}*/
@@ -1961,7 +2014,7 @@
             overlay.querySelectorAll('[' + OUTLINE_OF + ']').forEach(function (node) { node.remove(); });
         });
         const next = new Map();
-        planHoverEmphasis(state, state.activeMark, kept, next);
+        planHovers(state, next, kept);
         if (!form) fadeOtherSeries(next, handle.chartEl, background, [{ series: handle.key }], false);
         else {
             /*{# Light ink drops every unfocused series' text, its names and its values alike; a total is no #}*/
@@ -2339,7 +2392,7 @@
     /*{# the series color. #}*/
     function datumColor(point, chartEl, background) {
         const label = point.getAttribute('aria-label');
-        const all = chartEl.querySelectorAll('.mark-symbol [aria-label]');
+        const all = panelScope(point, chartEl).querySelectorAll('.mark-symbol [aria-label]');
         const mine = [];
         all.forEach(function (el) {
             if (el.getAttribute('aria-label') === label) mine.push(el);
@@ -2410,9 +2463,8 @@
     /*{# already resolves the hovered mark's own panel <g>; its ordinal #}*/
     /*{# position among the cell's children is the same ordinal position #}*/
     /*{# among the chart's X-axis groups. Degenerates to the (only) axis group #}*/
-    /*{# for anything that isn't a multi-column facet -- a non-faceted chart, #}*/
-    /*{# a chart with just one column, or a row facet (already routed through #}*/
-    /*{# yAxisBands' `bands.length > 1` branch below before this is reached). #}*/
+    /*{# for anything that isn't a multi-column facet: a non-faceted chart, #}*/
+    /*{# one column, or rows (one axis under all of them; see plotFloor). #}*/
     function panelXAxis(mark, chartEl) {
         /*{# Stored renders without data-dct-role are English. #}*/
         const axes = chartEl.querySelectorAll('.role-axis[data-dct-role="x-axis"] > g, .role-axis:not([data-dct-role])[aria-label^="X-axis"] > g');
@@ -2422,6 +2474,26 @@
         const panel = panelScope(mark, chartEl);
         const index = Array.prototype.indexOf.call(cell.children, panel);
         return index >= 0 && axes[index] ? axes[index] : axes[0];
+    }
+
+    /*{# Overlay y of the floor of `mark`'s plot, or null where no axis states it. #}*/
+    /*{# A small multiple has one x-axis under all its rows: a row's floor is its #}*/
+    /*{# y-axis group's top plus the plot height the foot row shows. #}*/
+    function plotFloor(mark, chartEl, overlay) {
+        const axis = panelXAxis(mark, chartEl);
+        const foot = axis && localOriginIn(axis, overlay);
+        if (!foot) return null;
+        if (!mark.closest('.role-scope.cell')) return foot.y;
+        const tops = Array.prototype.map.call(
+            chartEl.querySelectorAll('.role-axis[data-dct-role="y-axis"] > g, .role-axis:not([data-dct-role])[aria-label^="Y-axis"] > g'),
+            function (g) { const at = localOriginIn(g, overlay); return at && at.y; })
+            .filter(function (top) { return top !== null; });
+        if (!tops.length) return foot.y;
+        /*{# A panel's origin stands at or above its own plot top, and below the row over it. #}*/
+        const origin = localOriginIn(panelScope(mark, chartEl), overlay);
+        const under = origin ? tops.filter(function (top) { return top > origin.y - 1; }) : [];
+        if (!under.length) return null;
+        return Math.min.apply(null, under) + foot.y - Math.max.apply(null, tops.filter(function (top) { return top < foot.y; }));
     }
 
     /*{# Every drop line is dotted in the theme's width and dash (round caps #}*/
@@ -2448,6 +2520,9 @@
     const DROP_RAMP_STEPS = 10;
     const DROP_KNOCKOUT_PX = 1;
     const DROP_SAMPLE_STEP = 2;
+    /*{# What a text leaves of a drop line past it shows only if long enough to read #}*/
+    /*{# as a line, not as a stray dot under the text. #}*/
+    const DROP_MIN_PAST_TEXT_PX = 12;
     /*{# The engine's gridline break, for a drop line (vertical or level): it #}*/
     /*{# leaves out each printed text's box and the inset past it, where its ink #}*/
     /*{# would come within the inset of that text. #}*/
@@ -2471,14 +2546,16 @@
             /*{# Each piece runs the way the whole line did. #}*/
             const piece = function (from, to) {
                 const ends = seg[along] > seg[along + 2] ? [to, from] : [from, to];
-                return along ? [at, ends[0], at, ends[1]] : [ends[0], at, ends[1], at];
+                const cut = ends[0] !== seg[along];
+                if (cut && to - from < DROP_MIN_PAST_TEXT_PX) return;
+                pieces.push(along ? [at, ends[0], at, ends[1]] : [ends[0], at, ends[1], at]);
             };
             let from = low;
             gaps.forEach(function (gap) {
-                if (gap[0] > from && from < high) pieces.push(piece(from, Math.min(gap[0], high)));
+                if (gap[0] > from && from < high) piece(from, Math.min(gap[0], high));
                 from = Math.max(from, gap[1]);
             });
-            if (from < high) pieces.push(piece(from, high));
+            if (from < high) piece(from, high);
             return pieces;
         }, []);
     }
@@ -2640,8 +2717,12 @@
     function readSingleSeries(chartEl) {
         const layerOf = function (group) { return (group.getAttribute('class').match(/\blayer_\d+_marks\b/) || [''])[0]; };
         const perLayer = new Map();
+        /*{# Counted within a panel: small multiples of one line each are one series. #}*/
+        const panels = [];
         chartEl.querySelectorAll('.mark-line, .mark-area').forEach(function (group) {
-            const layer = layerOf(group);
+            const panel = panelScope(group, chartEl);
+            if (panels.indexOf(panel) === -1) panels.push(panel);
+            const layer = panels.indexOf(panel) + ' ' + layerOf(group);
             perLayer.set(layer, (perLayer.get(layer) || 0) + 1);
         });
         /*{# A point layer drawn on the line's own values (a dot on every #}*/
@@ -2663,7 +2744,7 @@
     /*{# drop line at that x from the topmost of them down to the axis. #}*/
     /*{# Hovering a bar keeps the dots and skips the drop line: the bar #}*/
     /*{# already marks the x, and the line would only cross it. #}*/
-    function drawDatumMarkers(overlay, chartEl, points, hovered, withDropLine) {
+    function drawDatumMarkers(overlay, chartEl, points, hovered, withDropLine, scaleEnd) {
         const background = chartBackground(hovered);
         const spots = [];
         points.forEach(function (point) {
@@ -2692,34 +2773,14 @@
         /*{# but is aria-hidden, so the axis is identified by its label. A #}*/
         /*{# chart with the x-axis hidden has neither, and simply gets no #}*/
         /*{# drop line rather than a guessed baseline. #}*/
-        /*{# Where the drop line stops. Three sources, in order of how directly #}*/
-        /*{# each states the plot floor: #}*/
-        /*{#                                                                  #}*/
-        /*{# 1. Several y-axis bands means a row facet, and the engine gives one of #}*/
-        /*{#    those a SINGLE x-axis at the foot of the whole chart -- the #}*/
-        /*{#    right baseline only for the bottom panel, so the band holding #}*/
-        /*{#    the datum wins over the axis here. #}*/
-        /*{# 2. Otherwise the x-axis, which is the floor exactly -- scoped to #}*/
-        /*{#    the hovered mark's own panel for a column facet (panelXAxis). #}*/
-        /*{# 3. No x-axis at all (a board that hides it) used to end the drop #}*/
-        /*{#    line's story. The y-axis spans the plot, so its own foot stands #}*/
-        /*{#    in -- approximately: the axis rect includes its tick labels, #}*/
-        /*{#    which overhang the floor by a pixel or two. Worth it to draw #}*/
-        /*{#    the line at all, and only reached when nothing exact is left. #}*/
+        /*{# Where the drop line stops: the plot's floor (plotFloor). A board that #}*/
+        /*{# hides the x-axis has none, so the foot of the y-axis band holding the #}*/
+        /*{# datum stands in, approximately: the axis rect includes its tick labels, #}*/
+        /*{# which overhang the floor by a pixel or two. #}*/
         const hoveredBox = hovered.getBoundingClientRect();
-        const datumScreenY = hoveredBox.top + hoveredBox.height / 2;
         const bands = yAxisBands(chartEl);
-        const axis = panelXAxis(hovered, chartEl);
-
-        let baselineY = null;
-        if (bands.length > 1) {
-            baselineY = overlayYFromScreen(bandFootAt(bands, datumScreenY), overlay);
-        } else if (axis) {
-            const baseline = localOriginIn(axis, overlay);
-            if (baseline) baselineY = baseline.y;
-        } else if (bands.length === 1) {
-            baselineY = overlayYFromScreen(bandFootAt(bands, datumScreenY), overlay);
-        }
+        let baselineY = plotFloor(hovered, chartEl, overlay);
+        if (baselineY === null && bands.length) baselineY = overlayYFromScreen(bandFootAt(bands, hoveredBox.top + hoveredBox.height / 2), overlay);
         const drops = [];
         if (withDropLine && baselineY !== null) {
             let top = spots[0].y;
@@ -2729,7 +2790,7 @@
         }
         /*{# A lone series is measured against its y-axis as a scatter point is. #}*/
         if (withDropLine && !chartEl.querySelector('.role-scope.cell') && isSingleSeries(chartEl)) {
-            const edge = yAxisEdge(chartEl, overlay);
+            const edge = scaleEnd || yAxisEdge(chartEl, overlay);
             if (edge) drops.push([spots[0].x, spots[0].y, edge.x, spots[0].y]);
         }
         appendDropLines(overlay, chartEl, drops, dropLineColor);
@@ -2780,9 +2841,8 @@
         const background = chartBackground(point);
         if (!at || !background) return;
         const drops = [];
-        const xAxis = panelXAxis(point, chartEl);
-        const base = xAxis && localOriginIn(xAxis, overlay);
-        if (base) drops.push([at.x, at.y, at.x, floorAt(panelScope(point, chartEl), overlay, at.x, base.y)]);
+        const floor = plotFloor(point, chartEl, overlay);
+        if (floor !== null) drops.push([at.x, at.y, at.x, floorAt(panelScope(point, chartEl), overlay, at.x, floor)]);
         const edge = yAxisEdge(chartEl, overlay);
         if (edge) drops.push([at.x, at.y, edge.x, at.y]);
         appendDropLines(overlay, chartEl, drops, active.hoverEmphasis.dropLineColor);
@@ -2823,6 +2883,251 @@
         return markIndex(panelScope(mark, chartEl)).symbols.get(label) || null;
     }
 
+    /*{# One series: a lone line or area, or bars whose descriptions name no series and no total. #}*/
+    function oneSeries(chartEl, entries) {
+        if (chartEl.querySelector('.mark-line, .mark-area')) return isSingleSeries(chartEl);
+        return chartEl.getAttribute('data-chart-type') === 'bar'
+            && !entries.some(function (entry) { return entry.role === 'series' || entry.role === 'total'; });
+    }
+
+    function exactValue(entries) {
+        const values = entries.filter(function (entry) { return entry.role === 'value' && !entry.muted; });
+        return values.length === 1 ? values[0].value : null;
+    }
+
+    /*{# The axis name of a mark: the label centered on it, along x or y, that begins its description. Null where #}*/
+    /*{# the axis thins, turns or shortens its name, which leaves the card to say it. #}*/
+    const NAME_SLACK_PX = 2;
+    function axisName(chartEl, mark, entries, box = mark.getBoundingClientRect()) {
+        const header = markHeaderEntry(entries);
+        if (!header) return null;
+        const names = Array.prototype.filter.call(chartEl.querySelectorAll('.role-axis text'), function (text) {
+            if (!text.textContent || header.value.indexOf(text.textContent) !== 0) return false;
+            const at = text.getBoundingClientRect();
+            return Math.abs(at.left + at.width / 2 - box.left - box.width / 2) <= NAME_SLACK_PX
+                || Math.abs(at.top + at.height / 2 - box.top - box.height / 2) <= NAME_SLACK_PX;
+        });
+        return names.length ? names[0] : null;
+    }
+
+    function setWhileHovered(state, el, styles) {
+        Object.keys(styles).forEach(function (name) {
+            const was = el.style.getPropertyValue(name);
+            el.style.setProperty(name, styles[name]);
+            state.emphasis.undo.push(function () { el.style.setProperty(name, was); });
+        });
+    }
+
+    function overlaps(a, b) {
+        return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    }
+
+    /*{# A value over a gridline breaks it with a ring of the canvas. #}*/
+    const READOUT_KNOCKOUT_PX = 5;
+    function breakGridlines(state, chartEl, text, canvas) {
+        const box = text.getBoundingClientRect();
+        const crossed = Array.prototype.some.call(chartEl.querySelectorAll('.role-xray-over line'), function (line) {
+            return overlaps(box, line.getBoundingClientRect());
+        });
+        const overlay = crossed && canvas ? markerOverlay(chartEl, state) : null;
+        if (!overlay) return;
+        /*{# A bar chart's gridlines draw over its labels, so the value is redrawn above them. #}*/
+        const m = overlay.getScreenCTM().inverse().multiply(text.parentNode.getScreenCTM());
+        const placed = svgNode('g', { transform: 'matrix(' + [m.a, m.b, m.c, m.d, m.e, m.f].join(' ') + ')' });
+        const copy = text.cloneNode(true);
+        ['aria-label', 'role', 'aria-roledescription', 'data-dbt-hide-on-hover', 'data-dbt-on'].forEach(function (name) { copy.removeAttribute(name); });
+        copy.setAttribute('data-dbt-readout', '');
+        copy.setAttribute('pointer-events', 'none');
+        copy.style.cssText += ';visibility:visible;paint-order:stroke;stroke:' + canvas + ';stroke-width:' + READOUT_KNOCKOUT_PX + 'px;stroke-linejoin:round';
+        placed.appendChild(copy);
+        overlay.appendChild(placed);
+        setWhileHovered(state, text, { visibility: 'hidden' });
+    }
+
+    /*{# A number beside its dot breaks the gridline once, from the dot through itself: a piece left between the #}*/
+    /*{# two, or one shorter than a character past the number, would read as a minus sign. #}*/
+    function clearFromDot(state, chartEl, number, dot, canvas) {
+        const box = number.getBoundingClientRect();
+        const size = parseFloat(getComputedStyle(number).fontSize);
+        const half = READOUT_KNOCKOUT_PX / 2;
+        chartEl.querySelectorAll('.role-xray-over line').forEach(function (line) {
+            const at = line.getBoundingClientRect();
+            const y = at.top + at.height / 2;
+            if (!canvas || at.width <= at.height || y < box.top || y > box.bottom) return;
+            let from = Math.min(dot, box.left - half);
+            let to = Math.max(dot, box.right + half);
+            if (from - at.left < size) from = Math.min(from, at.left);
+            if (at.right - to < size) to = Math.max(to, at.right);
+            from = Math.max(from, at.left);
+            to = Math.min(to, at.right);
+            if (from >= to) return;
+            const local = line.getScreenCTM().inverse();
+            const a = new DOMPoint(from, y).matrixTransform(local);
+            const b = new DOMPoint(to, y).matrixTransform(local);
+            const cover = svgNode('line', {
+                x1: a.x, y1: a.y, x2: b.x, y2: b.y, stroke: canvas, 'pointer-events': 'none',
+                'stroke-width': parseFloat(line.getAttribute('stroke-width') || 1) + 1.5,
+            });
+            line.parentNode.appendChild(cover);
+            state.emphasis.drawn.push(cover);
+        });
+    }
+
+    /*{# A value hidden for the scale comes back while its own point is pointed at, and the number it met gives way. #}*/
+    function showMetValue(state, chartEl, point) {
+        const label = point.getAttribute('aria-label');
+        chartEl.querySelectorAll('[data-dbt-hide-on-hover]').forEach(function (value) {
+            if (value.getAttribute('aria-label') !== label) return;
+            setWhileHovered(state, value, { visibility: 'visible' });
+            const box = value.getBoundingClientRect();
+            chartEl.querySelectorAll('.role-xray-over text').forEach(function (rung) {
+                if (overlaps(box, rung.getBoundingClientRect())) setWhileHovered(state, rung, { visibility: 'hidden' });
+            });
+            if (value.tagName === 'text') breakGridlines(state, chartEl, value, chartBackground(chartEl));
+        });
+    }
+
+    function readoutText(like, string, at, anchor, weight) {
+        const style = getComputedStyle(like);
+        const text = svgNode('text', {
+            x: at.x, y: at.y, 'text-anchor': anchor, 'font-family': style.fontFamily, 'font-size': style.fontSize,
+            'font-weight': weight, fill: active.hoverEmphasis.textInk, 'pointer-events': 'none', 'data-dbt-readout': '',
+        });
+        text.textContent = string;
+        return text;
+    }
+
+    /*{# Whether a text's box stands clear of its line or area and of every other printed text. #}*/
+    function standsClear(chartEl, text) {
+        const box = text.getBoundingClientRect();
+        if (shownTexts(chartEl).some(function (other) { return other !== text && overlaps(box, other.getBoundingClientRect()); })) return false;
+        return !Array.prototype.some.call(chartEl.querySelectorAll('.mark-line path, .mark-area path'), function (path) {
+            const toLocal = path.getScreenCTM().inverse();
+            const stroked = path.closest('.mark-line') !== null;
+            /*{# The digits' ink, not the line box around them. #}*/
+            for (let i = 0; i <= 12; i++) {
+                for (let j = 0; j <= 4; j++) {
+                    const p = new DOMPoint(box.left + box.width * i / 12, box.top + box.height * (0.22 + 0.14 * j)).matrixTransform(toLocal);
+                    if (stroked ? path.isPointInStroke(p) : path.isPointInFill(p)) return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    /*{# Inkwell, one series: the hovered mark's name goes bold where it stands and its exact value is written #}*/
+    /*{# on the chart. A bar's value is the engine's; a line's or area's point is written here, by its dot and #}*/
+    /*{# on the scale. #}*/
+    /*{# A bar's name is centered on its category's bars, which a grouped bar alone is not. #}*/
+    function categoryBox(chartEl, mark, entries) {
+        const header = markHeaderEntry(entries);
+        if (!header || mark.getAttribute('data-dct-role') !== 'bar') return mark.getBoundingClientRect();
+        const boxes = Array.prototype.filter.call(panelScope(mark, chartEl).querySelectorAll('[data-dct-role="bar"]'), function (bar) {
+            const named = markHeaderEntry(parseAriaLabel(bar.getAttribute('aria-label')));
+            return !!named && named.value === header.value;
+        }).map(function (bar) { return bar.getBoundingClientRect(); });
+        const left = Math.min.apply(null, boxes.map(function (b) { return b.left; }));
+        const top = Math.min.apply(null, boxes.map(function (b) { return b.top; }));
+        return {
+            left: left, top: top,
+            width: Math.max.apply(null, boxes.map(function (b) { return b.right; })) - left,
+            height: Math.max.apply(null, boxes.map(function (b) { return b.bottom; })) - top,
+        };
+    }
+
+    function writeReadout(state, mark, chartEl) {
+        const entries = parseAriaLabel(mark.getAttribute('aria-label'));
+        const value = exactValue(entries);
+        if (lightInkOf(chartEl) === null) return;
+        const name = axisName(chartEl, mark, entries, categoryBox(chartEl, mark, entries));
+        if (name) setWhileHovered(state, name, { 'font-weight': '600' });
+        if (value === null || !oneSeries(chartEl, entries)) return;
+        const canvas = chartBackground(chartEl);
+        const label = mark.getAttribute('aria-label');
+        const printed = Array.prototype.filter.call(chartEl.querySelectorAll('text[aria-label], text[data-dbt-on], [data-dbt-on] text'), function (text) {
+            const owner = text.closest('[data-dbt-on]');
+            return (text.getAttribute('aria-label') === label || (owner && owner.getAttribute('data-dbt-on') === label)) && text.textContent.trim() !== '';
+        });
+        printed.forEach(function (text) {
+            setWhileHovered(state, text, { visibility: 'visible' });
+            /*{# A shortened number (3.82k) turns exact while its mark is hovered. #}*/
+            const was = text.textContent;
+            if (/\d[kMBTG]/.test(was)) {
+                text.textContent = value;
+                state.emphasis.undo.push(function () { text.textContent = was; });
+            }
+            breakGridlines(state, chartEl, text, canvas);
+        });
+    }
+
+    function writePoint(state, overlay, chartEl, mark, point, at) {
+        const entries = parseAriaLabel(mark.getAttribute('aria-label'));
+        const value = exactValue(entries);
+        const like = chartEl.querySelector('.role-axis text');
+        if (lightInkOf(chartEl) === null || value === null || !like || !oneSeries(chartEl, entries)) return null;
+        const canvas = chartBackground(chartEl);
+        const size = parseFloat(getComputedStyle(like).fontSize);
+        const label = point.getAttribute('aria-label');
+        const printed = Array.prototype.some.call(chartEl.querySelectorAll('.mark-text text[aria-label]'), function (text) {
+            return text.getAttribute('aria-label') === label && text.textContent.trim() !== '';
+        });
+        /*{# Small multiples share one scale, too far from a panel to read as its own. #}*/
+        const shared = chartEl.querySelector('.role-scope.cell') !== null;
+        if (!printed) {
+            const reach = MARKER_DOT_RADIUS + XRAY_INSET_PX;
+            const side = reach + MARKER_STROKE_WIDTH;
+            const text = readoutText(like, value, at, 'start', 500);
+            overlay.appendChild(text);
+            /*{# Beside the dot, else above or below it: the first seat clear of the marks and other texts. #}*/
+            const seats = [
+                [at.x + side, at.y + size * 0.35, 'start'], [at.x - side, at.y + size * 0.35, 'end'],
+                [at.x, at.y - reach, 'middle'], [at.x, at.y + reach + size * 0.75, 'middle'],
+            ];
+            const sit = function (seat) {
+                text.setAttribute('x', seat[0]);
+                text.setAttribute('y', seat[1]);
+                text.setAttribute('text-anchor', seat[2]);
+                return standsClear(chartEl, text);
+            };
+            const seated = seats.some(sit);
+            if (seated || !shared) {
+                if (!seated) sit(seats[2]);
+                breakGridlines(state, chartEl, text, canvas);
+                if (text.getAttribute('text-anchor') !== 'middle') {
+                    const dot = new DOMPoint(at.x, at.y).matrixTransform(overlay.getScreenCTM()).x;
+                    clearFromDot(state, chartEl, text, dot, canvas);
+                }
+            } else {
+                text.remove();
+                state.unseated.push(mark);
+            }
+        }
+        /*{# The scale's side is its labels': the value stands in their column, and the drop line ends there. #}*/
+        const rungs = chartEl.querySelectorAll('.role-xray-over text');
+        const toScreen = overlay.getScreenCTM();
+        if (shared || !rungs.length || !toScreen) return null;
+        /*{# Left of the plot the column ends at the labels' right edge; right of it, it starts at their left. #}*/
+        const boxes = Array.prototype.map.call(rungs, function (other) { return other.getBoundingClientRect(); });
+        const left = Math.min.apply(null, boxes.map(function (b) { return b.left; }));
+        const right = Math.max.apply(null, boxes.map(function (b) { return b.right; }));
+        const plot = chartEl.querySelector('.mark-line, .mark-area').getBoundingClientRect();
+        const before = right < plot.left + plot.width / 2;
+        const x = new DOMPoint(before ? right : left, boxes[0].top).matrixTransform(toScreen.inverse()).x;
+        const scale = readoutText(rungs[0], value, { x: x, y: at.y + size * 0.35 }, before ? 'end' : 'start', 600);
+        overlay.appendChild(scale);
+        const box = scale.getBoundingClientRect();
+        rungs.forEach(function (other) {
+            if (overlaps(box, other.getBoundingClientRect())) setWhileHovered(state, other, { visibility: 'hidden' });
+        });
+        /*{# A value the hovered number lands on would say it twice: it gives way, and the dot is the marker's. #}*/
+        chartEl.querySelectorAll('text').forEach(function (text) {
+            if (text !== scale && text.textContent === value && overlaps(box, text.getBoundingClientRect())) setWhileHovered(state, text, { visibility: 'hidden' });
+        });
+        breakGridlines(state, chartEl, scale, canvas);
+        const own = scale.getBBox();
+        return { x: before ? own.x : own.x + own.width };
+    }
+
     /*{# `matches` is the tooltip's own row set, so the chart marks exactly #}*/
     /*{# what the bubble lists -- the two cannot disagree about what is being #}*/
     /*{# pointed at, the same contract applyHoverEmphasis keeps for bars. #}*/
@@ -2839,6 +3144,7 @@
         const chartEl = mark.closest('.dbt-chart');
         if (!chartEl) return;
 
+        writeReadout(state, mark, chartEl);
         const points = matches
             .map(function (m) { return resolveSymbolMark(m.mark, chartEl); })
             .filter(Boolean);
@@ -2860,7 +3166,11 @@
             /*{# there would put the drop line on the bar's edge and paint it the #}*/
             /*{# bar's color rather than the marked series'. Anchored on the #}*/
             /*{# point it lands on the band's center, which is the bar's center. #}*/
-            drawDatumMarkers(overlay, chartEl, points, hoveredPoint || points[0], isSymbolMark(mark) || !isRecedableMark(mark));
+            const anchorPoint = hoveredPoint || points[0];
+            const spot = bandAwareOrigin(anchorPoint, overlay);
+            const scaleEnd = spot ? writePoint(state, overlay, chartEl, mark, anchorPoint, spot) : null;
+            if (!scaleEnd) showMetValue(state, chartEl, anchorPoint);
+            drawDatumMarkers(overlay, chartEl, points, anchorPoint, isSymbolMark(mark) || !isRecedableMark(mark), scaleEnd);
         } else if (hoveredPoint) {
             drawDropLines(overlay, chartEl, hoveredPoint);
             if (isHoverTarget(hoveredPoint)) {
@@ -3524,6 +3834,8 @@
 
     /*{# A 100% stack's hovered column shows its total over it. #}*/
     function showShares(state, marks) {
+        /*{# The last hover's undo would put a ringed total back on screen: run it first. #}*/
+        clearDrawn(state);
         (state.shared || []).forEach(function (el) { el.style.visibility = ''; });
         state.shared = [];
         const chart = marks.length ? marks[0].closest('.dbt-chart') : null;
@@ -3546,7 +3858,11 @@
         if (!chart || lightInkOf(chart) === null) return false;
         const key = markKeyOf(mark);
         const label = mark.getAttribute('aria-label');
-        const said = function (el) { return el.textContent.trim() !== ''; };
+        /*{# A bound (`<0.1m`, `>` when negative) leaves the value unsaid. #}*/
+        const said = function (el) {
+            const text = el.textContent.trim();
+            return text !== '' && text[0] !== '<' && text[0] !== '>';
+        };
         /*{# A column total carries its first segment's key, which it never speaks for. #}*/
         const xray = Array.prototype.filter.call(chart.querySelectorAll('[data-dbt-on]'), function (el) {
             return el.getAttribute('data-dbt-on') === key && !el.closest('.role-xray-total');
@@ -3582,6 +3898,16 @@
             const bars = marks.filter(function (m) { return m.mark.getAttribute('data-dct-role') === 'bar'; });
             described.push.apply(described, bars.length ? bars : marks);
         });
+        const connected = chartEl.querySelector('.mark-line, .mark-area') !== null;
+        if (described.length > 0 && described.every(function (m) { return oneSeries(chartEl, m.entries); })) {
+            /*{# A line's or area's points stand for it, and it writes any of their values itself (writePoint). #}*/
+            const readable = described.filter(function (m) { return !connected || isSymbolMark(m.mark); });
+            return readable.length > 0 && readable.every(function (m) {
+                return axisName(chartEl, m.mark, m.entries) !== null && exactValue(m.entries) !== null
+                    && (connected || printsItsValue(m.mark))
+                    && !m.entries.some(function (entry) { return entry.role === 'extra'; });
+            });
+        }
         return described.length > 0 && described.every(function (m) {
             return printsItsValue(m.mark) && !m.entries.some(function (entry) {
                 return entry.role === 'extra' || entry.role === 'total' || (entry.role === 'series' && m.mark.getAttribute('data-dct-role') !== 'bar');
@@ -3655,7 +3981,7 @@
         const ts = active.tooltipStyle;
         state.activeMark = mark;
         const matches = svg ? collectMatchingMarks(svg, mark, entries) : [{ mark: mark, entries: entries }];
-        const useXUnified = matches.length > 1 && matches.length <= ts.groupLimit;
+        const useXUnified = isGrouped(matches);
         state.card = mark.closest('.dbt-chart');
         state.beside = (useXUnified ? matches.map(function (m) { return m.mark; }) : [mark]).filter(function (el) {
             return el.getAttribute('data-dct-role') === 'bar';
@@ -3673,7 +3999,13 @@
         const linkHint = mark.closest('a[href]')
             ? '<div data-dbt-link-hint style="padding-top:4px;font-style:italic;font-size:' + (ts.font.size * LINK_HINT_SCALE) + 'px;color:' + ts.label.font.color + ';">Click to open</div>'
             : '';
-        showShares(state, (useXUnified ? matches : [lone]).map(function (m) { return m.mark; }));
+        const lit = useXUnified ? matches : [lone];
+        const chartEl = mark.closest('.dbt-chart');
+        const linked = svg && chartEl ? linkedHovers(svg, chartEl, mark, entries) : [];
+        state.hovers = [{ mark: mark, lit: lit }].concat(linked);
+        showShares(state, state.hovers.reduce(function (marks, hover) {
+            return marks.concat(hover.lit.map(function (m) { return m.mark; }));
+        }, []));
         showWedge(state, mark);
         /*{# A wedge whose label could not seat its value boxes only what the label leaves unsaid. #}*/
         /*{# So does a framed scatter point, whose values stand on its frame lines. #}*/
@@ -3682,18 +4014,21 @@
         /*{# Inkwell says each fact once: its box keeps one rule only (above a total). #}*/
         const inkwell = !!state.card && lightInkOf(state.card) !== null;
         /*{# ...and sets its rows tight. #}*/
-        const box = inkwell ? Object.assign({}, ts, { rowPad: 0, inkwell: true, totalPrinted: state.shared.length > 0 }) : ts;
+        const box = inkwell ? Object.assign({}, ts, { rowPad: 0, inkwell: true, totalPrinted: state.shared.some(function (el) { return panelScope(mark, chartEl).contains(el); }) }) : ts;
         /*{# A stack's hovered column says its values on its segments where every segment holds its #}*/
         /*{# own, its total over it, and shows no box unless it holds counts too. Where any segment #}*/
         /*{# can't hold its value, the box says them all and the segments say none. #}*/
-        state.directStack = inkwell && useXUnified && matches.every(function (m) {
-            return m.mark.getAttribute('data-dct-role') === 'bar' && m.entries.some(function (entry) { return entry.role === 'total'; }) && printsItsValue(m.mark);
+        state.hovers.forEach(function (hover) {
+            hover.directStack = inkwell && hover.lit.length > 1 && hover.lit.every(function (m) {
+                return m.mark.getAttribute('data-dct-role') === 'bar' && m.entries.some(function (entry) { return entry.role === 'total'; }) && printsItsValue(m.mark);
+            });
         });
         /*{# A 100% stack's segments print shares alone: its counts are the box's to say. #}*/
         const countsUnsaid = useXUnified && matches.some(function (m) {
             const values = m.entries.filter(function (entry) { return entry.role === 'value'; });
             return values.length > 1 && !restatesShare(values);
         });
+        const directStack = state.hovers[0].directStack;
         const draw = function (rowCap) {
             fillTooltipTemplate((useXUnified
                 ? xUnifiedHtml(mark, entries, matches, box, rowCap, !inkwell)
@@ -3706,14 +4041,13 @@
         /*{# follows it, so the one match is the cell whichever is hovered. #}*/
         if (!useXUnified && matches.length === 1 && matches[0].mark.hasAttribute('data-dbt-printed')) {
             state.tooltip.style.display = 'none';
-            applyHoverEmphasis(state, mark, { [lone.mark.getAttribute('aria-label')]: true });
-            applyHoverMarkers(state, mark, [{ mark: lone.mark }]);
+            paintHovers(state);
             return;
         }
         draw(matches.length);
         /*{# A wedge's label carrying its value says everything but a tooltip field. #}*/
         const wedgeSaysIt = !!(state.wedge && state.wedge.querySelector('text')) && !entries.some(function (entry) { return entry.role === 'extra'; });
-        state.tooltip.style.display = (state.directStack && !countsUnsaid) || wedgeSaysIt || (state.card && chartSaysIt(state.card)) ? 'none' : 'block';
+        state.tooltip.style.display = (directStack && !countsUnsaid) || wedgeSaysIt || (state.card && chartSaysIt(state.card)) ? 'none' : 'block';
         if (useXUnified && matches.length > 3) {
             const room = window.innerHeight - 2 * TOOLTIP_EDGE_PX;
             const whole = state.tooltip.getBoundingClientRect().height;
@@ -3730,22 +4064,24 @@
         if (useXUnified && box.activeMarker === 'triangle') holdBoldColumns(state.tooltip.firstElementChild);
         positionTooltip(state, event.clientX, event.clientY);
 
-        /*{# Emphasize exactly the rows the tooltip is describing -- the whole #}*/
-        /*{# match set when the bubble grouped them, otherwise the single #}*/
-        /*{# hovered datum, never the full (unshown) set. One source of truth, #}*/
-        /*{# so the bubble and the chart can never disagree about what is #}*/
-        /*{# being pointed at. #}*/
-        const kept = {};
-        if (useXUnified) {
-            matches.forEach(function (m) { kept[markKeyOf(m.mark)] = true; });
-        } else {
-            /*{# The node under the cursor is often an invisible hover band #}*/
-            /*{# painted above its own bar, but it carries that bar's label #}*/
-            /*{# verbatim -- so keying on the label needs no unwrapping. #}*/
-            kept[markKeyOf(lone.mark)] = true;
+        paintHovers(state);
+        /*{# A hovered value the chart found no room to write is the card's to say. #}*/
+        if (state.unseated.indexOf(state.hovers[0].mark) >= 0) {
+            state.tooltip.style.display = 'block';
+            positionTooltip(state, event.clientX, event.clientY);
         }
-        applyHoverEmphasis(state, mark, kept);
-        applyHoverMarkers(state, mark, useXUnified ? matches : [{ mark: lone.mark }]);
+    }
+
+    /*{# Emphasizes exactly the rows each hover lists, never the full (unshown) set, so bubble and #}*/
+    /*{# chart agree. An invisible hover band carries its bar's label, so keying on it needs no unwrapping. #}*/
+    function paintHovers(state) {
+        applyHoverEmphasis(state);
+        state.unseated = [];
+        state.hovers.forEach(function (hover) { applyHoverMarkers(state, hover.mark, hover.lit); });
+        (state.shared || []).forEach(function (total) {
+            const chartEl = total.closest('.dbt-chart');
+            breakGridlines(state, chartEl, total, chartBackground(chartEl));
+        });
     }
 
     /*{# A "+N more" entry (a folded endpoint rail or legend) stands for the #}*/

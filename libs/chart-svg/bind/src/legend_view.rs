@@ -105,11 +105,6 @@ impl Variable {
         (self.listing(&present), Some(reason))
     }
 
-    /// Whether the variable takes several series at once.
-    pub fn is_multiple(&self) -> bool {
-        self.multiple
-    }
-
     /// Whether every series the rows hold is one of the variable's options, and the value it holds (if any) is one of them.
     pub fn seats_the_rows(&self) -> bool {
         self.present.iter().all(|name| self.domain.contains(name)) && self.held.as_ref().is_none_or(|held| held.iter().all(|name| self.domain.contains(name)))
@@ -133,11 +128,6 @@ impl Variable {
     /// `series`' position in the legend, the palette slot an unbound scale gives it.
     pub fn slot(&self, series: &str) -> Option<usize> {
         self.domain.iter().position(|name| name == series)
-    }
-
-    /// Whether the chart draws marks for `series`: its rows hold it (the query already filtered them).
-    pub fn shows(&self, series: &str) -> bool {
-        self.present.iter().any(|name| name == series)
     }
 
     /// Whether the entry of `series` is at full ink: held by the variable, or nothing is held.

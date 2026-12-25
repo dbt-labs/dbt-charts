@@ -460,6 +460,7 @@ fn authored_rungs(ladder: &AxisLadder<'_>, baked: Baked) -> Result<Option<Vec<f6
 
 /// A numeric x's ladder over its bounds, each rung printed as an unbaked one: the step picker's at an authored `count`, else
 /// the ladder of every step the axis may draw at, for layout to pick from by the plot's width.
+#[allow(clippy::disallowed_methods, reason = "the numeric x axis's step picker")]
 pub(crate) fn x_ladder(context: &Context, (count, min_step): (Option<usize>, Option<f64>), domain: &ValueDomain, format: &ResolvedFormat, labeling: &AxisLabeling) -> Result<Ladder, Diagnostic> {
     let bounds = domain.bounds.extent;
     let (lo, hi) = (bounds.lo(), bounds.hi());
@@ -1063,7 +1064,7 @@ pub fn bind(
         _ => vec![false; dataset.rows.len()],
     };
     let narrows = hidden.iter().any(|hidden| *hidden);
-    // A view that shows no row draws no point and leaves the axes of the whole chart (`legend_view::axis_rows`).
+    // A view that shows no row draws no point and leaves the axes of the whole chart.
     let outside: Vec<bool> = if hidden.iter().all(|hidden| *hidden) { vec![false; hidden.len()] } else { hidden.clone() };
     let mut drawn = Vec::new();
     let mut size_of_row = BTreeMap::new();

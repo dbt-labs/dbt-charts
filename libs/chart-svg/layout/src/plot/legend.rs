@@ -1821,11 +1821,6 @@ impl SideLegend {
         self.side
     }
 
-    /// The columns a top strip wrapped into on a tiny card; `None` for one row.
-    pub fn wrapped(&self) -> Option<usize> {
-        self.wrapped
-    }
-
     /// Where the legend stands: its edge, its align along it and whether it floats.
     pub fn placement(&self) -> Placement {
         self.placement
@@ -1862,13 +1857,6 @@ impl SideLegend {
         self.placement.overlay
     }
 
-    /// Where the legend's group stands, in plot-local coordinates, once placed: a floating one at its corner
-    /// ([`overlay_origin`]), a reserved one at `start`, and either slid along its edge for `align`
-    /// ([`slide_block`], which reads the block from the plot's own origin, a reserved strip's start along its edge).
-    pub fn placed(&self, chart_id: &str, start: (f64, f64), plot: Size) -> Result<(f64, f64), Diagnostic> {
-        placed_at(chart_id, self.placement, start, self.size(), plot)
-    }
-
     /// The control that clears the board's view of the chart, for the strip drawn with its box's top-left at `origin` (in the
     /// coordinates `inset` is in), or `None` where the view hides nothing or no spot fits. Numeric legends beside the strip
     /// (`numeric_beside`) make the box wider than its entries.
@@ -1889,11 +1877,6 @@ impl SideLegend {
         let axis = measure::fonts::css_weight_axis(weight).map_err(diag::err_internal)?;
         let family = self.labels.family();
         legend_clear(view, &boxed, &self.labels.color, font, origin, inset, |text, size| fonts.run(text, &measure::shaped::Font { family, size, weight: axis, italic: false, features: self.labels.features() }).map(|run| run.advance)).map_err(diag::err_internal)
-    }
-
-    /// This legend with each entry a button that sets the variable `presses` name, receded as `recedes` say.
-    pub fn pressed(self, presses: Vec<Option<Press>>, recedes: Vec<Option<Recede>>) -> Self {
-        Self { clicks: presses, recedes, ..self }
     }
 
     /// This legend with each entry's click following `links`.
@@ -2522,7 +2505,7 @@ impl SizeLegend {
             }
         };
         let labels = ink(&base.label.element.font)?;
-        let (ticks, names) = scale.ladder(context)?;
+        let (ticks, names) = scale.ladder(context, None)?;
         let entries = names.into_iter().zip(ticks.iter().map(|&tick| scale.area(tick))).collect();
         // A top row drops its title unless the title is authored visible.
         let shown = match base.title.visible {
@@ -2664,16 +2647,6 @@ impl LegendPart<'_> {
             Drawn::Size(_) | Drawn::Shape(_) => Ok(None),
         }
     }
-
-    /// The legend with its box's top-left at `at`, a floating one's labels outlined in `canvas`.
-    pub fn nodes(&self, at: (f64, f64), canvas: &str) -> Vec<Node> {
-        match self.drawn {
-            Drawn::LegendEdge(side) => side.paint(at, canvas),
-            Drawn::Size(size) => size.nodes(at, canvas),
-            Drawn::Shape(shape) => shape.nodes(at, canvas),
-            Drawn::Stack(all) => Legends { shape: None, ..(*all).clone() }.nodes(at, canvas),
-        }
-    }
 }
 
 /// A layer's legend over its own color scale: the circles of a line or area layer's, or a scatter or bar layer's color bar, which
@@ -2768,11 +2741,6 @@ impl Legends {
             Some(side) => side.clear(origin, !self.layers.is_empty(), inset, fonts),
             None => Ok(None),
         }
-    }
-
-    /// The side strip, where it stands above the plot.
-    pub fn top_strip(&self) -> Option<&SideLegend> {
-        self.side.as_ref().filter(|side| side.side == LegendEdge::Top)
     }
 
     /// The plot's legends, or `None` where it names none; a color bar's gradient is named `gradient_id`.
@@ -2999,7 +2967,7 @@ impl Legends {
     }
 
     /// The strip's top-left in plot-local coordinates: where the strip is reserved, slid along its edge for an authored
-    /// `align`, or its corner when it floats ([`SideLegend::placed`]).
+    /// `align`, or its corner when it floats.
     pub fn origin(&self, chart_id: &str, plot: Size, axis: Insets, marks_top: f64, x_bottom: f64) -> Result<(f64, f64), Diagnostic> {
         if let Some(laid) = self.gradient.as_ref().and_then(|gradient| gradient.laid.as_ref()) {
             let placement = laid.placement();
@@ -3072,11 +3040,6 @@ impl Legends {
     /// Whether the side legend floats over the plot: it reserves no strip, and is drawn after the plot's marks.
     pub fn floats(&self) -> bool {
         self.side.as_ref().is_some_and(SideLegend::floats) || self.size_float.is_some() || self.gradient.as_ref().is_some_and(|gradient| gradient.key.placement.overlay)
-    }
-
-    /// Whether any legend, a color bar or a size, shape or layer legend included, stands on the edge above the plot rather than floating.
-    pub fn on_top_edge(&self) -> bool {
-        !self.floats() && (self.edge == Some(LegendEdge::Top) || self.gradient.as_ref().is_some_and(|gradient| gradient.key.placement.edge == LegendEdge::Top))
     }
 
     /// How wide the top or bottom strip is, where the legends stand on one: a floating legend is given no room to refit in.

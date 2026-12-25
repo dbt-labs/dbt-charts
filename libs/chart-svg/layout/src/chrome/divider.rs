@@ -39,15 +39,6 @@ fn de_dasharray<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>
 }
 
 impl Divider {
-    /// ` stroke-dasharray="…"` for a line drawn here: the compiled pattern fitted to the
-    /// line's `length`, `""` when solid.
-    pub fn dash_attr(&self, length: f64) -> String {
-        match &self.dasharray {
-            None => String::new(),
-            Some(dasharray) => format!(" stroke-dasharray=\"{}\"", crate::dash::fit_pattern(dasharray, length, false)),
-        }
-    }
-
     /// `6,3` for a line Vega serializes (a Vega-Lite `rule` mark's `strokeDash`,
     /// joined by commas) fitted to the line's `length`, `None` when solid.
     pub fn vega_dash(&self, length: f64) -> Option<String> {
@@ -59,4 +50,3 @@ impl Divider {
         Some(crate::dash::fit_pattern(&parts.join(","), length, false))
     }
 }
-

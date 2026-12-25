@@ -712,14 +712,6 @@ pub fn zero_label_blank(px: &dyn Fn(f64) -> f64, range: (f64, f64), value: f64) 
     painted_extent(px, range, value) >= INVISIBLE_BAR_PX
 }
 
-/// One genuine-zero label on a vertical bar: `(extent, side, blank)`. `anchored` is the value the label hangs on (the label's own anchor
-/// of `value`); its pixel, clamped to the plot, is where it stands.
-pub fn zero_label_at(position: &str, (value, anchored): (f64, f64), px: &dyn Fn(f64) -> f64, plot_h: f64, font_size: f64) -> (f64, Option<LabelSide>, bool) {
-    let at = px(anchored).clamp(0.0, plot_h);
-    let (extent, side) = plain_label_place(position, value, at, px, (plot_h, 0.0), label_need(false, 0.0, font_size), value, false);
-    (extent, side, zero_label_blank(px, (plot_h, 0.0), value))
-}
-
 /// Whether a genuine-zero layer draws at all (`bind.rs::zero_label`): some bar is painted under [`INVISIBLE_BAR_PX`]
 /// on a plot spanning [`MIN_PLOT_SHARE`] of the cell, `px` mapping a value onto the cell's whole `range`.
 pub fn zero_layer_drawn(values: impl IntoIterator<Item = f64>, px: &dyn Fn(f64) -> f64, range: (f64, f64)) -> bool {
@@ -803,7 +795,7 @@ pub fn place<'a>(layer: &BarLabels, horizontal: bool, sites: &'a [Site<'a>], at:
                 let (extent, side) = plain_label_place(position, label.value, anchor, at, range, need, label.value, horizontal);
                 // A centered bar is not drawn from zero, so its label has no end to move from.
                 let ends = label.anchor.is_none().then(|| (at(0.0).clamp(lo, hi), at(label.value).clamp(lo, hi)));
-                (extent, side, layer.inside_only && matches!(side, Some(LabelSide::Out(_))), ends)
+                (extent, side, false, ends)
             }
         };
         let spot = label_spot((layer.dx, layer.dy), position, offset, site.center, extent, label.span.map(|read| read.label()), side);
@@ -1099,7 +1091,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
             let own_ends = ends.or_else(|| (labels.kind == LabelKind::Total).then(|| (at(0.0), extent)));
             let own_bar = own_ends.map(|ends| bar_box(site.center, site.bar_width, ends, horizontal));
             // A stacked segment's value never leaves its segment: the stack's end is its total's.
-            let movable = ends.filter(|_| site.label.span.is_none() && !inner_segment && !labels.stacked && !labels.inside_only && labels.kind != LabelKind::Total);
+            let movable = ends.filter(|_| site.label.span.is_none() && !inner_segment && !labels.stacked && labels.kind != LabelKind::Total);
             // A total whose end a labeled line crosses only repeats the line's value: it is left out, and not told.
             let restates = labels.kind == LabelKind::Total && labels.restated && layer_lines.iter().any(|o| o.stroke.is_some_and(|([a, z], half)| path_distance(&[a, z], anchor) <= labels.size + half));
             if restates {
@@ -1135,7 +1127,7 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
                         .map(|(spot, b, over, side)| (spot, b, over, Some(side)));
                 }
                 // Past its bar's end a label with no seat tries the nearby ones before it is left out.
-                if let (None, Some(own_bar), None, false, false, false) = (&seated, own_bar, site.label.span, inner_segment, wide, labels.inside_only) {
+                if let (None, Some(own_bar), None, false, false) = (&seated, own_bar, site.label.span, inner_segment, wide) {
                     let dir = own_ends.map_or(0.0, |(base, tip)| (tip - base).signum());
                     let past = movable.map(|_| {
                         let past = label_spot(outside.offset, outside.position, outside.horizontal_offset, site.center, tip, None, Some(LabelSide::Out(dir)));

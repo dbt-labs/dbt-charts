@@ -1,11 +1,10 @@
 //! The text an axis paints: the resolved label slice, its `labels.expr` and case, and Vega's
 //! `labelLimit` truncation.
 
-use bind::context::Context;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::font::{Font, ShapedWidth};
+use super::font::Font;
 use ::bind::formats::ResolvedFormat;
 
 /// Vega-Lite's default `labelLimit` — the width cap it truncates axis and
@@ -55,7 +54,7 @@ pub struct AxisLabels {
     /// The clock a sub-day axis reads (`24` or `12`; `None` reads the 12-hour one).
     #[serde(default)]
     pub clock: Option<i64>,
-    /// A value axis' `labels.position` (`beside_gridline` or `above_gridline`); read through [`AxisStyle::labels_above`].
+    /// A value axis' `labels.position` (`beside_gridline` or `above_gridline`).
     #[serde(default)]
     pub position: Option<String>,
     /// Authored VL `labelExpr` (B5) — compiled from
@@ -65,98 +64,7 @@ pub struct AxisLabels {
     pub expr: Option<String>,
 }
 
-impl AxisLabels {
-    /// Whether the labels stand upright, the one layout a family that paints no tilt has.
-    pub fn upright(&self) -> bool {
-        self.angle.unwrap_or(0.0) == 0.0
-    }
-
-    /// What Vega's label mark fixes for these labels, which a `labels.expr` reads off `item`.
-    pub fn item_style(&self) -> Result<crate::labels_expr::view::ItemStyle, String> {
-        use crate::labels_expr::Val;
-        let styled_text = |s: String| crate::labels_expr::Text::new(s.clone()).map_err(|e| crate::labels_expr::describe(&e, "axis labels.font", &s));
-        let font = &self.font;
-        let weight = match font.weight.as_ref().ok_or("axis labels.font.weight absent (theme required)")? {
-            Value::Number(n) => Val::Num(n.as_f64().ok_or("axis labels.font.weight is not a number")?),
-            Value::String(w) => match w.parse() {
-                Ok(n) => Val::Num(n),
-                Err(_) => Val::string(w.clone()).map_err(|e| crate::labels_expr::describe(&e, "axis labels.font.weight", w))?,
-            },
-            other => return Err(format!("axis labels.font.weight {other} is neither a number nor a string")),
-        };
-        Ok(crate::labels_expr::view::ItemStyle {
-            font: styled_text(font.family.clone().ok_or("axis labels.font.family absent (theme required)")?)?,
-            size: font.size.ok_or("axis labels.font.size absent (theme required)")?,
-            fill: styled_text(font.color.clone().ok_or("axis labels.font.color absent (theme required)")?)?,
-            weight,
-            limit: self.max_width.unwrap_or(DEFAULT_VL_LABEL_LIMIT),
-        })
-    }
-
-    /// The authored `labels.align` still sent to Vega: an authored
-    /// `labels.expr` cannot be measured, so `measure_axis_to_vl` drops an own-side
-    /// or centered align and the labels take Vega-Lite's away-from-plot default.
-    pub fn align_kept(&self, own_side: &str) -> Option<&str> {
-        match self.align.as_deref() {
-            Some(a) if self.expr.is_some() && (a == own_side || a == "center") => None,
-            a => a,
-        }
-    }
-
-    /// A value tick's text: `label` (the axis's own formatted text) unless an
-    /// authored `labels.expr` rewrites it, with `datum.value` the tick's number.
-    /// The expr wins over the composed label, so an authored format keeps only its
-    /// d3 digits as `datum.label` (`compose_axis_format`): its affix is dropped.
-    pub fn apply_expr(&self, context: &Context, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
-        self.cased(&self.apply_expr_uncased(context, scale, value, label, index, count)?)
-    }
-
-    /// [`Self::apply_expr`] before the case: what an expression reading the tick's text sees.
-    pub fn apply_expr_uncased(&self, context: &Context, scale: &'static str, value: f64, label: String, index: usize, count: usize) -> Result<String, String> {
-        let Some(src) = self.expr.as_deref() else { return Ok(label) };
-        crate::labels_expr::speak_tick(context, scale, src, self.spec(), value, label, index, count)
-    }
-
-    /// `labels.font.case` over text an axis paints. Only `upper` and `lower` change the paint
-    /// (Vega's `upper`/`lower` over the label expression); every other value leaves the text as
-    /// authored. Axis label text is cased here, or through [`label_case`] by a painter that holds the authored case itself.
-    pub fn cased(&self, text: &str) -> Result<String, String> {
-        label_case(self.font.case.as_deref(), text)
-    }
-
-    /// The advance of axis-label text as painted: the cased text at the labels' weight.
-    pub fn measure(&self, fonts: &measure::FontBook, text: &str, size: f64) -> Result<f64, String> {
-        self.font.measure_weighted(fonts, &self.cased(text)?, size)
-    }
-
-    pub fn cased_labels(&self, labels: Vec<crate::time_labels::TemporalLabel>) -> Result<Vec<crate::time_labels::TemporalLabel>, String> {
-        labels.into_iter().map(|label| self.cased_temporal(label)).collect()
-    }
-
-    pub fn cased_temporal(&self, label: crate::time_labels::TemporalLabel) -> Result<crate::time_labels::TemporalLabel, String> {
-        Ok(crate::time_labels::TemporalLabel { row1: self.cased(&label.row1)?, row2: self.cased(&label.row2)?, ..label })
-    }
-
-    /// The text Vega draws for an axis label: each line cut to the axis's `labelLimit` with an ellipsis.
-    pub fn clip(&self, text: &str, fonts: &measure::FontBook) -> Result<String, String> {
-        let family = self.font.family.as_deref().unwrap_or("sans-serif");
-        let size = self.font.size_or(11.0);
-        let limit = self.max_width.unwrap_or(DEFAULT_VL_LABEL_LIMIT);
-        text.split(measure::LINE_SEP)
-            .map(|line| measure::fit::truncate(line, limit, |s| fonts.shaped_width(s, measure::Typeface::plain(family), size)))
-            .collect::<Result<Vec<_>, _>>()
-            .map(|lines| lines.join(&measure::LINE_SEP.to_string()))
-    }
-
-    /// The d3 spec of the authored format, for a reader that paints digits
-    /// alone: its affix is painted by [`format_y_label`] on a plain value
-    /// axis; an authored `labels.expr` drops it.
-    pub fn spec(&self) -> Option<&str> {
-        self.format.as_ref().map(|f| f.spec.as_str())
-    }
-}
-
-/// [`AxisLabels::cased`] for a painter that holds the authored `labels.font.case` itself.
+/// `text` in the authored `labels.font.case`.
 pub fn label_case(case: Option<&str>, text: &str) -> Result<String, String> {
     match case {
         Some(case @ ("upper" | "lower")) => display_text::case::apply_case(text, case),

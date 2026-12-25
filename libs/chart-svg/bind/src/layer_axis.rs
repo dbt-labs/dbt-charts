@@ -422,6 +422,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     let mut fit = None;
     // A layer on its own scale at `auto` picks its step by the plot's length, as every value axis does: layout chooses among the steps baked here.
     let auto = own_count.is_none() && matches!(cartesian::count(&p.y_ladder)?, Some(Count::Auto) | None);
+    #[expect(clippy::disallowed_methods, reason = "gap: an authored layer domain's steps should come from plot::domain's step picker")]
     let (bounds, ticks, authored_domain) = match domain {
         Some(pair) => {
             let (lo, hi) = (pair.min.get(), pair.max.get());
@@ -451,6 +452,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     let name = authored.and_then(|axis| axis.title.as_ref()).map_or(own.name, |title| title.as_str());
     let spell = |rungs: &[f64]| cartesian::layer_text(context, printer, &format, &labeling, rungs, rungs);
     let texts = spell(&ticks)?;
+    #[allow(clippy::disallowed_methods, reason = "the value axis's by-length step offer, as plot::domain bakes it")]
     let steps = if auto && authored_domain.is_none() && !nominal_base {
         d3rs::ticks::candidate_steps(bounds.0, bounds.1, min_step, crate::plot::domain::printed_unit(format.spec.contains('%')), 1e3)
             .into_iter()

@@ -47,23 +47,6 @@ impl Bounds {
         self
     }
 
-    /// Vega `Bounds.rotate(angle, x, y)`: the box of the four corners
-    /// rotated by `angle_deg` (clockwise, y down) about `(x, y)`.
-    pub fn rotate(self, angle_deg: f64, x: f64, y: f64) -> Self {
-        let (sin, cos) = angle_deg.to_radians().sin_cos();
-        let (dx, dy) = (x - x * cos + y * sin, y - x * sin - y * cos);
-        let mut out = Bounds::new(f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for (px, py) in [(self.x1, self.y1), (self.x1, self.y2), (self.x2, self.y1), (self.x2, self.y2)] {
-            out.union(&Bounds::new(
-                cos * px - sin * py + dx,
-                sin * px + cos * py + dy,
-                cos * px - sin * py + dx,
-                sin * px + cos * py + dy,
-            ));
-        }
-        out
-    }
-
     /// Vega `Bounds()` (no-arg constructor): the sentinel "nothing unioned
     /// yet" state `facet::grid`'s `grid_layout` port starts
     /// its own accumulator from.

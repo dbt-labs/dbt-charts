@@ -91,6 +91,7 @@ fn zero_of(id: &str, kind: &ScaleKind) -> Result<Zero, Diagnostic> {
 /// strictly inside and at most `most` of those (else at d3's default count, which layout thins as it thins every x-ray
 /// scale), with that count's step. An end of the data that is a step takes its gridline too, and counts against nothing.
 fn grid((from, to): (f64, f64), extent: (f64, f64), most: usize) -> (Vec<f64>, usize) {
+    #[expect(clippy::disallowed_methods, reason = "gap: x-ray gridlines should come from plot::domain's step picker")]
     let ticks = |count: usize| d3rs::ticks::d3_ticks(from, to, count);
     let inside = |count: usize| ticks(count).iter().filter(|value| extent.0 < **value && **value < extent.1).count();
     let count = (1..=10).rev().find(|&count| (1..=most).contains(&inside(count))).unwrap_or(10);

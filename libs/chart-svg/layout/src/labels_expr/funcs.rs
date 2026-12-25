@@ -76,11 +76,6 @@ pub fn reads_scales(name: &str) -> bool {
     )
 }
 
-/// Whether the function reads the chart's datasets.
-pub fn reads_data(name: &str) -> bool {
-    matches!(name, "data" | "indata" | "treePath" | "treeAncestors" | "setdata" | "modify" | "vlSelectionTest" | "vlSelectionIdTest" | "vlSelectionResolve" | "vlSelectionTuples")
-}
-
 /// Functions generated as `cast(arg0).method(...)`, whose first argument is required to compile.
 const NEEDS_FIRST_ARG: [&str; 30] = [
     "date", "day", "year", "month", "hours", "minutes", "seconds", "milliseconds", "time", "timezoneoffset", "utcdate",

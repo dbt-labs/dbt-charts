@@ -43,15 +43,6 @@ pub fn extra_axis_is_affordable(unnarrowed_panel_width: f64, extra_axis_px: f64)
     extra_axis_px <= 0.0 || unnarrowed_panel_width - extra_axis_px >= FACET_MIN_PANEL_PX
 }
 
-/// A both-edge mirror under an independent scale is rejected: each panel owns its scale, so
-/// mirroring a shared one to both edges is meaningless.
-pub fn independent_mirror_error(chart_id: &str) -> diagnostic::Diagnostic {
-    diagnostic::Diagnostic::new(
-        &diagnostic::codes::ERR_MULTIPLES_INDEPENDENT_SCALE_MIRROR,
-        [("chart_id", Value::from(chart_id))],
-    )
-}
-
 /// `WARN-FACET-PANEL-WIDTH-BELOW-MINIMUM` (`facet_panel_width_below_minimum`):
 /// the warning judges the `facet_panel_width` its spec gives each panel, before
 /// any composite width correction.

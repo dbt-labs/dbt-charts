@@ -202,14 +202,6 @@ pub fn connect_order(id: &str, column: &str, rows: &[serde_json::Map<String, Val
     Ok(order)
 }
 
-/// `rows` reordered by [`connect_order`].
-pub fn order_rows(id: &str, column: &str, rows: &mut Vec<serde_json::Map<String, Value>>) -> Result<(), String> {
-    let order = connect_order(id, column, rows)?;
-    let mut taken: Vec<Option<_>> = std::mem::take(rows).into_iter().map(Some).collect();
-    rows.extend(order.into_iter().map(|i| taken[i].take().expect("an order visits each row once")));
-    Ok(())
-}
-
 /// A narrowed panel's domain for `field`: the bands its own rows hold, in first-appearance order, or ranked by the authored sort
 /// over those rows (Vega sorts each panel's scale natively; only a shared domain is pinned).
 pub fn narrowed_domain(rows: &[serde_json::Map<String, Value>], field: &str, sort: Option<&ChartSort>) -> Result<Vec<String>, String> {
@@ -313,41 +305,12 @@ pub fn dimension_sort_domain(
     Ok(ranked)
 }
 
-/// How many distinct `field` values `rows` carry under Python's equality, as
-/// `len({row[field] ...})` counts the bands of the raw query result.
-pub fn distinct_values(rows: &[serde_json::Map<String, Value>], field: &str) -> usize {
-    rows.iter()
-        .filter(|row| row.contains_key(field))
-        .map(|row| py_scalar_key(&row[field]))
-        .collect::<std::collections::HashSet<_>>()
-        .len()
-}
-
-/// `count_horizontal_bar_categories`: the distinct `str()` of
-/// the category field over the rows that carry it non-null.
-pub fn count_horizontal_bar_categories(rows: &[serde_json::Map<String, Value>], field: &str) -> usize {
-    rows.iter()
-        .filter(|row| row.get(field).is_some_and(|v| !v.is_null()))
-        .map(|row| row_str(row, field))
-        .collect::<std::collections::HashSet<_>>()
-        .len()
-}
-
 /// Numeric value from a row column; text reads as none, however it looks.
 pub fn row_num(row: &serde_json::Map<String, Value>, field: &str) -> Option<f64> {
     match row.get(field)? {
         Value::Number(n) => n.as_f64(),
         _ => None,
     }
-}
-
-/// The rows whose `field` holds a number, each with that number. A null or non-numeric measure
-/// draws no mark and no label (Vega skips the datum), so every pass over a measure reads rows here.
-pub fn valued_rows<'a>(
-    rows: impl IntoIterator<Item = &'a serde_json::Map<String, Value>>,
-    field: &str,
-) -> Vec<(&'a serde_json::Map<String, Value>, f64)> {
-    rows.into_iter().filter_map(|row| row_num(row, field).map(|val| (row, val))).collect()
 }
 
 /// Python's comparison of two raw values: numbers (bools included) with numbers,
@@ -423,29 +386,6 @@ pub fn last_nonnull_value_per_series(
     Ok(latest.into_iter().map(|(series, (_, y))| (series, y)).collect())
 }
 
-/// A column's value at its greatest
-/// raw x, the first of equal xs winning. A row with a null x or y is skipped.
-pub fn last_nonnull_value(
-    rows: &[serde_json::Map<String, Value>],
-    x_field: &str,
-    y_field: &str,
-) -> Result<Option<f64>, String> {
-    let mut latest: Option<(&Value, f64)> = None;
-    for row in rows {
-        let (Some(x), Some(y)) = (row.get(x_field).filter(|v| !v.is_null()), row_num(row, y_field)) else {
-            continue;
-        };
-        let replaces = match latest {
-            None => true,
-            Some((held, _)) => raw_x_order(x, held)?.is_gt(),
-        };
-        if replaces {
-            latest = Some((x, y));
-        }
-    }
-    Ok(latest.map(|(_, y)| y))
-}
-
 /// Whether a column reads as years: value-only, no
 /// column-name signal: every non-null `field` value is an int (a JSON
 /// `Value::Number` with no fractional part), a 4-digit string matching
@@ -458,7 +398,7 @@ pub fn last_nonnull_value(
 ///
 /// A year-shaped x is rewritten to ISO dates BEFORE its type is classified, so a
 /// bare year resolves `temporal` even though it has no
-/// date-like STRUCTURAL shape at all — `x_values_are_temporal_candidates`
+/// date-like STRUCTURAL shape at all — a date-shape test of the values
 /// alone does not catch it. This predicate is the missing precondition a
 /// categorical-x gate (line/area's authored-sort gate) needs alongside it.
 pub fn is_year_shaped(types: &ColumnTypes, rows: &[serde_json::Map<String, Value>], field: &str) -> Result<bool, String> {
@@ -938,23 +878,6 @@ pub fn py_scalar_key(cell: &Value) -> PyKey {
         }
         Value::Number(n) => PyKey::Int(n.as_i64().map_or_else(|| i128::from(n.as_u64().expect("a u64")), i128::from)),
         Value::Array(_) | Value::Object(_) => PyKey::Str(cell.to_string()),
-    }
-}
-
-#[cfg(test)]
-mod distinct_values_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn rows(values: Vec<Value>) -> Vec<serde_json::Map<String, Value>> {
-        values.into_iter().map(|v| json!({"x": v}).as_object().unwrap().clone()).collect()
-    }
-
-    /// `1`, `1.0` and `True` are one Python key; `"1"`, `None` and `""` are three more.
-    #[test]
-    fn distinct_values_follow_pythons_equality() {
-        let cells = rows(vec![json!(1), json!(1.0), json!(true), json!("1"), json!(null), json!("")]);
-        assert_eq!(distinct_values(&cells, "x"), 4);
     }
 }
 

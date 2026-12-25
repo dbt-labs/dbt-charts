@@ -246,7 +246,7 @@ impl TimeAxis<'_> {
     }
 
     /// What Vega paints at a tick of a `labels.time_unit: none` axis: one row, the author's format
-    /// or the grain's own default text (`none_tick_labels`).
+    /// or the grain's own default text.
     fn raw_rows(&self, context: &Context, day: f64, data: TimeUnit) -> Result<Rows, Diagnostic> {
         let (y, m, d) = civil_from_days(day.floor() as i64);
         let words = self.labels.words();
@@ -455,12 +455,17 @@ impl TimeAxis<'_> {
                 cut(&row1)?
             };
             let boxes = tilted(anchor, angle, x, (offset, plot.height), (font.size, line), rows, (ink_width, verdict_width));
+            let mut widths = vec![self.advance(&row1)?.min(limit)];
+            if rows == 2 {
+                widths.push(self.advance(row2)?.min(limit));
+            }
             vega.push(boxes.vega);
             // A second row stands under its neighbors' first, so only the first row's paint can meet theirs.
-            let first = self.advance(&row1)?.min(limit);
+            let first = widths[0];
             painted.push(tilted(anchor, angle, x, (offset, plot.height), (font.size, line), rows, (first, first)).vega);
             placed.push(PlacedLabel {
                 text,
+                rows: widths,
                 day: slot.day,
                 x,
                 y: offset,

@@ -34,7 +34,7 @@ use crate::contract::{ghost_layer, ghost_rule, GhostRule, GhostRun};
 use crate::chrome::wrap::wrap_axis_title;
 use crate::facet::budget::{extra_axis_is_affordable, facet_panel_width, facet_title_boxes};
 use crate::facet::chrome::{facet_legend_edge, FacetChrome, LegendChrome, LegendOrient, TitleChrome};
-use crate::facet::compose::{compose_facet_full, FacetAxes, FacetBox, FacetSpec, FacetXAxis, GhostCaption, GhostStyle, PanelGeometry, XLabels};
+use crate::facet::compose::{compose_facet_full, EdgeLabel, EdgeLabels, FacetAxes, FacetBox, FacetSpec, FacetXAxis, GhostCaption, GhostStyle, PanelGeometry, XLabels};
 use crate::facet::panel::{union_embedded_label_ink, PanelInk, RowAxisSpec, ValueAxisAt};
 use crate::geom::{EdgePad, Insets, Size};
 use crate::title::{facet_title, ChartTitle, TitleMetrics};
@@ -43,12 +43,14 @@ use crate::plot::seat::Seats;
 use crate::plot::bars::{bars, ink as bar_ink, over_bars, painted_bar_layer, value_label_inks, CHROME_PX};
 use crate::plot::cartesian::{canvas_hex, CAP_HEIGHT_EM, AuthoredAngle, caption, EndLabels, parts, Ink, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
 use crate::plot::label::Align;
+use crate::plot::time_axis::PlacedLabel;
 use crate::plot::time_axis::TimeAxis;
 use crate::plot::gradient_legend::GradientLegend;
 use crate::plot::legend::{self, Legends};
 use crate::plot::lines::{self, Metrics};
 use crate::plot::points::{self, points};
 use crate::plot::rules::{points_group, Rules};
+use crate::plot::xray;
 use crate::plot::tear::snap;
 use crate::tier::WidthTier;
 use crate::vega_bounds::Bounds;
@@ -133,12 +135,50 @@ impl FacetXAxis for PanelX<'_> {
 
     /// The axis drawn as a single plot draws it, its plot origin at `(plot_left, plot_bottom)` less
     /// the plot's height.
-    fn nodes(&self, _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), fonts: &FontBook) -> Result<Vec<Node>, String> {
+    fn nodes(&self, style: &(), plot_left: f64, plot_w: f64, edge: (f64, f64), fonts: &FontBook) -> Result<Vec<Node>, String> {
+        self.nodes_flushed((false, false), style, plot_left, plot_w, edge, fonts)
+    }
+
+    /// Only a date axis's flat labels hang centered on a plot's edge and can turn inward.
+    fn end_labels(&self, plot_w: f64) -> Result<Option<EdgeLabels>, String> {
+        let (plan, _) = self.plan(plot_w).map_err(|e| e.to_string())?;
+        let XPlanned::Time(planned) = &plan.x else { return Ok(None) };
+        let Some(labels) = &self.plot.axis_styles().x.labels else { return Ok(None) };
+        let shown: Vec<_> = planned.placement.labels.iter().filter(|label| label.visible && label.angle == 0.0).collect();
+        let (Some(first), Some(last)) = (shown.first(), shown.last()) else { return Ok(None) };
+        let starts = |label: &PlacedLabel, width: f64| match label.align {
+            Align::Left => label.x,
+            Align::Center => label.x - width / 2.0,
+            Align::Right => label.x - width,
+        };
+        // The least distance, row by row, from an edge label turned inward to its neighbor.
+        let room = |edge: &PlacedLabel, next: Option<&&PlacedLabel>, ahead: bool| {
+            next.map_or(f64::INFINITY, |next| {
+                edge.rows.iter().zip(&next.rows).map(|(&own, &other)| if ahead { starts(next, other) - (edge.x + own) } else { edge.x - own - (starts(next, other) + other) }).fold(f64::INFINITY, f64::min)
+            })
+        };
+        Ok(Some(EdgeLabels {
+            first: EdgeLabel { hang: first.rows.iter().map(|&width| -starts(first, width)).collect(), room: room(first, shown.get(1), true) },
+            last: EdgeLabel { hang: last.rows.iter().map(|&width| starts(last, width) + width - plot_w).collect(), room: room(last, shown.iter().rev().nth(1), false) },
+            min_gap: labels.min_gap,
+        }))
+    }
+
+    fn nodes_flushed(&self, flush: (bool, bool), _style: &(), plot_left: f64, plot_w: f64, (plot_bottom, floor_y): (f64, f64), fonts: &FontBook) -> Result<Vec<Node>, String> {
         // A top axis hangs from the plot's top edge less its own offset, which the composer passes as the edge; the floor is the plot's.
         let origin = if self.plot.axis_styles().x.side == Edge::Top { plot_bottom } else { plot_bottom - self.height };
         let draw = || -> Result<Option<Node>, Diagnostic> {
-            let (plan, size) = self.plan(plot_w)?;
-            x_axis_group(fonts, &plan, (self.height, floor_y - origin), &Rules::of(self.plot, size)?)
+            let (mut plan, size) = self.plan(plot_w)?;
+            if let XPlanned::Time(planned) = &mut plan.x {
+                for label in planned.placement.labels.iter_mut().filter(|label| label.visible && label.angle == 0.0) {
+                    if flush.0 && label.ink.x1 < 0.0 {
+                        label.align = Align::Left;
+                    } else if flush.1 && label.ink.x2 > plot_w {
+                        label.align = Align::Right;
+                    }
+                }
+            }
+            x_axis_group(fonts, &plan, (self.height, floor_y - origin), &Rules::of_panel(self.plot, self.index, size)?)
         };
         Ok(draw().map_err(|e| e.to_string())?.into_iter().map(|axis| axis.translate(plot_left, origin)).collect())
     }
@@ -384,6 +424,7 @@ impl<'a> Facet<'a> {
             self.env.book,
             self.plot,
             &plan,
+            index,
             |plot, size, _off| {
                 if layer.mark == Mark::Bars {
                     let over = |painted: &mut Painted| over_bars(plot, index, painted, &Seats::default(), size, (self.canvas, self.scope), (self.env.book, self.env.chart_id));
@@ -423,10 +464,10 @@ impl<'a> Facet<'a> {
         )?;
         // A narrowed panel's own x axis follows its marks and ghost layer.
         if narrowed {
-            body.extend(x_axis_group(self.env.book, &plan, (size.height, size.height), &Rules::of(self.plot, size)?)?);
+            body.extend(x_axis_group(self.env.book, &plan, (size.height, size.height), &Rules::of_panel(self.plot, index, size)?)?);
         }
         // Every panel draws the x-ray's gridlines under its marks; the panels share one scale, printed by the panel that paints the value axis.
-        let (under, over) = crate::plot::cartesian::xray_layers(self.plot, crate::plot::cartesian::xray_scale(self.plot, &plan, &body, self.env.book, paints)?);
+        let (under, over) = crate::plot::cartesian::xray_layers(self.plot, crate::plot::cartesian::xray_scale(self.plot, &plan, &mut body, self.env.book, paints)?);
         // The y axis's index moves past gridlines laid ahead of it.
         let y_at = match crate::plot::cartesian::lay_under_marks(&mut body, under) {
             Some(at) if at <= y_at => y_at + 1,
@@ -467,7 +508,7 @@ impl<'a> Facet<'a> {
         // The fit's ink (`pad_plot`): the plot, the value axis's gutter, its labels (a label past the
         // row's top or bottom edge is the composite's `row_footer`'s, not the cell's), the points and the
         // baseline rules' strokes.
-        let rules = Rules::of(self.plot, size)?;
+        let rules = Rules::of_panel(self.plot, index, size)?;
         let rule_reach = rules.ink(size);
         // An independent scale's left axis stands in its cell: its gutter is cell ink left of the plot.
         let own_left = if self.independent && self.plot.axis_styles().y[0].side == Edge::Left { y.gutter.left } else { 0.0 };
@@ -522,6 +563,13 @@ impl<'a> Facet<'a> {
                     false => union_embedded_label_ink(&mut ink, rung.y, plan.y.labels.size, "middle", (left_margin, 0.0, left_margin + width, height)),
                 }
             }
+        }
+        // So are the x-ray's numbers, which stand where the axis would. A shared scale's are reserved once, past the grid.
+        let mut scale = xray_labels(&body);
+        let scale_reach = scale.map_or(0.0, |scale| scale.x2 - width);
+        if let Some(scale) = scale.as_mut().filter(|_| self.independent || self.cols == 1) {
+            scale.translate(left_margin, 0.0);
+            ink.union(scale);
         }
         // So are a vertical rule's strokes (`ax_x.grid.threshold`), whatever the cell's other ink.
         for (at, stroke) in rules.vertical() {
@@ -632,6 +680,7 @@ impl<'a> Facet<'a> {
             val_ticks: label_ys.iter().zip(&shown).map(|(&y, rung)| (y, rung.text.clone())).collect(),
             val_label_ys: label_ys,
             val_gaps: shown.iter().map(|rung| rung.gap).collect(),
+            val_hover_only: shown.iter().enumerate().filter(|(_, rung)| plan.y.ends_at_rest && !xray::at_rest(rung.value)).map(|(at, _)| at).collect(),
             // A left primary's in-cell axis is the mirror, which wears the relabeling; the composer's left ghost repeats the plain labels.
             ghost_labels: match (&plan.y.placement.ghost, self.left_primary && self.relabel.is_some()) {
                 (Some(ghost), true) => ghost.labels.iter().map(|label| label.text.clone()).collect(),
@@ -642,6 +691,7 @@ impl<'a> Facet<'a> {
             axis: PanelX { chart: self.chart, plot: self.plot, env: self.env, marks: self.marks, index, height, decision_width: self.decision_width, title_extent: self.title_extent, x_title_extent: self.x_title_extent, left_primary: self.left_primary, reach: (0.0, 0.0) },
             top_axis_overhang: (-top_overhang).max(0.0),
             value_title_w,
+            scale_reach,
             legend: None,
             value_axis,
         })
@@ -677,6 +727,7 @@ impl<'a> Facet<'a> {
             self.env.book,
             self.plot,
             &plan,
+            index,
             |plot, size, _off| {
                 let over = |painted: &mut Painted| self.over(index, size, &mut painted.marks, &Seats::default());
                 let (mut painted, ahead) = bars(plot, 0, index, layer, datums, (size, size, (0.0, 0.0)), (self.canvas, self.scope, None), self.env.book, self.env.chart_id, &self.patterns, false, None, &over)?;
@@ -698,7 +749,7 @@ impl<'a> Facet<'a> {
             body.remove(y_at);
         }
         let (width, height) = (size.width, size.height);
-        let rules = Rules::of(self.plot, size)?;
+        let rules = Rules::of_panel(self.plot, index, size)?;
         let mut ink = Bounds::new(0.0, 0.0, width, height);
         if paints_categories {
             ink.union(&Bounds::new(-plan.y.placement.gutter.left, 0.0, if folded_right { width + plan.y.placement.gutter.right } else { width }, height));
@@ -713,7 +764,8 @@ impl<'a> Facet<'a> {
         }
         // Every panel draws the x-ray's gridlines over its bars; the scale prints where each column's value axis stands, under its last row.
         let count = self.plot.layers()[0].panels.len();
-        body.extend(crate::plot::cartesian::xray_scale(self.plot, &plan, &body, self.env.book, self.independent || index + self.cols >= count)?);
+        let scale = crate::plot::cartesian::xray_scale(self.plot, &plan, &mut body, self.env.book, self.independent || index + self.cols >= count)?;
+        body.extend(scale);
         for (at, stroke) in rules.vertical() {
             ink.union(&Bounds::new(at, 0.0, at, height).expand(stroke));
         }
@@ -754,6 +806,7 @@ impl<'a> Facet<'a> {
             val_tick_size: 0.0,
             val_label_ys: rows.iter().map(|(y, _)| *y).collect(),
             val_gaps: vec![0.0; rows.len()],
+            val_hover_only: Vec::new(),
             val_ticks: rows,
             val_tick_marks: Vec::new(),
             ghost_labels: Vec::new(),
@@ -769,6 +822,7 @@ impl<'a> Facet<'a> {
             axis: PanelX { chart: self.chart, plot: self.plot, env: self.env, marks: None, index, height, decision_width: self.decision_width, title_extent: self.title_extent, x_title_extent: self.x_title_extent, left_primary: false, reach: (reach_left, reach_right) },
             top_axis_overhang: 0.0,
             value_title_w: 0.0,
+            scale_reach: 0.0,
             legend: None,
             value_axis: None,
         })
@@ -1298,10 +1352,22 @@ impl DrawMemo {
 /// outlives the render's memo, and a copy of a chart is a different key.
 pub fn draw_fitted_memoized(memo: &DrawMemo, chart: &bound::Chart, plot: &bound::Plane, card: FacetCard, heading: Option<&Heading>, env: &Env) -> Result<(Vec<Node>, Option<TitleMetrics>), Diagnostic> {
     let FacetCard { cell, padding, frame, sizing } = card;
-    let Env { book, context, rule, card_padding, x_inset, x_spill, chart_id, placement, legend, strip_hidden, band, railless, right_reserve } = env;
+    let Env { book, context, rule, card_padding, x_inset, x_spill, chart_id, placement, legend, strip_hidden, band, railless, right_reserve, legend_standoff } = env;
     let heading_key = heading.map(|Heading { chart_id, style, title, tier, cut }| format!("{chart_id}/{:p}/{:p}/{:?}/{cut:?}", *style, *title, tier));
-    let key = format!("{chart:p} {plot:p} {cell:?} {padding:?} {frame:p} {sizing} {:p} {context:?} {rule:?} {card_padding:?} {x_inset:?} {x_spill:?} {chart_id} {placement} {legend:?} {strip_hidden} {band:?} {railless} {right_reserve} {heading_key:?}", *book);
+    let key = format!("{chart:p} {plot:p} {cell:?} {padding:?} {frame:p} {sizing} {:p} {context:?} {rule:?} {card_padding:?} {x_inset:?} {x_spill:?} {chart_id} {placement} {legend:?} {strip_hidden} {band:?} {railless} {right_reserve} {legend_standoff} {heading_key:?}", *book);
     memo.draw(key, || draw_fitted(chart, plot, card, heading, env))
+}
+
+/// The extent of the x-ray's numbers among `body`'s nodes, in their frame.
+fn xray_labels(body: &[Node]) -> Option<Bounds> {
+    let drawn = scene::drawn(body, |role| matches!(role, Role::Xray));
+    drawn.iter().filter(|drawn| matches!(drawn.node.shape, scene::Shape::Text { .. })).fold(None, |all, drawn| {
+        let own = Bounds::new(drawn.bounds.x1, drawn.bounds.y1, drawn.bounds.x2, drawn.bounds.y2);
+        Some(all.map_or(own, |mut all: Bounds| {
+            all.union(&own);
+            all
+        }))
+    })
 }
 
 #[cfg(test)]

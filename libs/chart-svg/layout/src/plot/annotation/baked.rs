@@ -367,7 +367,7 @@ fn bar_maps<'a>(plot: &'a bound::Plane, panel: usize, size: Size, reach: Reach, 
                 .and_then(|texts| ::bind::time_axis::Dates::read(context, &texts).day.into_iter().collect());
             XMap::Bands { domain: domain.text(), geometry, horizontal, days }
         }
-        // A number x's padded domain already carries the bars' padding, as a scatter's does; an `x` anchor has widened it (see `bar/continuous.rs`, `widen_numbers` over the x extent, and `annotation_ctx`'s `AxisMap`).
+        // A number x's padded domain already carries the bars' padding, as a scatter's does; an `x` anchor has widened it (see `annotation_ctx`'s `AxisMap`).
         bound::ScaleKind::Padded(padded) => XMap::Linear { extent: crate::plot::value_axis::direction(&padded.domain_at(context, size.width)?), scale: bound::ValueScale::Linear },
         _ => return Err(diag::err_internal("a bar's annotations need its x scale to be a band or a number scale")),
     };

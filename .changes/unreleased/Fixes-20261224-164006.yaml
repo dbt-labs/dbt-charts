@@ -1,0 +1,3 @@
+kind: Fixes
+body: Hovering a stacked column in Inkwell prints its total where the chart leaves it off at rest, and drop lines in a multi-row small multiple stop at their own panel.
+time: 2026-12-24T16:40:06.149056-08:00

@@ -516,6 +516,12 @@ pub fn band_format(context: &Context, p: &Prelude<'_>) -> Result<Option<String>,
     })
 }
 
+/// Whether labels print as a hover page rests them: on one, and on every render under a theme with an x-ray, whose static
+/// export is the hovered chart.
+pub(crate) fn rests_as_hovered(charts: &board_model::style::charts::ChartsStyle, page_runtime: bool) -> bool {
+    page_runtime || charts.hover_emphasis.details.visible
+}
+
 /// The x-ray, where the theme turns it on: hidden until hovered on a page that ships the hover runtime, else at rest.
 pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtime: bool) -> Option<Box<bound::Xray>> {
     let (style, hover) = (&charts.hover_emphasis.details, &charts.hover_emphasis);
@@ -527,6 +533,7 @@ pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtim
         inset: style.labels.inset,
         face: crate::style::axis_parts::face(&style.labels.font),
         on_hover: page_runtime,
+        ends_at_rest: false,
         drop: (hover.drop_line_color.as_str().to_string(), hover.drop_line_width, hover.drop_line_dash.clone()),
     }))
 }
@@ -996,9 +1003,9 @@ fn linear_axis<'a>(ladder: &AxisLadder<'a>, zero: Zero, format: &ResolvedFormat,
 /// `anchor` printed as the y axis prints one of its own rungs, the rail label's leading value: the axis' labeling is
 /// decided over its whole ladder (`format_y_label` over the baked tick label), never over the sole value, whose own
 /// magnitude would compact it (`3,000` is `3k` to a ladder of one rung). The value is then painted as the sole tick
-/// (index 0 of 1, as `rail_value_text`), so an anchored affix such as a currency symbol always shows.
+/// (index 0 of 1), so an anchored affix such as a currency symbol always shows.
 pub fn rail_text(context: &Context, axis: &ValueAxis, anchor: f64) -> Result<String, Diagnostic> {
-    // Under a house SI axis format the value reads as a label beside a mark: the format's own digits and the narrative letter, not the ladder's digits (`rail_value_text`).
+    // Under a house SI axis format the value reads as a label beside a mark: the format's own digits and the narrative letter, not the ladder's digits.
     if axis.format.is_house_si() {
         let narrative = ResolvedFormat { notation: None, register: Some(Notation::Narrative), ..axis.format.clone() };
         return crate::value_labels::format_mark_label(context, Some(&narrative), anchor, true).map_err(diag::err_internal);
@@ -1116,16 +1123,30 @@ pub fn stacked_axis(context: &Context,
 pub fn torn_axis(context: &Context, ladder: &AxisLadder<'_>, torn: &crate::torn_outlier::Plan, (stack, rail): (Option<&Stack>, bool), format: ResolvedFormat, mark: domain::Mark, values: &[f64], labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
     let low = torn.domain_min.map_or(0.0, |floor| floor.min(0.0));
     let min_step = d3rs::numeral_scale::tick_min_step_for_format(&format.spec);
-    let ticks = crate::torn_outlier::ticks(None, count(ladder)?.map(Count::target), min_step, torn.break_value, torn.domain_min, stack.is_some());
-    let axis = domain::Axis { domain: Some((low, torn.break_value)), values: Some(ticks), nice: Some(rail), ..linear_axis(ladder, Zero::Anchored, &format, mark, None)? };
-    let domain = match stack {
-        Some(stack) => printed(
-            |ticks, drawn| rung_text(context, &format, &labeling, ticks, drawn),
-            |text| domain::scale_for(&axis, Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: &[], panel_max: Some(stack.tallest()), flush_top: false }, text),
-            "y domain",
-        )?,
-        None => linear_domain(context, &axis, values, &format, &labeling, "y domain")?,
+    let count = count(ladder)?;
+    let ticks = crate::torn_outlier::ticks(None, count.map(Count::target), min_step, torn.break_value, torn.domain_min, stack.is_some());
+    let axis = domain::Axis { domain: Some((low, torn.break_value)), values: Some(ticks.clone()), nice: Some(rail), ..linear_axis(ladder, Zero::Anchored, &format, mark, None)? };
+    let spread = match stack {
+        Some(stack) => Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: &[], panel_max: Some(stack.tallest()), flush_top: false },
+        None => Spread::Values(values),
     };
+    // An `auto` torn axis picks its step by the length from its floor to the break, as every value axis does, over the
+    // multiples of each step from the floor to just under the break: a rung on the break would name the tear.
+    let by_length = count == Some(Count::Auto) && !rail;
+    let domain = printed(
+        |ticks, drawn| rung_text(context, &format, &labeling, ticks, drawn),
+        |text| {
+            let Some(domain) = domain::scale_for(&axis, spread, text)? else { return Ok(None) };
+            if !by_length {
+                return Ok(Some(domain));
+            }
+            let kept = |multiples: Vec<f64>| multiples.into_iter().filter(|value| *value >= low && *value < torn.break_value).collect::<Vec<_>>();
+            let extent = Extent::new(low, torn.break_value)?;
+            let steps = domain::step_ladders((low, torn.break_value), &axis, |multiples| domain::fixed_to(kept(multiples), (None, None), (None, None), Some(extent), text))?;
+            Ok(Some(ValueDomain { ladder: bound::Ladder::Fixed(domain::fixed_to(kept(ticks.clone()), (None, None), (None, None), Some(extent), text)?.with_steps(steps)), ..domain }))
+        },
+        "y domain",
+    )?;
     value_axis(domain, format, labeling, true)
 }
 
@@ -1275,8 +1296,8 @@ pub fn layered_measure_axis(context: &crate::context::Context,
     let over = |nice| Ok::<_, Diagnostic>(domain::Axis { empty_base, ..linear_axis(ladder, zero, &format, mark, nice)? });
     let mut axis = measured(context, ladder, over(nice)?, values, format.clone(), labeling.clone())?;
     let exact = measured(context, ladder, over(exact_nice)?, values, format.clone(), labeling)?;
-    // An authored ladder is baked whole, so the engine measures its gutter over every rung whatever the bounds (`drawn_tick_values` with no
-    // baked end): the re-nice moves no rung in or out.
+    // An authored ladder is baked whole, so the engine measures its gutter over every rung whatever the bounds:
+    // the re-nice moves no rung in or out.
     if !matches!(axis.domain.ladder, Ladder::Authored(_)) {
         axis.domain.gutter = axis.domain.gutter_of(&exact.domain)?;
     }

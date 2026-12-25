@@ -16,11 +16,3 @@ pub fn wrap_axis_title(text: &str, extent: f64, panels: f64, measure: &dyn Fn(&s
     }
     Ok((fitted.lines, fitted.cut || words != authored))
 }
-
-/// `WARN-AXIS-TITLE-TRUNCATED` for an axis title the wrap cut.
-pub fn axis_title_truncated(chart_id: &str, authored_field: &str, text: &str) -> diagnostic::Diagnostic {
-    diagnostic::Diagnostic::new(
-        &diagnostic::codes::WARN_AXIS_TITLE_TRUNCATED,
-        [("authored_field", serde_json::json!(authored_field)), ("authored_text", serde_json::json!(text)), ("chart_id", serde_json::json!(chart_id))],
-    )
-}

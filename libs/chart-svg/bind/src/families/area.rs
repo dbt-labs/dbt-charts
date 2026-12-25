@@ -11,6 +11,7 @@
 //! the series field, as a `color:` is; the chart's tiles are `layout::pattern`'s.
 //! `tests/it/area.rs` replays `area_recording.json`.
 
+use board_model::style::marks::{LabelAnchor, LabelVisible};
 use board_model::board::Board;
 use board_model::chart::AreaChart;
 use board_model::ids::ChartId;
@@ -113,15 +114,25 @@ pub fn bind(id: &ChartId, chart: &AreaChart, board: &Board, run: &RunResult, pla
     let lone = pile.is_none() && series_color(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str())).is_none() && !wide_series(&chart.cartesian.y) && chart.layers.is_empty();
     let labels = drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels);
     let mut layer = layer;
+    let mut labels = labels.cloned();
     if let Mark::Areas(area) = &mut layer {
-        let flanked = lone && labels.is_some_and(labels_unplaced) && labels_drawn(&chart.style.marks.area.total_label.visible);
+        let flanked = lone && labels.as_ref().is_some_and(labels_unplaced) && labels_drawn(&chart.style.marks.area.total_label.visible);
         let line = &chart.style.marks.line;
         let width = match line.stroke.width {
             Engine::Rule(_) => None,
             Engine::Value(width) => Some(width.get()),
         };
-        area.flank_dot = flanked.then_some(bound::EndDot { width, halo_pad: line.halo_pad });
+        // A lone area names its high and low beside its ends, unless the chart says which values print. Only where the
+        // resolved anchors are the ends alone: a theme asking for anything else gets what it asked for.
+        let mut extremes = false;
+        if let Some(Engine::Value(LabelVisible::Anchors(anchors))) = labels.as_mut().map(|labels| &mut labels.base.visible) {
+            if flanked && !placed.authored("area_labels") && *anchors == [LabelAnchor::First, LabelAnchor::Last] {
+                anchors.extend([LabelAnchor::Max, LabelAnchor::Min]);
+                extremes = true;
+            }
+        }
+        area.flank_dot = flanked.then_some(bound::EndDot { width, halo_pad: line.halo_pad, extremes });
     }
     // An area's band step hardcodes `connect=True`.
-    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), labels, None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
+    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), labels.as_ref(), None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
 }

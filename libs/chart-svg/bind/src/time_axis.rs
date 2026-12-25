@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use diagnostic::Diagnostic;
 use crate::context::Context;
-use crate::temporal::{extent_of, floor_day, floor_to_bucket_start, instant_iso, next_bucket, TimePart, TimeUnit};
+use crate::temporal::{floor_day, floor_to_bucket_start, instant_iso, next_bucket, TimePart, TimeUnit};
 use d3rs::calendar::{civil_from_days, days_from_civil, parse_date_part, read_clock};
 pub use d3rs::calendar::{clock_fields, date_text_day};
 
@@ -190,11 +190,6 @@ impl TimeAxis {
         self.grain
     }
 
-    /// More labeled buckets and years the law rewrote, those of a layer's own x column.
-    pub fn rewrite(&mut self, labels: impl IntoIterator<Item = (String, String)>) {
-        self.rewritten.extend(labels);
-    }
-
     /// Reads `key` unless it is held already.
     pub fn add(&mut self, key: &str) -> Result<(), Unreadable> {
         if self.instants.contains_key(key) {
@@ -256,51 +251,10 @@ impl TimeAxis {
         Ok(instant_iso_day(day as f64))
     }
 
-    /// The UTC day of a key read already.
-    pub fn day(&self, key: &str) -> f64 {
-        self.instants[key].at
-    }
-
-    /// The day the bucket holding a key read already starts: its floor to the grain, else its instant.
-    pub fn day_of_bucket(&self, key: &str) -> f64 {
-        self.instants[key].pos
-    }
-
-    /// [`civil`](Self::civil) for a key read already.
-    pub fn civil_of(&self, key: &str) -> (i32, u8, u8) {
-        civil_from_days(self.instants[key].at.floor() as i64)
-    }
-
-    /// The civil date of the UTC day `key` falls on.
-    pub fn civil(&mut self, key: &str) -> Result<(i32, u8, u8), Unreadable> {
-        Ok(civil_from_days(self.read(key)?.at.floor() as i64))
-    }
-
-    /// The start of the bucket after the one `start` opens, as a date: the end a bar spans.
-    pub fn bucket_end(&mut self, start: &str, tu: TimeUnit) -> Result<String, Unreadable> {
-        let (y, m, d) = next_bucket(self.civil(start)?, tu);
-        Ok(format!("{y:04}-{m:02}-{d:02}"))
-    }
-
-    /// The instant an hour after `key`, a folded hour-of-day bar's end.
-    pub fn hour_end(&mut self, key: &str) -> Result<String, Unreadable> {
-        let at = self.read(key)?.at + 1.0 / 24.0;
-        let (y, m, d) = civil_from_days(at.floor() as i64);
-        Ok(format!("{y:04}-{m:02}-{d:02}T{:02}:00:00", ((at - at.floor()) * 24.0).round() as i64))
-    }
-
     /// By instant alone, whatever the grain or cycle a vertex sits on: the order of the dates themselves. Spellings of
     /// one instant keep the order their text sorts in, so rows in any order seat the same. Every key is read already.
     pub fn sort_by_instant(&self, domain: &mut [String]) {
         domain.sort_by(|a, b| self.instants[a].at.total_cmp(&self.instants[b].at).then_with(|| a.cmp(b)));
-    }
-
-    /// Left to right: by vertex position, then by instant. Every key is read already.
-    pub fn sort(&self, domain: &mut [String]) {
-        domain.sort_by(|a, b| {
-            let (a, b) = (&self.instants[a], &self.instants[b]);
-            a.pos.total_cmp(&b.pos).then(a.at.total_cmp(&b.at))
-        });
     }
 
     pub fn dates(&self, keys: &[String]) -> Dates {
@@ -309,61 +263,6 @@ impl TimeAxis {
             day: keys.iter().map(|key| self.at(key)).collect(),
             date: keys.iter().map(|key| self.date(key)).collect(),
         }
-    }
-
-    /// The instants of `domain`, index-aligned with it; `None` when a key was never read.
-    pub fn columns(&self, domain: &[String]) -> Option<TimeColumns> {
-        let grain = self.grain;
-        let entries = domain.iter().map(|key| self.instants.get(key)).collect::<Option<Vec<_>>>()?;
-        Some(TimeColumns {
-            part: grain.part.is_some(),
-            at: entries.iter().map(|i| i.at).collect(),
-            pos: entries.iter().map(|i| i.pos).collect(),
-            nan: entries.iter().map(|i| i.nan).collect(),
-            end: entries.iter().map(|i| i.end).collect(),
-            iso: entries.iter().map(|i| if grain.part.is_some() { i.key.clone() } else { i.iso.clone() }).collect(),
-        })
-    }
-}
-
-/// The instants of an x domain, index-aligned with it.
-#[derive(Clone)]
-pub struct TimeColumns {
-    /// `iso` names each value's cycle instant (`pos`) rather than its instant (`at`).
-    part: bool,
-    pub at: Vec<f64>,
-    pub pos: Vec<f64>,
-    pub nan: Vec<bool>,
-    pub end: Vec<Option<f64>>,
-    pub iso: Vec<String>,
-}
-
-impl TimeColumns {
-    /// The scale's extent over the rows that have a position; `None` for under two or a zero span.
-    pub fn extent(&self) -> Option<(f64, f64)> {
-        let finite: Vec<f64> = self.pos.iter().zip(&self.nan).filter(|&(_, &nan)| !nan).map(|(&pos, _)| pos).collect();
-        extent_of(&finite)
-    }
-
-    /// The domain with one more instant at its end (the end of the last bucket a bar occupies).
-    pub fn extended(&self, end_day: f64, end_iso: String) -> Self {
-        let mut out = self.clone();
-        out.at.push(end_day);
-        out.pos.push(end_day);
-        out.nan.push(false);
-        out.end.push(None);
-        out.iso.push(end_iso);
-        out
-    }
-
-    /// The domain's texts with the instant each names.
-    pub fn dates(&self) -> Dates {
-        let days = if self.part { &self.pos } else { &self.at };
-        let mut dates = Dates::default();
-        for (text, &day) in self.iso.iter().zip(days) {
-            dates.push(text.clone(), Some(day));
-        }
-        dates
     }
 }
 
@@ -505,16 +404,6 @@ impl Dates {
         self.date.extend(other.date);
     }
 
-    /// The entries `keep` holds by index.
-    pub fn filtered(&self, keep: impl Fn(usize) -> bool) -> Dates {
-        let kept: Vec<usize> = (0..self.len()).filter(|&i| keep(i)).collect();
-        Dates {
-            text: kept.iter().map(|&i| self.text[i].clone()).collect(),
-            day: kept.iter().map(|&i| self.day[i]).collect(),
-            date: kept.iter().map(|&i| self.date[i]).collect(),
-        }
-    }
-
     pub fn civil(&self, i: usize) -> Option<(i32, u8, u8)> {
         self.date[i]
     }
@@ -587,19 +476,6 @@ mod tests {
             assert_eq!(axis.add(text), Err(Unreadable::NotADate(text.to_string())), "{text}");
         }
         assert!(axis.add("2024-02-29").is_ok(), "a leap day is a date");
-    }
-
-    #[test]
-    fn a_domain_sorts_by_instant_not_by_text() {
-    let context = &crate::context::Context::default();
-        let mut axis = axis(context, None);
-        // As text "2024-03-05T13:00:00+05:00" sorts last; as an instant (08:00Z) it is first.
-        let mut domain: Vec<String> = ["2024-03-05T09:00:00Z", "2024-03-05T13:00:00+05:00", "2024-03-04", "2024-03-05T10:00"].map(String::from).to_vec();
-        for key in &domain {
-            axis.add(key).unwrap();
-        }
-        axis.sort(&mut domain);
-        assert_eq!(domain, ["2024-03-04", "2024-03-05T13:00:00+05:00", "2024-03-05T09:00:00Z", "2024-03-05T10:00"]);
     }
 
     #[test]

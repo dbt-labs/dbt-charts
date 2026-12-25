@@ -5,14 +5,8 @@
 //! face when nothing matches). A codepoint the face has no glyph for books
 //! the advance `crate::fonts::FontMeasurer::measure` books (an emoji cluster
 //! at one emoji advance, otherwise `unmapped_advance_em`), as in Python.
-//!
-//! `bind` never receives a [`Measure`]; only `layout`, `intrinsic` and
-//! `height_for_width` do. Each family's `measure_*` helpers move here when it
-//! is split onto the contract; spark_bar sizes its columns from style
-//! constants and measures nothing, so the handle is all it takes.
 
 pub mod east_asian_width;
-pub mod font_files;
 pub mod fit;
 pub mod fonts;
 mod gsub;
@@ -22,8 +16,6 @@ pub mod weighted;
 pub mod shaped;
 pub mod wrap;
 mod column_demand;
-mod label_widths;
-mod pager;
 mod row_numbers;
 mod stand_in;
 #[cfg(test)]
@@ -37,10 +29,6 @@ pub use row_numbers::row_number_column_by;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
-
-pub struct Measure<'a> {
-    pub fonts: &'a FontBook,
-}
 
 /// `offset(item)` from vega-scenegraph `util/text.js` — the font-baseline
 /// shift Vega applies to every text item instead of SVG's
@@ -183,10 +171,6 @@ fn norm(s: &str) -> String {
 }
 
 impl FontBook {
-    pub fn empty() -> Self {
-        Self::new(Vec::new())
-    }
-
     fn new(faces: Vec<Face>) -> Self {
         FontBook {
             shapers: faces.iter().map(|_| OnceLock::new()).collect(),
@@ -324,29 +308,6 @@ impl FontBook {
         Ok(crate::fonts::cached_measurer(&self.faces[i].path, 0, None))
     }
 
-    /// [`Self::measurer`] instanced at the CSS `weight` the text paints at.
-    pub fn measurer_at_weight(
-        &self,
-        family_list: &str,
-        weight: &str,
-    ) -> Result<std::sync::Arc<crate::fonts::FontMeasurer>, String> {
-        Ok(crate::fonts::cached_measurer(
-            &self.font_path(family_list)?,
-            0,
-            crate::fonts::css_weight_axis(weight)?,
-        ))
-    }
-
-    /// The font file `family_list` resolves to, for a weighted
-    /// `crate::fonts::cached_measurer` built where this book cannot travel
-    /// (a template helper outliving the render call).
-    pub fn font_path(&self, family_list: &str) -> Result<String, String> {
-        let i = self
-            .face_for(family_list)
-            .ok_or_else(|| format!("text: no font face resolved for {family_list:?}"))?;
-        Ok(self.faces[i].path.clone())
-    }
-
     /// `measure`, with the variable face instanced at `weight` when given.
     ///
     /// A run painted heavier than its neighbors must be measured heavier or
@@ -398,7 +359,8 @@ impl FontBook {
     /// How far above the baseline the tallest glyph of `text` reaches at `size` px, in the face
     /// `family_list` resolves to (default instance). A character the face has no glyph for
     /// (emoji, CJK) counts as a full em: the face that paints it instead can be that tall.
-    pub fn ink_ascent(&self, text: &str, family_list: &str, size: f64) -> Result<f64, String> {
+    #[cfg(test)]
+    pub(crate) fn ink_ascent(&self, text: &str, family_list: &str, size: f64) -> Result<f64, String> {
         let i = self
             .face_for(family_list)
             .ok_or_else(|| format!("text: no font face resolved for {family_list:?}"))?;
@@ -553,7 +515,7 @@ impl FontBook {
     }
 }
 
-/// [`FontBook::ink_ascent`] over an already parsed face: the one law the shaped book reads too.
+/// How far `text`'s tallest glyph rises above the baseline in an already parsed face, a missing glyph counting a full em: the one law the shaped book reads.
 pub fn ink_ascent_in(face: &ttf_parser::Face, text: &str, size: f64) -> f64 {
     let em = face.units_per_em() as f64;
     text.chars()

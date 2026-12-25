@@ -22,8 +22,8 @@
 //! detection and completion, labeled-bucket normalizing); `x_type` (the x-type law); `rows` (row
 //! readers and the color domain); `wide` (the wide fold); `stack` (the stack grammar); `bound`
 //! (the bound model, spec § 5.2: `Chart.family`, `Family`, `Cartesian`, `Plane`, `Kpi`, `Callout`, its domains and `Key`, the
-//! decoded-cell value; only the engine calls it); `multiples` (the small-multiples partition and
-//! `regroup`); `layers` (a layer's row scope and color grouping); `legend` (`legend.values`
+//! decoded-cell value; only the engine calls it); `multiples` (the small-multiples partition);
+//! `layers` (a layer's row scope and color grouping); `legend` (`legend.values`
 //! resolution and the symbol-limit fold); `callout`, `pie`, `geoshape`, `table`, `kpi`, `variables` and
 //! `failed` (each chart family's or card's data and text); `geo_source` (a geo source's decode and
 //! cache, and the host's `geo_inputs`); `time_locale`, `time_zone` and
@@ -444,12 +444,6 @@ pub fn placed_charts(board: &Board) -> Result<Vec<(&ChartId, ItemId, &Chart)>, D
     let mut out = Vec::new();
     walk(board, &board.body, &ItemId::root(), &mut out)?;
     Ok(out)
-}
-
-/// The name of the query `chart` reads, as `board::bind` looks its dataset up; `None` for a chart
-/// that reads none.
-pub fn query_name(chart: &Chart) -> Result<Option<&str>, Diagnostic> {
-    Ok(query_id(chart)?.map(|id| id.name().as_str()))
 }
 
 /// The hoisted query a chart reads; `None` for a callout or a chart that names no query.

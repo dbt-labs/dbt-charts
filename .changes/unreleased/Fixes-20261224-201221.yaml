@@ -1,0 +1,3 @@
+kind: Fixes
+body: A torn bar's value axis picks its step by the length to the break, as every value axis does, and never puts a rung on the break
+time: 2026-12-24T20:12:21.507983-08:00

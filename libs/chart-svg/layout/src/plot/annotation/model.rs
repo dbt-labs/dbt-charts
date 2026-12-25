@@ -467,11 +467,6 @@ impl Annotation {
         anchor.into_iter().chain(trend)
     }
 
-    /// Days of every date it places on x: its anchor, range bounds and trend samples.
-    pub fn x_days(&self) -> impl Iterator<Item = f64> + '_ {
-        self.x_scalars().filter_map(Scalar::days)
-    }
-
     /// Days it pins x at over data spanning `data` (days): a point, a trend's samples, and a range's
     /// [`bind::annotation::range_pin`] over the days it covers. A range is `[from, to)`: `to` is excluded, so its
     /// last covered day is the last whole day before it.
@@ -488,39 +483,9 @@ impl Annotation {
         anchor.into_iter().chain(trend).collect()
     }
 
-    /// Every number it pins the `axis` y scale at over data spanning `data`: its anchor, a range's
-    /// [`bind::annotation::range_pin`], trend samples and interval bounds; none when it reads another scale.
-    pub fn y_pins(&self, axis: YAxis, data: (f64, f64)) -> Vec<f64> {
-        if self.y_axis != axis {
-            return Vec::new();
-        }
-        let anchor = match &self.y {
-            Some(Anchor::Value { value }) => value.number(),
-            Some(Anchor::Range { from, to }) => bind::annotation::range_pin(data, from.as_ref().and_then(Scalar::number), to.as_ref().and_then(Scalar::number)),
-            _ => None,
-        };
-        let trend = self.trend.iter().flat_map(|t| {
-            let interval = t.interval.iter().flatten().flat_map(|&(_, lo, hi)| [lo, hi]);
-            t.line.iter().map(|&(_, y)| y).chain(interval)
-        });
-        anchor.into_iter().chain(trend).collect()
-    }
-
-    /// Every number it places on x, the quantitative counterpart of `x_days`.
+    /// Every number it places on x.
     pub fn x_numbers(&self) -> impl Iterator<Item = f64> + '_ {
         self.x_scalars().filter_map(Scalar::number)
-    }
-
-    /// Every number it pins a number x at over data spanning `data`: a point, a range's
-    /// [`bind::annotation::range_pin`] and a trend's samples.
-    pub fn x_pin_numbers(&self, data: (f64, f64)) -> Vec<f64> {
-        let anchor = match &self.x {
-            Some(Anchor::Value { value }) => value.number(),
-            Some(Anchor::Range { from, to }) => bind::annotation::range_pin(data, from.as_ref().and_then(Scalar::number), to.as_ref().and_then(Scalar::number)),
-            Some(Anchor::Category { .. }) | None => None,
-        };
-        let trend = self.trend.iter().flat_map(|t| t.line.iter().filter_map(|(x, _)| x.number()));
-        anchor.into_iter().chain(trend).collect()
     }
 
     /// The accessible name: the text, else the type and its anchors.

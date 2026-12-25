@@ -194,11 +194,6 @@ pub struct AreaSegments {
 }
 
 impl AreaSegments {
-    /// The number of segments: one fewer than the points.
-    pub fn segments(&self) -> usize {
-        self.top.segments()
-    }
-
     /// The area under segments `from..to`, as one closed subpath: top edge out, down at point
     /// `to`, bottom edge back.
     pub fn path(&self, from: usize, to: usize) -> Result<Vec<Command>, String> {

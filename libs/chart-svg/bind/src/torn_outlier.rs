@@ -6,7 +6,6 @@ use std::collections::HashMap;
 use std::hash::Hash;
 
 use d3rs::measure_axis::apply_headroom;
-use d3rs::ticks::nice_tick_values;
 use diagnostic::{diag, Diagnostic};
 
 /// The chart shapes a tear cannot draw, as the `reason` of `ERR-TORN-OUTLIER-UNSUPPORTED`.
@@ -146,7 +145,7 @@ pub fn ticks(authored: Option<&[f64]>, count: Option<usize>, min_step: Option<f6
         return authored.iter().copied().filter(|v| low <= *v && *v <= break_value).collect();
     }
     let Some(count) = count else { return Vec::new() };
-    let ladder = nice_tick_values(low, break_value, count, min_step);
+    let ladder = crate::plot::domain::count_ticks((low, break_value), count, min_step);
     if stacked { ladder } else { ladder.into_iter().filter(|v| *v >= low).collect() }
 }
 

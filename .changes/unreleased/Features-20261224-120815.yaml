@@ -1,0 +1,3 @@
+kind: Features
+body: Hovering one panel of a small multiple now lights the same `x` value in every panel.
+time: 2026-12-24T12:08:15.762149-08:00

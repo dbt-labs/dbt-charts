@@ -744,7 +744,7 @@ impl BandPlan<'_> {
         // flat ones by their row: the title's baseline sits `label size + padding` past `at`.
         let label_baseline = (!rungs.is_empty() && self.tick_reach.is_none()).then(|| {
             if axis.angle() == 0.0 {
-                // The title clears every row the labels paint (`axis_title_flat`).
+                // The title clears every row the labels paint.
                 let rows_below = (axis.rows() - 1) as f64 * crate::text::line_height(self.font.size);
                 return (vega_baseline(anchor, Baseline::Top, self.font.size) + rows_below, self.font.size);
             }

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use d3rs::py_str::is_py_space;
 
 use crate::fonts::{
-    measure_text_precise, FontMeasurer, pieces_to_text, split_token_precise, wrap_measured_pieces, WrapPiece,
+    pieces_to_text, split_token_precise, wrap_measured_pieces, WrapPiece,
 };
 
 /// Text fitted to a width: the lines to draw and what the fit cost.
@@ -76,8 +76,9 @@ pub fn fit_without_orphan<E>(
 }
 
 /// [`fit_lines`] against a font measurer at `size`.
-pub fn fit_with(text: &str, width: f64, size: f64, measurer: &FontMeasurer, max_lines: Option<usize>) -> FittedText {
-    fit_infallible(text, width, &|t| measure_text_precise(t, size, measurer), max_lines)
+#[cfg(test)]
+pub(crate) fn fit_with(text: &str, width: f64, size: f64, measurer: &crate::fonts::FontMeasurer, max_lines: Option<usize>) -> FittedText {
+    fit_infallible(text, width, &|t| measurer.measure(t, size), max_lines)
 }
 
 fn fit_infallible(text: &str, width: f64, measure: &dyn Fn(&str) -> f64, max_lines: Option<usize>) -> FittedText {

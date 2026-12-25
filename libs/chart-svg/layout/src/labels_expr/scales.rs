@@ -221,10 +221,6 @@ impl Scale {
         self.band.as_ref().map_or(0.0, |b| b.bandwidth)
     }
 
-    pub fn step(&self) -> f64 {
-        self.band.as_ref().map_or(f64::NAN, |b| b.step)
-    }
-
     /// `String(scale.copy())`: the source of the closure d3 builds, as the minifier left it in the bundle that
     /// renders charts.
     pub fn copy_source(&self) -> String {

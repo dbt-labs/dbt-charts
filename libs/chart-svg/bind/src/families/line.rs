@@ -622,7 +622,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
             None => Some(format.paint_label(locale, value(datum))?),
         };
         let digits = if field_is_text { None } else { text.as_deref().and_then(crate::formats::DigitRun::of) };
-        sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum), turn: turn_rank.get(&picked(datum)).copied().filter(|_| page_runtime || placed.authored("line_labels")) });
+        sites.push(bound::LineLabelSite { panel: panel_of(datum), datum: local[index], text, digits, value: value(datum), turn: turn_rank.get(&picked(datum)).copied().filter(|_| cartesian::rests_as_hovered(&placed.style.charts, page_runtime) || placed.authored("line_labels")) });
     }
     let face = label_face(labels, placed)?;
     // A labeled point on a dense line gets a dot: wherever there is room for its label there is room for one.
@@ -2731,7 +2731,8 @@ pub(crate) fn plotted(
         (Mark::Areas(area), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
             let measure_format = if normalized { &unpinned_format } else { &y_axis.format }.recorded(written);
-            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &measure_format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
+            let reading = if area.flank_dot.is_some_and(|dot| dot.extremes) { crate::value_labels::Reading::Clear } else { crate::value_labels::Reading::Line };
+            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &measure_format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), reading)?;
             // A normalized pile's labels read the format the axis had before its `.0%` pin: the raw value, as the resolve fallback does.
             // A pile's rail prints no values and a layered rail names the layers, so neither takes the last label's place (`rail_has_value`).
             // A pile's subtotals do not read as values, so only an authored position labels them.
@@ -3410,6 +3411,7 @@ fn number_x(family: &str, p: &Prelude<'_>, placed: &Placed<'_>, xs: &[Key], base
             Ok::<f64, bound::Invalid>(run as f64 + (value - stands[run]) / (stands[run + 1] - stands[run]))
         };
         let target = cartesian::count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
+        #[expect(clippy::disallowed_methods, reason = "gap: a numeric x on an ordinal line should offer layout the steps of bind::families::scatter::x_ladder")]
         let rungs = format
             .label_unbaked(context, &context.number_locale, d3rs::ticks::vega_ticks(all_lo, all_hi, target, p.x_ladder.min_step()), &labeling)?
             .into_iter()

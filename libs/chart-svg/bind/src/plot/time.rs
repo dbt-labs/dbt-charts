@@ -36,11 +36,6 @@ pub enum TimeUnitSetting {
 }
 
 impl TimeUnitSetting {
-    /// Whether the author set a unit at all, which is what the bar orientation law asks.
-    pub fn is_set(self) -> bool {
-        self != Self::Absent
-    }
-
     fn authored(self) -> Option<TimeUnit> {
         match self {
             Self::Unit(unit) => Some(unit),
@@ -838,14 +833,12 @@ mod tests {
     }
 
     #[test]
-    fn auto_and_absent_bind_one_domain_but_only_auto_counts_as_set() {
+    fn auto_and_absent_bind_one_domain() {
     let context = &Context::default();
         let dates = ["2024-01-01", "2024-02-01", "2024-04-01"];
         let auto = TimeInput { time_unit: TimeUnitSetting::Auto, ..input(true) };
         let (a, b) = (domain(context, &dates, &input(true)).unwrap(), domain(context, &dates, &auto).unwrap());
         assert_eq!((a.unit, keys(&a)), (b.unit, keys(&b)));
-        assert!(!TimeUnitSetting::Absent.is_set());
-        assert!(TimeUnitSetting::Auto.is_set() && TimeUnitSetting::Unit(TimeUnit::Year).is_set());
     }
 
     #[test]

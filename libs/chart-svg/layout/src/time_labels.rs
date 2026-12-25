@@ -76,14 +76,6 @@ impl LabelUnit {
         })
     }
 
-    /// The calendar grain the axis's `date_<grain>` redefinition is keyed by.
-    pub fn grain(self) -> Option<TimeUnit> {
-        match self {
-            LabelUnit::Calendar(tu) => Some(tu),
-            LabelUnit::Raw(_) => None,
-        }
-    }
-
     /// The text a raw-labeled band's crowding is measured on: the author's
     /// format, else the time part's vocabulary, else the band string itself.
     pub fn raw_measure_text(
@@ -1029,24 +1021,6 @@ pub fn none_label_text(context: &bind::context::Context, y: i32, m: u8, d: u8, t
     }
 }
 
-/// The labels of a `labels.time_unit: none` bucketed axis on Vega's interval
-/// ticks: no `labelExpr`, so every tick speaks in [`none_label_text`], an
-/// empty bucket's included. `TemporalLabel.domain_idx` indexes `tick_days`.
-pub fn none_tick_labels(context: &bind::context::Context,
-    tick_days: &[i64],
-    data_tu: TimeUnit,
-    authored: Option<AuthoredTimeFormat>,
-) -> Result<Vec<TemporalLabel>, String> {
-    tick_days
-        .iter()
-        .enumerate()
-        .map(|(domain_idx, &day)| {
-            let (y, m, d) = civil_from_days(day);
-            Ok(TemporalLabel { domain_idx, row1: none_label_text(context, y, m, d, data_tu, authored)?, row2: String::new() })
-        })
-        .collect()
-}
-
 /// A formatted two-row x-axis label.
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct TemporalLabel {
@@ -1056,14 +1030,6 @@ pub struct TemporalLabel {
     pub row1: String,
     /// Context row — year or "Mon'YY" anchor, empty for inner ticks.
     pub row2: String,
-}
-
-impl TemporalLabel {
-    /// The lines the label paints on: its two rows, or the lines an authored `labels.expr` returned (which has no
-    /// context row).
-    pub fn rows(&self) -> usize {
-        if self.row2.is_empty() { crate::text::line_count(&self.row1) } else { 2 }
-    }
 }
 
 /// Build the label sequence for a temporal x-axis.
@@ -2049,8 +2015,6 @@ mod tests {
             Ok(LabelUnit::Raw(Some(TimePart::DayOfWeek)))
         );
         assert!(LabelUnit::resolve(YearMonth, Some("fortnight")).is_err());
-        assert_eq!(LabelUnit::Calendar(Year).grain(), Some(Year));
-        assert_eq!(LabelUnit::Raw(None).grain(), None);
     }
 
     /// A raw band's crowding is measured on the author's format first, then the
@@ -2179,12 +2143,6 @@ pub struct LabelPeriods {
     pub thinned: bool,
 }
 
-impl LabelPeriods {
-    pub const fn unthinned(format_tu: TimeUnit, visibility_tu: TimeUnit) -> Self {
-        Self { format_tu, visibility_tu, thinned: false }
-    }
-}
-
 /// A continuous time axis whose labels name a calendar period coarser than the
 /// data: ticks sit on the period boundaries, each label at the midpoint of its
 /// period clipped to the visible extent. `TemporalLabel.domain_idx` indexes
@@ -2193,21 +2151,6 @@ pub struct IntervalAxis {
     pub tick_days: Vec<f64>,
     pub label_spans: Vec<(f64, f64)>,
     pub labels: Vec<TemporalLabel>,
-}
-
-impl IntervalAxis {
-    /// Whether a label comes closer than a space to its neighbor across `plot_w` over `extent`, the layout a
-    /// cadence ladder would thin.
-    pub fn crowded(&self, extent: (f64, f64), plot_w: f64, measure: &mut dyn FnMut(&str) -> Result<f64, String>) -> Result<bool, String> {
-        let gap = LABEL_GAP_SPACES * measure(" ")?;
-        let per_day = plot_w / (extent.1 - extent.0);
-        let mut placed = Vec::with_capacity(self.labels.len());
-        for (tl, &(from, to)) in self.labels.iter().zip(&self.label_spans) {
-            let width = measure(&tl.row1)?.max(if tl.row2.is_empty() { 0.0 } else { measure(&tl.row2)? });
-            placed.push(((from + to) / 2.0 * per_day, width));
-        }
-        Ok(placed.windows(2).any(|pair| pair[1].0 - pair[0].0 < (pair[0].1 + pair[1].1) / 2.0 + gap))
-    }
 }
 
 /// How coarse a label or data period is; a day label over timed data is the one day-sized interval label.

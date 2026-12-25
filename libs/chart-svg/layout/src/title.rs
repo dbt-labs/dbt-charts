@@ -552,23 +552,6 @@ impl TitleInk {
         t
     }
 
-    /// Title with a subtitle stacked under it. The group's box top follows
-    /// the title row (so `dy_quirk` stays the title's, as in `single`), and
-    /// its bottom is the subtitle line at
-    /// `title_fs + VEGA_SUBTITLE_PADDING + sub_fs + q(sub)` below that row — so
-    /// the box height carries both quirks: `t + 3 + s + q(s) − q(t)`.
-    /// Oracle: scenegraph origin sweeps over (t, s) ∈ {12,14,17,18} ×
-    /// {11,12,17} all land `margin = ink_h + offset − dy_quirk` exactly.
-    pub fn with_subtitle(
-        font_size: f64,
-        subtitle_font_size: f64,
-        offset: f64,
-        width: f64,
-        subtitle_width: f64,
-    ) -> Self {
-        Self::with_subtitle_lines(font_size, 1, subtitle_font_size, 1, offset, width, subtitle_width)
-    }
-
     /// `with_subtitle`, with either block wrapped onto multiple lines: each
     /// extra line advances by its own `fontSize + 2` (see `with_lines`),
     /// additive across the title and subtitle blocks (oracle-probed).

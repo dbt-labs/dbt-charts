@@ -1,0 +1,3 @@
+kind: Fixes
+body: Side-by-side date panels no longer run one panel's last axis label into the next panel's first.
+time: 2026-12-24T18:23:18.045532-08:00

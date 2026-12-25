@@ -10,6 +10,7 @@
 //! The frame is family-agnostic: `plan` and `draw` are replayed against the scatter
 //! twins by `engine/tests/it/plot.rs`.
 
+use crate::plot::line_labels::{DOT_KEY, TURN_KEY};
 use bind::time_format::AuthoredTimeFormat;
 use bind::context::Context;
 use bind::bound::{self, AxisStyle, Face, Family, Line, Mark, Orient, Panels, Scale, ScaleKind, Side as Edge, Ticks, TimeDomain};
@@ -106,6 +107,8 @@ pub struct Env<'a> {
     pub railless: bool,
     /// The pixels the plot keeps clear on its right beyond the chart's padding, for ink drawn past the plot.
     pub right_reserve: f64,
+    /// The pixels a right legend stands off past its usual place, for ink drawn between it and the plot.
+    pub legend_standoff: f64,
 }
 
 /// What a family's painter draws: its marks in plot-local coordinates, and which axis
@@ -298,6 +301,8 @@ pub(crate) struct Planned {
     pub(crate) expr_lines: bool,
     /// `labels.visible: false` on a band axis: the labels are fitted and reserve their room, and none is painted.
     pub(crate) unpainted: bool,
+    /// A 100% stack's value axis: its labels between zero and the whole wait for the x-ray.
+    pub(crate) ends_at_rest: bool,
     /// `labels.visible: false` on an axis that reserves nothing for its labels: a value or time axis places none.
     pub(crate) hidden: bool,
     /// The x of each boundary tick between the periods a dated band axis's labels name, or under the labels that speak where
@@ -357,6 +362,15 @@ pub(crate) struct PlannedTime {
 }
 
 impl Planned {
+    /// The nodes of the label at `value`: on an axis resting at its ends, one between them waits for the x-ray.
+    fn label_at_rest(&self, value: f64, nodes: Vec<Node>) -> Vec<Node> {
+        if self.ends_at_rest && !xray::at_rest(value) {
+            nodes.into_iter().map(xray::until_hover).collect()
+        } else {
+            nodes
+        }
+    }
+
     /// The labels a quantitative axis paints (what `axis_items` draws), or `None` for a band, point or time axis.
     fn painted_labels(&self) -> Option<impl Iterator<Item = &str>> {
         Some(self.painted_rungs()?.map(|rung| rung.text.as_str()))
@@ -407,6 +421,8 @@ pub struct PlotPlan {
     pub(crate) reach: (f64, f64),
     /// The x-ray's scale: the value axis's rungs, spelled as the values print. No axis reads them.
     xray_rungs: Option<Vec<crate::plot::value_axis::PlacedRung>>,
+    /// The value axis prints nothing, so the x-ray prints its rungs' numbers.
+    xray_numbers: bool,
     /// Where the capitals of the first name set above a horizontal bar's bars begin, which its zero line reaches up to.
     name_cap_top: Option<f64>,
     /// A capped column plot's height and its width before the cap: the plot the next pass judges its names' wrap at.
@@ -512,6 +528,11 @@ pub fn plot_height(frame: &bound::Frame, growth: f64, card_padding: f64, width: 
 }
 
 impl PlotPlan {
+    /// How far the resting upright rules rise above the plot: to the first name's cap top, where names sit above bars.
+    fn rule_rise(&self) -> f64 {
+        self.name_cap_top.map_or(0.0, |top| (-top).max(0.0))
+    }
+
     /// Whether a line is drawn at rest on the value each end of the x range stands for: an x gridline at exactly that value,
     /// or a y axis's domain line on that side of the plot. Hover has no part in it.
     pub(crate) fn ends_on_lines(&self, plot: &bound::Plane) -> Result<(bool, bool), Diagnostic> {
@@ -1660,7 +1681,7 @@ fn widest(a: Insets, b: Insets) -> Insets {
 /// (where `annotated` names the canvas, a plot that grows its margin to hold it) and the side legend reach past each
 /// edge of a plot of `size`. Annotation text clears the ink before it, and the legend clears the text. `labeled` is the
 /// metrics the line labels are placed by: a line's `marks`, or an area's.
-fn reach(plot: &bound::Plane, (marks, labeled): (Option<Metrics>, Option<Metrics>), x: &XAxis, x_offset: f64, (y, layer_ys): (&YAxis, &[ValueAxis]), legend: Option<&Legends>, size: Size, cell: Size, (book, chart_id): (&FontBook, &str), (rules, annotated): (Insets, Option<&str>)) -> Result<Insets, Diagnostic> {
+fn reach(plot: &bound::Plane, (marks, labeled): (Option<Metrics>, Option<Metrics>), x: &XAxis, x_offset: f64, (y, layer_ys): (&YAxis, &[ValueAxis]), legend: Option<&Legends>, size: Size, cell: Size, (book, chart_id): (&FontBook, &str), (rules, annotated, standoff): (Insets, Option<&str>, f64)) -> Result<Insets, Diagnostic> {
     let context = plot.context();
     let inks = bars::value_label_inks(plot, 0, size, cell, book)?;
     let line_inks = match labeled {
@@ -1724,6 +1745,7 @@ fn reach(plot: &bound::Plane, (marks, labeled): (Option<Metrics>, Option<Metrics
     let beside = legend_axes(plot, if left_strip { marks.or(labeled) } else { marks }, y, size, left_strip)?;
     // A side legend stands beyond the annotation text too (`legendParams`' `xBounds` takes `text_x2`).
     let beside = Insets { right: beside.right.max(bars::across_reach(plot, size)?.1).max(text_right), ..beside };
+    let (axes, beside) = if legend.edge() == Some(board_model::style::legend::LegendEdge::Right) { (Insets { right: axes.right + standoff, ..axes }, Insets { right: beside.right + standoff, ..beside }) } else { (axes, beside) };
     legend.widen(context, axes, size, beside, bars::top_reach(plot, size, cell)?.max(legend_own.top).max(x.top).max(text_top).max(y_placed.flat_title_top()), x_bottom, book)
 }
 
@@ -2429,7 +2451,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let canvas = canvas_hex(frame);
     let annotated = Some(canvas.as_str());
     let ink_with = |y: &YAxis, x: &XAxis, size: Size, legend: Option<&Legends>, annotated: Option<&str>, rules: Insets| -> Result<Insets, Diagnostic> {
-        reach(plot, (line_metrics, labeled), x, x_parts.offset, (y, &layer_axes), legend, size, cell, (env.book, env.chart_id), (rules, annotated))
+        reach(plot, (line_metrics, labeled), x, x_parts.offset, (y, &layer_axes), legend, size, cell, (env.book, env.chart_id), (rules, annotated, env.legend_standoff))
     };
     let axes_plain = |y: &YAxis, x: &XAxis, size: Size| -> Result<Insets, Diagnostic> {
         ink_with(y, x, size, legend.as_ref(), annotated, Rules::of(plot, size)?.ink(size))
@@ -2698,6 +2720,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             hidden: parts.labels_hidden,
             above: channel == "X" && parts.edge == Edge::Top,
             silent: false,
+            ends_at_rest: false,
             placement,
             labels: parts.labels.clone(),
             label_inks: match &scale.kind {
@@ -2712,7 +2735,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             parity: false,
         })
     };
-    let x = match &x_axis {
+    let mut x = match &x_axis {
         XAxis::Silent => {
             let empty = Placement { rungs: Vec::new(), gutter: Insets::ZERO, title: None, ghost: None, mirror: Vec::new() };
             XPlanned::Value(Planned { silent: true, ..planned(empty, &x_parts, x_final, &along, "X", x_parts.angle)? })
@@ -2812,6 +2835,14 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
             y.names = Some((0..band.shown.len()).map(|slot| Some(&band.shown[slot]).filter(|name| band.axis.drawn_text(slot).replace(LINE_SEP, " ") != **name).cloned()).collect());
         }
     }
+    // A share's scale is the value axis's own; a layer's second axis keeps every number.
+    if xray_of(plot).is_some_and(|style| style.on_hover && style.ends_at_rest) {
+        if !horizontal {
+            y.ends_at_rest = true;
+        } else if let XPlanned::Value(planned) = &mut x {
+            planned.ends_at_rest = true;
+        }
+    }
     // The stubs stand off the plot as far as the labels do. A plot not in a panel with nothing to stand off has none, which
     // is what lets its horizontal rules join the stubs.
     let stand_off = Some(y_stand_off(plot, &y_axis, at, panel)?).filter(|off| panel.is_some() || *off != 0.0);
@@ -2866,7 +2897,8 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
     let beside = legend_axes(plot, if left_strip { line_metrics.or(labeled) } else { line_metrics }, gutter, at, left_strip)?;
     let strip_right = padded.as_ref().filter(|_| strip.is_some()).map_or(0.0, |padded| padded.strip_right);
     // As in the fit, a horizontal bar's outline past the domain's end clears a right legend too.
-    let beside = Insets { right: beside.right.max(text_right).max(strip_right).max(bars::across_reach(plot, at)?.1), ..beside };
+    let standoff = if legend_side == Some(board_model::style::legend::LegendEdge::Right) { env.legend_standoff } else { 0.0 };
+    let beside = Insets { right: beside.right.max(text_right).max(strip_right).max(bars::across_reach(plot, at)?.1) + standoff, ..beside };
     let legend = legend
         .map(|legend| {
             let marks_top = bars::top_reach(plot, at, cell)?.max(layer_ink(plot, at, line_metrics.map_or(at.width, |metrics| metrics.basis), true)?.top).max(x_axis.gutter(context, at, x_parts.offset, 0.0)?.top).max(text_top).max(y.placement.flat_title_top());
@@ -2990,6 +3022,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         (true, None, XPlanned::Time(_)) => None,
         (false, ..) => Some((style, y_scale, y.xray_scale(style.lines))),
     });
+    let xray_numbers = planned.as_ref().is_some_and(|(.., (_, most))| *most != usize::MAX);
     let xray_rungs = match planned {
         Some((_, scale, (rungs, most))) => match &scale.kind {
             ScaleKind::Linear(axis) if !matches!(axis.domain.ladder, bound::Ladder::Dates { .. }) => {
@@ -3003,7 +3036,7 @@ fn lay_out(chart: &bound::Chart, heading: Option<&Heading>, cell: Size, pinned: 
         },
         None => None,
     };
-    Ok(PlotPlan { keyed: None, content_left: padding.left, size, reach: (0.0, 0.0), xray_rungs, name_cap_top, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, axes, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
+    Ok(PlotPlan { keyed: None, content_left: padding.left, size, reach: (0.0, 0.0), xray_rungs, xray_numbers, name_cap_top, centering, column_judged: bars::capped_columns(plot).and(natural_w).map(|natural| (plot_box.height, natural)), strip, columns, background: marks_background(frame), databox: frame.plot_fill.clone(), tear: LineTear::of(plot, panel.map_or(0, |at| at.index)), clear, canvas: canvas_hex(frame), chart_id: env.chart_id.to_string(), heading: block, faceted: panel.is_some(), plot: plot_box, ink, x, y, layer_ys, axes, y_ticks, legend, rail, rail_labels, without_rail, names_above: above, horizontal, legend_side, rises, warnings, layer_ticks, y_origins, spacing, x_pad: env.x_inset, x_spill: env.x_spill })
 }
 
 /// The chart's canvas color as a hex string: the paint a bar's outline knocks out of the grid.
@@ -3287,7 +3320,7 @@ fn ghost_group(book: &FontBook, planned: &Planned, plot: Size, rises: bool, tick
             } else {
                 label.y
             };
-            items.extend(label_node(book, planned, None, (ghost.x + label.dx, y), ghost.align, baseline, (label.text.as_str(), label.gap), false, None)?);
+            items.extend(planned.label_at_rest(label.value, label_node(book, planned, None, (ghost.x + label.dx, y), ghost.align, baseline, (label.text.as_str(), label.gap), false, None)?));
         }
     }
     let origin = if ghost.align == Align::Left { plot.width + CRISP } else { CRISP };
@@ -3332,7 +3365,7 @@ pub(crate) fn axis_items(book: &FontBook, planned: &Planned, authored: Option<&s
         } else {
             rung.y
         };
-        items.extend(label_node(book, planned, ink, (rung.x + rung.dx, y), rung.align, baseline, (rung.text.as_str(), rung.gap), hidden, planned.names.as_ref().and_then(|names| names.get(at)).and_then(Option::as_deref))?);
+        items.extend(planned.label_at_rest(rung.value, label_node(book, planned, ink, (rung.x + rung.dx, y), rung.align, baseline, (rung.text.as_str(), rung.gap), hidden, planned.names.as_ref().and_then(|names| names.get(at)).and_then(Option::as_deref))?));
     }
     if let (Some(title), Some(ink)) = (&planned.placement.title, &planned.title) {
         // A turned title is anchored on its own x and y, with no baseline shift.
@@ -3376,7 +3409,7 @@ pub(crate) fn x_mirror_group(book: &FontBook, plan: &PlotPlan, rules: &Rules) ->
     });
     let mut items: Vec<Node> = stubs.into_iter().flatten().collect();
     for rung in planned.placement.mirror.iter().filter(|rung| !rung.text.is_empty()) {
-        items.extend(label_node(book, planned, None, (rung.x + rung.dx, rung.y), rung.align, rung.baseline, (rung.text.as_str(), rung.gap), false, None)?);
+        items.extend(planned.label_at_rest(rung.value, label_node(book, planned, None, (rung.x + rung.dx, rung.y), rung.align, rung.baseline, (rung.text.as_str(), rung.gap), false, None)?));
     }
     Ok(Some(axis_frame("x-axis", caption, (CRISP, x_baseline(height, 0.0, !planned.above)), items)))
 }
@@ -3402,6 +3435,7 @@ pub(crate) fn plot_body(
     book: &FontBook,
     plot: &bound::Plane,
     plan: &PlotPlan,
+    panel: usize,
     paint: impl Fn(&bound::Plane, Size, Option<&mut OffChart>) -> Result<Painted, Diagnostic>,
     x_axis: bool,
     off: Option<&mut OffChart>,
@@ -3494,7 +3528,7 @@ pub(crate) fn plot_body(
     if let Some(torn) = &x_torn {
         inner.push(tear_node(torn, &plot.axis_styles().y[0].grid_ink));
     }
-    let mut rules = Rules::of(plot, at)?;
+    let mut rules = Rules::of_panel(plot, panel, at)?;
     let (stops, grid_width, tick_width) = match &plan.x {
         XPlanned::Value(planned) => (rung_positions(planned, true), planned.grid.as_ref(), planned.ticks.as_ref()),
         XPlanned::Time(planned) => (planned.ticks.clone(), planned.grid.as_ref(), planned.stubs.as_ref()),
@@ -3533,7 +3567,7 @@ pub(crate) fn plot_body(
         Some((overhang, bars)) => (bars.x1 - overhang, bars.x2 + overhang),
         None => floor,
     };
-    let drawn = rules.nodes(at, floor, plan.name_cap_top.map_or(0.0, |top| (-top).max(0.0)));
+    let drawn = rules.nodes(at, floor, plan.rule_rise());
     let mut rules_spliced = (usize::MAX, 0);
     if rules.under() {
         rules_spliced = (rules_at, drawn.len());
@@ -3620,16 +3654,11 @@ pub(crate) fn plot_body(
         let legend_right = plan.legend_side() == Some(board_model::style::legend::LegendEdge::Right);
         let card = if plan.faceted { (0.0, 0.0) } else { (plan.plot.x, if legend_right { 0.0 } else { plan.size.width - plan.plot.x - plan.plot.width }) };
         let reach = if plan.faceted { (0.0, 0.0) } else { (plan.reach.0, if legend_right { 0.0 } else { plan.reach.1 }) };
-        let crate::plot::line_labels::Placed { nodes: placed, gone, spilled: past } = late.spilling(card, reach).place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
+        let crate::plot::line_labels::Placed { nodes: placed, gone, spilled: past } = late.spilling(card, reach).keeping(hover_scale(plot, plan, &under, book)?, &plot.context().number_locale.locale).place(&under, &ticks, plan.rail.as_ref().zip(rail_group.as_ref()).map(|(rail, group)| (std::slice::from_ref(group), (rail.offset, 0.0))), &plan.canvas)?;
         spilled = past;
         marks.splice(at..at, placed);
         // A clear hover target at the same spot keeps announcing its datum, and a layer's own point there stays drawn.
-        let is_gone_dot = |node: &Node| {
-            matches!(node.shape, Shape::Circle { .. } | Shape::Path(_))
-                && node.attrs.get("opacity") != Some("0")
-                && node.attrs.get("data-dct-role") != Some("point")
-                && matches!(node.transform.as_slice(), [scene::Transform::Translate { x, y }] if gone.iter().any(|(gx, gy)| (gx - x).abs() < 0.01 && (gy - y).abs() < 0.01))
-        };
+        let is_gone_dot = |node: &Node| is_dot_at(node, &gone);
         scene::prune(&mut marks, &is_gone_dot);
         scene::prune(&mut inner, &is_gone_dot);
     }
@@ -3727,7 +3756,7 @@ pub fn draw(plot: &bound::Plane,
         }
         off.lift(&mut head, origin, plan.plot.width, &["role-title-text", "role-title-subtitle"], book)?;
     }
-    let (mut inner, _, defs, unnamed, drawn_slots, rail_group, spilled) = plot_body(book, plot, plan, paint, true, off.as_mut())?;
+    let (mut inner, _, defs, unnamed, drawn_slots, rail_group, spilled) = plot_body(book, plot, plan, 0, paint, true, off.as_mut())?;
     // The texts above the plot that a cut bar crosses, the axes' and a strip's, are backed with the band across that bar.
     let mut strip = plan.strip.clone();
     if let Some(off) = off.as_mut().filter(|_| lifted) {
@@ -3788,7 +3817,10 @@ pub fn draw(plot: &bound::Plane,
         }
     }
     children.extend(plan.rail_labels.iter().cloned());
-    let (under, xray) = xray_layers(plot, xray_scale(plot, plan, &inner, book, true)?);
+    // A hovered total stands clear of the titles over the plot.
+    let titles: Vec<scene::Bounds> = scene::texts(&children).into_iter().map(|title| scene::Bounds { x1: title.x1 - plan.plot.x, y1: title.y1 - plan.plot.y, x2: title.x2 - plan.plot.x, y2: title.y2 - plan.plot.y }).collect();
+    clear_totals(&mut inner, &titles);
+    let (under, xray) = xray_layers(plot, xray_scale(plot, plan, &mut inner, book, true)?);
     let overflows = xray.is_some() || spilled;
     // The scale paints last, over the axes.
     lay_under_marks(&mut inner, under);
@@ -3835,9 +3867,15 @@ fn base_bar_bounds(nodes: &[Node]) -> Vec<scene::Bounds> {
 /// A plot's x-ray over its base layer's marks, at the value axis's rungs: a bar's extent is its base layer's bars, which
 /// cut its gridlines; a line's or an area's is its drawn paths' and its later layers' marks, not its own points or hover
 /// targets, and cuts none. Its labels are printed only where `labeled`: small multiples share one scale, printed by the panel that paints the value axis.
-pub(crate) fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], book: &FontBook, labeled: bool) -> Result<Option<Node>, Diagnostic> {
-    let Some(style) = xray_of(plot) else { return Ok(None) };
-    let Some(rungs) = plan.xray_rungs.as_ref() else { return Ok(None) };
+pub(crate) fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &mut [Node], book: &FontBook, labeled: bool) -> Result<Option<Node>, Diagnostic> {
+    let scale = scale_over(plot, plan, inner, book, labeled);
+    strip_turn_marks(inner);
+    Ok(scale?.0)
+}
+
+fn scale_over(plot: &bound::Plane, plan: &PlotPlan, inner: &mut [Node], book: &FontBook, labeled: bool) -> Result<(Option<Node>, Vec<(scene::Bounds, f64)>), Diagnostic> {
+    let Some(style) = xray_of(plot) else { return Ok((None, Vec::new())) };
+    let Some(rungs) = plan.xray_rungs.as_ref() else { return Ok((None, Vec::new())) };
     let drawn = scene::marks(inner);
     let (extent, bars): (Option<scene::Bounds>, Vec<(scene::Bounds, f64)>) = match plot.layers().first().map(|layer| &layer.mark) {
         Some(Mark::Bars) => {
@@ -3862,10 +3900,135 @@ pub(crate) fn xray_scale(plot: &bound::Plane, plan: &PlotPlan, inner: &[Node], b
         // A later layer's marks (an in-progress month's dots past the line) stand inside the scale too.
         _ => (drawn.iter().filter(|mark| matches!(mark.shape, Shape::Path(_)) || mark.layer > 0).map(|mark| mark.bounds).reduce(scene::Bounds::union), Vec::new()),
     };
-    let Some(extent) = extent else { return Ok(None) };
+    let Some(extent) = extent else { return Ok((None, Vec::new())) };
+    // A line's or an area's vertices, where one may end on a gridline beside the scale.
+    let ends: Vec<(f64, f64)> = scene::drawn(inner, |role| matches!(role, Role::Mark { .. })).iter().filter(|_| bars.is_empty()).flat_map(|mark| {
+        let Shape::Path(path) = &mark.node.shape else { return Vec::new() };
+        path.commands().iter().filter_map(|command| {
+            let (scene::PathCommand::M(x, y) | scene::PathCommand::L(x, y) | scene::PathCommand::C(.., x, y)) = *command else { return None };
+            let at = scene::Bounds { x1: x, y1: y, x2: x, y2: y }.transformed(&mark.map);
+            Some((at.x1, at.y1))
+        }).collect()
+    }).collect();
     let axes = plot.axis_styles();
     let side = if plan.horizontal { axes.x.side } else { axes.y.first().ok_or_else(|| diag::err_internal("a column plot has a value axis"))?.side };
-    xray::scale(style, side, rungs, (extent, &bars), &resting_boxes(inner), labeled, plan.name_cap_top, plot.baselines().zero, plot.mark_style().bars.as_ref().is_some_and(|bars| bars.xray_totals.is_some()), (&plot.context().number_locale.locale, book))
+    // A scale number always prints, so a value that meets one gives way. On a one-series chart a value also gives way to a
+    // gridline: any value while hovered, and in a static export a turn the theme picked. Every other one breaks the line.
+    let single = plot.series().len() <= 1 && plot.layers().len() == 1;
+    let resting = resting_boxes(inner, |node| !is_value(node));
+    let values = values_drawn(inner, |node| single && (style.on_hover || is_turn(node)));
+    let share = plot.mark_style().bars.as_ref().is_some_and(|bars| bars.xray_totals.is_some());
+    // The resting zero rule's ends where it stands upright (`Rules::nodes`).
+    let rule = plot.baselines().zero.then(|| (-plan.rule_rise(), plan.plot.height));
+    let (scale, gone, numbers) = xray::scale(style, side, rungs, (extent, &bars, &ends), (&resting, &values), labeled && plan.xray_numbers, plan.name_cap_top, rule, share, (&plot.context().number_locale.locale, book))?;
+    let mut dots = Vec::new();
+    give_way(inner, &mut gone.into_iter(), style.on_hover, &mut dots);
+    give_way_dots(inner, &dots, style.on_hover);
+    Ok((scale, numbers))
+}
+
+/// Seats each hovered column total (`xray::hovered`) clear of `titles`: where its own seat crosses one, down against the
+/// plot's top, and where that does too it is left out (the hover card carries it).
+fn clear_totals(nodes: &mut [Node], titles: &[scene::Bounds]) {
+    let crossed = |ink: scene::Bounds| titles.iter().any(|title| title.x1 < ink.x2 && ink.x1 < title.x2 && title.y1 < ink.y2 && ink.y1 < title.y2);
+    for node in nodes {
+        let total = node.attrs.get("class") == Some(crate::plot::xray::TOTAL);
+        let (Shape::Group(children) | Shape::Link(children)) = &mut node.shape else { continue };
+        if !total {
+            clear_totals(children, titles);
+            continue;
+        }
+        for group in children {
+            let Shape::Group(totals) = &mut group.shape else { continue };
+            *totals = std::mem::take(totals).into_iter().filter_map(|total| {
+                let ink = total.bounds()?;
+                if !crossed(ink) {
+                    return Some(total);
+                }
+                let down = -ink.y2;
+                (down > 0.0 && !crossed(scene::Bounds { y1: ink.y1 + down, y2: ink.y2 + down, ..ink })).then(|| total.translate(0.0, down))
+            }).collect();
+        }
+    }
+}
+
+/// Takes each dot at one of `anchors` with its number: hidden on chart hover where the number is, else left out.
+fn give_way_dots(nodes: &mut [Node], anchors: &[(f64, f64)], hover: bool) {
+    for node in nodes {
+        if let Shape::Group(children) | Shape::Link(children) = &mut node.shape {
+            children.retain_mut(|child| {
+                let out = is_dot_at(child, anchors);
+                if out && hover {
+                    hide_on_hover(child);
+                }
+                !out || hover
+            });
+            give_way_dots(children, anchors, hover);
+        }
+    }
+}
+
+fn hide_on_hover(node: &mut Node) {
+    node.attrs = std::mem::take(&mut node.attrs).set("data-dbt-hide-on-hover", "");
+}
+
+/// A painted dot of a line's labeled point standing at one of `anchors`: never a hover target.
+fn is_dot_at(node: &Node, anchors: &[(f64, f64)]) -> bool {
+    matches!(node.shape, Shape::Circle { .. } | Shape::Path(_))
+        && node.attrs.get("opacity") != Some("0")
+        && node.attrs.get("data-dct-role") != Some("point")
+        && matches!(node.transform.as_slice(), [scene::Transform::Translate { x, y }] if anchors.iter().any(|(ax, ay)| (ax - x).abs() < 0.01 && (ay - y).abs() < 0.01))
+}
+
+fn is_turn(node: &Node) -> bool {
+    node.attrs.get(TURN_KEY).is_some()
+}
+
+/// Each value that gives way, in [`values_drawn`]'s order: hidden on chart hover, else left out, as nothing on a static
+/// render brings it back. Gives `dots` the anchor of each whose dot is its label's.
+fn give_way(nodes: &mut [Node], gone: &mut std::vec::IntoIter<bool>, hover: bool, dots: &mut Vec<(f64, f64)>) {
+    for node in nodes {
+        if let Shape::Group(children) | Shape::Link(children) = &mut node.shape {
+            children.retain_mut(|child| {
+                let out = matches!(child.role, Role::Label) && is_value(child) && child.bounds().is_some() && gone.next() == Some(true);
+                if out {
+                    dots.extend(child.attrs.get(DOT_KEY).and_then(|at| at.split_once(' ')).and_then(|(x, y)| x.parse().ok().zip(y.parse().ok())));
+                    if hover {
+                        hide_on_hover(child);
+                    }
+                } else {
+                    give_way(std::slice::from_mut(child), gone, hover, dots);
+                }
+                !out || hover
+            });
+        }
+    }
+}
+
+fn strip_turn_marks(nodes: &mut [Node]) {
+    for node in nodes {
+        if is_turn(node) || node.attrs.get(DOT_KEY).is_some() {
+            node.attrs = std::mem::take(&mut node.attrs).without(&[TURN_KEY, DOT_KEY]);
+        }
+        if let Shape::Group(children) | Shape::Link(children) = &mut node.shape {
+            strip_turn_marks(children);
+        }
+    }
+}
+
+/// A printed value: a label named for its category.
+fn is_value(node: &Node) -> bool {
+    node.attrs.get("data-dbt-category").is_some()
+}
+
+/// What the plot's values keep clear of so its scale, on chart hover or a static render, draws whole.
+fn hover_scale(plot: &bound::Plane, plan: &PlotPlan, under: &[Node], book: &FontBook) -> Result<(Vec<crate::vega_bounds::Bounds>, Vec<(crate::vega_bounds::Bounds, f64)>), Diagnostic> {
+    let Some(style) = xray_of(plot).filter(|_| !plan.horizontal) else { return Ok((Vec::new(), Vec::new())) };
+    let (scale, numbers) = scale_over(plot, plan, &mut under.to_vec(), book, true)?;
+    // With several series a value gives way to the numbers alone.
+    let single = plot.series().len() <= 1 && plot.layers().len() == 1;
+    let ink = scale.map_or_else(Vec::new, |scale| xray::hover_ink(&scale, style.inset, single).into_iter().map(Into::into).collect());
+    Ok((ink, numbers.into_iter().map(|(b, value)| (b.into(), value)).collect()))
 }
 
 /// A plot's x-ray `scale` as the nodes to draw under its marks and the group to draw over them: a line's or an area's
@@ -3891,10 +4054,18 @@ pub(crate) fn lay_under_marks(nodes: &mut Vec<Node>, under: Option<Node>) -> Opt
     Some(at)
 }
 
-/// The boxes of every label drawn at rest under `nodes`, in their frame.
-fn resting_boxes(nodes: &[Node]) -> Vec<scene::Bounds> {
+/// Each printed value's box, as [`resting_boxes`] gives it, with whether it `yields` to a gridline.
+fn values_drawn(nodes: &[Node], yields: impl Fn(&Node) -> bool) -> Vec<(scene::Bounds, bool)> {
     scene::walk(nodes)
-        .filter(|(node, _)| matches!(node.role, Role::Label))
+        .filter(|(node, _)| matches!(node.role, Role::Label) && is_value(node))
+        .filter_map(|(node, map)| node.bounds().map(|b| (b.transformed(&map), yields(node))))
+        .collect()
+}
+
+/// The boxes of the labels `taken` among those drawn at rest under `nodes`, in their frame.
+fn resting_boxes(nodes: &[Node], taken: impl Fn(&Node) -> bool) -> Vec<scene::Bounds> {
+    scene::walk(nodes)
+        .filter(|(node, _)| matches!(node.role, Role::Label) && taken(node))
         .flat_map(|(node, map)| letter_boxes(node).or_else(|| node.bounds().map(|b| vec![b])).unwrap_or_default().into_iter().map(move |b| b.transformed(&map)))
         .collect()
 }
@@ -3958,4 +4129,24 @@ fn chart_spacing(plot: &Rect, horizontal: bool, (x_parts, y_parts): (&Parts, &Pa
         add(Space::Padding, format!("{beside}.title.padding"), y_parts.title_padding, (near, plot.y, y_parts.title_padding, plot.height));
     }
     boxes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hovered_total_moves_down_from_a_title_or_is_left_out() {
+        let total = |y1: f64, y2: f64| {
+            let text = Node::text(Role::Xray, (5.0, y2), Attrs::new(), "101", scene::Bounds { x1: 0.0, y1, x2: 10.0, y2 });
+            vec![Node::group(Role::Xray, Attrs::new().set("class", crate::plot::xray::TOTAL), vec![Node::group(Role::Xray, Attrs::new(), vec![text])])]
+        };
+        let seated = |mut nodes: Vec<Node>, title_bottom: f64| {
+            clear_totals(&mut nodes, &[scene::Bounds { x1: 0.0, y1: title_bottom - 14.0, x2: 100.0, y2: title_bottom }]);
+            scene::texts(&nodes).first().map(|ink| ink.y2)
+        };
+        assert_eq!(seated(total(-14.0, -3.0), -20.0), Some(-3.0), "clear of the title, it keeps its seat");
+        assert_eq!(seated(total(-14.0, -3.0), -11.0), Some(0.0), "down against the plot's top");
+        assert_eq!(seated(total(-14.0, -3.0), -5.0), None, "no seat clear of the title");
+    }
 }

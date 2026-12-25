@@ -1,0 +1,3 @@
+kind: Fixes
+body: Small-multiple columns and heat maps with a date x keep an empty slot for a period one panel has no data for.
+time: 2026-12-24T17:04:19.684359-08:00

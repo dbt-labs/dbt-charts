@@ -157,11 +157,6 @@ impl Selection {
         Ok(Selection { active: Self::active(link, keys, magnitude_colored, held, recede)?, series_link })
     }
 
-    /// A chart whose marks never recede (a line): its legend entries still set the variable.
-    pub fn linking<E>(link: Option<&str>, keys: &[(&str, &str)], held: impl Fn(&str) -> Result<Option<String>, E>) -> Result<Self, E> {
-        Ok(Selection { active: None, series_link: SeriesLink::of(link, keys, held)? })
-    }
-
     fn active<E>(
         link: Option<&str>,
         keys: &[(&str, &str)],

@@ -330,6 +330,7 @@ pub fn ghost_x(val_on_right: bool, above: bool, plot_width: f64, offset: f64, gh
 /// ghost stands on its decimal marks (`text_ink::decimal_shifts`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhostLabel {
+    pub value: f64,
     pub y: f64,
     pub text: String,
     pub dx: f64,
@@ -373,7 +374,7 @@ pub struct ValueAxis<'a> {
     rises_bottom_label: bool,
     /// Whether every label stands on its gridline (`labels.position: above_gridline`: Vega's `bottom` baseline) rather than centered on it.
     above: bool,
-    /// Whether a left axis's above-gridline labels start at the gutter's outer edge, authored `labels.align: left` (`AxisStyle::labels_start_outer`).
+    /// Whether a left axis's above-gridline labels start at the gutter's outer edge, authored `labels.align: left`.
     start_outer: bool,
     /// Whether the overlap rule reads that risen label at its risen height. A plot with no endpoint rail (the line family's
     /// `Shape::Fit`) judges every label as drawn; a rail's concat places every label on the one middle baseline, the bottom one
@@ -410,6 +411,7 @@ pub(crate) fn default_tick_count(length: f64) -> usize {
 /// The values `domain`'s ladder ticks over an axis whose domain spans `span` px (the gridlines the spacing law picks sit
 /// that far apart), before Vega's `validTicks` drops those outside its
 /// bounds: the ladder a ruler is decided over. `None` for a ladder of dates, or none.
+#[allow(clippy::disallowed_methods, reason = "the value axis's pick among the steps bind baked")]
 pub fn ladder_ticks(domain: &ValueDomain, span: f64, spacing: Spacing) -> Option<Vec<f64>> {
     let (start, stop) = direction(domain);
     let values = |rungs: &[Rung]| rungs.iter().map(|rung| rung.value).collect();
@@ -557,7 +559,7 @@ impl<'a> ValueAxis<'a> {
         Self { hidden, ..self }
     }
 
-    /// The axis whose labels stand on their gridlines, the baseline `bottom` lifts clear of the rule (`AxisStyle::value_label_baseline`).
+    /// The axis whose labels stand on their gridlines, the baseline `bottom` lifts clear of the rule.
     pub fn labels_above(self, above: bool, start_outer: bool) -> Self {
         Self { above, start_outer: above && start_outer, ..self }
     }
@@ -629,7 +631,7 @@ impl<'a> ValueAxis<'a> {
     }
 
     /// The texts of `rungs` under the authored `labels.expr`, each at its index among them
-    /// (`AxisLabels::apply_expr`); as they are with none.
+    ///; as they are with none.
     fn speak(&self, context: &Context, rungs: Vec<(f64, String)>) -> Result<Vec<(f64, String)>, Diagnostic> {
         let count = rungs.len();
         rungs
@@ -745,6 +747,7 @@ impl<'a> ValueAxis<'a> {
     /// breathing room (`common::estimated_tick_label_gutter`): the zero-extended
     /// extent (the authored domain's when set), its ends and `nice_tick_values`
     /// at every estimate count, painted through the format and capped at `limit`.
+    #[allow(clippy::disallowed_methods, reason = "candidate widths for the gutter estimate, never drawn")]
     fn estimated_gutter(&self) -> Result<f64, Diagnostic> {
         let (lo, hi) = match (self.labels.estimate, self.domain.authored) {
             (Some(estimate), _) => (estimate.rows.lo(), estimate.rows.hi()),
@@ -821,10 +824,10 @@ impl<'a> ValueAxis<'a> {
         let spelled = self.spell_relabel(context, own, texts)?;
         let mut labels = Vec::new();
         let mut widths = Vec::new();
-        for (index, ((_, _, advance, y), _)) in texts.iter().zip(shown).enumerate().filter(|(_, (_, &shown))| shown) {
+        for (index, ((value, _, advance, y), _)) in texts.iter().zip(shown).enumerate().filter(|(_, (_, &shown))| shown) {
             let text = self.relabeled(context, index, (expr, spelled.as_deref()), texts)?;
             widths.push(if own.is_none() && expr.is_none() { *advance } else { self.book.run(&text, &font).map_err(diag::err_internal)?.advance });
-            labels.push(GhostLabel { y: *y, text, dx: 0.0, gap: 0.0 });
+            labels.push(GhostLabel { value: *value, y: *y, text, dx: 0.0, gap: 0.0 });
         }
         let painted: Vec<&str> = labels.iter().map(|label| label.text.as_str()).collect();
         let gaps = self.prefix_gaps(&painted, font)?;
@@ -921,7 +924,7 @@ impl<'a> ValueAxis<'a> {
         let gaps = self.prefix_gaps(&texts.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), font)?;
         texts.iter_mut().zip(&gaps).for_each(|(label, gap)| label.2 += gap);
         // A stack's gutter is sized over its resolved ladder, before the flush-pinned top drops the
-        // rungs past it (`vertical.rs`, `drawn_tick_values`), so those rungs still reserve their width.
+        // rungs past it, so those rungs still reserve their width.
         let mut measured: Vec<f64> = texts.iter().filter(|_| !self.hidden).map(|t| t.2).collect();
         let beyond = if baked && !self.hidden { self.rungs_beyond(context)? } else { Vec::new() };
         for (_, text) in &beyond {
@@ -1045,7 +1048,7 @@ impl<'a> ValueAxis<'a> {
                         BakedAway::Plain => clamped + RIGHT_GUTTER_PAD,
                     }
                 };
-                // Labels above their gridlines end at the gutter's outer edge (`value_label_x`).
+                // Labels above their gridlines end at the gutter's outer edge.
                 match self.above {
                     true => (plot.width + tick + away, true, tick + away),
                     false => (plot.width + tick + padding, false, tick + away),
@@ -1276,7 +1279,7 @@ impl<'a> ValueAxis<'a> {
     /// at the limit) by the font size; where they are inked a box is the shaped advance (capped)
     /// by the face's ascent plus descent (quirk class Q2d). Space is reserved as Vega does: the
     /// gutter reaches the labels' room ([`vega_space`]) and then the title's band,
-    /// and the title's baseline sits the label size plus its padding past theirs (`axis_title_flat`), or
+    /// and the title's baseline sits the label size plus its padding past theirs, or
     /// its near edge `padding` off the plot edge when nothing is rung, since no tick is drawn. The
     /// outermost ticks' stroke is the caller's.
     fn place_across(&self, context: &Context, plot: Size) -> Result<Placement, Diagnostic> {
@@ -1428,7 +1431,7 @@ impl<'a> ValueAxis<'a> {
             gutter.left = gutter.left.max(reach / 2.0 - placed.x);
             gutter.right = gutter.right.max(placed.x + reach / 2.0 - plot.width);
         }
-        // The title band (`x_title_extra`): the padding and the title's Vega line, below
+        // The title band: the padding and the title's Vega line, below
         // its top anchor.
         let band = self.labels.title.map_or(0.0, |title| {
             title.padding + vega_line(0.0, Baseline::Top, title.font.size).1 + crate::chrome::axis_title::extra_title_lines(title.text, title.font.size)

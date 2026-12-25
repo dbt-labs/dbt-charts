@@ -75,11 +75,6 @@ impl<'a> OffChart<'a> {
         Self { style, top, horizontal, canvas, bars: Vec::new(), content: Vec::new(), strips: Vec::new(), legends: Vec::new(), front: Vec::new(), row_above }
     }
 
-    /// Whether the bars lie down, which draws no header over them to lift.
-    pub fn horizontal(&self) -> bool {
-        self.horizontal
-    }
-
     /// The scale's larger bound: a bar whose value is past it is cut.
     pub fn max(&self) -> f64 {
         self.style.max

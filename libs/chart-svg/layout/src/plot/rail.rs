@@ -2,7 +2,6 @@
 //! cascade that spreads them clear of one another along the y scale, and the step the whole rail reads at. Line, area
 //! and bar share this one law.
 
-use bind::context::Context;
 use crate::contract::{more_series_attrs, MoreSeries};
 use crate::plot::constants::{ENDPOINT_LABEL_MAX_WIDTH_FRACTION, ENDPOINT_LABEL_VALUE_MAX_WIDTH_FRACTION};
 use diagnostic::codes;
@@ -281,22 +280,6 @@ pub fn warn_rail_values_dropped(chart_id: &str, authored_field: &str, names: &[S
         )
         .with_sink_param("series_names", json!(names)),
     );
-}
-
-/// A rail label's number: the series' own final datum. Under a house SI axis
-/// format it reads like a value label beside a mark (the format's own digits,
-/// the narrative letter), not the axis's ladder digits. Otherwise it goes
-/// through the y axis's tick-label law (`format_y_label`: ruler, then
-/// `tick_label`, then `labels.format`, then the default) as the sole tick of
-/// its axis, so an anchored affix such as a currency symbol always shows.
-pub fn rail_value_text(context: &Context, value: f64, ax_y: &crate::chrome::axis_style::AxisStyle) -> Result<String, String> {
-    if let Some(slot) = ax_y.labels.format.as_ref().filter(|slot| slot.is_house() && slot.spec.ends_with('s')) {
-        let narrative = bind::formats::ResolvedFormat { notation: None, ..slot.clone() };
-        return bind::value_labels::format_mark_label(context, Some(&narrative), value, true);
-    }
-    let trimmed = ax_y.labels.format.as_ref().and_then(bind::formats::ResolvedFormat::trimmed_house_percent);
-    let format = trimmed.as_ref().or(ax_y.labels.format.as_ref());
-    crate::chrome::axis_ladder::format_y_label(context, value, ax_y.ruler.as_ref(), ax_y.tick_label.as_ref(), format, &[value])
 }
 
 pub const RAIL_LABEL_GAP: f64 = 4.0;

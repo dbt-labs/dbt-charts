@@ -4,8 +4,6 @@
 
 use scene::{Attrs, Node, Role};
 
-use crate::chrome::font::Font;
-
 /// A swatch's side, and the distance from one swatch's start to the next's in a run.
 const SWATCH: f64 = 12.0;
 const SWATCH_PITCH: f64 = 14.0;
@@ -76,15 +74,6 @@ impl StripKey {
         let width = x + last_width;
         items.push(Item::Label { x, text: last, width: last_width });
         Ok(StripKey { items, family: face.family.to_string(), size, weight: face.weight.to_string(), color: face.color.to_string(), features: face.features.to_vec(), width, height: row_height(size) })
-    }
-
-    /// [`Self::new`] in a legend label's `font`, the face the measurer
-    /// weighs.
-    pub fn in_font(fills: &[String], ends: [String; 2], title: &str, font: &Font, fonts: &measure::FontBook) -> Result<Self, String> {
-        let size = font.size_or(11.0);
-        let face = Face { family: font.family_or("sans-serif"), size, weight: &font.weight_str(), color: font.color.as_deref().unwrap_or("#000"), features: &font.features };
-        let axis = measure::fonts::css_weight_axis(face.weight)?;
-        Self::new(fills, ends, title, &face, &|text| fonts.measure_at_weight_featured(text, measure::stand_in_family(face.family), face.features, size, axis))
     }
 
     /// The strip with its top-left at `(x, y)`.

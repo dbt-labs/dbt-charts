@@ -20,7 +20,7 @@ pub use baked::{background, foreground, name_obstacles as baked_name_obstacles, 
 pub use model::{Annotation, Plane, YAxis};
 
 use bind::context::Context;
-use diagnostic::{diag, Diagnostic};
+use diagnostic::Diagnostic;
 use crate::plot::placement::Obstacle;
 use crate::labels_expr::colors::{contrast, Color};
 pub use text::Fonts;
@@ -146,6 +146,24 @@ impl DataMark {
     /// a halftone keeps clear of.
     pub fn outlined(plot: &[scene::Node]) -> Vec<Self> {
         Self::read(plot, true)
+    }
+
+    /// The boxes of the upright edges an outlined fill among `plot` draws on anything but `canvas`: the side lines of an area.
+    pub fn side_lines(plot: &[scene::Node], canvas: &str) -> Vec<Bounds> {
+        let mut out = Vec::new();
+        for mark in scene::marks(plot) {
+            let (scene::Shape::Path(path), None) = (mark.shape, mark.datum) else { continue };
+            let inked = |paint: &str| paint != "none" && !paint.eq_ignore_ascii_case(canvas);
+            if mark.paint("fill") == Some("none") || !mark.paint("stroke").is_some_and(inked) {
+                continue;
+            }
+            let half = mark.paint_num("stroke-width").unwrap_or(1.0) * mark.map.a.hypot(mark.map.b) / 2.0;
+            for run in Self::flatten(path, &mark.map) {
+                let upright = run.windows(2).filter(|edge| (edge[0].0 - edge[1].0).abs() < 0.01 && (edge[0].1 - edge[1].1).abs() > 1.0);
+                out.extend(upright.map(|edge| Bounds::new(edge[0].0 - half, edge[0].1.min(edge[1].1), edge[0].0 + half, edge[0].1.max(edge[1].1))));
+            }
+        }
+        out
     }
 
     fn read(plot: &[scene::Node], outlined: bool) -> Vec<Self> {
@@ -406,29 +424,6 @@ pub fn nodes(context: &Context, ctx: &AnnotationCtx, plane: Plane) -> Result<Vec
     emit::nodes(ctx, &resolve(context, ctx)?, plane)
 }
 
-/// The whole days that bound every date the annotations pin x at over data spanning `data` (days).
-pub fn x_day_bounds(annotations: &[Annotation], data: (f64, f64)) -> impl Iterator<Item = i64> + '_ {
-    annotations.iter().flat_map(move |a| a.x_pin_days(data)).flat_map(|d| [d.floor() as i64, d.ceil() as i64])
-}
-
-/// The `axis` y extent widened to every number the annotations on that scale
-/// pin y at ([`Annotation::y_pins`]): those drawn on `panel` when an independent
-/// scale fits one, else every annotation's. A log extent takes only the positive
-/// ones; the map refuses the rest by name when it draws them.
-pub fn widen_y(extent: (f64, f64), annotations: &[Annotation], axis: YAxis, panel: Option<&str>, log: bool) -> (f64, f64) {
-    annotations
-        .iter()
-        .filter(|a| panel.is_none_or(|p| a.panel.as_deref().is_none_or(|own| own == p)))
-        .flat_map(|a| a.y_pins(axis, extent))
-        .filter(|&n| !log || n > 0.0)
-        .fold(extent, |(lo, hi), n| (lo.min(n), hi.max(n)))
-}
-
-/// A quantitative x extent widened to every number the annotations pin x at.
-pub fn widen_numbers(extent: (f64, f64), annotations: &[Annotation]) -> (f64, f64) {
-    annotations.iter().flat_map(|a| a.x_pin_numbers(extent)).fold(extent, |(lo, hi), n| (lo.min(n), hi.max(n)))
-}
-
 /// The plot edges an arm reserved room past for annotation text.
 #[derive(Clone, Copy, Default)]
 pub struct Reserved {
@@ -451,14 +446,6 @@ pub fn margin_overrun(context: &Context, ctx: &AnnotationCtx, reserved: Reserved
         }
     }
     Ok(None)
-}
-
-/// Refuses when a fixed-margin arm would draw ink outside the plot, past an edge it did not reserve.
-pub fn refuse_margin_ink(context: &Context, ctx: &AnnotationCtx, reserved: Reserved) -> Result<(), Diagnostic> {
-    match margin_overrun(context, ctx, reserved)? {
-        Some(index) => Err(diag::err_annotation_margin_unsupported(ctx.chart_id, index)),
-        None => Ok(()),
-    }
 }
 
 #[cfg(test)]
@@ -503,22 +490,6 @@ mod tests {
             inked: Vec::new(),
             tear: None,
         }
-    }
-
-    /// A rule at y on the base scale or on `layers[0]`'s.
-    fn rule_at(y: f64, axis: YAxis) -> Annotation {
-        let mut rule = contract().into_iter().find(|a| a.kind == model::Kind::Rule && a.y.is_some()).unwrap();
-        rule.y = Some(Anchor::Value { value: Scalar::Number(y) });
-        rule.y_axis = axis;
-        rule
-    }
-
-    #[test]
-    fn a_scale_widens_only_to_the_annotations_that_read_it() {
-        let anns = [rule_at(90.0, YAxis::Layer(0)), rule_at(50.0, YAxis::Base)];
-        assert_eq!(widen_y((0.0, 10.0), &anns, YAxis::Layer(0), None, false), (0.0, 90.0));
-        assert_eq!(widen_y((0.0, 10.0), &anns, YAxis::Base, None, false), (0.0, 50.0));
-        assert_eq!(widen_y((0.0, 10.0), &anns, YAxis::Layer(1), None, false), (0.0, 10.0));
     }
 
     /// The contract's annotations that fit the dated test chart.
@@ -614,20 +585,6 @@ mod tests {
         assert_eq!(widen(&anns[..1]), extent);
         assert_eq!(widen(&anns[..2]), (extent.0, day("2026-12-01")));
         assert_eq!(widen(&anns[2..]), (extent.0, day("2026-11-01")));
-    }
-
-    #[test]
-    fn a_y_band_widens_only_to_its_near_edge_and_never_when_it_meets_the_data() {
-        let band = |from: f64, to: f64| {
-            let mut band = rule_at(0.0, YAxis::Base);
-            band.kind = model::Kind::Band;
-            band.y = Some(Anchor::Range { from: Some(Scalar::Number(from)), to: Some(Scalar::Number(to)) });
-            band
-        };
-        assert_eq!(widen_y((0.0, 10.0), &[band(8.0, 30.0)], YAxis::Base, None, false), (0.0, 10.0));
-        assert_eq!(widen_y((0.0, 10.0), &[band(20.0, 30.0)], YAxis::Base, None, false), (0.0, 20.0));
-        assert_eq!(widen_y((0.0, 10.0), &[band(-30.0, -20.0)], YAxis::Base, None, false), (-20.0, 10.0));
-        assert_eq!(widen_numbers((0.0, 10.0), &[{ let mut b = band(0.0, 0.0); b.y = None; b.x = Some(Anchor::Range { from: Some(Scalar::Number(40.0)), to: None }); b }]), (0.0, 40.0));
     }
 
     #[test]
@@ -1106,20 +1063,6 @@ mod tests {
         let b = bounds(context, &c).unwrap();
         assert!(b.x1 >= 0.0 && b.y1 >= 0.0 && b.x2 <= 200.0 && b.y2 <= 100.0);
         assert!(bounds(context, &ctx(&[], &fonts)).is_none());
-    }
-
-    #[test]
-    fn refuse_margin_ink_names_the_annotation_whose_text_leaves_the_plot() {
-    let context = &Context::default();
-        let mut anns = margin_text();
-        anns[0].y = Some(Anchor::Value { value: Scalar::Number(40_000_000.0) });
-        let fonts = fonts();
-        let d = refuse_margin_ink(context, &ctx(&anns, &fonts), Reserved::default()).unwrap_err();
-        assert_eq!(d.code, "ERR-ANNOTATION-MARGIN-UNSUPPORTED");
-        assert_eq!((d.params["chart_id"].as_str(), d.params["index"].as_u64()), (Some("rev"), Some(0)));
-        let mut inside = margin_text();
-        inside[0].style.text.position.overlay = true;
-        refuse_margin_ink(context, &ctx(&inside, &fonts), Reserved::default()).unwrap();
     }
 
     #[test]

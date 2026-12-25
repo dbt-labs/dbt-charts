@@ -228,6 +228,8 @@ pub type Frame<'a> = (&'a [Node], (f64, f64));
 /// A gridline at `HEAVY_GRID_CONTRAST` or more against `canvas` is heavy.
 pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Obstacle>, Diagnostic> {
     let mut out: Vec<Obstacle> = DataMark::plot_marks(plot).iter().flat_map(Obstacle::of_mark).collect();
+    // A fill may be sat over, its side line not.
+    out.extend(DataMark::side_lines(plot, canvas).into_iter().map(Obstacle::rule));
     for (nodes, (dx, dy)) in std::iter::once((plot, (0.0, 0.0))).chain(beside.iter().copied()) {
         for d in scene::drawn(nodes, |role| matches!(role, Role::Grid | Role::Xray | Role::Rule | Role::Annotation | Role::Axis | Role::Label)) {
             // 1 is SVG's initial `stroke-width`: a line that sets none draws that wide.
@@ -392,6 +394,13 @@ pub struct LabelReq {
     /// How far a centered spot slides so the anchor stands inside the label's digits (`text_ink::numeral_dx`); 0 for text a number
     /// format did not paint.
     pub shift: f64,
+    /// The box of the scale number printing this label's own amount: a label that meets it seeks no other seat.
+    pub equal: Option<Bounds>,
+    /// An area's start value, which stays in its usual seat outside the fill whatever the scale puts there.
+    pub holds: bool,
+    /// The value takes a seat at the usual distance from its point touching nothing (no fill, gridline, line, dot or
+    /// text), or none. It carries the value's bits: of the labels sharing them, the first seated prints.
+    pub clear: Option<u64>,
 }
 
 /// What the fit reserved around a label: `reserved`, its preferred spot's box with no slide, and the plot.
@@ -443,6 +452,8 @@ pub struct Field {
     /// Per owner, the points of the series (a line) or the lone point (a scatter);
     /// a label belongs nearer its own owner than any other.
     pub paths: Vec<Vec<(f64, f64)>>,
+    /// The gridlines and numbers of a scale drawn only on chart hover ([`crate::plot::xray::hover_ink`]).
+    pub hover_scale: Vec<Bounds>,
 }
 
 fn gap(a: &Bounds, b: &Bounds) -> f64 {
@@ -617,6 +628,9 @@ pub fn place_slid(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut
     let pass = |reqs: &[LabelReq], comfort: f64, field: &mut Field| {
         let mut placed = spots.clone();
         for &i in priority.order.iter().filter(|&&i| reqs[i].movable) {
+            if reqs[i].clear.is_some_and(|value| reqs.iter().zip(&placed).any(|(r, s)| s.is_some() && r.clear == Some(value))) {
+                continue;
+            }
             placed[i] = place_one(&reqs[i], size, comfort, priority.extreme[i], priority.turn[i], field);
             if let Some(s) = &placed[i] {
                 field.obstacles.push(Obstacle::label(ink(&reqs[i], s)));
@@ -633,7 +647,7 @@ pub fn place_slid(reqs: &[LabelReq], priority: &Priority, size: f64, field: &mut
     let (mut placed, reqs) = if drops(&second) > drops(&first) { (first, &pointed) } else { (second, &sided) };
     field.obstacles.truncate(fixed);
     let mut inks: Vec<Option<Bounds>> = reqs.iter().zip(&placed).map(|(r, s)| s.as_ref().map(|s| ink(r, s))).collect();
-    for &i in priority.order.iter().filter(|&&i| reqs[i].movable && !reqs[i].outside) {
+    for &i in priority.order.iter().filter(|&&i| reqs[i].movable && !reqs[i].outside && reqs[i].clear.is_none()) {
         let Some((spot, _)) = placed[i].filter(|(spot, _)| !(reqs[i].authored && *spot == reqs[i].preferred)) else { continue };
         let held = field.obstacles.len();
         field.obstacles.extend(inks.iter().enumerate().filter(|(j, _)| *j != i).filter_map(|(_, b)| b.map(Obstacle::label)));
@@ -682,6 +696,7 @@ fn tightened(r: &LabelReq, size: f64, c: CaptionSpot, field: &Field) -> (Caption
         b.x1 >= room.x1 - EPS && b.y1 >= room.y1 - EPS && b.x2 <= room.x2 + EPS && b.y2 <= room.y2 + EPS
             && clear_of(&field.obstacles, r.anchor, &b)
             && (was_ruled || !ruled(&b))
+            && (!touches(&field.hover_scale, &b) || touches(&field.hover_scale, &drawn(r, &c, size, &room)))
     };
     let s = (0..reach).map(|d| CaptionSpot { dx: toward(c.dx, ox, rx, d as f64), dy: toward(c.dy, oy, ry, d as f64), ..c }).find(clear).unwrap_or(c);
     (s, slide(r, &s, size, &room))
@@ -768,7 +783,43 @@ fn across(line: &Bounds, at: (f64, f64), b: &Bounds) -> bool {
     (off > clear && end <= from) || (off < -clear && start >= to)
 }
 
+/// Whether the label box `b` would meet a scale drawn on chart hover.
+pub fn touches(hover_scale: &[Bounds], b: &Bounds) -> bool {
+    hover_scale.iter().any(|ink| ink.x1 < b.x2 && b.x1 < ink.x2 && ink.y1 < b.y2 && b.y1 < ink.y2)
+}
+
+/// [`seat`], but a value whose seat there would meet the hover scale reads beside its point when a side is clear, else at
+/// its next seat clear of the scale.
 fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
+    let usual = seat(r, size, comfort, extreme, turn, field)?;
+    let room = room(&flat(r, &r.preferred, size), field.plot);
+    let at = drawn(r, &usual.0, size, &room);
+    // Meeting the number it equals, it gives way where it stands (`xray::scale`).
+    if r.authored || r.holds || !touches(&field.hover_scale, &at) || r.equal.is_some_and(|number| touches(&[number], &at)) {
+        return Some(usual);
+    }
+    let beside = [0.0].into_iter().chain(STEP_OUT).flat_map(|out| {
+        ["right", "left"].map(|side| {
+            let (align, baseline, dx, dy) = value_label_anchor(side).expect("a value-label position");
+            pushed(CaptionSpot { edge: None, align, baseline, dx: dx + out * dx.signum(), dy }, r.own_radius)
+        })
+    });
+    let free = |s: &CaptionSpot| {
+        let b = drawn(r, s, size, &room);
+        // A side seat over a fill would be ink on ink.
+        let on_fill = field.obstacles.iter().any(|o| o.soft && gap(&b, &o.b) < EPS);
+        b.x1 >= room.x1 - EPS && b.x2 <= room.x2 + EPS && !on_fill && !touches(&field.hover_scale, &b) && clear_of(&field.obstacles, r.anchor, &b)
+    };
+    if let Some(s) = beside.into_iter().find(free) {
+        return Some((s, slide(r, &s, size, &room)));
+    }
+    // Else whichever seat stands clear with the scale's ink counted as taken.
+    let kept = field.obstacles.iter().cloned().chain(field.hover_scale.iter().map(|ink| Obstacle::mark(*ink))).collect();
+    let around = Field { plot: field.plot, obstacles: kept, paths: field.paths.clone(), hover_scale: field.hover_scale.clone() };
+    Some(seat(r, size, comfort, extreme, turn, &around).unwrap_or(usual))
+}
+
+fn seat(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
     let push = push_of(r.own_radius);
     let spot = |align, baseline, dx: f64, dy: f64| name_spaced(r, pushed(CaptionSpot { edge: None, align, baseline, dx, dy }, r.own_radius));
     let preferred = if r.authored { r.preferred } else { name_spaced(r, pushed(r.preferred, r.own_radius)) };
@@ -786,7 +837,8 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
         // A name reads beside or above its point, or off a corner, before it reads under it.
         .map(|(tier, s)| if r.name && s.align == "center" && s.dy > 0.0 { (4, s) } else { (tier, s) })
         // A turn's label never takes its blunt side.
-        .filter(|(_, s)| match turn {
+        // A clear label ignores the turn's side: an area's low has canvas only above it.
+        .filter(|(_, s)| match turn.filter(|_| r.clear.is_none()) {
             Some(Turn::Peak) => s.dy <= 0.0,
             Some(Turn::Trough) => s.dy >= 0.0,
             None => true,
@@ -943,6 +995,11 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
             return placed;
         }
     }
+    if r.clear.is_some() {
+        let free = |(_, s): &(u8, CaptionSpot)| field.obstacles.iter().filter(|o| !own_marker(o, r.anchor)).all(|o| o.gap(&ink(s)) > 0.0);
+        let open: Vec<(u8, CaptionSpot)> = std::iter::once(preferred).chain(anchors).map(|s| (1, s)).filter(free).collect();
+        return rank(&open).filter(|s| free(&(0, *s))).map(|s| (s, slid(&s)));
+    }
     if let Some(s) = on_its_side().or_else(|| rank(&spots)).or_else(|| if extreme { rank(&sideways(&spots)) } else { None }).or_else(|| if extreme || turn.is_some() { rank(&level()) } else { None }) {
         return Some((s, slid(&s)));
     }
@@ -1039,11 +1096,11 @@ mod tests {
     }
 
     fn req(anchor: (f64, f64), owner: usize) -> LabelReq {
-        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, authored: false, name: false, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0 }
+        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, authored: false, name: false, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0, equal: None, holds: false, clear: None }
     }
 
     fn field(obstacles: Vec<Obstacle>, paths: Vec<Vec<(f64, f64)>>) -> Field {
-        Field { plot: (200.0, 200.0), obstacles, paths }
+        Field { plot: (200.0, 200.0), obstacles, paths, hover_scale: Vec::new() }
     }
 
     fn intersection(a: &Bounds, b: &Bounds) -> f64 {
@@ -1157,7 +1214,7 @@ mod tests {
         let strokes = [a, b].into_iter().flat_map(|points| points.windows(2).map(|w| DataMark::Line { points: vec![w[0], w[1]], width: 3.0 }).collect::<Vec<_>>());
         let mut obstacles: Vec<Obstacle> = strokes.flat_map(|stroke| Obstacle::of_mark(&stroke)).collect();
         obstacles.extend([(100.0, 96.0), (100.0, 104.0)].map(|(x, y)| Obstacle::mark(Bounds::new(x - 3.0, y - 3.0, x + 3.0, y + 3.0))));
-        let mut f = Field { plot: (200.0, 200.0), obstacles, paths: vec![a.to_vec(), b.to_vec()] };
+        let mut f = Field { plot: (200.0, 200.0), obstacles, paths: vec![a.to_vec(), b.to_vec()], hover_scale: Vec::new() };
         let reqs = [req((100.0, 96.0), 0), req((100.0, 104.0), 1)];
         let spots = place_value_labels(&reqs, &Priority::in_order(2), 11.0, &mut f);
         assert!(spots.iter().any(Option::is_some), "a crossing keeps a label");
@@ -1506,7 +1563,7 @@ mod tests {
         let path = vec![(450.0, 60.0), (492.0, 9.6), (534.0, 60.0)];
         let strokes = path.windows(2).flat_map(|w| Obstacle::of_mark(&DataMark::Line { points: vec![w[0], w[1]], width: 2.0 }));
         let neighbors = [Bounds::new(400.0, 0.0, 476.0, 40.0), Bounds::new(508.0, 0.0, 580.0, 40.0)].map(Obstacle::label);
-        let f = Field { plot: (600.0, 150.0), obstacles: strokes.chain(neighbors).collect(), paths: vec![path] };
+        let f = Field { plot: (600.0, 150.0), obstacles: strokes.chain(neighbors).collect(), paths: vec![path], hover_scale: Vec::new() };
         (LabelReq { own_radius: 3.4, width: 18.0, ..req((492.0, 9.6), 0) }, f)
     }
 
@@ -1532,7 +1589,7 @@ mod tests {
         obstacles.push(Obstacle::rule(Bounds::new(0.0, 128.7, 600.0, 130.2)));
         let other = vec![(0.0, 100.0), (600.0, 100.0)];
         obstacles.extend(Obstacle::of_mark(&DataMark::Line { points: other.clone(), width: 2.0 }));
-        let mut f = Field { plot: (600.0, 150.0), obstacles, paths: vec![own, other] };
+        let mut f = Field { plot: (600.0, 150.0), obstacles, paths: vec![own, other], hover_scale: Vec::new() };
         let r = LabelReq { width: 18.0, ..req((5.0, 126.8), 0) };
         let spot = place(LabelReq { width: 18.0, ..req((5.0, 126.8), 0) }, &mut f);
         let b = spot.map(|s| ink(&s, &r));

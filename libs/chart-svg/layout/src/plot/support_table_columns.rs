@@ -38,19 +38,6 @@ pub enum Side {
     Right,
 }
 
-impl Side {
-    pub fn parse(position: &str) -> Result<Side, String> {
-        match position {
-            "left" => Ok(Side::Left),
-            "right" => Ok(Side::Right),
-            other => Err(format!(
-                "support_table: position {other:?} on a vertical category axis — the \
-                 resolver bakes only \"left\"/\"right\" there"
-            )),
-        }
-    }
-}
-
 /// One visual column. A `per_series:` entry expands into one column per
 /// series; the columns of one entry share `width`.
 #[derive(Debug, Clone)]
@@ -826,13 +813,6 @@ mod tests {
             Side::Left, 6.0, None, &[], None, None, None, false)
         .unwrap_err();
         assert!(err.contains("ambiguous"), "{err}");
-    }
-
-    /// The resolver bakes only `left`/`right` on a vertical category axis.
-    #[test]
-    fn a_strip_position_on_a_vertical_axis_refuses() {
-        assert_eq!(Side::parse("right"), Ok(Side::Right));
-        assert!(Side::parse("top").unwrap_err().contains("\"top\""));
     }
 
     fn divider_style(visible: bool, width: f64, color: &str, dasharray: Option<&str>) -> SupportTableStyle {

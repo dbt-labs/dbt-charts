@@ -6,7 +6,7 @@
 use crate::legend_view::LegendView;
 use crate::plot::rail::RailFonts;
 use crate::plot::placement::{obstacles, Field, Obstacle};
-use crate::plot::series_names::{band_name, follow_where_clear, place_series_names, BandFill, Geometry, Name, Outcome};
+use crate::plot::series_names::{band_name, follow_where_clear, BandFill, Geometry, Name, Outcome, SeriesNames};
 use crate::vega_bounds::Bounds;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
@@ -113,11 +113,9 @@ impl Names {
         field_obstacles.extend(ticks);
         field_obstacles.extend(self.annotations.iter().cloned());
         field_obstacles.extend(last_values);
-        let place = |follow: bool| {
-            let mut field = Field { plot: self.plot, obstacles: field_obstacles.clone(), paths: Vec::new() };
-            place_series_names(&self.names, &mut field, follow && self.through_points)
-        };
-        let outcomes = follow_where_clear(place, self.forced.is_none());
+        let field = Field { plot: self.plot, obstacles: field_obstacles, paths: Vec::new(), hover_scale: Vec::new() };
+        let names = SeriesNames::of(&self.names, &field);
+        let outcomes = follow_where_clear(|follow| names.place(follow && self.through_points), self.forced.is_none());
         let (mut nodes, mut colliding) = (Vec::new(), Vec::new());
         let above = crate::text_ink::baseline_rise(self.size, "alphabetic");
         for (k, (label, outcome)) in self.labels.iter().zip(outcomes).enumerate() {

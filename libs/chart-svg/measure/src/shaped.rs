@@ -200,12 +200,6 @@ impl FontBook {
         Self::from_files(files)
     }
 
-    /// The file called `name` (a painted face's name, e.g. `InterVariable.ttf`), as the host handed it over.
-    pub fn file(&self, name: &str) -> Result<Arc<FontFile>, String> {
-        let found = self.files.iter().find(|f| f.file.name == name);
-        found.map(|f| f.file.clone()).ok_or_else(|| format!("font {name}: not handed to the book"))
-    }
-
     /// The bytes of painted face `i` (an index into `PAINTED_FACES`).
     fn painted_bytes(&self, i: usize) -> &[u8] {
         self.files[self.painted[i]].file.bytes()

@@ -846,7 +846,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let on = if patch.color.is_some() { LabelOn::Color } else { paint.label_on_mark(rect.2.min(rect.3)) };
         let tile_anchor = if far.horizontal() { (at(0.0), rect.1 + rect.3 / 2.0) } else { (rect.0 + rect.2 / 2.0, at(0.0)) };
         let tiling = if patch.color.is_some() { None } else { paint.tiling(rect.2.min(rect.3), tile_anchor) };
-        decors.insert(datum.row.0, (on, SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 }, tiling));
+        let whole = SceneBounds { x1: rect.0, y1: rect.1, x2: rect.0 + rect.2, y2: rect.1 + rect.3 };
         let segment = bar(style, rect, (far, round_end), paint, &label, role.clone(), datum.href.as_ref(), (true, single.is_none() && !matches!(paint, PatternPaint::Hollow { .. }), patch, canvas), at(0.0), selection_recede(plot, datum))?;
         let segment = match off.as_deref_mut() {
             Some(off) => {
@@ -860,7 +860,8 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
             }
             None => segment,
         };
-        painted.extend(match &torn {
+        // A label stands on the piece of the bar that is drawn: a torn bar's stub, and nothing of one lifted whole onto its caps.
+        let (segment, drawn) = match &torn {
             Some((law, linear)) => {
                 let (stroke, stroke_w) = style.outline.as_ref().map_or(("none", 0.0), |(color, width)| (color.as_str(), *width));
                 // A patterned bar's cap takes its tile and the tile's stroke, as the bar does.
@@ -868,11 +869,15 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
                 let paint = mark.as_ref().map_or((fill.as_str(), stroke, stroke_w), |mark| (mark.fill.as_str(), mark.stroke.as_str(), mark.stroke_w));
                 // A matched rule restyles the cap as it does the bar (`bar`).
                 let paint = (patch.color.as_deref().unwrap_or(paint.0), patch.stroke.as_deref().unwrap_or(paint.1), patch.stroke_width.unwrap_or(paint.2));
-                let seg = Seg { span: (datum.y0, datum.y1), along: (left, left + bar_width), paint: (paint.0, paint.1, paint.2, patch.opacity.or(style.opacity)), role, aria: Some(&label) };
+                let seg = Seg { span: (datum.y0, datum.y1), along: (left, left + bar_width), rect: whole, paint: (paint.0, paint.1, paint.2, patch.opacity.or(style.opacity)), role, aria: Some(&label) };
                 law.segment(&mut caps, seg, linear, segment)
             }
-            None => segment,
-        });
+            None => (segment, Some(whole)),
+        };
+        painted.extend(segment);
+        if let Some(drawn) = drawn {
+            decors.insert(datum.row.0, (on, drawn, tiling));
+        }
         if let Some((color, width)) = pile_stroke.filter(|(_, width)| bar_width - width >= 0.5) {
             let ends = pile_ends.entry(pile_of(datum)).or_insert((f64::INFINITY, f64::NEG_INFINITY));
             *ends = (ends.0.min(rect.1), ends.1.max(rect.1 + rect.3));
@@ -940,6 +945,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
     let mut labeled = false;
     let mut rephased = Vec::new();
     let mut resting = Vec::new();
+    let mut resting_totals = Vec::new();
     let crowded = crowded_layers(plot, size, cell, book)?;
     for (index, (layer, sites)) in label_layers(plot, panel, datums, &spots, (style, &style.labels), size, cell, &at, &paints, &decors, &|datum| selection_recede(plot, datum))?.into_iter().enumerate() {
         let (layer, sites) = thinned(layer, horizontal, sites_of(&sites), &at, size, torn.as_ref().map(|(law, _)| law), book, crowded.get(index).copied().ok_or_else(|| diag::err_internal("a bar label layer counted in no panel"))?)?;
@@ -947,6 +953,9 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         let (group, out, printed) = value_labels(&layer, horizontal, &sites, &at, size, torn.as_ref().map(|(law, _)| law), layer_at, (canvas, &under, &strikes), &mut seats, &mut rephased, book, style.link_open)?;
         rephase_marks(&mut nodes, patterns, &rephased[earlier..])?;
         labeled |= !printed.is_empty();
+        if layer.kind == LabelKind::Total {
+            resting_totals.extend(printed.iter().copied());
+        }
         resting.extend(printed);
         labels.extend(group);
         if layer.asked {
@@ -958,8 +967,8 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         }
     }
     // The x-ray's segment values paint last through the same law.
-    if let (Some(values), Some(xray)) = (style.xray_values.as_ref(), plot.axis_styles().xray.as_ref()) {
-        labels.extend(xray_labels(plot, panel, datums, &spots, (style, values, xray.on_hover, &resting), (size, cell), &at, (&paints, &decors), (horizontal, layer_at), (canvas, &under, &strikes), (&mut nodes, &mut rephased, patterns), book)?);
+    if let Some(xray) = plot.axis_styles().xray.as_ref() {
+        labels.extend(xray_labels(plot, panel, datums, &spots, (style, xray.on_hover, &resting, &resting_totals), (size, cell), &at, (&paints, &decors), (horizontal, layer_at, torn.as_ref().map(|(law, _)| law)), (canvas, &under, &strikes), (&mut nodes, &mut rephased, patterns), book)?);
     }
     if let (Some((law, linear)), Some(torn_style)) = (&mut torn, style.torn.as_ref()) {
         law.set_labeled(labeled);
@@ -1141,7 +1150,7 @@ fn layer_bars(plot: &Plane, (layer, kind, panel): (usize, usize, usize), (marks,
     // On a time scale a segment spans its instant or bucket by the layer's own mark (`TimeX::layer_columns`); on a numeric x it stands
     // centered on its number at the base bars' width.
     let spots = (matches!(plot.x().kind, ScaleKind::Time(_) | ScaleKind::Padded(_)) || (matches!(plot.x().kind, ScaleKind::Linear(_)) && line_inset.is_some())).then(|| Spots::of(plot, panel, marks, size.width, 0, line_inset)).transpose()?;
-    // A numeric x's bar layer stands at its own mark's width over its own x spacing (`LayerBarSizing`), not the bars'.
+    // A numeric x's bar layer stands at its own mark's width over its own x spacing, not the bars'.
     let spots = match (spots, &style.numeric) {
         (Some(Spots::Numeric { domain, along, .. }), Some(own)) => Some(Spots::Numeric { domain, along, width: bar_px(&own.width, own.min_step, along, domain), law: &own.width }),
         (spots, _) => spots,
@@ -1273,30 +1282,66 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
     Ok(layers)
 }
 
-/// The x-ray's segment values over a bar plot, and a 100% stack's hovered totals.
-fn xray_labels(plot: &Plane, panel: usize, datums: &[Datum], spots: &Spots, (style, values, on_hover, resting): (&BarStyle, &BarLabels, bool, &[bind::bound::RowRef]), (size, cell): (Size, Size), at: &dyn Fn(f64) -> f64, (paints, decors): (&[PatternPaint], &HashMap<usize, (LabelOn, SceneBounds, Option<Tiling>)>), (horizontal, layer_at): (bool, usize), (canvas, under, strikes): (&str, &[DataMark], &[crate::plot::placement::Obstacle]), (marks, rephased, patterns): (&mut Vec<Node>, &mut Vec<crate::plot::bar_labels::Rephase>, &crate::pattern::PatternPlan), book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
+/// The x-ray's segment values over a bar plot: those that show with the chart, and on a hover page the hovered column's and a
+/// stack's hovered totals, hidden until it shows them. A value above a `torn` bar's break prints on its cap, as any value label's.
+fn xray_labels(plot: &Plane, panel: usize, datums: &[Datum], spots: &Spots, (style, on_hover, resting, resting_totals): (&BarStyle, bool, &[bind::bound::RowRef], &[bind::bound::RowRef]), (size, cell): (Size, Size), at: &dyn Fn(f64) -> f64, (paints, decors): (&[PatternPaint], &HashMap<usize, (LabelOn, SceneBounds, Option<Tiling>)>), (horizontal, layer_at, torn): (bool, usize, Option<&Torn>), (canvas, under, strikes): (&str, &[DataMark], &[crate::plot::placement::Obstacle]), (marks, rephased, patterns): (&mut Vec<Node>, &mut Vec<crate::plot::bar_labels::Rephase>, &crate::pattern::PatternPlan), book: &FontBook) -> Result<Vec<Node>, Diagnostic> {
     let mut labels = Vec::new();
     // A value's knockout moves its bar's tile through the bars' one phase record, so its dot covers sit on the dots drawn.
     let mut print = |layer: &BarLabels, sites: &[Site]| -> Result<Vec<Node>, Diagnostic> {
         let earlier = rephased.len();
-        let (nodes, _, _) = value_labels(layer, horizontal, sites, at, size, None, layer_at, (canvas, under, strikes), &mut Seats::of(under, strikes), rephased, book, style.link_open)?;
+        let (nodes, _, _) = value_labels(layer, horizontal, sites, at, size, torn, layer_at, (canvas, under, strikes), &mut Seats::of(under, strikes), rephased, book, style.link_open)?;
         rephase_marks(marks, patterns, &rephased[earlier..])?;
         Ok(nodes)
     };
+    let shown = match style.xray_shown.as_deref() {
+        Some(layer) => label_layers(plot, panel, datums, spots, (style, std::slice::from_ref(layer)), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))?,
+        None => Vec::new(),
+    };
+    // Without a hover page they are all there is.
+    if !on_hover {
+        for (layer, parts) in &shown {
+            labels.push(crate::plot::xray::values(print(layer, &sites_of(parts))?, false));
+        }
+        return Ok(labels);
+    }
+    let shown: Vec<(&BarLabels, Vec<Site>)> = shown.iter().map(|(layer, parts)| (*layer, sites_of(parts))).collect();
+    let Some(values) = style.xray_values.as_deref() else { return Ok(labels) };
     for (layer, parts) in label_layers(plot, panel, datums, spots, (style, std::slice::from_ref(values)), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
-        let mut sites = sites_of(&parts);
-        // A value that rests reads there: hover prints only those left off.
-        if layer.inside_only {
-            sites.retain(|site| !resting.contains(&site.label.row));
-            if sites.is_empty() {
-                continue;
+        let sites = sites_of(&parts);
+        // One series: a value that rests reads there, and each other one waits for its own bar, so none gives way to
+        // another. A page that shows no value on hover (and a static render) holds only the resting ones.
+        if !layer.stacked {
+            if on_hover {
+                let mut own = Vec::new();
+                for site in sites.iter().filter(|site| !resting.contains(&site.label.row)) {
+                    own.extend(print(layer, std::slice::from_ref(site))?);
+                }
+                labels.push(crate::plot::xray::segment_values(crate::plot::xray::per_column(own).collect()));
+            }
+            continue;
+        }
+        if shown.is_empty() {
+            labels.push(crate::plot::xray::segment_values(crate::plot::xray::per_column(print(layer, &sites)?).collect()));
+            continue;
+        }
+        let mut nodes = Vec::new();
+        for site in &sites {
+            nodes.extend(crate::plot::xray::per_column(print(layer, std::slice::from_ref(site))?));
+            for (layer, sites) in &shown {
+                for site in sites.iter().filter(|own| own.label.row == site.label.row) {
+                    nodes.push(crate::plot::xray::kept(print(layer, std::slice::from_ref(site))?));
+                }
             }
         }
-        labels.push(crate::plot::xray::segment_values(print(layer, &sites)?, on_hover));
+        labels.push(crate::plot::xray::segment_values(nodes));
     }
-    // Hovered, a 100% stack's column total stands over it, hidden until the page shows it.
-    for (layer, sites) in label_layers(plot, panel, datums, spots, (style, style.xray_totals.as_deref().unwrap_or_default()), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
-        labels.push(crate::plot::xray::hovered(print(layer, &sites_of(&sites))?));
+    // Hovered, a stack's column total that doesn't rest stands over it, hidden until the page shows it.
+    for (layer, parts) in label_layers(plot, panel, datums, spots, (style, style.xray_totals.as_deref().unwrap_or_default()), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
+        let mut sites = sites_of(&parts);
+        sites.retain(|site| !resting_totals.contains(&site.label.row));
+        if !sites.is_empty() {
+            labels.push(crate::plot::xray::hovered(print(layer, &sites)?));
+        }
     }
     Ok(labels)
 }
@@ -1685,7 +1730,7 @@ pub(crate) fn over_bars(plot: &Plane, panel: usize, painted: &mut Painted, ahead
     // The rules paint after every label is seated. A bar's value, the base's or a bar layer's, stands on its bar's end, which
     // at zero is the rule; a line's or a point's caption keeps off them.
     let mut ruled = ahead.clone();
-    ruled.add_strokes(&Rules::of(plot, size)?.obstacles(size));
+    ruled.add_strokes(&Rules::of_panel(plot, panel, size)?.obstacles(size));
     for (index, over) in plot.layers().iter().enumerate().skip(1) {
         painted.marks.extend(match &over.mark {
             Mark::Dots(_) => layer_dots(plot, (index, panel), size, EdgePad::default(), (book, chart_id), (canvas, &painted.marks, &ruled), Some((scope, &mut clip_defined)))?,

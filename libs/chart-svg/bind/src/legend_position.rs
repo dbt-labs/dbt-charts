@@ -25,11 +25,6 @@ pub struct Placement {
 impl Placement {
     /// The strip at the start of the right edge, where a Vega legend stands unplaced.
     pub const RIGHT: Self = Self { edge: LegendEdge::Right, align: LegendAlign::Start, overlay: false };
-
-    /// Whether the legend reserves a strip and stands at the start of its edge, where an unplaced one does.
-    pub fn starts_reserved(&self) -> bool {
-        self.align == LegendAlign::Start && !self.overlay
-    }
 }
 
 /// An authored edge leaf: `auto` reads as unset, so the engine decides.

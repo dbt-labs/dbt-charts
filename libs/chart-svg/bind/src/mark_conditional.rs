@@ -233,11 +233,6 @@ impl<R: Rule> MarkRules<R> {
         sizes.reduce(f64::max)
     }
 
-    /// Whether any rule restyles the line or the area drawn between points, matched or not (`sets_segment_style`).
-    pub fn restyles_run(&self) -> bool {
-        self.by_column.values().flatten().any(|entry| entry.rule.restyles_run())
-    }
-
     /// The first column whose rules color the x-axis labels: an axis that does not draw its labels per value refuses it.
     pub fn label_column(&self) -> Option<&str> {
         self.by_column.iter().find(|(_, entries)| entries.iter().any(|entry| entry.axis_color.is_some())).map(|(column, _)| column.as_str())

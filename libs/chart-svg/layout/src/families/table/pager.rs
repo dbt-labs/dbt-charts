@@ -51,7 +51,7 @@ fn tabular() -> [String; 1] {
     ["tnum".to_string()]
 }
 
-/// The widths of a pager sequence's slots (measure/pager.rs:`page_slot`): `item_width` holds a two-digit label and each further
+/// The widths of a pager sequence's slots: `item_width` holds a two-digit label and each further
 /// digit widens the slot; a chevron or an ellipsis takes the aux slot.
 fn slot_widths(theme: &PaginatorStyle, family: &str, size: f64, book: &FontBook, roles: &[(&str, &str)]) -> Result<Vec<f64>, Diagnostic> {
     let advance = |text: &str| book.run(text, &Font { family, size, weight: Some(400.0), italic: false, features: &tabular() }).map(|run| run.advance).map_err(diag::err_internal);

@@ -21,28 +21,6 @@ impl ResolvedFormat {
         !self.prefix.is_empty() || !self.suffix.is_empty()
     }
 
-    /// The keys this format carries beyond its spec, in `ResolvedFormat` order: the ones a
-    /// painter must either paint or refuse.
-    pub fn carried(&self) -> impl Iterator<Item = &'static str> + '_ {
-        [
-            ("prefix", !self.prefix.is_empty()),
-            ("suffix", !self.suffix.is_empty()),
-            ("notation", self.notation.is_some()),
-            ("sign_placement", self.sign_placement.is_some()),
-            ("repeat", self.repeat.is_some()),
-            ("bare_exponent", self.bare.is_some()),
-        ]
-        .into_iter()
-        .filter_map(|(key, set)| set.then_some(key))
-    }
-
-    /// The first carried key a value-axis tick painter ([`Self::paint_tick`], or a baked
-    /// ladder when `ladder`) leaves unpainted: `repeat` paints only as `every` or on a ladder.
-    pub fn unpainted_key(&self, ladder: bool) -> Option<&'static str> {
-        let repeat_painted = ladder || self.repeat == Some(super::Repeat::Every);
-        self.carried().find(|&key| key == "repeat" && !repeat_painted)
-    }
-
     /// The register a painter spells magnitude letters in: the authored `notation`, else the register the surface
     /// decided for its set of numbers. `None` leaves d3's own letters.
     pub fn spelled(&self) -> Option<Notation> {

@@ -29,6 +29,7 @@ pub fn scale_domain(values: impl IntoIterator<Item = f64>, min: Option<f64>, max
 
 /// The nice tick ladder over a data extent: the one rounding law every gradient consumer
 /// (heatmap, channel colors, maps, table columns) shares.
+#[allow(clippy::disallowed_methods, reason = "the color legend's rungs")]
 pub fn nice_ticks(lo: f64, hi: f64) -> Vec<f64> {
     d3rs::ticks::key_tick_values(lo, hi, GRADIENT_NICE_TICK_COUNT, None)
 }
@@ -312,6 +313,7 @@ pub fn gradient_ladder<'a>(
 
 /// A diverging heatmap's ladder over its scale's `[lo, hi]`: the ticks a collapsed ladder (its two ends)
 /// or a nice one lays out, with the `pivot` labeled beside them.
+#[allow(clippy::disallowed_methods, reason = "the diverging color legend's rungs")]
 pub fn pivot_ticks(ticks: &[f64], (lo, hi): (f64, f64), pivot: f64) -> Vec<f64> {
     let spans = ticks.first() == Some(&lo) && ticks.last() == Some(&hi);
     let mut ticks = match ticks.len() {
@@ -451,6 +453,7 @@ impl ContinuousColor {
     }
 
     /// The round ladder whose ends are `lo` and `hi`; empty when the domain is not niced.
+    #[allow(clippy::disallowed_methods, reason = "a stepped color scale's even breaks (RJ 2026-12-17)")]
     pub fn rungs(&self) -> Vec<f64> {
         match self.intervals {
             0 => Vec::new(),
@@ -596,6 +599,7 @@ const SYMBOL_LEGEND_TICKS: usize = 5;
 
 impl ContinuousColor {
     /// A symbol legend's entries over this scale: each tick's text and color.
+    #[allow(clippy::disallowed_methods, reason = "the disc legend's rungs")]
     pub fn symbol_ladder(&self, context: &Context, format: &crate::formats::ResolvedFormat) -> Result<Vec<(LegendNumeral, String)>, Diagnostic> {
         let rungs = self.rungs();
         let ticks = if rungs.is_empty() { d3rs::ticks::legend_ticks(self.lo, self.hi, SYMBOL_LEGEND_TICKS, None) } else { rungs };

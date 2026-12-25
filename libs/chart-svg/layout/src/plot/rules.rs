@@ -117,7 +117,13 @@ impl Rules {
     }
 
     pub(crate) fn of(plot: &Plane, size: Size) -> Result<Self, Diagnostic> {
-    let context = plot.context();
+        Self::of_panel(plot, 0, size)
+    }
+
+    /// The rules of one facet panel, each at its place on that panel's own measure scale.
+    pub(crate) fn of_panel(plot: &Plane, panel: usize, size: Size) -> Result<Self, Diagnostic> {
+        let context = plot.context();
+        let scale = plot.layers().first().map_or(0, |layer| plot.y_scale(layer, panel));
         let (styles, fired) = (plot.axis_styles(), plot.baselines());
         // A horizontal bar's measure runs along x, so its zero and unity rules stand upright
         // (`horizontal.rs`: `rule_x`).
@@ -130,7 +136,7 @@ impl Rules {
                 .filter(|(fires, _)| *fires)
                 .map(|(_, datum)| {
                     let (color, width) = stroke(&styles.y[0].threshold)?;
-                    let domain = &linear(&plot.y()[0], "y")?.domain;
+                    let domain = &linear(&plot.y()[scale], "y")?.domain;
                     Ok(Rule { at: pixel(domain, datum, 0.0, size.width), color, width, zero: datum == 0.0 })
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -142,8 +148,8 @@ impl Rules {
             .filter(|(fires, _)| *fires)
             .map(|(_, datum)| {
                 let (color, width) = stroke(&styles.y[0].threshold)?;
-                let domain = &linear(&plot.y()[0], "y")?.domain;
-                Ok(Rule { at: tear::down(tear::LineTear::of(plot, 0).as_ref(), domain, datum, size.height), color, width, zero: datum == 0.0 })
+                let domain = &linear(&plot.y()[scale], "y")?.domain;
+                Ok(Rule { at: tear::down(tear::LineTear::on(plot, scale).as_ref(), domain, datum, size.height), color, width, zero: datum == 0.0 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         let vertical = [(fired.x_threshold, 0.0), (fired.x_unity, 1.0)]

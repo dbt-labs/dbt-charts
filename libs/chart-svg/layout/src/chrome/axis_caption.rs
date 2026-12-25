@@ -6,13 +6,9 @@
 
 use ::bind::context::Context;
 use ::bind::table_dates::{strftime, Moment};
-use d3rs::calendar::MS_PER_DAY;
 use d3rs::format::format;
-use scene::Node;
 
-use crate::chrome::axis_style::{AxisStyle, AxisTitleStyle};
-use crate::chrome::axis_title::axis_title_band;
-use crate::contract::{axis_description, axis_frame, span_description, AxisChannel};
+use crate::contract::{axis_description, span_description, AxisChannel};
 
 
 /// How many values a discrete domain lists before it elides the middle
@@ -45,27 +41,6 @@ pub struct AxisCaption {
 }
 
 impl AxisCaption {
-    /// A caption whose title is `text` as `style` draws it.
-    pub fn new(text: &str, style: &AxisTitleStyle, scale: CaptionScale) -> AxisCaption {
-        AxisCaption { title: drawn_title(text, style), scale, bare: false }
-    }
-
-    /// Marks the caption bare when `axis` draws no tick, label, domain line or
-    /// title; its gridlines are a separate Vega axis with no description.
-    pub fn bare_if_undrawn(mut self, axis: &AxisStyle) -> AxisCaption {
-        self.bare = self.title.is_none()
-            && !axis.ticks.visible.unwrap_or(true)
-            && !axis.labels.visible.unwrap_or(true)
-            && !axis.line_visible();
-        self
-    }
-
-    /// The same axis without its title: a mirror's ghost copies the primary
-    /// axis but draws no title.
-    pub fn untitled(&self) -> AxisCaption {
-        AxisCaption { title: None, scale: self.scale.clone(), bare: self.bare }
-    }
-
     /// Vega's caption for the axis on `channel`.
     pub fn describe(&self, context: &bind::context::Context, channel: AxisChannel) -> Result<String, String> {
         let xy = match channel {
@@ -80,28 +55,6 @@ impl AxisCaption {
         };
         Ok(axis_description(xy, self.title.as_deref(), kind, &domain))
     }
-}
-
-/// The caption of a `time` axis over a `domain` in day numbers.
-pub fn date_value_caption(text: &str, axis: &AxisStyle, domain: (f64, f64)) -> Result<AxisCaption, String> {
-    let scale = CaptionScale::Time {
-        utc: false,
-        aware: false,
-        domain: (domain.0 * MS_PER_DAY, domain.1 * MS_PER_DAY),
-        format: vega_axis_format(axis)?.filter(|spec| d3rs::format_spec::is_time_format(spec)),
-    };
-    Ok(AxisCaption::new(text, &axis.title, scale).bare_if_undrawn(axis))
-}
-
-/// The caption of a band or point axis over its domain `values`.
-pub fn category_axis_caption(text: &str, axis: &AxisStyle, values: &[String]) -> Result<AxisCaption, String> {
-    let scale = CaptionScale::Discrete { values: values.to_vec(), format: vega_axis_format(axis)? };
-    Ok(AxisCaption::new(text, &axis.title, scale).bare_if_undrawn(axis))
-}
-
-/// The title text an axis draws: `None` when its title is hidden or empty.
-pub fn drawn_title(text: &str, style: &AxisTitleStyle) -> Option<String> {
-    (axis_title_band(style, text) > 0.0).then(|| caption_title(text))
 }
 
 /// A wrapped title's lines as Vega's caption reads them: one line, joined by a space.
@@ -161,62 +114,9 @@ fn time_text(context: &bind::context::Context, utc: bool, aware: bool, spec: Opt
     text(&Context { zone: ::bind::time_zone::utc(), ..context.clone() })
 }
 
-/// The `format` Vega's axis carries for `axis.labels.format`
-/// (`compose_axis_format`, `axis_to_vl`): a d3 or strftime spec, or `None`
-/// where the axis paints through a `labelExpr` and leaves the axis
-/// `format` unset. A ruler, a `tick_label` ladder or an authored `labels.expr`
-/// leaves the slot's spec as the axis `format` whatever its affix.
-pub fn vega_axis_format(axis: &AxisStyle) -> Result<Option<String>, String> {
-    let Some(slot) = &axis.labels.format else { return Ok(None) };
-    if matches!(slot.spec.as_str(), "bytes" | "duration") {
-        return Ok(None);
-    }
-    let composed = axis.ruler.is_some() || axis.tick_label.is_some() || axis.labels.expr.is_some();
-    let spec = Some(slot.spec.clone());
-    if composed {
-        return Ok(spec);
-    }
-    if !slot.prefix.is_empty() || !slot.suffix.is_empty() {
-        return Ok(None);
-    }
-    let si = !d3rs::format_spec::is_time_format(&slot.spec) && d3rs::format::parse_parts(&slot.spec)?.type_ == 's';
-    Ok(spec.filter(|_| !(slot.notation.is_some() && si)))
-}
-
-/// The labeled axis group Vega draws around an axis's ticks, labels and
-/// domain: `.role-axis` carrying Vega's description of the axis (`caption`),
-/// which Vega writes in English whatever the board's language,
-/// whose first child `<g>` is the axis's own coordinate frame. The runtime reads
-/// that frame's origin as the x-axis baseline (`panelXAxis`, the drop line's
-/// foot) and the group's rendered box as the y-axis's vertical band
-/// (`yAxisBands`).
-///
-/// Axis items are drawn in plot-card coordinates, so the frame is
-/// opened at `origin` and the items sit in a second `<g>` that undoes the
-/// translate: the frame origin is the real axis origin and no item moves.
-///
-/// A bare axis (Vega-Lite drops it) is `children` alone.
-pub fn axis_group(context: &bind::context::Context,
-    channel: AxisChannel,
-    caption: &AxisCaption,
-    origin: (f64, f64),
-    children: Vec<Node>,
-) -> Result<Vec<Node>, String> {
-    let label = caption.describe(context, channel)?;
-    if caption.bare {
-        return Ok(children);
-    }
-    let key = match channel {
-        AxisChannel::X => "x-axis",
-        AxisChannel::Y => "y-axis",
-    };
-    Ok(vec![axis_frame(key, &label, origin, children)])
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::bind::formats::ResolvedFormat;
 
     fn describe(scale: CaptionScale, title: Option<&str>) -> String {
         let caption = AxisCaption { title: title.map(String::from), scale, bare: false };
@@ -275,47 +175,6 @@ mod tests {
             describe(words(&eight), Some("Letter")),
             "X-axis titled 'Letter' for a discrete scale with 8 values: a, b, c, d, e, ending with h"
         );
-    }
-
-    fn axis(patch: serde_json::Value) -> AxisStyle {
-        let mut axis = serde_json::json!({
-            "grid": {},
-            "ticks": {},
-            "labels": {"font": {}},
-            "title": {"font": {}, "visible": false},
-            "position": "right",
-            "fiscal_year_start_month": 1,
-            "is_quantitative": true,
-            "zero_anchored": false,
-        });
-        axis.as_object_mut().expect("an axis object").extend(patch.as_object().expect("a patch object").clone());
-        serde_json::from_value(axis).expect("axis_y")
-    }
-
-    #[test]
-    fn a_hidden_title_is_left_out() {
-        let mut axis = axis(serde_json::json!({}));
-        axis.title.visible = Some(true);
-        assert_eq!(drawn_title("Revenue", &axis.title).as_deref(), Some("Revenue"));
-        assert_eq!(drawn_title("Net\nrevenue", &axis.title).as_deref(), Some("Net revenue"));
-        axis.title.visible = Some(false);
-        assert_eq!(drawn_title("Revenue", &axis.title), None);
-        assert_eq!(drawn_title("", &AxisTitleStyle { visible: Some(true), ..axis.title.clone() }), None);
-    }
-
-    #[test]
-    fn an_affix_leaves_the_axis_format_to_the_label_expression() {
-        let mut axis = axis(serde_json::json!({}));
-        (axis.ruler, axis.tick_label, axis.labels.expr) = (None, None, None);
-        let slot = |spec: &str| ResolvedFormat { spec: spec.into(), ..ResolvedFormat::default() };
-        axis.labels.format = Some(slot(",.0f"));
-        assert_eq!(vega_axis_format(&axis).unwrap().as_deref(), Some(",.0f"));
-        axis.labels.format = Some(ResolvedFormat { prefix: "EUR ".into(), ..slot(",.0f") });
-        assert_eq!(vega_axis_format(&axis).unwrap(), None);
-        axis.labels.format = Some(slot("bytes"));
-        assert_eq!(vega_axis_format(&axis).unwrap(), None);
-        axis.labels.format = Some(slot("$,.0f"));
-        assert_eq!(vega_axis_format(&axis).unwrap().as_deref(), Some("$,.0f"));
     }
 
 

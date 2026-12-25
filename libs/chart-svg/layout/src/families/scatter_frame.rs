@@ -374,7 +374,7 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             .zip(&names)
             .enumerate()
             .map(|(owner, (anchor, name))| {
-                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, authored: false, name: true, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0 })
+                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, authored: false, name: true, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0, equal: None, holds: false, clear: None })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         // The frame's lines, ticks, labels and gridlines drawn so far, in the plot's own coordinates, then the points.
@@ -384,7 +384,7 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         if let Some(title) = y_title.filter(|title| title.y1 - GRID_HALO <= plot_top) {
             kept.push(Obstacle::mark(Bounds::new(-plot_left, title.y1 - plot_top, pw, title.y2 - plot_top)));
         }
-        let mut field = Field { plot: (pw, ph), obstacles: kept, paths: anchors.iter().map(|anchor| vec![*anchor]).collect() };
+        let mut field = Field { plot: (pw, ph), obstacles: kept, paths: anchors.iter().map(|anchor| vec![*anchor]).collect(), hover_scale: Vec::new() };
         let spots = place_value_labels(&reqs, &Priority::in_order(reqs.len()), face.size, &mut field);
         let mut named = Vec::new();
         for ((req, name), spot) in reqs.iter().zip(&names).zip(&spots) {

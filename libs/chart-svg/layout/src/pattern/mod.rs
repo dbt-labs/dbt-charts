@@ -566,11 +566,6 @@ impl PatternPlan {
         self.spec.as_ref().is_some_and(|spec| spec.ladder.is_some())
     }
 
-    /// The ink every ladder fill is drawn in: the spec's color. None off a ladder.
-    pub fn ladder_ink(&self) -> Option<&str> {
-        self.spec.as_ref().filter(|spec| spec.ladder.is_some()).and_then(|spec| spec.color.as_deref())
-    }
-
     /// The width of the ink line a patterned mark shares with a neighbor: the spec's
     /// `edge_width`, else [`STACK_EDGE_W`].
     pub fn edge_w(&self) -> f64 {
@@ -977,13 +972,6 @@ impl Default for PatternPlan {
             flat: false,
         }
     }
-}
-
-/// The shared line of a patterned path mark `d` drawn fill-only: a `color` stroke `width` wide,
-/// centered on the edge. `extra` carries the stroke's join, cap, and opacity.
-pub fn edge_node(d: PathData, color: &str, width: f64, extra: &Attrs) -> Node {
-    let attrs = Attrs::new().set("fill", "none").set("stroke", color).num("stroke-width", width);
-    Node::path(Role::Chrome, d, attrs.extend(extra.clone()).set("pointer-events", "none"))
 }
 
 /// A patterned mark's ink line, `width` wide, drawn just inside a canvas gap of `gap` (knocked out

@@ -168,6 +168,8 @@ pub struct Seg<'a> {
     pub span: (f64, f64),
     /// The segment's extent along the band axis.
     pub along: (f64, f64),
+    /// The rectangle the segment draws untorn.
+    pub rect: scene::Bounds,
     /// `(fill, stroke, stroke width, fill opacity)`.
     pub paint: (&'a str, &'a str, f64, Option<f64>),
     pub role: Role,
@@ -185,13 +187,6 @@ impl Torn {
     /// Pixels outward along the value axis: down the screen is positive, so up is `-1`.
     fn outward(&self) -> f64 {
         if self.horizontal { 1.0 } else { -1.0 }
-    }
-
-    /// The value domain ends exactly at the break, never niced past it; its low end is zero
-    /// or, when a bar hangs below zero, the resolved floor.
-    pub fn pin_domain(&self, lo: &mut f64, hi: &mut f64, ticks: &mut Vec<f64>) {
-        (*lo, *hi) = (lo.min(0.0), self.break_value);
-        ticks.retain(|&tick| tick <= self.break_value * (1.0 + 1e-9));
     }
 
     fn part(&self, (start, end): (f64, f64)) -> Part {
@@ -215,33 +210,6 @@ impl Torn {
         Caps { tear: tear(seed), far_tear: tear(!seed), ..Caps::default() }
     }
 
-    /// Category gridlines at `boundaries` (band-axis pixels) from the plot's zero edge up to the break.
-    pub fn category_grid(&self, linear: &Continuous, boundaries: &[f64], zero_px: f64, attrs: &Attrs) -> Vec<Node> {
-        const CRISP: f64 = 0.5;
-        let tear = linear.scale(self.break_value);
-        boundaries
-            .iter()
-            .map(|&along| {
-                let (from, to) = if self.horizontal {
-                    ((tear, along + CRISP), (zero_px, along + CRISP))
-                } else {
-                    ((along + CRISP, tear), (along + CRISP, zero_px + CRISP))
-                };
-                crate::dash::line(Role::Grid, from, to, attrs.clone())
-            })
-            .collect()
-    }
-
-    /// The boundaries between bands: the plot's edges and the midpoint of each gap.
-    pub fn band_boundaries(lefts: &[f64], bandwidth: f64, extent: f64) -> Vec<f64> {
-        let mut lefts = lefts.to_vec();
-        lefts.sort_by(f64::total_cmp);
-        let mut boundaries = vec![0.0];
-        boundaries.extend(lefts.windows(2).map(|pair| (pair[0] + bandwidth + pair[1]) / 2.0));
-        boundaries.push(extent);
-        boundaries
-    }
-
     /// The caps a segment `[start, end]` owes: its end above the break, and its start too
     /// when it lies wholly above it.
     fn cap_ends(&self, (start, end): (f64, f64)) -> Vec<(f64, bool)> {
@@ -255,8 +223,9 @@ impl Torn {
     }
 
     /// One painted segment: untouched below the break, torn at it across it, and
-    /// not drawn above it; the caps it owes join `caps`.
-    pub fn segment(&self, caps: &mut Caps, seg: Seg, linear: &Continuous, mut nodes: Vec<Node>) -> Vec<Node> {
+    /// not drawn above it; the caps it owes join `caps`. With it, the bounds of the piece drawn,
+    /// which a label on the segment stands on and knocks out.
+    pub fn segment(&self, caps: &mut Caps, seg: Seg, linear: &Continuous, mut nodes: Vec<Node>) -> (Vec<Node>, Option<scene::Bounds>) {
         let (start, end) = seg.span;
         let (fill, stroke, stroke_w, opacity) = seg.paint;
         let aria = seg.aria.map(str::to_string);
@@ -272,30 +241,16 @@ impl Torn {
             cap(anchor, is_start);
         }
         match self.part(seg.span) {
-            Part::Below => nodes,
-            Part::Above => Vec::new(),
+            Part::Below => (nodes, Some(seg.rect)),
+            Part::Above => (Vec::new(), None),
             Part::Crossing => {
                 // The bar's stretch of the tear, moved out until its highest point is on the break.
                 let cubics = torn_slice(&caps.tear, seg.along.0, seg.along.1, self.outward() * slice_top(&caps.tear, seg.along, linear.scale(self.break_value)));
-                retrace(&mut nodes, &torn_fill(&cubics, linear.scale(start), self.horizontal));
-                nodes
+                let stub = torn_fill(&cubics, linear.scale(start), self.horizontal);
+                retrace(&mut nodes, &stub);
+                (nodes, stub.bounds())
             }
         }
-    }
-
-    /// An end above the break prints on its cap, so a plain label anchored there prints
-    /// nothing, and its empty mark sits at the break, where the bar now ends.
-    pub fn mute<'a>(&mut self, sites: impl Iterator<Item = (&'a mut f64, &'a mut bool, &'a mut f64)>) {
-        let mut labeled = false;
-        for (at, blank, width) in sites {
-            if self.mutes(*at) {
-                *at = self.break_value;
-                *blank = true;
-                *width = 0.0;
-            }
-            labeled |= !*blank;
-        }
-        self.labeled = labeled;
     }
 
     /// Whether a label anchored at `anchor` is muted: an end above the break prints on its cap.

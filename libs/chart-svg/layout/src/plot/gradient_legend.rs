@@ -378,6 +378,7 @@ fn ladder(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, form
 
 /// The labeled values of a bar (or of a symbol legend standing for it) aiming at `count` ticks: the `ends` pinned, else
 /// the scale's own ladder.
+#[allow(clippy::disallowed_methods, reason = "the color bar's rungs, the legend picker (RJ L7 2026-12-18)")]
 pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]>, format: Option<&ResolvedFormat>, count: usize) -> Result<(Vec<f64>, Vec<LegendNumeral>), Diagnostic> {
     let (lo, hi) = (scale.lo, scale.hi);
     if scale.is_dated() {
@@ -423,6 +424,7 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
 
 /// The bar's stops (`continuous_gradient_def`): a stop at each end and at each of the scale's 15 ticks in its own color; a
 /// one-value or empty domain has no ticks to sample, so Vega runs the whole ramp across the bar in 20 even steps.
+#[allow(clippy::disallowed_methods, reason = "color sample points along the bar, never labeled")]
 fn stops(context: &Context, scale: &ContinuousColor) -> Result<Vec<(f64, String)>, Diagnostic> {
     let (lo, hi) = (scale.lo, scale.hi);
     if lo == hi || lo.is_nan() || hi.is_nan() {

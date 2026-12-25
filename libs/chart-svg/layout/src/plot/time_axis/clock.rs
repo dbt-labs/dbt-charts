@@ -221,11 +221,6 @@ impl ClockPlan {
         self.vocab.is_some_and(|v| v.date_row)
     }
 
-    /// Whether the labels name each midnight-bounded day.
-    pub fn day_labels(&self) -> DayLabels {
-        self.day_labels
-    }
-
     /// The text of the tick at wall instant `at` (days), `index` counting the ticks drawn: one row, and the
     /// date row where the axis crosses a midnight. `None` where no clock vocabulary applies.
     pub fn label(

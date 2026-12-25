@@ -29,7 +29,7 @@ use bind::context::Context;
 use crate::chrome::divider::{Divider, GappedDivider};
 use crate::chrome::font::Font;
 use crate::geom::px;
-use bind::support_table::{entry_lines, format_cell, CellValue, EntryLines, StripBody, StripEntry, StripNumerals, SupportTableConfig, SupportTableEntry};
+use bind::support_table::{format_cell, CellValue, EntryLines, StripBody, StripEntry, StripNumerals, SupportTableConfig, SupportTableEntry};
 use bind::temporal::TimeUnit;
 use diagnostic::{codes, Diagnostic};
 use display_text::slug_to_display;
@@ -313,17 +313,6 @@ pub enum Align {
     Right,
 }
 
-impl Align {
-    /// The alignment a label's `text-anchor` paints.
-    pub fn of_text_anchor(anchor: &str) -> Align {
-        match anchor {
-            "start" => Align::Left,
-            "end" => Align::Right,
-            _ => Align::Center,
-        }
-    }
-}
-
 /// A column at each center that exists (`None`: a category the scale does not hold, which has no column).
 pub fn band_columns(centers: impl IntoIterator<Item = Option<f64>>) -> Vec<Column> {
     centers.into_iter().flatten().map(Column::centered).collect()
@@ -515,36 +504,6 @@ fn entry_label(entry: &SupportTableEntry) -> Result<String, String> {
         Some(label) => Ok(label),
         None => slug_to_display(entry.source.as_deref().expect("entry_values already required a source"), "none"),
     }
-}
-
-/// The widest row label the strip would paint, unit included, as `build_rows_composed`
-/// truncates and measures it: a chart that parks the labels in another
-/// column sizes that column before any row is built.
-pub fn widest_stub(context: &Context,
-    config: &SupportTableConfig,
-    rows: &[serde_json::Map<String, Value>],
-    x_field: &str,
-    domain: &[String],
-    color_field: Option<&str>,
-    series_order: &[String],
-    fonts: &impl StripFonts,
-    style: &SupportTableStyle,
-) -> Result<f64, Diagnostic> {
-    let (face, size) = label_font_resolved(style);
-    let rows = config.source_rows(rows);
-    let mut widest = 0.0_f64;
-    for entry in &config.entries {
-        let lines = entry_lines(context, entry, rows, x_field, domain, color_field, series_order, false)?;
-        let labels = if entry.per_series.is_some() {
-            series_order.iter().map(|name| stub(&lines.numerals, fonts, face, size, name)).collect::<Result<Vec<_>, _>>()?
-        } else {
-            vec![stub(&lines.numerals, fonts, face, size, &entry_label(entry)?)?]
-        };
-        for label in labels {
-            widest = widest.max(fonts.measure_shaped(&label, face, size)?);
-        }
-    }
-    Ok(widest)
 }
 
 /// The typeface a strip cell is measured and painted in.
@@ -757,39 +716,7 @@ fn thinned(rows: &[ComposedRow], kept: &[usize]) -> Vec<ComposedRow> {
         .collect()
 }
 
-/// Vertical ink extent the strip's topmost row reaches above the plot top,
-/// as a positive pixel count — |top row's mark y| plus the text box's rise
-/// above its mark anchor (`vega_fit::text_ink`: `round(0.8·fs) −
-/// baseline_shift("middle")`, 6px at the themed 11). This is what Vega's
-/// autosize-pad bounds clear above the view, on top of the title's own
-/// offset.
-pub fn composed_ink_extent(style: &SupportTableStyle, n_rows: usize) -> f64 {
-    if n_rows == 0 {
-        return 0.0;
-    }
-    let fs = style.font.size_or(11.0);
-    let rise = crate::text_ink::middle_rise(fs);
-    -row_y_base(n_rows - 1, style, 0.0) + rise
-}
-
-/// How far a bottom strip's axis gap grows to clear x labels whose block is
-/// `block_height` tall: the compile-baked gap reserves
-/// `label_max_lines` flat lines, and a label rotated toward vertical is as tall
-/// as it is long (`AxisLabelLayout.label_block_height`). Hidden labels reserve
-/// nothing.
-pub fn tilted_axis_gap_growth(
-    style: &SupportTableStyle,
-    labels: &crate::chrome::axis_labels::AxisLabels,
-    font_size: f64,
-    block_height: f64,
-) -> f64 {
-    if labels.visible == Some(false) {
-        return 0.0;
-    }
-    label_gap_growth(style, font_size, block_height)
-}
-
-/// [`tilted_axis_gap_growth`] of labels that are shown.
+/// How far the axis gap grows under shown labels: the label block beyond the `label_max_lines` rows the gap reserves.
 pub fn label_gap_growth(style: &SupportTableStyle, font_size: f64, block_height: f64) -> f64 {
     if font_size <= 0.0 {
         return 0.0;
@@ -812,7 +739,7 @@ pub fn axis_offset(style: &SupportTableStyle, label_padding: f64, label_size: f6
 /// and rendered once. Under
 /// `autosize: pad`, the strip's own negative-y text marks
 /// already grow the view-bounds top margin by their own ink
-/// (`composed_ink_extent`, added separately at the `plot_top` call site) —
+/// (added separately at the `plot_top` call site) —
 /// `title.offset` never reserves `strip_h` itself. It only needs
 /// to cancel Vega's own title-baseline algebra (vega-scenegraph `text.js`'s
 /// `offset()`: a "top"-baseline title's text sits `round(0.79 * font_size)`
@@ -828,9 +755,7 @@ pub fn support_table_title_offset_correction(title_font_size: f64) -> f64 {
 /// what Vega's autosize-pad bounds read above and beside the plot. The cells
 /// anchor on the parent's x per S4, so the edge cell facing the aligned side
 /// overhangs the plot by its full shaped width and joins the canvas
-/// (`weekly_line`: 1200 marks + 46 cells + 25 stubs = 1271). The vertical
-/// reach of the topmost row is what [`composed_ink_extent`] gives callers
-/// that compose their margins term by term instead of from bounds.
+/// (`weekly_line`: 1200 marks + 46 cells + 25 stubs = 1271).
 pub fn composed_ink(
     b: &mut crate::vega_bounds::Bounds,
     rows: &[ComposedRow],
@@ -1756,28 +1681,6 @@ mod tests {
             "fits the stub limit: {:?}",
             strip_rows[0].label
         );
-    }
-
-    fn tilt_labels(visible: bool) -> crate::chrome::axis_labels::AxisLabels {
-        serde_json::from_value(serde_json::json!({
-            "font": {"family": "Inter", "size": 11.0, "weight": "400"},
-            "visible": visible,
-        }))
-        .expect("axis labels parse")
-    }
-
-    /// The baked gap reserves `label_max_lines` flat rows; only the label block
-    /// beyond them grows it, hidden labels reserve nothing, flat labels fit.
-    #[test]
-    fn the_axis_gap_grows_by_the_tilted_block_beyond_the_reserved_rows() {
-        let style = style_positioned(8.0, 4.0, 2.0, 0.0, 0.0, "bottom");
-        let reserved = 11.0 * style.label_max_lines;
-        let block = |w: f64, angle: f64| crate::plot::tilt::label_block_height(w, 11.0, angle);
-        let growth = tilted_axis_gap_growth(&style, &tilt_labels(true), 11.0, block(60.0, 45.0));
-        assert!((growth - (block(60.0, 45.0) - reserved)).abs() < 1e-9, "{growth}");
-        assert_eq!(tilted_axis_gap_growth(&style, &tilt_labels(true), 11.0, block(5.0, 45.0)), 0.0, "a short label fits the rows");
-        assert_eq!(tilted_axis_gap_growth(&style, &tilt_labels(true), 11.0, block(60.0, 0.0)), 0.0, "flat labels fit");
-        assert_eq!(tilted_axis_gap_growth(&style, &tilt_labels(false), 11.0, block(60.0, 45.0)), 0.0, "hidden labels reserve nothing");
     }
 
     /// `axis_offset`: the label rows' room, then the axis title's when one shows; hidden text reserves nothing.

@@ -21,6 +21,9 @@ pub enum Reading {
     /// else at the latest tied position. Two or more series read as one batch: each its first and last, and the chart's one
     /// least and greatest value on whichever series holds it; none of them turns.
     Line,
+    /// One series, as [`Self::Line`], but where no first or last position holds a tie every tied position stays picked:
+    /// layout prints the latest of them that has a clear seat.
+    Clear,
 }
 
 /// The positions [`anchored_points`] picks, and the rank by prominence (0 the most prominent) of each picked by `turns` alone,
@@ -71,13 +74,17 @@ pub fn anchored_points(anchors: &[LabelAnchor], points: &[(String, usize, f64)],
             picked.insert((series.clone(), *at));
         }
     }
-    if reading == Reading::Line {
+    if reading != Reading::Marks {
         for (key, (lo, hi)) in &extremes {
             let asked = [(LabelAnchor::Min, *lo), (LabelAnchor::Max, *hi)].into_iter().filter(|(anchor, _)| anchors.contains(anchor));
             for (_, extreme) in asked {
                 let tied: Vec<(usize, &String)> = points.iter().filter(|(series, at, value)| scope(series) == *key && *value == extreme && picked.contains(&(series.clone(), *at))).map(|(series, at, _)| (*at, series)).collect();
                 let held: Vec<(usize, &String)> = tied.iter().copied().filter(|(at, series)| at_end(series, *at)).collect();
-                let kept = if held.is_empty() { tied.iter().copied().max().into_iter().collect() } else { held };
+                let kept = match held.is_empty() {
+                    true if reading == Reading::Clear => tied.clone(),
+                    true => tied.iter().copied().max().into_iter().collect(),
+                    false => held,
+                };
                 for (at, series) in tied.iter().filter(|point| !kept.contains(point)) {
                     picked.remove(&((*series).clone(), *at));
                     by_other.remove(&((*series).clone(), *at));

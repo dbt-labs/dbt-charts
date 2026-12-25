@@ -1,5 +1,5 @@
 //! Small multiples (`chart.multiples` / facet), the data plane: the authored partition config and the
-//! replay of resolve's baked `panel_axes` against a payload's flat rows (`canonical_key`/`regroup`, `partition()` itself is not modeled: every payload already
+//! replay of resolve's baked `panel_axes` against a payload's flat rows (`canonical_key`, `partition()` itself is not modeled: every payload already
 //! carries `panel_axes` baked by resolve.
 
 use serde::Deserialize;
@@ -56,77 +56,6 @@ pub fn canonical_key(value: &Value) -> String {
     serde_json::to_string(value).expect("JSON value must itself be re-serializable")
 }
 
-/// Re-apply resolve's baked `panel_axes` to a chart's flat `rows` at render
-/// — `regroup`. `axes` empty means the chart is not faceted:
-/// one panel, keyed `()`, holding every row — the same N=1 case `Payload`
-/// already models for a non-faceted chart (nothing calls this then).
-///
-/// Panel order is `axes`' own cartesian product (`itertools.product` in
-/// the engine — rows outer, columns inner when both are set), matching a
-/// Vega-Lite facet's row-major panel grid. A combination with no matching
-/// rows is skipped, never emitted as an empty panel (`if combo in groups`
-/// in the engine) — a sparse facet grid renders only the panels it has data
-/// for.
-///
-/// Errors (never silently drop or misroute a row):
-/// - a row missing a partition field entirely (`ERR-MULTIPLES-ROW-MISSING-
-///   PARTITION-FIELD`)
-/// - a row's partition value canonicalizing to something outside the baked
-///   axis's own `values` (`ERR-MULTIPLES-ROW-OUTSIDE-PANEL-AXES`) — the
-///   row-truncated render path can only ever hold a SUBSET of the baked
-///   axis values, never one the axes lack.
-pub fn regroup(
-    axes: &[PartitionAxis],
-    rows: &[Map<String, Value>],
-) -> Result<Vec<Panel>, String> {
-    if axes.is_empty() {
-        return Ok(vec![Panel { key: vec![], rows: rows.to_vec() }]);
-    }
-    let fields: Vec<&str> = axes.iter().map(|a| a.field.as_str()).collect();
-
-    // canonical combo key -> (original values, rows in query order)
-    let mut originals: std::collections::HashMap<Vec<String>, Vec<Value>> =
-        std::collections::HashMap::new();
-    let mut groups: std::collections::HashMap<Vec<String>, Vec<Map<String, Value>>> =
-        std::collections::HashMap::new();
-    for row in rows {
-        let mut canon = Vec::with_capacity(fields.len());
-        let mut original = Vec::with_capacity(fields.len());
-        for (axis, field) in axes.iter().zip(fields.iter()) {
-            let Some(value) = row.get(*field) else {
-                return Err(format!(
-                    "multiples: row missing partition field {field:?} (available: {:?})",
-                    row.keys().collect::<Vec<_>>()
-                ));
-            };
-            let canon_value = canonical_key(value);
-            if !axis.values.iter().any(|v| v == &canon_value) {
-                return Err(format!(
-                    "multiples: row value for {field:?} ({canon_value}) outside baked panel_axes"
-                ));
-            }
-            canon.push(canon_value);
-            original.push(value.clone());
-        }
-        let stripped: Map<String, Value> = row
-            .iter()
-            .filter(|(k, _)| !fields.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        originals.entry(canon.clone()).or_insert(original);
-        groups.entry(canon).or_default().push(stripped);
-    }
-
-    let combos = cartesian_product(axes.iter().map(|a| a.values.as_slice()).collect());
-    let mut panels = Vec::new();
-    for combo in combos {
-        if let Some(panel_rows) = groups.remove(&combo) {
-            panels.push(Panel { key: originals.remove(&combo).unwrap(), rows: panel_rows });
-        }
-    }
-    Ok(panels)
-}
-
 /// One facet dimension's header values in baked axis order: every
 /// `axis.values` entry some panel carries, as that panel's original value.
 /// A value no panel holds (the row-truncated render path) has no header.
@@ -138,29 +67,14 @@ pub fn axis_header_values<'a>(axis: &PartitionAxis, axis_idx: usize, panels: &'a
 }
 
 /// How many grid cells hold no data in a `rows_n x cols_n` facet whose
-/// `panel_count` populated panels `regroup` returned. Vega's facet `cross`
+/// `panel_count` panels are populated. Vega's facet `cross`
 /// aggregate emits those cells with undefined sort indices, which sort
 /// before every populated cell: they take the first grid slots and the
-/// populated panels, in `regroup`'s row-major order, fill the rest.
+/// populated panels, in row-major order, fill the rest.
 pub fn empty_leading_cells(panel_count: usize, rows_n: usize, cols_n: usize) -> Result<usize, String> {
     (rows_n * cols_n)
         .checked_sub(panel_count)
         .ok_or_else(|| format!("multiples: {panel_count} panels do not fit a {rows_n} x {cols_n} grid"))
-}
-
-/// `restamp`: put a partition field's value back onto every
-/// row of its panels. `regroup` strips the partition columns (a panel's key
-/// already carries them), but a chart whose `x` or `color` IS a partition
-/// field still reads it per row, so its own renderer re-stamps that one field.
-/// A field that is not a partition axis is left alone.
-pub fn restamp(panels: &mut [Panel], axes: &[PartitionAxis], field: &str) {
-    let Some(axis_idx) = axes.iter().position(|a| a.field == field) else { return };
-    for panel in panels {
-        let value = &panel.key[axis_idx];
-        for row in &mut panel.rows {
-            row.insert(field.to_string(), value.clone());
-        }
-    }
 }
 
 /// The one copy of the proper-subset test: true when at least one panel holds a proper
@@ -172,60 +86,9 @@ pub fn some_panel_narrower(per_panel: impl IntoIterator<Item = std::collections:
     domain_len > 1 && per_panel.iter().any(|values| values.len() < domain_len)
 }
 
-/// [`some_panel_narrower`] over the values `field` takes in each panel's rows.
-pub fn field_is_proper_subset_in_a_panel(panels: &[Panel], field: &str) -> bool {
-    some_panel_narrower(panels.iter().map(|panel| {
-        panel.rows.iter().filter_map(|row| row.get(field).filter(|v| !v.is_null())).map(canonical_key).collect()
-    }))
-}
-
-/// Row-major cartesian product of N value lists — `itertools.product(*lists)`:
-/// the last list varies fastest (columns inner, rows outer, matching
-/// the engine's `[multiples.rows, multiples.columns]` field order into
-/// `regroup`/`partition`).
-fn cartesian_product(lists: Vec<&[String]>) -> Vec<Vec<String>> {
-    let mut result: Vec<Vec<String>> = vec![vec![]];
-    for list in lists {
-        let mut next = Vec::with_capacity(result.len() * list.len());
-        for prefix in &result {
-            for value in list {
-                let mut combo = prefix.clone();
-                combo.push(value.clone());
-                next.push(combo);
-            }
-        }
-        result = next;
-    }
-    result
-}
-
-/// Distinct values on one baked small-multiples axis (>= 1) —
-/// `panel_axis_cardinality`. `field: None` means that
-/// facet dimension is absent (a single track).
-pub fn panel_axis_cardinality(axes: &[PartitionAxis], field: Option<&str>) -> usize {
-    let Some(field) = field else { return 1 };
-    axes.iter().find(|a| a.field == field).map_or(1, |a| a.values.len().max(1))
-}
-
-/// The `(rows, cols)` panel grid a chart's `multiples:` block divides its box
-/// into; `(1, 1)` when it has none.
-pub fn grid_counts(mc: Option<&MultiplesConfig>, axes: &[PartitionAxis]) -> (usize, usize) {
-    mc.map_or((1, 1), |mc| {
-        (
-            panel_axis_cardinality(axes, mc.rows.as_deref()),
-            panel_axis_cardinality(axes, mc.columns.as_deref()),
-        )
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-
-    fn row(pairs: &[(&str, Value)]) -> Map<String, Value> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
-    }
 
     #[test]
     fn canonical_key_matches_json_scalar_encoding() {
@@ -236,40 +99,9 @@ mod tests {
     }
 
     #[test]
-    fn regroup_empty_axes_is_one_panel() {
-        let rows = vec![row(&[("x", Value::from(1))])];
-        let panels = regroup(&[], &rows).unwrap();
-        assert_eq!(panels.len(), 1);
-        assert!(panels[0].key.is_empty());
-        assert_eq!(panels[0].rows.len(), 1);
-    }
-
-    #[test]
-    fn regroup_rows_only_splits_row_major_and_strips_partition_field() {
-        let axes = vec![PartitionAxis {
-            field: "year".into(),
-            values: vec!["2019".into(), "2020".into()],
-        }];
-        let rows = vec![
-            row(&[("year", Value::from(2019)), ("hour", Value::from(0))]),
-            row(&[("year", Value::from(2020)), ("hour", Value::from(6))]),
-            row(&[("year", Value::from(2019)), ("hour", Value::from(12))]),
-        ];
-        let panels = regroup(&axes, &rows).unwrap();
-        assert_eq!(panels.len(), 2);
-        assert_eq!(panels[0].key, vec![Value::from(2019)]);
-        assert_eq!(panels[0].rows.len(), 2);
-        // the partition field itself is stripped from each panel's own rows
-        assert!(!panels[0].rows[0].contains_key("year"));
-        assert_eq!(panels[1].key, vec![Value::from(2020)]);
-        assert_eq!(panels[1].rows.len(), 1);
-    }
-
-    #[test]
     fn empty_cells_come_first_and_headers_follow_the_baked_axis_order() {
-        let axes = vec![PartitionAxis { field: "c".into(), values: vec!["\"x\"".into(), "\"y\"".into()] }];
-        let rows = vec![row(&[("c", Value::from("y"))]), row(&[("c", Value::from("x"))])];
-        let panels = regroup(&axes, &rows).unwrap();
+        let axes = [PartitionAxis { field: "c".into(), values: vec!["\"x\"".into(), "\"y\"".into()] }];
+        let panels = [Panel { key: vec![Value::from("y")], rows: vec![] }, Panel { key: vec![Value::from("x")], rows: vec![] }];
         assert_eq!(empty_leading_cells(panels.len(), 2, 2), Ok(2));
         assert_eq!(empty_leading_cells(3, 2, 2), Ok(1));
         assert!(empty_leading_cells(5, 2, 2).is_err());
@@ -277,70 +109,4 @@ mod tests {
         assert_eq!(headers, [&Value::from("x"), &Value::from("y")], "baked order, not first appearance");
         assert!(axis_header_values(&axes[0], 0, &panels[1..]).len() == 1, "a value with no panel has no header");
     }
-
-    #[test]
-    fn regroup_sparse_grid_skips_empty_combinations() {
-        let axes = vec![
-            PartitionAxis {
-                field: "r".into(),
-                values: vec!["\"a\"".into(), "\"b\"".into()],
-            },
-            PartitionAxis {
-                field: "c".into(),
-                values: vec!["\"x\"".into(), "\"y\"".into()],
-            },
-        ];
-        // only (a,x) and (b,y) have rows — (a,y) and (b,x) are empty combos
-        let rows = vec![
-            row(&[("r", Value::from("a")), ("c", Value::from("x")), ("v", Value::from(1))]),
-            row(&[("r", Value::from("b")), ("c", Value::from("y")), ("v", Value::from(2))]),
-        ];
-        let panels = regroup(&axes, &rows).unwrap();
-        assert_eq!(panels.len(), 2);
-        assert_eq!(panels[0].key, vec![Value::from("a"), Value::from("x")]);
-        assert_eq!(panels[1].key, vec![Value::from("b"), Value::from("y")]);
-    }
-
-    #[test]
-    fn regroup_row_outside_baked_axis_errors() {
-        let axes =
-            vec![PartitionAxis { field: "year".into(), values: vec!["2019".into()] }];
-        let rows = vec![row(&[("year", Value::from(2099))])];
-        let err = regroup(&axes, &rows).unwrap_err();
-        assert!(err.contains("outside baked panel_axes"), "{err}");
-    }
-
-    #[test]
-    fn regroup_row_missing_field_errors() {
-        let axes =
-            vec![PartitionAxis { field: "year".into(), values: vec!["2019".into()] }];
-        let rows = vec![row(&[("other", Value::from(1))])];
-        let err = regroup(&axes, &rows).unwrap_err();
-        assert!(err.contains("missing partition field"), "{err}");
-    }
-
-    #[test]
-    fn a_field_is_narrowed_only_when_some_panel_holds_a_proper_subset() {
-        let panel = |values: &[&str]| Panel {
-            key: vec![],
-            rows: values.iter().map(|v| row(&[("x", Value::from(*v))])).collect(),
-        };
-        // Every panel holds the full domain: nothing to narrow.
-        assert!(!field_is_proper_subset_in_a_panel(&[panel(&["a", "b"]), panel(&["b", "a"])], "x"));
-        // One panel holds a slice.
-        assert!(field_is_proper_subset_in_a_panel(&[panel(&["a", "b"]), panel(&["b"])], "x"));
-        // A single distinct value overall has no narrower state.
-        assert!(!field_is_proper_subset_in_a_panel(&[panel(&["a"]), panel(&["a"])], "x"));
-        // A panel with no value for the field does not count as a subset.
-        assert!(!field_is_proper_subset_in_a_panel(&[panel(&["a", "b"]), panel(&[])], "x"));
-    }
-
-    #[test]
-    fn panel_axis_cardinality_absent_field_is_one() {
-        let axes = vec![PartitionAxis { field: "year".into(), values: vec!["2019".into()] }];
-        assert_eq!(panel_axis_cardinality(&axes, None), 1);
-        assert_eq!(panel_axis_cardinality(&axes, Some("missing")), 1);
-        assert_eq!(panel_axis_cardinality(&axes, Some("year")), 1);
-    }
-
 }

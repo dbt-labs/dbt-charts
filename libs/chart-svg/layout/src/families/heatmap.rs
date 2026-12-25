@@ -494,6 +494,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         parity: false,
         above: false,
         silent: false,
+        ends_at_rest: false,
     }
 }
 
@@ -530,7 +531,7 @@ impl HeatmapCard<'_> {
         let heat = self.heat;
         let width = c.width;
         let placement = crate::plot::legend::tiny_top(heat.placement, width);
-        let env = Env { book, context, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false, right_reserve: 0.0 };
+        let env = Env { book, context, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false, right_reserve: 0.0, legend_standoff: 0.0 };
         if heat.panels != Panels::Single {
             return heatmap_facet::draw_boxed(self, c, &env, book, placement);
         }

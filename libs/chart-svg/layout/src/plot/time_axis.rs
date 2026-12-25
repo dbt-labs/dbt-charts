@@ -188,6 +188,8 @@ pub struct PlacedLabel {
     pub visible: bool,
     pub ink: Bounds,
     pub space: Bounds,
+    /// Each row's own width, top row first, capped at the truncation limit; `ink` spans the widest of a flat label's.
+    pub rows: Vec<f64>,
     /// The days of the period the label names, which the support table reads to find each bucket's label: an
     /// interval label's slice of its period in view, an on-tick label's from its own day on.
     pub span: (f64, f64),
@@ -646,7 +648,7 @@ impl<'a> TimeAxis<'a> {
         ticks.map_err(Diagnostic::refused)
     }
 
-    /// Vega's ticks of a part's own scale (`time_part_ticks`): d3's local-time ladder over the cycle's extent, at the authored
+    /// Vega's ticks of a part's own scale: d3's local-time ladder over the cycle's extent, at the authored
     /// `ticks.count` or Vega-Lite's default for the part, capped by the unit's `tickMinStep`.
     fn part_instants(&self, context: &Context, part: TimePart, length: f64) -> Result<Vec<f64>, Diagnostic> {
         let (lo, hi) = self.extent;
@@ -783,7 +785,7 @@ impl<'a> TimeAxis<'a> {
         let Some((title, offset)) = self.title else { return Ok(placed) };
         // The title stands past the last label row's top edge whatever the labels' angle: it is set
         // from the row
-        // count alone, so a turned label's ink reaches over it (`axis_title_flat`).
+        // count alone, so a turned label's ink reaches over it.
         let size = self.labels.font.size;
         let rungs: Vec<&PlacedLabel> = placed.labels.iter().filter(|label| label.visible).collect();
         let label_baseline = if self.above {
@@ -900,17 +902,15 @@ impl<'a> TimeAxis<'a> {
                 )
                 .collect();
             let mut text = Vec::new();
+            let mut widths = Vec::new();
             let (mut ink, mut parity) = (0.0_f64, 0.0_f64);
             for row in &rows {
                 text.push(
                     measure::fit::truncate(row, limit, |t| self.book.advance(t, &font)).map_err(diag::err_internal)?,
                 );
-                ink = ink.max(
-                    self.book
-                        .run(row, &font)
-                        .map_err(diag::err_internal)?
-                        .advance,
-                );
+                let width = self.book.run(row, &font).map_err(diag::err_internal)?.advance;
+                widths.push(width.min(limit));
+                ink = ink.max(width);
                 // Vega's parity pass reads `measure_shaped`, the face's upright default instance whatever the
                 // painted weight and style; the ink is the painted run.
                 parity = parity.max(
@@ -939,7 +939,7 @@ impl<'a> TimeAxis<'a> {
             };
             inks.push((ink, space));
             aligns.push((tick, x, align, baseline));
-            cut.push(text.join("\n"));
+            cut.push((text.join("\n"), widths));
         }
         // A dropped grain under an authored expression keeps every label: no overlap removal is set
         // there, and
@@ -957,8 +957,9 @@ impl<'a> TimeAxis<'a> {
             .zip(inks)
             .zip(shown)
             .map(
-                |((((tick, x, align, baseline), text), (ink, space)), visible)| PlacedLabel {
+                |((((tick, x, align, baseline), (text, rows)), (ink, space)), visible)| PlacedLabel {
                     text,
+                    rows,
                     day: tick.day,
                     x,
                     y: offset,
@@ -1105,6 +1106,7 @@ impl<'a> TimeAxis<'a> {
                 measure(&row2)?
             };
             let width = w1.max(w2);
+            let widths = if row2.is_empty() { vec![w1.min(limit)] } else { vec![w1.min(limit), w2.min(limit)] };
             let day = (slice_lo + slice_hi) / 2.0;
             let frac = (day - lo) / (hi - lo);
             let x = self.x_of(day, plot.width);
@@ -1129,6 +1131,7 @@ impl<'a> TimeAxis<'a> {
                 baseline: Baseline::Top,
                 angle: 0.0,
                 visible: true,
+                rows: widths,
                 span: (slice_lo, slice_hi),
                 ink: Bounds {
                     x1,

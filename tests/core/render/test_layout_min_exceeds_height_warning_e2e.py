@@ -207,7 +207,7 @@ def test_fires_for_a_faceted_horizontal_bar_with_the_full_domain_in_every_panel(
     domain-subset narrowing never fires
     here either, since 15-of-15 is not a proper subset — so every panel
     needs room for all 15 categories. The floor is
-    `count_horizontal_bar_categories` over the WHOLE dataset (15) multiplied
+    the category count over the WHOLE dataset (15) multiplied
     by the row cardinality (3): an authored height of 1000px clears the
     too-small 5-categories-per-panel floor (~267px/panel -> ~801px for 3
     panels, which is what a BUGGY narrowing verdict would compute here) but

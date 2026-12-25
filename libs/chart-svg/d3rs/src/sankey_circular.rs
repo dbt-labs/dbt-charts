@@ -20,7 +20,6 @@ use crate::invariant::Invariant;
 
 use crate::js_sort::js_sort;
 use crate::sankey::Align;
-use crate::path::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopSide {
@@ -351,114 +350,6 @@ impl SankeyCircular {
             p.left_full_extent = p.target_x - p.left_large_arc_radius - BUFFER;
         }
         Ok(())
-    }
-}
-
-impl Graph {
-    /// Semiotic's scale-to-fit: when nodes or loop bands overrun
-    /// `[0, width] × [0, height]`, scale everything by one factor and center
-    /// it, so every width stays proportional. Semiotic's frame is anchored at
-    /// the origin; this takes the target rect explicitly.
-    pub fn fit(&mut self, x0: f64, y0: f64, x1: f64, y1: f64) {
-        let (mut min_x, mut max_x, mut min_y, mut max_y) =
-            (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
-        for n in &self.nodes {
-            min_x = min_x.min(n.x0);
-            max_x = max_x.max(n.x1);
-            min_y = min_y.min(n.y0);
-            max_y = max_y.max(n.y1);
-        }
-        for l in &self.links {
-            if let Some(p) = &l.circular_path {
-                let cw = l.width / 2.0;
-                min_x = min_x.min(p.left_full_extent - cw);
-                max_x = max_x.max(p.right_full_extent + cw);
-                min_y = min_y.min(p.vertical_full_extent - cw);
-                max_y = max_y.max(p.vertical_full_extent + cw);
-            }
-        }
-        let (bw, bh) = (max_x - min_x, max_y - min_y);
-        let overruns = min_x < x0 || min_y < y0 || max_x > x1 || max_y > y1;
-        if !(bw > 0.0 && bh > 0.0 && overruns) {
-            return;
-        }
-        let scale = ((x1 - x0) / bw).min((y1 - y0) / bh);
-        let ox = x0 - min_x * scale + ((x1 - x0) - bw * scale) / 2.0;
-        let oy = y0 - min_y * scale + ((y1 - y0) - bh * scale) / 2.0;
-        let (sx, sy) = (|v: f64| v * scale + ox, |v: f64| v * scale + oy);
-        for n in &mut self.nodes {
-            (n.x0, n.x1, n.y0, n.y1) = (sx(n.x0), sx(n.x1), sy(n.y0), sy(n.y1));
-        }
-        for l in &mut self.links {
-            l.y0 = sy(l.y0);
-            l.y1 = sy(l.y1);
-            l.width *= scale;
-            if let Some(p) = &mut l.circular_path {
-                p.source_x = sx(p.source_x);
-                p.target_x = sx(p.target_x);
-                p.source_y = sy(p.source_y);
-                p.target_y = sy(p.target_y);
-                p.right_full_extent = sx(p.right_full_extent);
-                p.left_full_extent = sx(p.left_full_extent);
-                p.vertical_full_extent = sy(p.vertical_full_extent);
-                p.right_inner_extent = sx(p.right_inner_extent);
-                p.left_inner_extent = sx(p.left_inner_extent);
-                p.vertical_right_inner_extent = sy(p.vertical_right_inner_extent);
-                p.vertical_left_inner_extent = sy(p.vertical_left_inner_extent);
-                p.right_small_arc_radius *= scale;
-                p.right_large_arc_radius *= scale;
-                p.left_small_arc_radius *= scale;
-                p.left_large_arc_radius *= scale;
-            }
-        }
-    }
-
-    /// The link as a filled band of half-width `hw`: Semiotic's
-    /// `circularAreaLink` for a loop — the centerline route offset by `hw`
-    /// on both sides, keeping the engine's nested corner radii — and
-    /// `sankey::ribbon_area` otherwise.
-    pub fn link_area(&self, l: usize, hw: f64) -> Vec<Command> {
-        let k = &self.links[l];
-        let Some(p) = &k.circular_path else {
-            let (sx, tx) = (self.nodes[k.source].x1, self.nodes[k.target].x0);
-            return crate::sankey::ribbon_area(sx, k.y0, tx, k.y1, hw);
-        };
-        let s = if k.circular_link_type == Some(LoopSide::Bottom) { 1.0 } else { -1.0 };
-        let sweep = s == 1.0;
-        let line = |x: f64, y: f64| Command::LineTo(x, y);
-        let turn = |rx: f64, ry: f64, clockwise: bool, x: f64, y: f64| Command::SvgArc { rx, ry, rot: 0.0, large: false, sweep: clockwise, x, y };
-        let (sx, sy, tx, ty) = (p.source_x, p.source_y, p.target_x, p.target_y);
-        let (ri, li, rf, lf) = (p.right_inner_extent, p.left_inner_extent, p.right_full_extent, p.left_full_extent);
-        let (vf, vr, vl) = (p.vertical_full_extent, p.vertical_right_inner_extent, p.vertical_left_inner_extent);
-        let (rr, rs, lr, ls) = (
-            p.right_large_arc_radius,
-            p.right_small_arc_radius,
-            p.left_large_arc_radius,
-            p.left_small_arc_radius,
-        );
-        vec![
-            Command::MoveTo(sx, sy - s * hw),
-            line(ri, sy - s * hw),
-            turn(rr + hw, rs + hw, sweep, rf + hw, sy + s * rs),
-            line(rf + hw, vr),
-            turn(rr + hw, rr + hw, sweep, ri, vf + s * hw),
-            line(li, vf + s * hw),
-            turn(lr + hw, lr + hw, sweep, lf - hw, vl),
-            line(lf - hw, ty + s * ls),
-            turn(lr + hw, ls + hw, sweep, li, ty - s * hw),
-            line(tx, ty - s * hw),
-            line(tx, ty + s * hw),
-            line(li, ty + s * hw),
-            turn(lr - hw, ls - hw, !sweep, lf + hw, ty + s * ls),
-            line(lf + hw, vl),
-            turn(lr - hw, lr - hw, !sweep, li, vf - s * hw),
-            line(ri, vf - s * hw),
-            turn(rr - hw, rr - hw, !sweep, rf - hw, vr),
-            line(rf - hw, sy + s * rs),
-            turn(rr - hw, rs - hw, !sweep, ri, sy + s * hw),
-            line(sx, sy + s * hw),
-            Command::ClosePath,
-        ]
     }
 }
 

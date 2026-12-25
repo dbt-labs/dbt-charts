@@ -199,19 +199,6 @@ pub fn wrap_title_block(
     Ok(TitleBlock { title_lines, sub_lines, title_widths, sub_widths, ink, title_truncated, subtitle_truncated })
 }
 
-/// `WARN-CHART-TITLE-TRUNCATED` for each of the title and subtitle the pre-pass
-/// cut, with `cased_title` and `subtitle` as `wrap_title_block` received
-/// them. Each text pairs with whether the pre-pass cut it.
-pub fn warn_title_truncations(
-    chart_id: &str,
-    title: (Option<&str>, bool),
-    subtitle: (Option<&str>, bool),
-) {
-    for diagnostic in title_truncations(chart_id, title, subtitle) {
-        diagnostic::warn(diagnostic);
-    }
-}
-
 /// The `WARN-CHART-TITLE-TRUNCATED` findings for the rows the title pre-pass cut, for a layout
 /// that returns its own.
 pub fn title_truncations(
@@ -369,16 +356,7 @@ impl FrameTitle {
         Ok(FrameTitle { block, style, font_size, text, subtitle })
     }
 
-    /// `WARN-CHART-TITLE-TRUNCATED` for each row the pre-pass cut.
-    pub fn warn_truncated(&self, chart_id: &str) {
-        warn_title_truncations(
-            chart_id,
-            (self.text.as_deref(), self.block.title_truncated),
-            (self.subtitle.as_deref(), self.block.subtitle_truncated),
-        );
-    }
-
-    /// [`Self::warn_truncated`]'s findings, for a layout that returns its own.
+    /// The title's truncation warnings, for a layout that returns its own.
     pub fn truncations(&self, chart_id: &str) -> Vec<diagnostic::Diagnostic> {
         title_truncations(
             chart_id,
@@ -389,10 +367,6 @@ impl FrameTitle {
 
     pub fn ink(&self) -> Option<&TitleInk> {
         self.block.ink.as_ref()
-    }
-
-    pub fn block(&self) -> &TitleBlock {
-        &self.block
     }
 
     /// The title group with its top-left at `(x, y)`.

@@ -671,7 +671,6 @@ pub struct FontMeasurer {
     units_per_em: u16,
     ascent_raw: i16,
     descent_raw: i16,
-    cap_raw: Option<i16>,
     supports_weight: bool,
     /// Exact per-glyph HVAR advance-width delta at `weight`, computed once
     /// here exactly as Python's `_load_advance_deltas` does (eagerly, for
@@ -715,7 +714,6 @@ impl FontMeasurer {
             available: false,
             units_per_em: 1000,
             ascent_raw: 0,
-            cap_raw: None,
             descent_raw: 0,
             supports_weight: false,
             advance_deltas: None,
@@ -750,7 +748,6 @@ impl FontMeasurer {
         // the raw table value, so this reads the same field directly.
         let ascent_raw = font.tables().hhea.ascender;
         let descent_raw = font.tables().hhea.descender;
-        let cap_raw = font.capital_height();
         Ok(FontMeasurer {
             font_path,
             font_number,
@@ -760,7 +757,6 @@ impl FontMeasurer {
             units_per_em,
             ascent_raw,
             descent_raw,
-            cap_raw,
             supports_weight,
             advance_deltas,
         })
@@ -857,12 +853,6 @@ impl FontMeasurer {
         self.ascent_raw as f64 / self.units_per_em as f64
     }
 
-    /// Capital letters' height above the baseline (OS/2 `sCapHeight`), as a fraction of em; `None` for a face that declares none.
-    pub fn cap_height_em(&self) -> Option<f64> {
-        self.require_vertical_metrics();
-        self.cap_raw.map(|c| c as f64 / self.units_per_em as f64)
-    }
-
     /// Descender depth below the baseline, as a positive fraction of em.
     pub fn descent_em(&self) -> f64 {
         self.require_vertical_metrics();
@@ -892,27 +882,6 @@ pub struct WrapPiece<M = ()> {
     /// First chunk of a token directly abutting the previous piece (`(` +
     /// `*title*`, or `*title*` + `,`), so a line may not break ahead of it.
     pub glued: bool,
-}
-
-impl<M> WrapPiece<M> {
-    pub fn new(text: impl Into<String>, width: f64) -> Self {
-        WrapPiece {
-            text: text.into(),
-            width,
-            separator: String::new(),
-            separator_width: 0.0,
-            meta: None,
-            glued: false,
-        }
-    }
-}
-
-/// Measure text with a real FontMeasurer.
-pub fn measure_text_precise(text: &str, font_size: f64, measurer: &FontMeasurer) -> f64 {
-    if !measurer.is_available() {
-        panic!("Precise font measurer is required for strict wrapping/truncation");
-    }
-    measurer.measure(text, font_size)
 }
 
 const SEAM_CHARS: &[char] = &['_', '/', '.', '-', '?', '&', '=', ':'];

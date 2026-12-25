@@ -19,11 +19,6 @@ pub fn en_us() -> Locale {
         .expect("en-US is a valid time locale")
 }
 
-/// en-US in the payload's wire shape (test and harness payload builders).
-pub fn en_us_wire() -> serde_json::Value {
-    serde_json::from_str(display_text::locale::time_locale("en-US").unwrap()).expect("valid JSON")
-}
-
 #[cfg(any(test, feature = "test-support"))]
 pub fn de_de() -> Locale {
     serde_json::from_str(display_text::locale::time_locale("de-DE").unwrap())

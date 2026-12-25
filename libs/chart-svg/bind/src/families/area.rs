@@ -16,7 +16,7 @@ use board_model::chart::AreaChart;
 use board_model::ids::ChartId;
 use board_model::primitives::{LineCap, LineJoin, LinkOpen};
 use board_model::style::area::AreaChartMarksStyle;
-use board_model::style::marks::{MarkLabelsBase, PointLabelPosition, PointLabelsStyle};
+use board_model::style::marks::PointLabelsStyle;
 use board_model::style::bar::StackMode;
 use board_model::style::marks::labels_drawn;
 use diagnostic::{codes, diag, refuse, Diagnostic};
@@ -26,14 +26,14 @@ use crate::bound::{self, AreaStyle, EdgeInk, LineStyle, Mark};
 use crate::category_colors::CategoryColorScale;
 use crate::derived::Placed;
 use crate::layers;
-use crate::families::line::{attempt_labels, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, labels_unplaced, pointed, read_stroke, series_color, shape_curve, wide_series, Kind, Pile};
+use crate::families::line::{attempt_labels, bind_plotted, dashes_of, drawn_labels, drawn_rules, failure_card, ink_of, labels_unplaced, lone_band, pointed, read_stroke, series_color, shape_curve, wide_series, Kind, Pile};
 use crate::run::RunResult;
 
 /// The area's walked leaves as the engine's resolve bakes them. A chart that overlaps series
 /// (a `color:`) keeps the overlap recipe: the fill's own opacity under `marks.line`'s stroke, adaptive width and
 /// halo. A single series takes the `stacked` recipe instead (`on_stacked_recipe`): its opacity, perimeter
 /// stroke and halo. A leaf the engine reads and this does not model refuses by name.
-fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
+fn area_style(id: &ChartId, chart: &AreaChart, banded: bool) -> Result<Mark, Diagnostic> {
     let marks = &chart.style.marks;
     let fill = &marks.area;
     let curve = match &fill.curve {
@@ -48,7 +48,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
     if overlaps {
         let line = &marks.line;
         let edge = pointed(LineStyle { ink: ink_of(&line.stroke.color), ..read_stroke(&line.stroke, curve, line.halo_pad, (LineCap::Butt, LineJoin::Miter))? }, &marks.point)?;
-        return Ok(Mark::Areas(AreaStyle { stacked: false, opacity: fill.opacity.get(), backdrop: fill.backdrop, edge, scoped: false, clip: false, total: None }));
+        return Ok(Mark::Areas(AreaStyle { stacked: false, opacity: if banded { 1.0 } else { fill.opacity.get() }, backdrop: fill.backdrop, edge, scoped: false, clip: false, total: None, flank_dot: None }));
     }
     let stacked = &fill.stacked;
     let stroke = &stacked.stroke;
@@ -67,7 +67,7 @@ fn area_style(id: &ChartId, chart: &AreaChart) -> Result<Mark, Diagnostic> {
     if piled && edge.ink == EdgeInk::Series {
         return Err(Diagnostic::refused("area: stacked area's line_mark.stroke.color is required"));
     }
-    Ok(Mark::Areas(AreaStyle { stacked: piled, opacity: stacked.opacity, backdrop: fill.backdrop, edge, scoped: false, clip: false, total: (chart.style.stack == StackMode::Zero && labels_drawn(&fill.total_label.visible)).then(|| Box::new(fill.total_label.clone())) }))
+    Ok(Mark::Areas(AreaStyle { stacked: piled, opacity: stacked.opacity, backdrop: fill.backdrop, edge, scoped: false, clip: false, total: (chart.style.stack == StackMode::Zero && labels_drawn(&fill.total_label.visible)).then(|| Box::new(fill.total_label.clone())), flank_dot: None }))
 }
 
 /// The area mark of a bar's `type: area` layer: the fill's opacity and curve, and the edge line's
@@ -83,7 +83,7 @@ pub(crate) fn layer_style(marks: &AreaChartMarksStyle, band: bool) -> Result<Are
     // An area layer's step over a band x is always connected.
     let band_step = (band && curve == d3rs::shape::Curve::Step).then_some(bound::BandStep { dated: false, disconnected: false, share: 1.0, cap: LineCap::Butt });
     let edge = pointed(LineStyle { ink: ink_of(&stroke.color), band_step, ..read_stroke(stroke, curve, 0.0, (LineCap::Butt, LineJoin::Miter))? }, &marks.point)?;
-    Ok(AreaStyle { stacked: false, opacity: marks.area.opacity.get(), backdrop: marks.area.backdrop, edge, scoped: false, clip: false, total: None })
+    Ok(AreaStyle { stacked: false, opacity: marks.area.opacity.get(), backdrop: marks.area.backdrop, edge, scoped: false, clip: false, total: None, flank_dot: None })
 }
 
 /// The value labels an area layer draws, as a line layer's (`layer_drawn_labels`).
@@ -102,19 +102,26 @@ pub fn bind(id: &ChartId, chart: &AreaChart, board: &Board, run: &RunResult, pla
     if totaled && positioned {
         return Err(Diagnostic::refused(refuse!("area with total_label beside positioned value labels is not supported")));
     }
-    let layer = match area_style(id, chart) {
+    // The band's lightest-rung pattern (`hollowed`) is opaque; its see-through ink is the theme with no ladder.
+    let drawn = layers::drawn_layers(&chart.layers);
+    let banded = placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY) && lone_band(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str()), !drawn.is_empty(), chart.style.stack != StackMode::None);
+    let layer = match area_style(id, chart, banded) {
         Err(error) if error.code == codes::ERR_AREA_STACKED_STROKE_INCOMPLETE.id => return Ok(failure_card(id, error)),
         other => other?,
     };
     let pile = (chart.style.stack != StackMode::None).then_some(Pile { mode: chart.style.stack, order: chart.style.series_order });
-    // Where a theme prints an area's totals, a lone area's values stand as they do, over its top: never ink on its solid fill.
     let lone = pile.is_none() && series_color(&chart.cartesian, chart.pattern.pattern.as_ref().map(|column| column.as_str())).is_none() && !wide_series(&chart.cartesian.y) && chart.layers.is_empty();
     let labels = drawn_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels);
-    let over_top = labels.filter(|labels| lone && labels_unplaced(labels) && labels_drawn(&chart.style.marks.area.total_label.visible)).map(|labels| PointLabelsStyle {
-        position: Engine::Value(PointLabelPosition::Top),
-        base: MarkLabelsBase { dy: chart.style.marks.area.total_label.dy.clone(), ..labels.base.clone() },
-        ..labels.clone()
-    });
+    let mut layer = layer;
+    if let Mark::Areas(area) = &mut layer {
+        let flanked = lone && labels.is_some_and(labels_unplaced) && labels_drawn(&chart.style.marks.area.total_label.visible);
+        let line = &chart.style.marks.line;
+        let width = match line.stroke.width {
+            Engine::Rule(_) => None,
+            Engine::Value(width) => Some(width.get()),
+        };
+        area.flank_dot = flanked.then_some(bound::EndDot { width, halo_pad: line.halo_pad });
+    }
     // An area's band step hardcodes `connect=True`.
-    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), over_top.as_ref().or(labels), None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
+    bind_plotted(Kind::Area, id, &chart.cartesian, &chart.annotations, &layers::drawn_layers(&chart.layers), layer, &chart.style.cartesian.support_table, pile, chart.pattern.pattern.as_ref().map(|column| column.as_str()), labels, None, &chart.tooltip.tooltip, &drawn_rules(&chart.style.conditional), board, run, placed, scales, None, attempt_labels(&chart.style.marks.line.labels, &chart.style.marks.point.labels))
 }

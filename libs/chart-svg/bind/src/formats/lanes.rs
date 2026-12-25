@@ -18,6 +18,8 @@ pub struct ColumnScale {
     /// they are digits of its raw value (`real_places`: `9.0` for 9,000 in K, `88` beside `84.3`); `None` prints every
     /// cell through `digit_spec`.
     pub places: Option<u32>,
+    /// The column format's recorded places ([`ResolvedFormat::recorded`]).
+    pub written: u32,
 }
 
 impl ResolvedFormat {
@@ -37,7 +39,7 @@ impl ResolvedFormat {
 
 impl ColumnScale {
     pub fn scaled(&self) -> ScaledColumn<'_> {
-        ScaledColumn { exponent: self.exponent, digit_spec: &self.digit_spec, repeat: self.repeat, places: self.places }
+        ScaledColumn { exponent: self.exponent, digit_spec: &self.digit_spec, repeat: self.repeat, places: self.places, written: self.written }
     }
 }
 
@@ -47,7 +49,7 @@ impl ScaledColumn<'_> {
         match self.places {
             Some(places) => {
                 let lead = self.digit_spec.split_once('.').map_or(",", |(lead, _)| lead);
-                format!("{lead}.{}f", if value == 0.0 { 0 } else { d3rs::numeral_scale::real_places(value, self.exponent, places) })
+                format!("{lead}.{}f", if value == 0.0 { 0 } else { d3rs::numeral_scale::real_places(value, self.exponent, places, self.written) })
             }
             None => self.digit_spec.to_string(),
         }
@@ -143,6 +145,7 @@ pub struct ScaledColumn<'a> {
     /// nonzero row paints the word either way: a magnitude changes the value.
     pub repeat: bool,
     pub places: Option<u32>,
+    pub written: u32,
 }
 
 /// `format_kpi_parts`' switches.

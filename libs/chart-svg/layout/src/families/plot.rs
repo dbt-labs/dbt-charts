@@ -37,6 +37,7 @@ pub use crate::plot::facet::DrawMemo;
 use crate::plot::legend::Strip;
 use crate::plot::strip_plan::is_hidden;
 use crate::plot::pad::view_height_in_slot;
+use crate::plot::placement::LABEL_GAP;
 use crate::plot::lines::{layer_lines, lines, Metrics};
 use crate::plot::points::{edge_pad, late_labels, layer_dots, layer_pad, points};
 use crate::plot::rules::{layer_rule, points_group, trailing_rules, Rules};
@@ -57,6 +58,8 @@ pub struct PlotCard<'a> {
     pub card_padding: f64,
     /// Whether a `cols` row holds the card, which draws a strip card again at its row's height.
     pub in_cols: bool,
+    /// What sits beside the card ([`crate::board::assemble::Placed::room`]).
+    pub room: crate::board::assemble::Room,
     /// The card width whose tier picks the title's face: the chart's first placement's under an equal style.
     pub title_width: f64,
     /// A cut chart's marker, the last row of its title block.
@@ -74,6 +77,19 @@ impl Family for PlotCard<'_> {
 }
 
 impl PlotCard<'_> {
+    /// How far past the card's left and right edges a lone area's end value may run: the frame margin at the board's edge;
+    /// else half the gap on the left, and on the right up to the neighbor's content edge, short of it by the clearance two
+    /// values keep. Beside another lone area, which may want the same gap, each side stops half that clearance short of the
+    /// gap's middle.
+    fn reach(&self) -> (f64, f64) {
+        let margin = self.style.frame.margin;
+        let middle = |half: f64| half - LABEL_GAP / 2.0;
+        let room = self.room;
+        let left = room.left.map_or(margin, |half| if room.lone_left { middle(half) } else { half });
+        let right = room.right.map_or(margin, |half| if room.lone_right { middle(half) } else { (2.0 * half + self.card_padding - LABEL_GAP).max(0.0) });
+        (left, right)
+    }
+
     /// [`Family::layout`], and whether the strip hid itself. A strip whose cells crowd their columns is hidden whole, and
     /// the chart is then drawn exactly as authored without one: the plot is planned again with its strip off.
     pub fn layout_hiding(&self, c: &Constraints<Decisions>, book: &FontBook) -> Result<(Layout<Decisions>, bool), Diagnostic> {
@@ -118,6 +134,33 @@ impl PlotCard<'_> {
 
     /// The layout, and the series its plot's in-plot names left to a key (none where the plot draws no names).
     pub(crate) fn laid(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
+        let attempt = |reserve: f64| diagnostic::collect(|| self.laid_reserving(c, book, strip_hidden, reserve));
+        let (mut laid, mut warned) = attempt(0.0);
+        // The x-ray's labels stay out of the next card: where they would pass half the gap to it, the plot gives up the
+        // width they pass it by, at rest as on hover. The narrower plot is measured again and may give up once more.
+        if let (Some(room), Ok(first)) = (self.room.right, &laid) {
+            let past = |laid: &Layout<Decisions>| {
+                let labels = scene::drawn(&laid.nodes, |role| matches!(role, scene::Role::Xray));
+                labels.iter().filter(|drawn| matches!(drawn.node.shape, scene::Shape::Text { .. })).map(|drawn| drawn.bounds.x2).fold(0.0, f64::max) - (c.width + room)
+            };
+            let (mut over, mut reserve) = (past(&first.0), 0.0);
+            for _ in 0..2 {
+                if over <= 0.0 {
+                    break;
+                }
+                reserve += over.ceil();
+                // A plot with no width left to give keeps the last layout that drew.
+                let (Ok(narrower), warnings) = attempt(reserve) else { break };
+                over = past(&narrower.0);
+                (laid, warned) = (Ok(narrower), warnings);
+            }
+        }
+        warned.into_iter().for_each(diagnostic::warn);
+        laid
+    }
+
+    /// [`Self::laid`] with `right_reserve` pixels more kept right of the plot.
+    fn laid_reserving(&self, c: &Constraints<Decisions>, book: &FontBook, strip_hidden: bool, right_reserve: f64) -> Result<(Layout<Decisions>, Vec<String>), Diagnostic> {
         if let Some(named) = crate::plot::named_layout::named(self, c, book, strip_hidden)? {
             return Ok((named, Vec::new()));
         }
@@ -148,7 +191,7 @@ impl PlotCard<'_> {
         };
         let canvas = canvas_hex(frame);
         let heading = (self.chart.title.is_some() || self.chart.subtitle.is_some() || self.cut.is_some()).then_some(Heading { chart_id: self.id, style: self.style, title: &frame.title, tier: self.title_width, cut: self.cut });
-        let env = |legend: Strip| Env { book, context: self.context, rule, card_padding: self.card_padding, x_inset, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false };
+        let env = |legend: Strip| Env { book, context: self.context, rule, card_padding: self.card_padding, x_inset, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend, strip_hidden, band, railless: false, right_reserve };
         let natural = plot_height(frame, crate::plot::bars::torn_growth(plane, frame.sizing.height), self.card_padding, c.width)?;
         // A horizontal bar's pane also grows to the height its categories need (`horizontal.rs`: `payload_height.max(derived)`).
         let natural = if plane.support().is_some() { natural.max(horizontal_floor(plane)?.unwrap_or(0.0)) } else { natural };
@@ -276,6 +319,9 @@ impl PlotCard<'_> {
             let (y, height) = c.align.y.map_or((natural.y, natural.height), |y| (y.start, y.end - y.start));
             planned = plan_at(self.chart, heading.as_ref(), cell, Rect { x, y, width, height }, &env(strip))?;
         }
+        // The plane the last plan drew for, where that is not the card's own.
+        let keyed = planned.keyed.clone();
+        let plane = keyed.as_deref().unwrap_or(plane);
         // The plan seated the ends a drawn line stands on, and the marks stand where its axes do.
         let line = line.zip(planned.x_pad).map(|(metrics, pad)| Metrics { pad, spill: planned.x_spill, ..metrics });
         c.height.resolve(self.id, natural, min_height)?;
@@ -288,6 +334,7 @@ impl PlotCard<'_> {
             let holds_value = layer.panels.iter().flatten().any(|datum| datum.y1 != datum.y0);
             crate::plot::bars::collapsed_bars(horizontal, (planned.plot.width, planned.plot.height), stroked, (self.id, cell.width), plane.rows(), holds_value)?;
         }
+        planned.reach = self.reach();
         let decisions = Decisions { legend: planned.legend_side() };
         let painted_warnings = std::cell::RefCell::new(Vec::new());
         let mirrored = plane.axis_styles().y[0].mirror;

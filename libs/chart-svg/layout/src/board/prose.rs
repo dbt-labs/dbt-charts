@@ -13,6 +13,7 @@
 //! at the columns its plan gives it, aligned in its spans. [`content_box`] is `compute_board_content_box`,
 //! with the band's height, the inline band's in place of the title's and the controls'.
 
+use bind::links::LinkContext;
 use board_model::board::{BoardBody, HtmlPolicy};
 use board_model::primitives::DividerStyle;
 use board_model::style::board::TextAlign;
@@ -23,7 +24,7 @@ use d3rs::py_float::py_fsum;
 use diagnostic::{diag, Diagnostic};
 use mdsvg::renderer::{BlockMetrics, SVGRenderer};
 use measure::shaped::FontBook;
-use mdparse::types::{AnyBlock, Document, Heading, SpanType};
+use mdparse::types::{is_board_path, is_folder_path, is_project_image, AnyBlock, Card, Document, Heading, SpanType};
 use regex::Regex;
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role};
 use std::sync::LazyLock;
@@ -35,7 +36,7 @@ use crate::geom::px;
 
 use crate::markdown_style::{
     case_blocks, case_words, char_ratio, compact_style, mdsvg_error, readable_measure, rewrite_images,
-    title_overrides, Overrides,
+    title_overrides, Overrides, Picture,
 };
 
 /// `column_packer.MIN_CHARS`: a span narrower than this is not a readable column.
@@ -120,6 +121,11 @@ pub struct Pictures<'a> {
     /// The filled words of each title or text whose template builds a project image path, to the first
     /// such path ([`templated_image`]): that title or text draws as the image's error alone.
     pub templated: &'a std::collections::BTreeMap<String, String>,
+    /// Where the host serves boards, which a [`Card`] links to.
+    pub links: Option<&'a LinkContext>,
+    /// Whether the words are a template's own, read for sizing before its data arrives: an image path in them may be cut
+    /// short, so one the host did not read is passed over.
+    pub unfilled: bool,
 }
 
 /// Why a project image a template builds is not embedded.
@@ -137,29 +143,61 @@ fn unresolved(url: &str, reason: &str) -> Diagnostic {
     diag::err_image_ref_unresolved(named, reason)
 }
 
-/// `image_assets.resolve_image_ref` for one image destination: a remote one passes untouched (nothing here fetches); an
-/// authored `data:` one must hold a measurable payload; a project one is the `data:` URI its host read, or the reason it
-/// could not. The error is reported in `diagnostics` and degraded to the text that stands where the image was
-/// (`rewrite_board_markdown_images`'s `report`).
-fn resolve_image(pictures: &Pictures, url: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<Result<String, String>, Diagnostic> {
+/// Why a folder path draws no card.
+const FOLDER_IMAGE: &str = "the path names a folder, and only a board has a card; write one board's path for each card";
+
+/// The card an image destination stands for: a board path, or the full URL of a board this host serves, in any of its
+/// projects. Its title is the alt text, else the board path's last segment read as words.
+fn card(pictures: &Pictures, url: &str, alt: &str) -> Result<Option<Picture>, Diagnostic> {
+    let (href, slug) = if is_board_path(url) {
+        (pictures.links.map_or_else(|| url.to_string(), |links| links.resolve(url)), url)
+    } else {
+        match pictures.links.and_then(|links| links.hosted_slug(url)).filter(|slug| is_board_path(slug)) {
+            Some(slug) => (url.to_string(), slug),
+            None => return Ok(None),
+        }
+    };
+    let title = if alt.trim().is_empty() { slug_words(slug)? } else { alt.to_string() };
+    let thumbnail = pictures.links.and_then(|links| links.thumbnail(&href));
+    Ok(Some(Picture::Card { card: Card { href, thumbnail }, title }))
+}
+
+/// `/ops/q1-hiring_plan.yml?team=x` as `Q1 hiring plan`.
+fn slug_words(slug: &str) -> Result<String, Diagnostic> {
+    let path = slug.split(['?', '#']).next().unwrap_or_default();
+    let name = path.rsplit('/').next().unwrap_or_default();
+    display_text::slug_to_text(mdparse::types::board_stem(name).unwrap_or(name)).map_err(diag::err_internal)
+}
+
+/// `image_assets.resolve_image_ref` for one image destination: a board is its [`card`]; a remote one passes untouched
+/// (nothing here fetches); an authored `data:` one must hold a measurable payload; a project one is the `data:` URI its host
+/// read, or the reason it could not. The error is reported in `diagnostics` and degraded to the text that stands where the
+/// image was (`rewrite_board_markdown_images`'s `report`).
+fn resolve_image(pictures: &Pictures, url: &str, alt: &str, diagnostics: &mut Vec<Diagnostic>) -> Result<Picture, Diagnostic> {
+    if let Some(card) = card(pictures, url, alt)? {
+        return Ok(card);
+    }
     let reason = if mdparse::types::is_local_image(url) {
-        match pictures.uris.get(url) {
-            Some(uri) => return Ok(Ok(uri.clone())),
-            None => pictures.failures.get(url).cloned().ok_or_else(|| diag::err_internal(format!("the host neither read nor reported unreadable the board text image {url:?}")))?,
+        match (pictures.uris.get(url), pictures.failures.get(url)) {
+            (Some(uri), _) => return Ok(Picture::Url(uri.clone())),
+            _ if pictures.unfilled => return Ok(Picture::Url(url.to_string())),
+            _ if is_folder_path(url) => FOLDER_IMAGE.to_string(),
+            (None, Some(reason)) => reason.clone(),
+            (None, None) => return Err(diag::err_internal(format!("the host neither read nor reported unreadable the board text image {url:?}"))),
         }
     } else if mdsvg::images::is_data_uri(url) {
         match mdsvg::images::data_uri_image_size(url) {
-            Ok(_) => return Ok(Ok(url.to_string())),
+            Ok(_) => return Ok(Picture::Url(url.to_string())),
             Err(gap) if gap.starts_with("mdsvg-rs: ") => return Err(mdsvg_error(gap)),
             Err(message) => format!("malformed image data: {message}"),
         }
     } else {
-        return Ok(Ok(url.to_string()));
+        return Ok(Picture::Url(url.to_string()));
     };
     let error = unresolved(url, &reason);
     let message = error.message().map_err(|e| diag::err_internal(format!("{e:?}")))?;
     diagnostics.push(error);
-    Ok(Err(display_text::language::tr("placard.image_error", None, &[("message", &message)]).map_err(diag::err_internal)?))
+    Ok(Picture::Text(display_text::language::tr("placard.image_error", None, &[("message", &message)]).map_err(diag::err_internal)?))
 }
 
 /// `file_refs.check_images_written_out`: the first project image the `rendered` words write that the `authored`
@@ -171,10 +209,10 @@ pub fn templated_image(authored: &str, rendered: &str) -> Option<String> {
     let authored_blocks = mdparse::parse(authored);
     let written: std::collections::BTreeSet<&str> = mdparse::types::image_urls(&authored_blocks)
         .into_iter()
-        .filter(|url| mdparse::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%"))
+        .filter(|url| is_project_image(url) && !url.contains("{{") && !url.contains("{%"))
         .collect();
     let rendered_blocks = mdparse::parse(rendered);
-    mdparse::types::image_urls(&rendered_blocks).into_iter().find(|url| mdparse::types::is_local_image(url) && !written.contains(url)).map(str::to_string)
+    mdparse::types::image_urls(&rendered_blocks).into_iter().find(|url| is_project_image(url) && !written.contains(url)).map(str::to_string)
 }
 
 /// `rewrite_board_markdown_images`' degradation of words whose template builds a project image path: the whole
@@ -211,7 +249,7 @@ fn title_blocks(title: &str, case: &LetterCase, pictures: &Pictures) -> Result<(
     let mut blocks = mdparse::parse(&format!("# {title}"));
     case_blocks(&mut blocks, case)?;
     let mut diagnostics = Vec::new();
-    rewrite_images(&mut blocks, &mut |url| resolve_image(pictures, url, &mut diagnostics))?;
+    rewrite_images(&mut blocks, &mut |url, alt| resolve_image(pictures, url, alt, &mut diagnostics))?;
     let heading = match blocks.first() {
         Some(AnyBlock::Heading(heading)) => Some(heading.clone()),
         _ => None,
@@ -254,7 +292,7 @@ pub fn own_width(style: &Style, title: Option<Reading<'_>>, kind: TitleKind, tex
     }
     if let Some(Reading::Words(source) | Reading::Template(source)) = text {
         let reads_data = matches!(text, Some(Reading::Template(_)));
-        let text = text_setup(style, source, book, pictures, trusted_raw)?;
+        let text = text_setup(style, source, book, Pictures { unfilled: reads_data, ..pictures }, trusted_raw)?;
         width = width.combine_max(ask(&text.renderer, &text.blocks, reads_data)?);
     }
     Ok(width)
@@ -278,7 +316,7 @@ pub fn text_setup<'a>(style: &Style, source: &str, book: &'a FontBook, pictures:
         Some((blocks, error)) => (blocks, vec![error]),
         None => (mdparse::parse(source), Vec::new()),
     };
-    rewrite_images(&mut blocks, &mut |url| resolve_image(&pictures, url, &mut diagnostics))?;
+    rewrite_images(&mut blocks, &mut |url, alt| resolve_image(&pictures, url, alt, &mut diagnostics))?;
     case_blocks(&mut blocks, &style.text.font.case)?;
     style_prose_headings(&mut blocks, &style.title.font.case, |level| md_style.get_heading_size(level), md_style.base_font_size)?;
     let char_px = char_ratio(book, &md_style)? * md_style.base_font_size;

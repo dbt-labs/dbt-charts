@@ -1110,3 +1110,24 @@ fn rewrite_text_images_surfaces_the_resolvers_refusal() {
     let got = rewrite_text_images("![a](/img/a.png)", |url| Err::<String, _>(url.to_string()));
     assert!(matches!(got, Err(TextImageError::Resolve(url)) if url == "/img/a.png"));
 }
+
+// --- What an image destination names ---
+
+#[test]
+fn an_image_destination_names_a_file_a_board_or_a_folder_by_its_spelling() {
+    use crate::types::{is_board_path, is_folder_path, is_project_image};
+    for board in ["/finance/spend", "spend", "../ops/hiring", "/finance/spend.yml?region=West", "spend.md#top", "/a.b/spend"] {
+        assert!(is_board_path(board) && !is_folder_path(board) && !is_project_image(board), "{board}");
+    }
+    for folder in ["/finance/", "/", "ops/?a=1"] {
+        assert!(is_folder_path(folder) && !is_board_path(folder) && !is_project_image(folder), "{folder}");
+    }
+    // A suffix that is no board's stays an image, for its reader to refuse by name.
+    for image in ["logo.png", "/assets/Brand.SVG", "scan.tiff", "?a=1", ".png"] {
+        assert!(is_project_image(image) && !is_board_path(image) && !is_folder_path(image), "{image}");
+    }
+    for other in ["https://example.com/spend", "//example.com/spend", "data:image/png;base64,AAAA"] {
+        assert!(!is_board_path(other) && !is_folder_path(other) && !is_project_image(other), "{other}");
+    }
+    assert!(!is_board_path("cursor://file/spend") && !is_folder_path("cursor://file/"));
+}

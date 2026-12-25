@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heatmap's or map's strip key spells its two ends as a horizontal axis does, so trillions read `3trn` and hundred thousands `200k … 800k` instead of every digit.
+time: 2026-12-24T12:00:00.000000-08:00

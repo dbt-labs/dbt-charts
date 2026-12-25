@@ -226,7 +226,7 @@ fn cell_label_face(chart: &HeatmapChart, placed: &Placed<'_>) -> Result<(CellLab
         ),
         None => {
             let text = &placed.style.charts.marks.text.font;
-            (CellLabelFace { family: text.family.as_ref().to_string(), size: text.size, weight: "400".to_string(), slant: None, dx, dy, neutral }, None)
+            (CellLabelFace { family: text.family.as_ref().to_string(), size: text.size, weight: crate::table::css_weight(&text.weight), slant: None, dx, dy, neutral }, None)
         }
     })
 }
@@ -389,7 +389,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             }
         }
     }
-    // A faceted heatmap's y axis never reads `labels.visible` or `ticks.visible`, though its caption does.
+    // A faceted heatmap's y axis labels never read `labels.visible`, though its caption does.
     let y_parts_authored_off = chart.cartesian.multiples.is_some() && p.y_ladder.labels_visible() == Some(&Engine::Value(false)) && p.y_ladder.ticks_shown() == Some(TicksShown::No);
     if chart.cartesian.multiples.is_some() {
         p.y_ladder = p.y_ladder.ignoring_visibility();
@@ -535,15 +535,17 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     if d3rs::predefined_formats::PREDEFINED_NATIVE.contains(&format.spec.as_str()) {
         return Ok(failed(diag::err_format_native_in_chart_slot(format.spec.clone(), "style.tooltip.format", crate::formats::non_native_names())));
     }
+    let written = crate::rows::recorded_places(&dataset.cell_text, &[color_field]);
+    let cell_format = placed.recorded_hover(format.clone(), written);
     // An authored `labels.format` resolves over the color values, else the labels take the tooltip's
     // format, a house percent trimming its trailing zero.
     let label_format = match (drawn, labels.base.format.as_ref().filter(|_| !date_color)) {
         (false, _) => None,
         (true, Some(spec)) => {
             let own = authored_over(&[Tri::Value(spec)]).expect("a set `format:` reads as a format");
-            Some(column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), &values)?)
+            Some(column_format(Kind::Number, Tiers { own: Some(&own), ..Tiers::default() }, p.formats(context), None, Some(Notation::Narrative), &values)?.recorded(written))
         }
-        (true, None) => Some(format.trimmed_house_percent().unwrap_or_else(|| format.clone()).with_register(Notation::Narrative)),
+        (true, None) => Some(cell_format.trimmed_house_percent().unwrap_or_else(|| cell_format.clone()).with_register(Notation::Narrative)),
     };
     let (label_face, label_ink) = match drawn.then(|| cell_label_face(chart, placed)).transpose()? {
         Some((face, ink)) => (Some(face), ink),
@@ -557,7 +559,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
     let mut legend_order_of = Vec::new();
     let mut wrap_entries = Vec::new();
     let mut unresolved = None;
-    let (coloring, gradient_labels) = if categorical {
+    let (coloring, gradient_labels, key_format) = if categorical {
         let (domain, null_is_js) = if flat { (vec![String::new()], false) } else { category_domain(&source, color_field) };
         null_entry = Some(null_is_js);
         let mut slots = Vec::new();
@@ -628,12 +630,17 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         if let (None, Some(error)) = (&pattern, crate::category_colors::indistinct(placed.public_id, named, &fills, &fix)) {
             return Ok(failed(error));
         }
-        (HeatColoring::Categories { domain, fills }, Vec::new())
+        (HeatColoring::Categories { domain, fills }, Vec::new(), None)
     } else if dated {
         let (lo, hi, aware) = date_color_extent(&dataset.schema, &rows, color_field).map_err(diag::err_internal)?;
         date_aware = aware;
         let ends = authored_values.map(|values| values.iter().map(|value| d3rs::js_date::parse_days(value).unwrap_or(f64::NAN)).collect());
-        (HeatColoring::Dates { scale: ContinuousColor::dates(&d3rs::vega_schemes::YELLOWGREENBLUE, lo, hi, aware), ends }, Vec::new())
+        let scale = ContinuousColor::dates(&d3rs::vega_schemes::YELLOWGREENBLUE, lo, hi, aware);
+        let scale = match crate::temporal::color_periods(context, &rows, color_field).filter(|_| !aware) {
+            Some((grain, starts)) => scale.bucketed(grain, starts),
+            None => scale,
+        };
+        (HeatColoring::Dates { scale, ends }, Vec::new(), None)
     } else {
         let legend_drawn = derived.key_visible;
         let config = chart.style.cartesian.painted.color.base.gradient.as_ref().ok_or_else(|| diag::err_internal("a heatmap's style holds `color.gradient`"))?;
@@ -641,8 +648,8 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
         // The bar ticks as a value axis over the column does. Over a column declaring no format, a hover format the author wrote
         // is the bar's too, its digits alone.
         let key_format = if declared_color.is_none() && placed.authored("tooltip_format") { format.digits_only() } else { column_key_format(board, query, color_field, p.formats(context))? };
-        let gradient_labels = legend_numerals(context, &key_format, &ticks)?;
-        (HeatColoring::Gradient { min, max, ticks, colors }, gradient_labels)
+        let gradient_labels = legend_numerals(context, &key_format, &ticks, true)?;
+        (HeatColoring::Gradient { min, max, ticks, colors }, gradient_labels, Some(key_format))
     };
     // A date x draws its own calendar ladder; divide labels are for a category x of time buckets.
     if label_divides && x_grain.is_some() {
@@ -674,17 +681,13 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
             strip_key = false;
         }
     }
-    // The strip steps a sequential pattern ramp over a numeric color, and prints its two ends beside the mark in the column's datum
-    // format (`datum_format`: the column's declared format, then its type default, then the board's).
+    // The strip steps a sequential pattern ramp over a numeric color, and prints its two ends in the color bar's format, spelled as a horizontal axis spells them.
     let strip_ends = if strip_key {
-        let HeatColoring::Gradient { min, max, .. } = &coloring else {
+        let (HeatColoring::Gradient { min, max, .. }, Some(key_format)) = (&coloring, &key_format) else {
             return Err(diag::err_internal("a strip key keys a numeric color"));
         };
-        let cells: Vec<Option<&serde_json::Number>> = dataset.rows.iter().map(|row| row.get(color_field).and_then(Value::as_number)).collect();
-        let tiers = Tiers { column: declared_color.as_ref(), inferred: crate::formats::inferred_number_format(color_field, &cells), ..Tiers::default() };
-        let datum = column_format(Kind::Number, tiers, p.formats(context), None, Some(Notation::Narrative), &values)?;
-        let end = |value: f64| crate::value_labels::format_mark_label(context, Some(&datum), value, datum.is_house_si()).map_err(diag::err_internal);
-        Some([end(*min)?, end(*max)?])
+        let [low, high] = <[_; 2]>::try_from(legend_numerals(context, key_format, &[*min, *max], false)?).map_err(|_| diag::err_internal("a numeral per end"))?;
+        Some([low.as_ref().to_string(), high.as_ref().to_string()])
     } else {
         None
     };
@@ -747,7 +750,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                 HeatColoring::Gradient { colors, .. } => {
                     let value = row_num(row, color_field).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color number"))?;
                     let shown = label_format.as_ref().map(|format| format.paint_label(locale, value).map(LabelText::Text)).transpose()?;
-                    (Some(colors.fill(value)), format.paint_hover(locale, value)?, shown)
+                    (Some(colors.fill(value)), cell_format.paint_hover(locale, value)?, shown)
                 }
                 HeatColoring::Dates { scale, .. } => {
                     let day = row.get(color_field).and_then(date_cell_day).ok_or_else(|| diag::err_internal("a kept heatmap row carries its color date"))?;
@@ -790,7 +793,7 @@ pub fn bind(id: &ChartId, chart: &HeatmapChart, board: &Board, run: &RunResult, 
                 Some(format) => match (&labels.base.field, shown) {
                     (None, shown) => shown,
                     // `labels.field`'s column prints whatever the cell's own color, a blank cell nothing.
-                    (Some(field), _) => field_text(row.get(field), field, label_is_text, |number| format.paint_label(locale, number).map_err(String::from)).map_err(Diagnostic::refused)?.map(LabelText::Text),
+                    (Some(field), _) => field_text(row.get(field), field, label_is_text, |number| format.own_letters().paint_label(locale, number).map_err(String::from)).map_err(Diagnostic::refused)?.map(LabelText::Text),
                 }
                 .map(|text| CellLabel { text, names_series: labels.base.field.is_none() && matches!(coloring, HeatColoring::Categories { .. }), states_value: labels.base.field.is_none(), ink: patch.label_color.clone().or_else(|| label_ink.clone()), weight: patch.label_weight.clone() }),
             };

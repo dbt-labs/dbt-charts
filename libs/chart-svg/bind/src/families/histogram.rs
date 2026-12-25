@@ -96,13 +96,13 @@ fn nominal_color(cells: &[Option<&str>], xs: &[Option<f64>], palette: &[String],
         series.push(Series { key: SeriesKey::Value(Key::Null), display: "null".to_string(), slot: 0, rung: None, paint: Paint::Solid(TRANSPARENT), ink: TRANSPARENT, authored: None, gray: false });
     }
     let base = series.len();
-    for (name, fill) in names.iter().zip(fills) {
+    for (slot, (name, fill)) in names.iter().zip(fills).enumerate() {
         let paint = color::parse_css_color(&fill).map_err(diag::err_internal)?;
         let ink = color::label_ink(&hex(paint), &canvas, board_ink).map_err(diag::err_internal)?;
         series.push(Series {
             key: SeriesKey::Value(Key::Text(name.clone())),
             display: name.clone(),
-            slot: 0,
+            slot,
             rung: None,
             paint: Paint::Solid(paint),
             ink: color::parse_css_color(&ink).map_err(diag::err_internal)?,
@@ -262,7 +262,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
     let x_kind = match span {
         Some((start, stop)) => {
             let edges: Vec<f64> = if unit_bins { bins.iter().map(|bin| bin.x0).collect() } else { bins.iter().map(|bin| bin.x0).chain([stop]).collect() };
-            let mut rungs = x_format.label_unbaked(context, &context.number_locale, edges, &x_labeling, false)?;
+            let mut rungs = x_format.label_unbaked(context, &context.number_locale, edges, &x_labeling)?;
             if unit_bins {
                 rungs.iter_mut().for_each(|rung| rung.value += 0.5);
             }
@@ -388,6 +388,12 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         }
         None => None,
     };
+    // A theme that binds `palettes.fill_category` patterns a nominal `color:` the chart authors no `pattern:` for (`identity_series`).
+    let nominal_color = matches!(typed_color, Some((_, VegaType::Nominal))).then_some(color_field).flatten();
+    let identity = crate::pattern::identity_series(placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY), chart.pattern.pattern.as_ref().map(|column| column.as_str()), nominal_color, &[x_field], false, 0);
+    let pattern = identity
+        .map(|series| cartesian::identity_pattern(placed, Some(dataset), series, (&placed.style.charts.bar.pattern, placed.own.charts.bar.pattern.color.as_ref()), &hex(derived.frame.canvas)))
+        .transpose()?;
     let series_of = |row: usize| colored.as_ref().map_or(0, |colored| colored.of_row[row]);
     let series_count = colored.as_ref().map_or(1, |colored| colored.series.len());
     // A bin's hover card stacks a count per series: one reads as prose, several read down as a column.
@@ -471,7 +477,7 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         panel_x: Vec::new(),
         cell_axes: false,
         // A count axis bakes no ladder, so no tick label is composed into it.
-        y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: y_estimate, labeling: y_labeling, ordinal: false }), title: y_shown }],
+        y: vec![Scale { kind: ScaleKind::Linear(ValueAxis { domain: y_domain, format: y_format, composed: y_labeling.label_expr, estimate: y_estimate, labeling: y_labeling, ordinal: false, printer: bound::RungPrinter::Unbaked }), title: y_shown }],
         panels: Panels::Single,
         series,
         layers: vec![MarkLayer { mark: Mark::Bins, y_scale: 0, panels: vec![datums], labels: None, name: String::new(), sliced: true }],
@@ -491,10 +497,10 @@ pub fn bind(id: &ChartId, chart: &BarChart, board: &Board, run: &RunResult, plac
         gradient,
         magnitude_colored: crate::channels::magnitude_colored(placed.chart, placed.own, dataset, color_field)?,
         layer_gradients: Vec::new(),
-        pattern: None,
+        pattern,
         view: None,
         held: None,
-        mark_style: MarkStyle { points: None, bars: None, link: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), link_open: link.map_or(LinkOpen::Page, |(_, open)| open), paints_nothing }) },
+        mark_style: MarkStyle { points: None, bars: None, link: None, bins: Some(BinStyle { radius, band_width, border: bar.border.color.as_ref().to_string(), border_width: bar.border.width, link_open: link.map_or(LinkOpen::Page, |(_, open)| open), paints_nothing }) },
     })
     .map_err(bound::Invalid::within("histogram plot"))?;
     Ok(bound::Chart { title, subtitle, frame, family: Ok(bound::Family::Cartesian(bound::Cartesian::Plane(Box::new(plot)))) })

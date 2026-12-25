@@ -12,7 +12,7 @@ use board_model::style::font::LetterCase;
 use board_model::style::style::Style;
 use diagnostic::{diag, refuse, Diagnostic};
 use mdsvg::style::{Style as MdsvgStyle, TextAlign as MdAlign};
-use mdparse::types::{AnyBlock, Heading, OrderedList, Paragraph, Span, SpanType, UnorderedList};
+use mdparse::types::{AnyBlock, Card, Heading, OrderedList, Paragraph, Span, SpanType, UnorderedList};
 use measure::fonts::css_weight_axis;
 use measure::shaped::{Font, FontBook};
 use model_core::Engine;
@@ -104,28 +104,44 @@ pub fn case_blocks(blocks: &mut [AnyBlock], case: &LetterCase) -> Result<(), Dia
     Ok(())
 }
 
+/// What an image's destination resolves to: the URL to draw, the board it is a card of, or the text that stands where a
+/// bad image was.
+pub enum Picture {
+    Url(String),
+    Card { card: Card, title: String },
+    Text(String),
+}
+
+type Resolve<'r> = &'r mut dyn FnMut(&str, &str) -> Result<Picture, Diagnostic>;
+
 /// `image_assets.rewrite_markdown_images` over parsed blocks: each image span or standalone image block (at any depth) goes
-/// through `resolve`. A destination it gives back replaces the image's; an error marker replaces the image with plain
-/// text where it stood (an image block becomes a paragraph of it), which is how a bad image degrades. An `Err` from
-/// `resolve` itself ends the rewrite.
-pub fn rewrite_images(blocks: &mut [AnyBlock], resolve: &mut dyn FnMut(&str) -> Result<Result<String, String>, Diagnostic>) -> Result<(), Diagnostic> {
-    fn spans(spans: &mut [Span], resolve: &mut dyn FnMut(&str) -> Result<Result<String, String>, Diagnostic>) -> Result<(), Diagnostic> {
+/// through `resolve`, by its destination and alt. A [`Picture::Text`] replaces the image with plain text where it stood (an
+/// image block becomes a paragraph of it), which is how a bad image degrades. An `Err` from `resolve` itself ends the rewrite.
+pub fn rewrite_images(blocks: &mut [AnyBlock], resolve: Resolve<'_>) -> Result<(), Diagnostic> {
+    fn spans(spans: &mut [Span], resolve: Resolve<'_>) -> Result<(), Diagnostic> {
         for span in spans {
             let Some(url) = span.url.as_deref().filter(|_| span.span_type == SpanType::Image) else { continue };
-            match resolve(url)? {
-                Ok(resolved) => span.url = Some(resolved),
-                Err(marker) => *span = Span::new(marker, SpanType::Text, None, None),
+            match resolve(url, &span.text)? {
+                Picture::Url(resolved) => span.url = Some(resolved),
+                Picture::Card { card, title } => {
+                    span.card = Some(card);
+                    span.text = title;
+                }
+                Picture::Text(marker) => *span = Span::new(marker, SpanType::Text, None, None),
             }
         }
         Ok(())
     }
     for block in blocks {
         match block {
-            AnyBlock::ImageBlock(image) => {
-                if let Err(marker) = resolve(&image.url)?.map(|resolved| image.url = resolved) {
-                    *block = AnyBlock::Paragraph(Paragraph { spans: vec![Span::new(marker, SpanType::Text, None, None)] });
+            AnyBlock::ImageBlock(image) => match resolve(&image.url, &image.alt)? {
+                Picture::Url(resolved) => image.url = resolved,
+                Picture::Card { card, title } => {
+                    image.card = Some(card);
+                    image.alt = title;
                 }
-            }
+                Picture::Text(marker) => *block = AnyBlock::Paragraph(Paragraph { spans: vec![Span::new(marker, SpanType::Text, None, None)] }),
+            },
             AnyBlock::Paragraph(Paragraph { spans: run }) | AnyBlock::Heading(Heading { spans: run, .. }) => spans(run, resolve)?,
             AnyBlock::Blockquote(quote) => rewrite_images(&mut quote.blocks, resolve)?,
             AnyBlock::UnorderedList(UnorderedList { items }) | AnyBlock::OrderedList(OrderedList { items, .. }) => {

@@ -156,3 +156,27 @@ def test_link_under_a_reserved_prefix_that_matches_no_view_still_warns(
 ) -> None:
     result = _validate(tmp_path, local_project, "/data/a/b/c/d/e/f")
     assert len(_target_warnings(result)) == 1
+
+
+def test_a_card_of_a_missing_board_warns_as_a_link_does(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    project = local_project(tmp_path)
+    project.write_text("charts/eng/spend.yml", _EMPTY_BOARD)
+    project.write_text("charts/img/logo.svg", "<svg width='1' height='1'/>")
+    project.write_text(
+        "charts/eng/index.yml",
+        "text: |\n"
+        "  ![Here](spend) ![Gone](/gone?a=1) ![Logo](/img/logo.svg)\n\n"
+        '  {% for b in glob_boards("*") %}![{{ b.title }}]({{ b.path }}) {% endfor %}\n'
+        "rows:\n"
+        "  - title: '![No plan](/no-plan)'\n"
+        "    text: '![Also gone](also-gone)'\n",
+    )
+    result = validate(Path("charts/eng/index.yml"), project=project)
+    assert result.success is True
+    messages = _target_warnings(result)
+    assert len(messages) == 3
+    assert any("'no-plan'" in m and " at title " in m for m in messages)
+    assert any("'eng/also-gone'" in m and " at text " in m for m in messages)
+    assert any("'gone'" in m and "/gone?a=1" in m for m in messages)

@@ -285,10 +285,10 @@ pub fn bind_point_map(id: &ChartId, chart: &PointMapChart, board: &Board, run: &
     let link = crate::links::chart_link(geo.shared.base.link.as_ref(), crate::links::automatic(run, public), board)?.filter(|_| !layered);
     // Only a query yields a row, and a chart with no row returned above.
     let query = query.ok_or_else(|| diag::err_internal(format!("chart {id} bound a row with no query")))?;
-    let size_format = size_field.map(|size| crate::geoshape::datum_label_format(board, Some(query), placed, size, raw)).transpose()?;
+    let size_format = size_field.map(|size| crate::geoshape::datum_label_format(board, Some(query), placed, size, raw, &dataset.cell_text)).transpose()?;
     let color_field = geo.color.as_ref().map(|c| c.as_str()).filter(|f| !f.is_empty());
     let magnitude_colored = crate::channels::magnitude_colored(placed.chart, placed.own, dataset, color_field)?;
-    let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field, albers: projection_type == "albersUsa", named: (named, size_format), link, raw };
+    let marks = Marks { board, run, placed, scales, query, schema: &dataset.schema, text: &dataset.cell_text, fields, size_field, collapse: chart.collapse, conditional: &conditional, labels: &geo.labels.field_labels, color_field, albers: projection_type == "albersUsa", named: (named, size_format), link, raw };
     let Drawn { points, fit_points, color_key, size_key, excess_categories, legend_warning } = marks.bind(context, &all_rows)?;
     diagnostics.extend(legend_warning);
     // `named` names points by their `size:`, and a map with none has nothing to rank; a `size_key` keys that field's scale.
@@ -419,10 +419,11 @@ fn themed_legend(placed: &Placed) -> Result<LegendStyleBase, Diagnostic> {
 }
 
 /// Vega's own legend faces over the theme's font family: `charts.key.legend` with every leaf the engine's `vega_default_legend`
-/// replaces (10 px black labels, 11 px bold black title, no symbol limit, no authored values) and the label offset.
+/// replaces (size, ink, title weight, limits) and the label offset.
 fn vega_faces(placed: &Placed, label_offset: f64) -> Result<LegendStyleBase, Diagnostic> {
     let themed = themed_legend(placed)?;
     let mut base = placed.style.charts.key.legend.base.clone();
+    let label_weight = themed.label.element.font.weight.clone();
     base.label.element.font.family = themed.label.element.font.family;
     base.title.element.font.family = themed.title.element.font.family;
     base.direction = Engine::Rule(Auto::Auto);
@@ -435,10 +436,10 @@ fn vega_faces(placed: &Placed, label_offset: f64) -> Result<LegendStyleBase, Dia
     base.label.max_width = None;
     base.label.element.padding = label_offset;
     let ink = Color::try_from("#000").map_err(diag::err_internal)?;
-    for (element, size, weight) in [(&mut base.label.element, 10.0, 400.0), (&mut base.title.element, 11.0, 700.0)] {
+    for (element, size, weight) in [(&mut base.label.element, 10.0, label_weight), (&mut base.title.element, 11.0, FontWeightValue::Number(700.0))] {
         element.font.color = ink.clone();
         element.font.size = size;
-        element.font.weight = FontWeightValue::Number(weight);
+        element.font.weight = weight;
         element.font.style = FontSlant::Normal;
         element.font.decoration = TextDecoration::None;
     }
@@ -556,6 +557,7 @@ struct Marks<'a> {
     scales: &'a [CategoryColorScale],
     query: &'a board_model::ids::QueryId,
     schema: &'a column_types::ColumnTypes,
+    text: &'a [column_types::CellRow],
     fields: Option<(&'a str, &'a str)>,
     size_field: Option<&'a str>,
     collapse: bool,
@@ -662,7 +664,7 @@ impl Marks<'_> {
                 // A count keys whole numbers.
                 let mut values = d3rs::ticks::legend_ticks(0.0, size_scale.domain.bounds().1, 5, Some(1.0));
                 values.retain(|&count| count > 0.0);
-                let labels = legend_numerals(context, &size_scale.format, &values)?;
+                let labels = legend_numerals(context, &size_scale.format, &values, true)?;
                 (values, labels)
             } else {
                 size_scale.ladder(context)?
@@ -694,7 +696,10 @@ impl Marks<'_> {
         let hover_format = |field: Option<&str>| -> Result<_, Diagnostic> {
             let declared = field.map(|field| declared_column_format(self.board, Some(self.query), &[field], formats, false)).transpose()?.flatten();
             let measured: Vec<f64> = field.map(|field| self.raw.iter().filter_map(|row| row.get(field)).filter_map(|cell| cell.as_f64()).filter(|v| *v >= 0.0).collect()).unwrap_or_default();
-            crate::support_table::reject_native(column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, Some(hover_register(1)), &measured)?, "style.tooltip.format")
+            crate::support_table::reject_native(column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, Some(hover_register(1)), &measured)?, "style.tooltip.format").map(|format| {
+                let written = field.map_or(0, |field| crate::rows::recorded_places(self.text, &[field]));
+                self.placed.recorded_hover(format, written)
+            })
         };
         let tooltip = hover_format(size_field)?;
         let color_format = hover_format(color_field)?;
@@ -889,7 +894,7 @@ mod tests {
         assert_eq!(labels.last().unwrap().as_ref(), "30");
         let (_, labels) = linear(4_500_000.0).ladder(context).unwrap();
         assert_eq!(labels.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), vec!["1,000,000", "2,000,000", "3,000,000", "4,000,000"]);
-        let counts = legend_numerals(context, &linear(1.0).format, &[500.0, 1000.0]).unwrap();
+        let counts = legend_numerals(context, &linear(1.0).format, &[500.0, 1000.0], true).unwrap();
         assert_eq!(counts.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), vec!["500", "1,000"]);
     }
 

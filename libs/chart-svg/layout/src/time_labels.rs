@@ -609,13 +609,8 @@ pub fn resolve_temporal_labels(context: &bind::context::Context,
 /// (`"2024 Jan"`, `"2024 Q1"`). A label with no context row (row2 empty,
 /// e.g. an inner tick, or the bare `year` vocabulary) is returned as-is.
 pub fn inline_label(label: &TemporalLabel, format_tu: TimeUnit) -> String {
-    if label.row2.is_empty() {
-        return label.row1.clone();
-    }
-    match format_tu {
-        TimeUnit::YearWeek | TimeUnit::YearMonthDate => format!("{} {}", label.row1, label.row2),
-        _ => format!("{} {}", label.row2, label.row1),
-    }
+    let context_first = !matches!(format_tu, TimeUnit::YearWeek | TimeUnit::YearMonthDate);
+    bind::temporal::one_line((label.row1.clone(), label.row2.clone()), context_first)
 }
 
 /// A steep tilt: an authored angle of 90 degrees or more.

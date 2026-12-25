@@ -1984,6 +1984,19 @@
     no color field to pin. The pin is ignored.
   summary: Fired when a category_colors pin names a field no chart colors by.
   docs_topic: charts
+- code: WARN-COLOR-TOKEN-FOLLOWS-INK
+  level: warning
+  title: A hued color token draws as the theme's ink
+  template: '`{path}` names {token!r}, a hue the theme''s one-ink palette does not have, so it
+    draws as the ink.'
+  fix: Leave the color to the theme, or name a slot such as `category[1]`. Author a hex to keep
+    an exact color.
+  doc: Fired when a board or chart `style:` names a hue such as `category.blue.dark` that its role's
+    palette has no alias for, and that palette is all ink, as a one-ink theme's `category` palette is.
+    The token draws as the ink, variant and all, the same as `category[N]`; a series colored by it is
+    told apart by its pattern. An authored hex draws as written.
+  summary: Fired when a hued color token draws as a one-ink theme's ink.
+  docs_topic: charts
 - code: ERR-CATEGORY-COLOR-PALETTE-EXHAUSTED
   level: error
   title: An authored category_colors field has more values than the palette has swatches
@@ -2075,8 +2088,8 @@
   template: Link {link!r} at {field_path} points at {slug!r}, which is not a board in this
     project.
   fix: Write the slug of an existing board as a root-relative path, such as '/user-360'.
-  doc: Fired by validation when a chart, table-column or footer `link:` resolves to a board
-    that no board file in the project (installed packages included) provides. The board still
+  doc: Fired by validation when a chart, table-column or footer `link:`, or a board card
+    in `title:` or `text:` (`![Title](/board)`), resolves to a board that no board file in the project (installed packages included) provides. The board still
     saves and renders, but clicking the link lands on a 404. Links to other sites, variable-only
     links, links the built-in data views serve, and links whose path holds a `{{ }}` template
     are not checked.

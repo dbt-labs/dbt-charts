@@ -1,0 +1,3 @@
+kind: Features
+body: An image in a board's `title:` or `text:` whose path is a board, as in `![Revenue](/finance/revenue)`, draws a card of it, a thumbnail and title linked to the board, inline or in a table cell.
+time: 2026-12-23T19:00:00.000000-08:00

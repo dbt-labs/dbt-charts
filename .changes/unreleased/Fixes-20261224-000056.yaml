@@ -1,0 +1,3 @@
+kind: Fixes
+body: A chart's hover value scale no longer breaks a gridline beside a label that the line never touches.
+time: 2026-12-24T00:00:56.821406-08:00

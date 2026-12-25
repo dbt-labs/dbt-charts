@@ -89,7 +89,7 @@ fn stack_segment(role: Role, (x, w): (f64, f64), (top, bottom): (f64, f64), (sta
 /// axis adds the invisible rule layer a mirror draws after the marks: a rule per segment at the bin's
 /// center and the segment's own count (the rules do not stack), described as its bar, stroked in the segment's
 /// fill on a colored chart and in the count labels' ink otherwise.
-pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], size: Size, group: &str) -> Result<Vec<Node>, Diagnostic> {
+pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], size: Size, (group, chart_id): (&str, &str)) -> Result<(Vec<Node>, Option<Node>), Diagnostic> {
     if marks.mark != Mark::Bins {
         return Err(diag::err_internal(format!("bins painting a {:?} layer", marks.mark)));
     }
@@ -98,6 +98,15 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
     };
     let y = &linear(&plot.y()[marks.y_scale], "y")?.domain;
     let mirrored = plot.axis_styles().y[marks.y_scale].mirror;
+    let patterns = crate::plot::patterns::plan(plot, chart_id)?;
+    let paints = crate::plot::patterns::series_paints(&patterns, plot)?;
+    // One tile size fits the narrowest bin, as a bar chart's fits its narrowest bar.
+    if let Some(widest) = datums.chunk_by(|a, b| a.row == b.row).map(|stack| match stack[0].x {
+        Pos::Span(start, end) => linear(plot.x(), "x").map(|x| bucket_bar_extent(pixel(&x.domain, start, 0.0, size.width), pixel(&x.domain, end, 0.0, size.width), style.band_width).1),
+        _ => Ok(f64::INFINITY),
+    }).collect::<Result<Vec<_>, _>>()?.into_iter().reduce(f64::min) {
+        patterns.fit_tiles(widest);
+    }
     let (mut bars, mut ghosts) = (Vec::new(), Vec::new());
     for stack in datums.chunk_by(|a, b| a.row == b.row) {
         // A bin stands on a numeric x; a plot over no numbers has none to draw.
@@ -118,24 +127,30 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
                 continue;
             }
             let fill = plot.series()[datum.series].paint.rgba();
+            let edges = (pixel(y, datum.y1, size.height, 0.0), pixel(y, datum.y0, size.height, 0.0));
             // A transparent series (a nominal color's null) is unfilled.
-            let fill = if fill.3 == 0.0 {
-                "none".to_string()
+            let mark = if fill.3 == 0.0 {
+                None
             } else if fill.3 != 1.0 {
                 return Err(diag::err_internal(format!("a translucent bin fill {fill:?}")));
             } else {
-                dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2)
+                Some(paints[datum.series].for_mark(width.min(edges.1 - edges.0), "none", 0.0))
             };
+            let fill = mark.as_ref().map_or("none".to_string(), |mark| mark.fill.clone());
             let attrs = Attrs::new()
                 .set("fill", fill.as_str())
-                .set("stroke-width", "0")
+                .quick_some("data-dbt-ink", mark.as_ref().and_then(|mark| mark.ink.as_deref()));
+            let attrs = if mark.is_some() && style.border_width > 0.0 {
+                attrs.set("stroke", style.border.as_str()).num("stroke-width", style.border_width)
+            } else {
+                attrs.set("stroke-width", "0")
+            }
                 .extend(aria_attrs(Some(&datum.tooltip.text()), ItemRole::Bar).map_err(diag::err_internal)?);
             let role = Role::Mark { layer, series: None, datum: Some(datum.row.0) };
-            let edges = (pixel(y, datum.y1, size.height, 0.0), pixel(y, datum.y0, size.height, 0.0));
             bars.push(linked(datum.href.as_ref(), style.link_open, stack_segment(role, (left, width), edges, (stack_top, radius), attrs)));
             if mirrored {
                 let stroke = if matches!(plot.series()[datum.series].key, SeriesKey::Value(_)) {
-                    fill.clone()
+                    mark.as_ref().and_then(|mark| mark.ink.clone()).unwrap_or_else(|| fill.clone())
                 } else {
                     let Some(labels) = &plot.axis_styles().y[marks.y_scale].labels else {
                         return Err(diag::err_internal("a mirrored count axis with no labels"));
@@ -156,5 +171,5 @@ pub fn bins(plot: &Plane, layer: usize, marks: &MarkLayer, datums: &[Datum], siz
             .map_err(diag::err_internal)?;
         nodes.push(ghost_layer(rules).map_err(diag::err_internal)?);
     }
-    Ok(nodes)
+    Ok((nodes, patterns.finish(true)?))
 }

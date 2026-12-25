@@ -275,6 +275,7 @@ impl AxisLadder<'_> {
             chart_id: chart_id.to_string(),
             family: font_family,
             column_forming,
+            reversed: self.reverse() || self.domain().is_some_and(|(low, high)| low > high),
             label_expr: self.labels_expr().is_some(),
             tabular,
             start_anchored: d3rs::numeral_scale::render_align(align, edge, fallback) == Some("left"),
@@ -316,10 +317,6 @@ impl AxisLadder<'_> {
         if self.ignores_visibility {
             let total = std::sync::Arc::make_mut(&mut resolved.total);
             total.charts.axis.labels.visible = Engine::Value(true);
-            if !total.charts.axis.ticks.visible {
-                total.charts.axis.ticks.rest.length = 0.0;
-                total.charts.axis.ticks.visible = true;
-            }
         }
         let above = self.merged.y(|p| p.labels.position.as_ref());
         // A horizontal ruler's labels sit below it whatever `labels.position` says: the engine's

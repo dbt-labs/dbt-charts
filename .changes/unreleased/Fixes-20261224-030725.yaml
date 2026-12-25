@@ -1,0 +1,3 @@
+kind: Fixes
+body: "Hovering a `multiples:` panel shows a single chart's card; Stark bolds the hovered row; combo cards key lines."
+time: 2026-12-24T03:07:25.445272-08:00

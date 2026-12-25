@@ -138,12 +138,12 @@ pub enum DataAsOf {
     At { instant: String },
 }
 
-/// The host's `{root, current_board_slug, origin}` when it serves boards (`Served`), else `Unserved`.
+/// The host's `{root, current_board_slug, origin, thumbnail_origin}` when it serves boards (`Served`), else `Unserved`.
 #[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
 #[derive(Clone)]
 pub enum LinkContext {
     Unserved {},
-    Served { root: String, current_board_slug: String, origin: String },
+    Served { root: String, current_board_slug: String, origin: String, thumbnail_origin: String },
 }
 
 /// The rows of the queries a colored chart reads under the board's variable defaults, which rank the category colors:
@@ -254,7 +254,7 @@ pub struct RunFacts {
 #[pymethods]
 impl RunFacts {
     #[new]
-    #[pyo3(signature = (*, datasets, truncations, chart_errors, link_facts, x_date_ranges, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, geo, default_view, focused_item=None, query_errors=None, listings=None, linked_legends))]
+    #[pyo3(signature = (*, datasets, truncations, chart_errors, link_facts, x_date_ranges, variables, clock, link_context, host, images, image_failures, builtins, derived_formats, derived_descriptions, geo, default_view, focused_item=None, query_errors=None, listings=None, linked_legends))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         datasets: Datasets,
@@ -270,6 +270,7 @@ impl RunFacts {
         image_failures: std::collections::BTreeMap<String, String>,
         builtins: &Bound<'_, pyo3::types::PyDict>,
         derived_formats: IndexMap<String, IndexMap<String, String>>,
+        derived_descriptions: IndexMap<String, IndexMap<String, String>>,
         geo: &str,
         default_view: DefaultView,
         focused_item: Option<usize>,
@@ -287,13 +288,14 @@ impl RunFacts {
             clock: clock.0,
             link_context: match link_context {
                 LinkContext::Unserved {} => None,
-                LinkContext::Served { root, current_board_slug, origin } => Some(bind::links::LinkContext { root, current_board_slug, origin }),
+                LinkContext::Served { root, current_board_slug, origin, thumbnail_origin } => Some(bind::links::LinkContext { root, current_board_slug, origin, thumbnail_origin }),
             },
             host: host.0,
             images,
             image_failures,
             builtins: object_of(builtins)?,
             derived_formats,
+            derived_descriptions,
             geo: bind::geo_source::geo_inputs(geo).map_err(PyValueError::new_err)?,
             default_view: match default_view {
                 DefaultView::SameAsRun {} => run_input::DefaultView::SameAsRun,

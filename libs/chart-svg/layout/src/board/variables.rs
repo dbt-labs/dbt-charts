@@ -564,6 +564,15 @@ fn number_attr(v: f64) -> String {
     }
 }
 
+/// The weight a field's value paints at: a set filter's is heavier than the theme's.
+fn value_weight(ink: &Ink, bold: bool) -> String {
+    if bold {
+        SET_WEIGHT.to_string()
+    } else {
+        weight_css(&ink.vars().value.font.weight)
+    }
+}
+
 fn weight_css(weight: &FontWeightValue) -> String {
     match weight {
         FontWeightValue::Number(n) => number_attr(*n),
@@ -965,7 +974,7 @@ fn draw_text_field(
             .set("x", px(text_at.unwrap_or(x + vars.input.padding.left)))
             .set("y", px(baseline))
             .set("font-size", px(ink.font_size))
-            .set_if(bold, "font-weight", SET_WEIGHT)
+            .set_if(value_weight(ink, bold) != "400", "font-weight", value_weight(ink, bold))
             .set("font-family", ink.value_family.as_str())
             .set("fill", color.as_str()),
         &shown,
@@ -1148,7 +1157,7 @@ fn value_text(
         lead.set("x", px(x))
             .set("y", px(baseline))
             .set("font-size", px(ink.font_size))
-            .set_if(bold, "font-weight", SET_WEIGHT)
+            .set_if(value_weight(ink, bold) != "400", "font-weight", value_weight(ink, bold))
             .set("font-family", ink.value_family.as_str())
             .set("fill", vars.value.font.color.as_str()),
         &control.value,

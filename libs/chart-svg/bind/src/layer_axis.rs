@@ -22,7 +22,7 @@ use diagnostic::{diag, Diagnostic};
 use pyrepr::py_str_repr;
 use model_core::{Engine, Tri};
 
-use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, Line, Scale, Side as Edge, Ladder, Title, ValueDomain, ValueScale, Zero};
+use crate::bound::{Authored, Extent, AxisStyle, AxisStyles, LayerPrinter, Line, Scale, Side as Edge, Ladder, Title, ValueDomain, ValueScale, Zero};
 use crate::plot::domain::effective_domain;
 use crate::derived::Placed;
 use crate::families::cartesian::{self, Prelude};
@@ -400,9 +400,6 @@ fn shared_law(p: &Prelude<'_>, family: &str, format: &ResolvedFormat, (own, coun
     Ok(((bounds.lo(), bounds.hi()), rungs, shared))
 }
 
-/// Spells a ladder's rungs through the layer axis' own format.
-type Spell<'a> = Box<dyn Fn(&[f64]) -> Result<Vec<String>, Diagnostic> + 'a>;
-
 #[allow(clippy::too_many_arguments)]
 fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), template: &AxisStyle, title: &Title, theme_grid: Option<&Line>, placed: &Placed<'_>, canvas: &str, (own, index): (&Own<'_>, usize), side: Edge, nominal_base: bool) -> Result<(Scale, AxisStyle), Diagnostic> {
     let context = placed.context;
@@ -440,38 +437,19 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
             (bounds, ticks, None)
         }
     };
+    let reversed = authored_domain.is_some_and(|authored| authored.reversed);
     // The layer stands on a side of its own, so it is labeled by that edge's facts, not the base's.
-    let (format, composed, spell) = match own_format {
-        Some(format) => {
-            // No house tick label trims a layer's own format (`affix_tick_label`): every rung prints through it, a house SI ladder
-            // at its shared tier with the zero rung wearing the affix too (`ladderless_tick_label`).
-            let locale = &context.number_locale;
-            let painted = format.clone();
-            let spell: Spell<'_> = Box::new(move |ticks| {
-                if painted.is_house_si() {
-                    ticks.iter().map(|tick| painted.paint_house(locale, *tick)).collect::<Result<_, _>>()
-                } else {
-                    cartesian::affix_text(&painted, locale, ticks, ticks, false)
-                }
-            });
-            (format, true, spell)
-        }
-        None => {
-            let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, base_format, true, Some(side))?;
-            // A base that prints through a ruler or tick label leaves the layer its format's spec alone (`base_bare`); any other prints
-            // the rungs through the base's format with no ruler (`format_y_label` over the layer's own, absent, tick label).
-            let spell: Spell<'_> = Box::new(move |ticks| {
-                if base_composed {
-                    ticks.iter().map(|tick| crate::formats::locale::d3_format(&context.number_locale, &base_format.spec, *tick).map_err(diag::err_internal)).collect::<Result<_, _>>()
-                } else {
-                    cartesian::layer_rung_text(context, base_format, &labeling, ticks)
-                }
-            });
-            (base_format.clone(), base_composed, spell)
-        }
+    let (format, composed, printer) = match own_format {
+        // A fixed money name anchors its symbol as on the base's axis.
+        Some(format) if format.is_house_fixed_money() => (format, true, LayerPrinter::Base),
+        Some(format) => (format, true, LayerPrinter::Own),
+        // A base that prints through a ruler or tick label leaves the layer its format's spec alone; a fixed money base does not.
+        None if base_composed && !base_format.is_house_fixed_money() => (base_format.clone(), true, LayerPrinter::BaseSpec),
+        None => (base_format.clone(), base_composed, LayerPrinter::Base),
     };
-    let labeling = cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, &format, true, Some(side))?;
+    let labeling = crate::bound::AxisLabeling { reversed, ..cartesian::axis_labeling(&p.y_ladder, placed, family, false, side == Edge::Right, &format, true, Some(side))? };
     let name = authored.and_then(|axis| axis.title.as_ref()).map_or(own.name, |title| title.as_str());
+    let spell = |rungs: &[f64]| cartesian::layer_text(context, printer, &format, &labeling, rungs, rungs);
     let texts = spell(&ticks)?;
     let steps = if auto && authored_domain.is_none() && !nominal_base {
         d3rs::ticks::candidate_steps(bounds.0, bounds.1, min_step, crate::plot::domain::printed_unit(format.spec.contains('%')), 1e3)
@@ -484,7 +462,7 @@ fn own_axis(p: &Prelude<'_>, family: &str, base: (&ResolvedFormat, bool), templa
     } else {
         Vec::new()
     };
-    let scale = layers::own_scale((bounds, authored_domain), fit.as_ref(), (&ticks, steps), texts, name.to_string(), format, composed, labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
+    let scale = layers::own_scale((bounds, authored_domain), fit.as_ref(), (&ticks, steps), texts, name.to_string(), format, (composed, printer), labeling).map_err(|invalid| diag::err_internal(format!("{family} layer axis is invalid: {invalid:?}")))?;
     let mut style = template.clone();
     style.side = side;
     // The engine paints the layer's tick labels as `ScaledLayer::axis` makes them: no `labels.expr` rewrite, no flush.

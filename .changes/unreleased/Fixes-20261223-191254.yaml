@@ -1,0 +1,5 @@
+kind: Fixes
+body: A text column listed in `tooltip:` reads as a labeled text row in the hover card, and series names no longer break one letter per line beside it.
+time: 2026-12-23T19:12:54.41032-08:00
+custom:
+    DbtChartsIssue: "204"

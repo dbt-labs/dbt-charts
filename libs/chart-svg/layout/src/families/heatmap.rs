@@ -244,7 +244,7 @@ pub(crate) fn paints(heat: &Heatmap, chart_id: &str) -> Result<(PatternPlan, Vec
     Ok((plan, paints))
 }
 
-/// The stepped strip key of a ramp-patterned numeric color: each step's paint, the scale's two ends in the datum format bind printed,
+/// The stepped strip key of a ramp-patterned numeric color: each step's paint, the scale's two ends as bind spelled them (`legend_numerals`),
 /// and what the values count after the last (`heatmap/layout.rs::strip_key`). A strip wider than its card is refused.
 fn strip_key(heat: &Heatmap, plan: &PatternPlan, title: Option<&str>, width: f64, book: &FontBook) -> Result<Option<StripKey>, Diagnostic> {
     let Some(ends) = &heat.strip_ends else { return Ok(None) };
@@ -489,6 +489,7 @@ pub(crate) fn band_planned(placement: Placement, parts: &Parts, (channel, exact_
         prints_blank: !skipped,
         expr_lines: parts.expr.is_some(),
         unpainted: false,
+        hidden: false,
         boundaries: None,
         parity: false,
         above: false,
@@ -529,7 +530,7 @@ impl HeatmapCard<'_> {
         let heat = self.heat;
         let width = c.width;
         let placement = crate::plot::legend::tiny_top(heat.placement, width);
-        let env = Env { book, context, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false };
+        let env = Env { book, context, rule: GutterRule::BAR_FIT, card_padding: self.card_padding, x_inset: None, x_spill: Default::default(), chart_id: self.id, placement: self.placement, legend: crate::plot::legend::Strip::Decide, strip_hidden: false, band: shift, railless: false, right_reserve: 0.0 };
         if heat.panels != Panels::Single {
             return heatmap_facet::draw_boxed(self, c, &env, book, placement);
         }

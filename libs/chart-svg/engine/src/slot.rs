@@ -429,7 +429,7 @@ fn closed_chart(chart: &ModelChart, placed: &Style, at: &ItemId, id: &ChartId) -
         },
     };
     let width = IntrinsicWidth { min: None, preferred: Some(preferred) };
-    Ok(Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized: content_sized_type(chart), kpi: false, titled: false, estimate: None, absorbs: false, pinned: false, table: false, grows: false, spare: Spare::WhenAlone, floor: None, in_cols: false, in_pane: false })
+    Ok(Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized: content_sized_type(chart), kpi: false, titled: false, estimate: None, absorbs: false, pinned: false, table: false, grows: false, spare: Spare::WhenAlone, floor: None, in_cols: false, in_pane: false, lone_area: false })
 }
 
 /// Whether a chart draws to the slot it is given (a plot, map or pie) and not to its content.
@@ -569,6 +569,7 @@ fn slot<'a>(of: SlotOf<'a, '_>, style: &StylePatch, row_labeled: bool) -> Result
     };
     let faceted = matches!(&bound.family, Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) if !matches!(plot.panels(), bound::Panels::Single));
     let estimate = content + 2.0 * card_padding + padding.0 + padding.1;
+    let lone_area = !faceted && matches!(&bound.family, Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) if matches!(&plot.layers()[0].mark, bound::Mark::Areas(area) if area.flank_dot.is_some()));
     Ok(Slot {
         context,
         body,
@@ -582,7 +583,7 @@ fn slot<'a>(of: SlotOf<'a, '_>, style: &StylePatch, row_labeled: bool) -> Result
         subtitle: bound.subtitle.as_deref(),
         // kpi, table and callout draw to their content and take spare height only alone
         // (`NON_ASPECT_RATIO_TYPES`).
-        facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), titled: chart.title().is_some(), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), pinned: faceted, table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false },
+        facts: Chart { at: at.clone(), id: id.as_str().to_string(), width: authored, intrinsic: width, without_data: width, in_grid: false, content_sized, kpi: matches!(chart, ModelChart::Kpi(_)), titled: chart.title().is_some(), estimate: Some(estimate), absorbs: matches!(chart, ModelChart::Bar(_) | ModelChart::Line(_) | ModelChart::Area(_) | ModelChart::Scatter(_) | ModelChart::Histogram(_) | ModelChart::Funnel(_) | ModelChart::Heatmap(_)), pinned: faceted, table, grows: matches!(chart, ModelChart::Table(_) | ModelChart::SparkBar(_)), spare, floor, in_cols: false, in_pane: false, lone_area },
         row_labeled,
         estimate,
         resolve_failed: false,
@@ -1065,7 +1066,7 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
         let card_padding = leaf(self.facts.style(slot.body)?.frame.card_padding, "style.frame.card_padding")?;
         let cell = Size { width: placed.width, height: placed.height };
         let marker = cut_marker(self.facts, slot, placed.width, self.book)?;
-        Ok(crate::plot::alignable_plot(slot.bound, (placed.chart.as_str(), 0), cell, placed.shift, self.book, &self.slots.draws, slot.placed, card_padding, placed.in_cols, slot.tier()?, marker.as_ref()).ok().flatten())
+        Ok(crate::plot::alignable_plot(slot.bound, (placed.chart.as_str(), 0), cell, placed.shift, self.book, &self.slots.draws, slot.placed, card_padding, (placed.in_cols, placed.room), slot.tier()?, marker.as_ref()).ok().flatten())
     }
 
     /// A pie that fails to lay out keeps its own wheel; its draw raises what failed.

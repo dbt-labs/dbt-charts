@@ -578,7 +578,7 @@ fn measure_lane(column: &TableColumn, roles: &[RowRole], measure: &Measurer, fon
         TableCell::Number(number) => number.suffix.as_ref().map(|_| number.magnitude_suffix),
         _ => None,
     });
-    let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.run(" ", &Font { family: &measure.numeral, size: font_size, weight: Some(400.0), italic: false, features: &measure.numeral_features }).map(|run| run.advance).map_err(diag::err_internal)? } else { 0.0 };
+    let gap = if glyph > 0.0 && prefix > 0.0 { measure.book.run(" ", &Font { family: &measure.numeral, size: font_size, weight: measure.body_weight, italic: false, features: &measure.numeral_features }).map(|run| run.advance).map_err(diag::err_internal)? } else { 0.0 };
     Ok(LaneWidths { digits, prefix, glyph, suffix, gap, magnitude: magnitude.unwrap_or(false), runs, detached })
 }
 
@@ -751,6 +751,7 @@ fn paint_family(family: &str) -> String {
 }
 
 struct Measurer<'a> {
+    body_weight: Option<f32>,
     book: &'a FontBook,
     /// The family stack each face paints in.
     body: String,
@@ -758,6 +759,8 @@ struct Measurer<'a> {
     /// The body and header slots' features, which their text measures with as it paints.
     body_features: Vec<String>,
     header_features: Vec<String>,
+    /// The weight the header paints in, on its face's axis.
+    header_weight: Option<f32>,
     /// The numeral stack as it is measured: its first entry's own face (layout.rs:`tab_measure_family`), not Inter's stand-in.
     numeral: String,
     /// The numeral slot's features, which its digits measure with as they paint.
@@ -777,24 +780,32 @@ impl<'a> Measurer<'a> {
         } else {
             None
         };
-        Ok(Self { book, body: paint_family(&faces.body.family).to_string(), header: paint_family(&faces.header.family).to_string(), body_features: faces.body.features.clone(), header_features: faces.header.features.clone(), numeral: faces.numeral.family.clone(), numeral_features: faces.numeral.features.clone(), pad_units })
+        let header_weight = faces.header.font_in(&faces.header.family, faces.header.size, false)?.weight;
+        let body_weight = faces.body.font_in(&faces.body.family, faces.body.size, false)?.weight;
+        Ok(Self { header_weight, body_weight, book, body: paint_family(&faces.body.family).to_string(), header: paint_family(&faces.header.family).to_string(), body_features: faces.body.features.clone(), header_features: faces.header.features.clone(), numeral: faces.numeral.family.clone(), numeral_features: faces.numeral.features.clone(), pad_units })
     }
 }
 
 impl Measurer<'_> {
-    /// `text` shaped in the body or header face at weight 400.
-    fn advance(&self, text: &str, header: bool, size: f64) -> Result<f64, String> {
-        let (family, features) = if header { (&self.header, &self.header_features) } else { (&self.body, &self.body_features) };
+    /// `text` shaped in the body face, or in the header face as `header`'s label. The body measures at the weight it is painted
+    /// in. A header measures at 400, but a described column's at its own weight: its info mark follows the drawn text.
+    fn advance(&self, text: &str, header: Option<&TableColumn>, size: f64) -> Result<f64, String> {
+        let (family, features) = if header.is_some() { (&self.header, &self.header_features) } else { (&self.body, &self.body_features) };
+        let weight = match header {
+            None => self.body_weight,
+            Some(column) if column.description.is_some() => self.header_weight,
+            Some(_) => Some(400.0),
+        };
         // A list cell's values are lines joined by `LINE_SEP`: the cell is as wide as its widest.
-        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.book.run(line, &Font { family, size, weight: Some(400.0), italic: false, features }).map(|run| run.advance)?)))
+        text.split(measure::LINE_SEP).try_fold(0.0_f64, |widest, line| Ok(widest.max(self.book.run(line, &Font { family, size, weight, italic: false, features }).map(|run| run.advance)?)))
     }
 
     /// `text` wrapped to `width` in the body or header face, held to `max_lines`.
-    fn fit(&self, text: &str, width: f64, header: bool, size: f64, max_lines: Option<usize>) -> Result<measure::fit::FittedText, Diagnostic> {
+    fn fit(&self, text: &str, width: f64, header: Option<&TableColumn>, size: f64, max_lines: Option<usize>) -> Result<measure::fit::FittedText, Diagnostic> {
         measure::fit::fit_lines(text, width, &|piece| self.advance(piece, header, size), max_lines).map_err(diag::err_internal)
     }
 
-    fn width(&self, text: &str, header: bool, size: f64) -> Result<f64, Diagnostic> {
+    fn width(&self, text: &str, header: Option<&TableColumn>, size: f64) -> Result<f64, Diagnostic> {
         self.advance(text, header, size).map_err(diag::err_internal)
     }
 
@@ -817,9 +828,9 @@ impl Measurer<'_> {
     /// the body face.
     fn cell_advance(&self, column: &TableColumn, cell: &TableCell, text: &str, size: f64) -> Result<f64, String> {
         if column.is_number_lane() || matches!(cell, TableCell::Date(_) | TableCell::Tabular(_) | TableCell::TabularNull) {
-            return self.book.run(text, &Font { family: &self.numeral, size, weight: Some(400.0), italic: false, features: &self.numeral_features }).map(|run| run.advance);
+            return self.book.run(text, &Font { family: &self.numeral, size, weight: self.body_weight, italic: false, features: &self.numeral_features }).map(|run| run.advance);
         }
-        self.advance(text, false, size)
+        self.advance(text, None, size)
     }
 }
 
@@ -837,7 +848,7 @@ pub fn count_cut(truncations: &std::cell::RefCell<Vec<(String, usize)>>, name: &
 /// alone counting as a cut (`display_value != pre_trunc`); a cut counts against `counted`'s column, when there is one.
 fn cut_cell(text: &str, content: f64, font_size: f64, measure: &Measurer, counted: Option<(&std::cell::RefCell<Vec<(String, usize)>>, &str)>) -> Result<String, Diagnostic> {
     let normalized = d3rs::py_str::normalize_whitespace(text.trim_matches(d3rs::py_str::is_py_space));
-    let cut = measure::fit::truncate(&normalized, content, |piece| measure.width(piece, false, font_size))?;
+    let cut = measure::fit::truncate(&normalized, content, |piece| measure.width(piece, None, font_size))?;
     if let (true, Some((truncations, name))) = (cut != text, counted) {
         count_cut(truncations, name);
     }
@@ -948,7 +959,7 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             };
             // layout.rs:`column_inputs`: a hidden header paints no label, so it demands no width and sets no floor.
             let header_visible = card.style.header.visible;
-            let (header_token, header_word) = if header_visible { measure::widest_word_with(&column.header, |t| measure.advance(t, true, header_size)).map_err(diag::err_internal)? } else { (0.0, "") };
+            let (header_token, header_word) = if header_visible { measure::widest_word_with(&column.header, |t| measure.advance(t, Some(column), header_size)).map_err(diag::err_internal)? } else { (0.0, "") };
             let mut token = 0.0_f64;
             for (row, cell) in column.cells.iter().enumerate().take(SAMPLE_ROWS) {
                 token = token.max(card.indent(col, row) + measure::widest_word_with(&measure.demand_text(cell), |t| measure.cell_advance(column, cell, t, font_size)).map_err(diag::err_internal)?.0);
@@ -957,15 +968,19 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
             // cannot break away from it, both in the body face, compete too.
             if column.glyphs {
                 for (cell, paint) in column.cells.iter().zip(&column.paint).take(SAMPLE_ROWS) {
-                    let glyph_width = measure.width(&glyph_run_text(paint.glyph.as_deref()), false, font_size)?;
-                    token = token.max(glyph_width + measure::widest_word_with(&measure.demand_text(cell), |t| measure.advance(t, false, font_size)).map_err(diag::err_internal)?.0);
+                    let glyph_width = measure.width(&glyph_run_text(paint.glyph.as_deref()), None, font_size)?;
+                    token = token.max(glyph_width + measure::widest_word_with(&measure.demand_text(cell), |t| measure.advance(t, None, font_size)).map_err(diag::err_internal)?.0);
                 }
             }
             // The header's word is the floor's when it is at least as wide as every cell's.
             let cell_token = token;
-            let token = token.max(header_token);
+            let sort_slot = if sortable(poolable(card), card, column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 };
+            let info_slot = description_slot(column, header_size);
+            // Described headers keep a whole-pixel text budget beside both controls.
+            let header_floor = if column.description.is_some() { header_token.ceil() + info_slot + sort_slot } else { header_token };
+            let token = token.max(if header_visible { header_floor } else { 0.0 });
             let header_word = (header_token > 0.0 && header_token >= cell_token).then(|| header_word.to_string());
-            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { measure.width(&column.header, true, header_size)? + if sortable(poolable(card), card, column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 } } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None, lane_floor: 0.0 };
+            let mut input = Column { name: column.key.clone(), demand: cell_demand, header_demand: if header_visible { let label = measure.width(&column.header, Some(column), header_size)?; (if column.description.is_some() { label.ceil() } else { label }) + info_slot + sort_slot } else { 0.0 }, word_floor: token + 2.0 * pad, cell_floor: cell_token + 2.0 * pad, header_word, max_width: fixed_cap(column), max_share: share_cap(column), spark: column.spark.is_some(), wrapping: card.style.max_lines.wraps() && !column.list && !column.has_lane(), spark_floor: None, lane_floor: 0.0 };
             // layout.rs:`column_inputs`: a `spark.value` column asks for its value lane and its mark's width, and never narrows past
             // the lane and the mark's authored width (else the minimum).
             if let Some((spark, lane)) = column.spark.as_ref().and_then(|spark| spark.value_lane.map(|lane| (spark, lane))) {
@@ -984,6 +999,10 @@ fn column_inputs(card: &TableCard, measure: &Measurer, pad: f64, size: Type) -> 
         .collect()
 }
 
+fn description_slot(column: &bind::bound::TableColumn, header_size: f64) -> f64 {
+    if column.description.is_some() { header_size * 1.5 } else { 0.0 }
+}
+
 /// A pooled header the runtime can sort: a swatch has nothing to sort, a linked header or a spark is no sort control, and a
 /// sort would tear a `row_level` table's children from their parents.
 fn sortable(pooled: bool, card: &TableCard, column: &bind::bound::TableColumn) -> bool {
@@ -997,6 +1016,10 @@ fn poolable(card: &TableCard) -> bool {
 
 /// The room, at a 13px header, the runtime's sort and filter mark takes after a sortable header's label.
 const SORT_MARK_SLOT: f64 = 5.0;
+/// The header info mark, in header font sizes: its box, its gap after the label, and how far its center sits above the baseline.
+const INFO_MARK_SCALE: f64 = 0.87;
+const INFO_MARK_GAP: f64 = 0.3;
+const INFO_MARK_CENTER: f64 = 0.36;
 
 /// The auto columns' [`Natural`] widths (`width::natural_auto_widths`), in order.
 fn natural_widths(columns: &[Column], headroom: f64, pad: f64) -> Vec<Natural> {
@@ -1045,7 +1068,7 @@ fn row_number_width(card: &TableCard, measure: &Measurer, font: f64) -> Result<f
     if !numbers.visible {
         return Ok(gutter);
     }
-    let advance = |text: &str, face: measure::Typeface, size: f64| measure.book.run(text, &Font { family: face.family, size, weight: Some(400.0), italic: false, features: face.features }).map(|run| run.advance);
+    let advance = |text: &str, face: measure::Typeface, size: f64| measure.book.run(text, &Font { family: face.family, size, weight: measure.body_weight, italic: false, features: face.features }).map(|run| run.advance);
     let numeral = measure::Typeface { family: &measure.numeral, features: &measure.numeral_features };
     let header = measure::Typeface { family: &measure.header, features: &measure.header_features };
     Ok(gutter + measure::row_number_column_by(advance, &numbers.header, card.table.rows(), (numeral, header), font, card.style.column_layout.cell_padding).map_err(diag::err_internal)?)
@@ -1302,9 +1325,9 @@ fn header_limit(style: &TableChartStyle, column: &TableColumn) -> LineLimit {
 /// layout.rs:`two_line_width`. The narrowest content width that holds `header` on two lines, as `fit_lines` sums
 /// a line: its words' widths plus a space between each. Infinite for a one-word header, which has no second line.
 /// `wrapped_headers` truncates the content area, so a fraction would wrap the header onto a third line.
-fn two_line_width(header: &str, measure: &Measurer, size: f64) -> Result<f64, Diagnostic> {
-    let space = measure.width(" ", true, size)?;
-    let words: Vec<f64> = header.split_whitespace().map(|word| measure.width(word, true, size)).collect::<Result<_, _>>()?;
+fn two_line_width(column: &TableColumn, measure: &Measurer, size: f64) -> Result<f64, Diagnostic> {
+    let space = measure.width(" ", Some(column), size)?;
+    let words: Vec<f64> = column.header.split_whitespace().map(|word| measure.width(word, Some(column), size)).collect::<Result<_, _>>()?;
     let line = |words: &[f64]| words.iter().sum::<f64>() + space * (words.len() - 1) as f64;
     Ok((1..words.len()).map(|split| line(&words[..split]).max(line(&words[split..]))).fold(f64::INFINITY, f64::min).ceil())
 }
@@ -1331,7 +1354,7 @@ fn scroll_plan(card: &TableCard, measure: &Measurer, inputs: &[Column], pins: &[
         for (column, bound) in columns.iter_mut().zip(&card.table.columns).filter(|(column, _)| column.pin.is_none()) {
             let header = &bound.header;
             if header.chars().count() > SHORT_HEADER_CHARS && !header_limit(style, bound).is_one_line() {
-                column.header_demand = column.header_demand.min(two_line_width(header, measure, header_size.trunc())?);
+                column.header_demand = column.header_demand.min(two_line_width(bound, measure, header_size.trunc())? + description_slot(bound, header_size));
             }
         }
         Ok(())
@@ -1979,7 +2002,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
                 continue;
             }
             let content = w - 2.0 * pad - CASCADE_BREATHING;
-            if style.header.visible && card.table.columns.len() > 1 && column.header.chars().count() <= SHORT_HEADER_CHARS && measure.width(&column.header, false, header_size)? > content {
+            if style.header.visible && card.table.columns.len() > 1 && column.header.chars().count() <= SHORT_HEADER_CHARS && measure.width(&column.header, None, header_size)? > content {
                 return Ok(true);
             }
             // A number or a date never wraps, so one wider than its column steps the cascade too, and a text cell does with `wrap: false`.
@@ -2030,22 +2053,24 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     };
     // layout.rs:`wrapped_headers` and the wrap pass: a header or cell wider than the column's content
     // area takes another line, and the row grows.
-    let wrap = |header: bool, text: &str, width: f64, size: f64| measure.fit(text, width, header, size, None).map(|fitted| fitted.lines);
+    let wrap = |header: Option<&TableColumn>, text: &str, width: f64, size: f64| measure.fit(text, width, header, size, None).map(|fitted| fitted.lines);
     let chart_id = card.cell.map(|cell| cell.id);
     let mut header_lines: Vec<Lines> = Vec::new();
     let mut header_warnings = Vec::new();
     if style.header.visible {
         for (column, &w) in card.table.columns.iter().zip(&widths) {
-            let content = (w - 2.0 * pad).trunc().max(1.0);
+            let sort_slot = if column.description.is_some() && sortable(poolable(card), card, column) { SORT_MARK_SLOT * header_size / 13.0 } else { 0.0 };
+            let room = w - 2.0 * pad - description_slot(column, header_size) - sort_slot;
+            let content = (if column.description.is_some() { room } else { room.trunc() }).max(1.0);
             // A column hugged to its header is that header plus both paddings, so the header fits the untruncated room.
-            if measure.width(&column.header, true, header_size.trunc())? <= w - 2.0 * pad + OVERFLOW_EPSILON {
+            if measure.width(&column.header, Some(column), header_size.trunc())? <= room + OVERFLOW_EPSILON {
                 header_lines.push(Lines { lines: vec![column.header.clone()], cut: false });
                 continue;
             }
             // layout.rs:`wrapped_headers`: the lines the header needs uncapped, then the lines its overflow mode draws
             // (`prepare_title_lines`). A header past two lines raises WARN-TABLE-HEADER-EXTRA-WRAP in a chart cell.
-            let needed = wrap(true, &column.header, content, header_size.trunc())?;
-            let fitted = measure.fit(&column.header, content, true, header_size.trunc(), header_limit(style, column).max_lines())?;
+            let needed = wrap(Some(column), &column.header, content, header_size.trunc())?;
+            let fitted = measure.fit(&column.header, content, Some(column), header_size.trunc(), header_limit(style, column).max_lines())?;
             let (lines, cut) = (fitted.lines, fitted.cut);
             if let (Some(id), true) = (chart_id, needed.len() > HEADER_LINE_LIMIT) {
                 header_warnings.push(diag::warn_table_header_extra_wrap(id, column.key.as_str(), column.header.as_str(), needed.len(), w, card.table.columns.len(), table_width));
@@ -2084,7 +2109,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             // line still overruns; a numeral-face cell is cut at paint and never wraps.
             let overruns = !text.is_empty() && measure.cell_advance(column, cell, &text, font_size).map_err(diag::err_internal)? > available;
             if style.max_lines.wraps() && overruns && content > 0.0 && !squeezed && !matches!(cell, TableCell::Tabular(_)) {
-                let lines = wrap(false, &text, available, font_size)?;
+                let lines = wrap(None, &text, available, font_size)?;
                 natural[row] = lines.len();
                 if lines.len() > 1 {
                     lines_of[row] = Some(lines);
@@ -2101,7 +2126,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
             let Some(lines) = lines_of[row].take() else { continue };
             let lines = match limit.filter(|&limit| lines.len() > limit) {
                 Some(limit) => {
-                    let fitted = measure.fit(&column.cells[row].text(), available_of[row], false, font_size, Some(limit))?;
+                    let fitted = measure.fit(&column.cells[row].text(), available_of[row], None, font_size, Some(limit))?;
                     cut_at_paint[row] = true;
                     if matches!(style.max_lines, TableMaxLines::Limit(LineLimit::Lines(_))) {
                         warned[row] = true;
@@ -2158,7 +2183,7 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
                 None => (x, w),
             };
             let reserved = prefix + gap + glyph;
-            let (prefix_x, number_x, suffix_x) = lane_positions(x, w, pad, (digits, reserved, suffix), detached.iter().flatten().fold(digits, |reach, &own| reach.max(own)), magnitude);
+            let (prefix_x, number_x, suffix_x) = lane_positions(x, w, pad, (digits, reserved, suffix), crate::text_ink::digit_lane(detached.iter().flatten().copied().chain([digits])), magnitude);
             if let (Some(id), true) = (chart_id, left_run) {
                 // layout.rs:`lay_out`: runs of differing widths never stack; equal ones that already start at the lane's own left edge
                 // change nothing.
@@ -2362,9 +2387,9 @@ fn plan(card: &TableCard, book: &FontBook, width: f64, slot: Option<f64>, shift:
     // or, for a lane, its widest content, kept clear of the column's edges (`header_rule_span`).
     let mut header_rules = Vec::new();
     if style.header.visible && style.header.divider.divider.visible && !style.header.divider.continuous {
-        for ((&(x, w), lines), lane) in columns.iter().zip(&header_lines).zip(&lanes) {
+        for (((&(x, w), lines), lane), column) in columns.iter().zip(&header_lines).zip(&lanes).zip(&card.table.columns) {
             let widest = lines.lines.iter().reduce(|widest, line| if line.chars().count() > widest.chars().count() { line } else { widest }).expect("a header has at least one line");
-            let label_w = measure.width(widest, true, header_size.trunc())?;
+            let label_w = measure.width(widest, Some(column), header_size.trunc())?;
             header_rules.extend(header_rule_span(x, w, pad, label_w, lane.as_ref().and_then(|lane| lane.extent)));
         }
     }
@@ -2729,9 +2754,9 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
     // `width` is the content area less the glyph run, as `cut_cell` takes it.
     let cut_to = |key: &str, width: f64, text: &str| cut_cell(text, width, plan.font_size, &cutter, Some((&cuts, key)));
     // layout.rs:`TableBody::overruns`: a list's value is cut only when it is wider than the column's content area.
-    let overruns = |text: &str, content: f64| book.run(text, &Font { family: &body_family, size: plan.font_size, weight: Some(400.0), italic: false, features: &[] }).map(|run| run.advance).map(|advance| advance > content).map_err(diag::err_internal);
+    let overruns = |text: &str, content: f64| book.run(text, &Font { family: &body_family, size: plan.font_size, weight: cutter.body_weight, italic: false, features: &[] }).map(|run| run.advance).map(|advance| advance > content).map_err(diag::err_internal);
     // layout.rs:`cut_cell`: the glyph run a cut leaves room for.
-    let glyph_width = |paint: &CellPaint| paint.glyph.as_deref().map_or(Ok(0.0), |glyph| cutter.width(&glyph_run_text(Some(glyph)), false, plan.font_size));
+    let glyph_width = |paint: &CellPaint| paint.glyph.as_deref().map_or(Ok(0.0), |glyph| cutter.width(&glyph_run_text(Some(glyph)), None, plan.font_size));
     let (body_ink, header_ink) = (faces.body.color.as_str(), faces.header.color.as_str());
     let header_weight = faces.header.weight.attr();
     let mut header = Vec::new();
@@ -2766,7 +2791,8 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
     for (col, ((column, &(x, w)), lines)) in card.table.columns.iter().zip(&plan.columns).zip(&plan.header_lines).enumerate() {
         // layout.rs:`lay_out`'s header labels: a right-aligned text column's header stays at the start.
         // A number or date column (but a left run) and an `align: center` column center their header on the cell midpoint.
-        let (tx, anchor) = if column.align == CellAlign::Center || (column.has_lane() && !column.is_left_run()) { (x + w / 2.0, "middle") } else { (x + pad, "start") };
+        let label_width = w - description_slot(column, plan.header_size);
+        let (tx, anchor) = if column.align == CellAlign::Center || (column.has_lane() && !column.is_left_run()) { (x + label_width / 2.0, "middle") } else { (x + pad, "start") };
         // layout.rs:`emit_header_labels`: a pooled header the runtime can sort is its whole cell: the group takes the click and
         // the menu's anchor, so its focus ring frames the cell rather than the label's glyphs. A swatch has nothing to sort, and a linked header is no sort control, nor is a spark.
         let sortable = sortable(plan.pool.is_some(), card, column);
@@ -2784,11 +2810,32 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
             [line] => crate::text::plain(book, Role::Label, (tx, plan.header_baseline), attrs, line.as_str()).map_err(diag::err_internal)?,
             _ => stacked_lines(book, attrs, (tx, plan.header_baseline - (lines.lines.len() - 1) as f64 * plan.header_line_height), plan.header_line_height, &lines.lines, &CellPaint::default())?,
         };
+        // The info mark follows the label's last line; the runtime hangs the sort mark after it.
+        let info_size = plan.header_size * INFO_MARK_SCALE;
+        let info_x = match (&column.description, lines.lines.last()) {
+            (Some(_), Some(last)) => {
+                let text = cutter.width(last, Some(column), plan.header_size)?;
+                (if anchor == "middle" { tx + text / 2.0 } else { tx + text }) + plan.header_size * INFO_MARK_GAP
+            }
+            _ => 0.0,
+        };
         // layout.rs:`emit_header_labels`: a header the overflow mode cut carries its full text as `<title>`.
         let label = if lines.cut { titled(label, &column.header) } else { label };
         // layout.rs:`emit_header_labels`: a header link wraps the label in an anchor.
         let label = match &column.header_link {
             Some(link) => contract::link(Attrs::new().quick("href", link.href.as_str()), link.open, vec![label]),
+            None => label,
+        };
+        let label = match &column.description {
+            Some(description) => Node::group(Role::Chrome, Attrs::new()
+                .quick("data-dbt-column-description", description.as_str())
+                .quick("data-dbt-column-name", column.header.as_str())
+                .quick("data-dbt-column-info-x", info_x.to_string())
+                .quick("data-dbt-column-info-y", (plan.header_baseline - plan.header_size * INFO_MARK_CENTER - info_size / 2.0).to_string())
+                .quick("data-dbt-column-info-size", info_size.to_string())
+                .quick("font-size", plan.header_size.to_string())
+                .quick("font-family", header_family.as_str())
+                .quick("fill", header_ink), vec![label]),
             None => label,
         };
         if !sortable {
@@ -2911,7 +2958,7 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
             // layout.rs:`paint_data_rows`: the index counts data rows across pages; a summary or total row leaves it blank.
             if numbers.visible && !is_summary {
                 let (x, anchor) = number_edge(plan);
-                let attrs = row_number_attrs("table-cell", plan.font_size, None, numbers.font.color.as_str(), anchor, faces.numeral.family.as_str())
+                let attrs = row_number_attrs("table-cell", plan.font_size, Some(faces.body.weight.attr().as_str()).filter(|weight| *weight != "400"), numbers.font.color.as_str(), anchor, faces.numeral.family.as_str())
                     .font_features(&faces.numeral.features)
                     .quick("data-col", "0")
                     .set_if(pool.is_some(), "data-dbt-row-number", "");
@@ -3024,7 +3071,10 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                     (None, Some(_)) | (None, None) => Cow::Borrowed(body_ink),
                 };
                 let ink = &*ink;
-                let weight = paint.weight.as_deref().or(row_weight.as_deref()).or(cell_link.map(|_| "500"));
+                // The SVG default 400 is left unwritten.
+                let body_weight = Some(faces.body.weight.attr()).filter(|weight| weight != "400");
+                let row_weight = row_weight.as_deref();
+                let weight = paint.weight.as_deref().or(row_weight).or(cell_link.map(|_| "500")).or(body_weight.as_deref());
                 let class = if cell_link.is_some() { Some("dbt-table-link-text") } else { band.map(|_| "dbt-table-cell-inert") };
                 let tip = column.tips.get(row).and_then(Option::as_ref).map(|extra| tip_attrs(&column.header, &column.cells[row].text(), extra)).transpose()?;
                 let wrap = |text: Node| {
@@ -3063,7 +3113,7 @@ fn draw(context: &Context, card: &TableCard, book: &FontBook, plan: &Plan) -> Re
                 // column's null is a `TabularNull`, which keeps the lane).
                 let bare = CellPaint::default();
                 let bare_null = *cell == TableCell::Null && plan.lanes[col].is_some();
-                let (weight, paint) = if bare_null { (row_weight.as_deref(), &bare) } else { (weight, paint) };
+                let (weight, paint) = if bare_null { (row_weight.or(body_weight.as_deref()), &bare) } else { (weight, paint) };
                 // A date of a centered lane column takes the text branch, whose `center` arm comes before the lane's edge.
                 let centered_date = matches!(*cell, TableCell::Date(_)) && column.align == CellAlign::Center;
                 let lane = plan.lanes[col].as_ref().filter(|_| !bare_null && !centered_date);

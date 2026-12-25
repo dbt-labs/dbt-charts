@@ -515,6 +515,8 @@ pub struct StripNumerals {
     /// A row that names no tier: each cell keeps every integer digit (a rounded `951,000` would
     /// read as exact) and prints the row's places (`set_value_places`) where its raw value carries them (`real_places`).
     exact: Option<u32>,
+    /// The decimal places the column records, which `grid` and `exact` cells keep their zeros to.
+    written: u32,
     /// The figures `grid` and `exact` places are decided at, so [`Self::for_row`] can decide them again.
     figures: usize,
     /// The pieces of the unit, in reading order (`$`, `K`), so a label that names some of them is
@@ -536,7 +538,7 @@ impl StripNumerals {
             let percent = if parts.type_ == '%' { context.number_locale.locale.percent.clone() } else { String::new() };
             let unit = currency.into_iter().chain((!percent.is_empty()).then(|| percent.clone())).collect();
             let shared = shared.places_shared.is_some().then_some(shared);
-            return Ok(StripNumerals { digit_spec: spec, percent, plus: String::new(), grid: None, shared, exact: None, figures: 0, unit, set: values.len() > 1 });
+            return Ok(StripNumerals { digit_spec: spec, percent, plus: String::new(), grid: None, shared, exact: None, written: format.written, figures: 0, unit, set: values.len() > 1 });
         }
         let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
         let significant = parts.precision.unwrap_or(6).max(1);
@@ -548,24 +550,18 @@ impl StripNumerals {
             grid: None,
             shared: None,
             exact: Some(row_places(values, 1.0, significant)),
+            written: format.written,
             figures: significant,
             unit: currency.clone(),
             set: values.len() > 1,
         };
-        // The tier most values sit in, as a table column votes (`shared_scale_for_column`): values
-        // below every tier win any tie they are part of, and the row keeps its digits.
-        let mut tally: std::collections::HashMap<Option<i32>, usize> = std::collections::HashMap::new();
-        for v in &voters {
-            *tally.entry(natural_tier(*v)).or_insert(0) += 1;
-        }
-        let top = tally.values().copied().max().unwrap_or(0);
-        let tied: Vec<Option<i32>> = tally.iter().filter(|(_, &count)| count == top).map(|(tier, _)| *tier).collect();
-        let Some(majority) = tied.iter().copied().max().filter(|_| !tied.contains(&None)).flatten() else {
+        // The letter most of the row's values fall in: none keeps its digits.
+        let Some(majority) = d3rs::numeral_scale::majority_letter(&voters) else {
             return Ok(full_digits());
         };
         let plus = if matches!(parts.sign, '+' | ' ') { parts.sign.to_string() } else { String::new() };
         let unit = currency.into_iter().chain([crate::formats::suffix_at_register(&context.number_locale, majority, crate::formats::Notation::Analytic)?]).collect();
-        Ok(StripNumerals { digit_spec: ",f".to_string(), percent: String::new(), plus, grid: Some((majority, row_places(&voters, 10f64.powi(majority), significant))), shared: None, exact: None, figures: significant, unit, set: values.len() > 1 })
+        Ok(StripNumerals { digit_spec: ",f".to_string(), percent: String::new(), plus, grid: Some((majority, row_places(&voters, 10f64.powi(majority), significant))), shared: None, exact: None, written: format.written, figures: significant, unit, set: values.len() > 1 })
     }
 
     /// These numerals for one row of the entry's `values`: the entry keeps one tier and unit, and each row is its own
@@ -635,12 +631,12 @@ impl StripNumerals {
     fn digits(&self, context: &Context, v: f64) -> Result<String, String> {
         let wrong = |e: String| format!("support_table: format {:?}: {e}", self.digit_spec);
         let text = if let Some(places) = self.exact {
-            let spec = self.digit_spec.replacen("~f", &format!(".{}f", if v == 0.0 { 0 } else { d3rs::numeral_scale::real_places(v, 0, places) }), 1);
+            let spec = self.digit_spec.replacen("~f", &format!(".{}f", if v == 0.0 { 0 } else { d3rs::numeral_scale::real_places(v, 0, places, self.written) }), 1);
             crate::formats::locale::d3_format(&context.number_locale, &spec, v).map_err(wrong)?
         } else if let Some((tier, places)) = self.grid {
             let scaled = v.abs() / 10f64.powi(tier);
             // A zero has no digits to be real: it prints bare.
-            let spec = format!(",.{}f", if v == 0.0 { 0 } else { d3rs::numeral_scale::real_places(v, tier, places) });
+            let spec = format!(",.{}f", if v == 0.0 { 0 } else { d3rs::numeral_scale::real_places(v, tier, places, self.written) });
             let digits = crate::formats::locale::d3_format(&context.number_locale, &spec, scaled).map_err(wrong)?;
             format!("{}{digits}", if v < 0.0 { context.number_locale.locale.minus.as_str() } else { self.plus.as_str() })
         } else if let Some(shared) = &self.shared {
@@ -658,14 +654,6 @@ impl StripNumerals {
 fn row_places(values: &[f64], unit: f64, figures: usize) -> u32 {
     let scaled: Vec<f64> = values.iter().filter(|v| v.is_finite()).map(|v| v.abs() / unit).collect();
     d3rs::numeral_scale::set_value_places(&scaled, figures)
-}
-
-/// SI tiers a shared scale may land on, highest first.
-const SI_TIERS: [i32; 4] = [12, 9, 6, 3];
-
-fn natural_tier(v: f64) -> Option<i32> {
-    let magnitude = v.abs();
-    SI_TIERS.iter().copied().find(|&t| magnitude >= 10f64.powi(t))
 }
 
 /// The currency symbol a row's unit names: the board's own.
@@ -1163,6 +1151,8 @@ pub struct Site<'a> {
     pub stage_ink: Option<&'a str>,
     /// A list `y:`'s rows as queried, before they fold a row per measure: the strip reads them and paints each cell once per measure.
     pub prefold: Option<(&'a [serde_json::Map<String, Value>], usize)>,
+    /// The decimal text of the rows the strip reads, whose recorded places its cells keep.
+    pub cell_text: &'a [column_types::CellRow],
 }
 
 /// `resolve_support_table_position`: an unset `position:` is `top` over a horizontal category axis and the side the
@@ -1251,7 +1241,13 @@ pub fn bind(context: &Context,
     // The engine inherits the chart's own `axis_y` format alone, and only for a single y column.
     let measure_format = AxisLadder::own_axis_format(AxisName::Y, &p.tiers);
     let declared = |column: &str| declared_column_format(board, Some(query), &[column], p.formats(context), false);
-    let config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats(context))?;
+    let mut config = bake(table, rows, y, measure_format.as_ref(), &declared, header_inks, p.formats(context))?;
+    // A count is of rows, so it takes none of its column's places.
+    for entry in config.entries.iter_mut().filter(|entry| !entry.aggregate.as_deref().is_some_and(|op| op.starts_with("count"))) {
+        let Some(source) = &entry.source else { continue };
+        let written = crate::rows::recorded_places(site.cell_text, &[source]);
+        entry.format = entry.format.as_ref().map(|format| format.recorded(written));
+    }
     let config = match site.prefold {
         Some((queried, measures)) => config.folded_from(queried, measures),
         None => config,

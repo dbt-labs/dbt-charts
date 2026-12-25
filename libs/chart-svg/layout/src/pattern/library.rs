@@ -80,7 +80,70 @@ pub struct Tile {
     /// A pixel-grid tile: its legend key draws at full scale, since shrinking would blur its grain.
     #[serde(default)]
     pub crisp: bool,
+    /// Degrees the tile turns clockwise about the plot's origin, which anchors it.
+    #[serde(default)]
+    pub angle: f64,
     pub marks: Vec<Mark>,
+}
+
+/// One of the see-through fills crossing areas take on a one-ink ladder: all lie on one grid of [`CROSSING_PITCH`] anchored at
+/// the plot's origin, open between their marks, so every area behind shows through and an overlap reads as each of them.
+#[derive(Clone, Copy)]
+pub enum Crossing {
+    /// A line along each gridline of the turned grid. A pair's larger area.
+    Lines,
+    /// A dot centered in each gap between the lines, in rows [`CROSSING_DOT_ROWS`] pitches apart. A pair's smaller area.
+    Dots,
+    /// Lines across [`Self::Lines`], centered in its gaps.
+    BackLines,
+    /// Lines along the x axis.
+    LevelLines,
+    /// Lines along the y axis.
+    UprightLines,
+}
+
+/// The motifs in the order series take them, each with the name its tile ids carry: three to five areas take the first that many.
+pub const CROSSING_MOTIFS: [(Crossing, &str); 5] = [
+    (Crossing::Lines, "crossing-lines"),
+    (Crossing::Dots, "crossing-dots"),
+    (Crossing::BackLines, "crossing-back-lines"),
+    (Crossing::LevelLines, "crossing-level-lines"),
+    (Crossing::UprightLines, "crossing-upright-lines"),
+];
+
+/// Degrees the turned motifs' grid turns.
+pub const CROSSING_ANGLE: f64 = 45.0;
+const CROSSING_PITCH: f64 = 8.0;
+const CROSSING_LINE_W: f64 = 1.0;
+const CROSSING_DOT_R: f64 = 1.75;
+const CROSSING_DOT_ROWS: f64 = 2.0;
+/// The scale small areas draw at: pitch, line and dot shrink together, so each inks the canvas as much.
+pub const CROSSING_SMALL_SCALE: f64 = 0.75;
+
+/// The tile of `motif` at `scale`, its coverage the share of the canvas its marks ink.
+pub fn crossing_tile(motif: Crossing, scale: f64) -> Tile {
+    let pitch = CROSSING_PITCH * scale;
+    let width = CROSSING_LINE_W * scale;
+    let tile = |height: f64, coverage: f64, angle: f64, marks: Vec<Mark>| Tile { width: pitch, height, spacing: pitch, coverage, key_window: [0.0, 0.0], crisp: false, angle, marks };
+    let line = |from: (f64, f64), to: (f64, f64)| Mark::Stroked { path: PathData::new().move_to(from.0, from.1).line_to(to.0, to.1), stroke_width: width, linecap: "butt".to_string() };
+    let lines = |angle: f64, marks: Vec<Mark>| tile(pitch, width / pitch, angle, marks);
+    let mid = pitch / 2.0;
+    match motif {
+        // A line at both edges of the tile, half of each inside it, so the repeat draws every line whole.
+        Crossing::Lines => lines(CROSSING_ANGLE, [0.0, pitch].map(|x| line((x, 0.0), (x, pitch))).into()),
+        Crossing::Dots => {
+            let height = pitch * CROSSING_DOT_ROWS;
+            let r = CROSSING_DOT_R * scale;
+            // The key's window centers on the first tile's dot, where the turn puts it: dots this far apart can miss a swatch.
+            let (sin, cos) = CROSSING_ANGLE.to_radians().sin_cos();
+            let (x, y) = (mid * cos - height / 2.0 * sin, mid * sin + height / 2.0 * cos);
+            let key_window = [x - KEY_W / KEY_SCALE / 2.0, y - KEY_H / KEY_SCALE / 2.0];
+            Tile { key_window, ..tile(height, std::f64::consts::PI * r * r / (pitch * height), CROSSING_ANGLE, vec![Mark::Circles { circles: vec![[mid, height / 2.0]], r }]) }
+        }
+        Crossing::BackLines => lines(CROSSING_ANGLE, vec![line((0.0, mid), (pitch, mid))]),
+        Crossing::LevelLines => lines(0.0, vec![line((0.0, mid), (pitch, mid))]),
+        Crossing::UprightLines => lines(0.0, vec![line((mid, 0.0), (mid, pitch))]),
+    }
 }
 
 /// One step of a ramp: a tile plus how the step is painted.
@@ -195,7 +258,7 @@ mod tests {
 
     #[test]
     fn a_tiled_key_draws_the_tile_at_three_quarters_from_its_window_under_an_ink_outline() {
-        let tile = Tile { width: 8.0, height: 8.0, spacing: 5.6, coverage: 0.3, key_window: [4.0, 0.0], crisp: false, marks: Vec::new() };
+        let tile = Tile { width: 8.0, height: 8.0, spacing: 5.6, coverage: 0.3, key_window: [4.0, 0.0], crisp: false, angle: 0.0, marks: Vec::new() };
         let key = key_node("k", "t", &tile, "#123456");
         assert_eq!(window_in_key(&key), [(0.0, 0.0), (KEY_W, KEY_H)]);
         let cropped = &key.children()[0];
@@ -228,9 +291,41 @@ mod tests {
 
     #[test]
     fn a_crisp_key_draws_its_tile_at_full_scale() {
-        let tile = Tile { width: 4.0, height: 4.0, spacing: 4.0, coverage: 0.375, key_window: [0.0, 0.0], crisp: true, marks: Vec::new() };
+        let tile = Tile { width: 4.0, height: 4.0, spacing: 4.0, coverage: 0.375, key_window: [0.0, 0.0], crisp: true, angle: 0.0, marks: Vec::new() };
         let key = key_node("k", "t", &tile, "#123456");
         assert_eq!(key.children()[0].affine().apply((1.0, 1.0)), (1.0, 1.0));
+    }
+
+    /// A dot key is drawn as every other pattern's: the mark's own tile, cut by the swatch's edge, so no dot is left out.
+    #[test]
+    fn a_dot_key_is_the_marks_tile_at_three_quarters_with_a_whole_dot_near_its_middle() {
+        let lib = shipped();
+        let ramps = lib.ramps.values().flat_map(|by_count| by_count.values().flatten()).map(|step| &step.tile);
+        let ladders = lib.ladders.values().flat_map(|by_count| by_count.values().flatten()).flat_map(|step| [Some(&step.step.tile), step.three_quarter.as_ref(), step.half.as_ref()]).flatten();
+        let crossing = [1.0, CROSSING_SMALL_SCALE].map(|scale| crossing_tile(Crossing::Dots, scale));
+        let tiles: Vec<&Tile> = lib.motifs.values().chain(ramps).chain(ladders).chain(&crossing).filter(|tile| crate::pattern::Lattice::of(tile).is_some()).collect();
+        assert!(tiles.len() > 5, "the shipped library draws dots");
+        for tile in tiles {
+            let key = key_node("k", "t", tile, "#123456");
+            assert_eq!(key.children().len(), 2, "the tile's window and the outline");
+            let [_, (right, bottom)] = window_in_key(&key);
+            assert!((right - KEY_W).abs() < 1e-9 && (bottom - KEY_H).abs() < 1e-9);
+            let window = &key.children()[0];
+            assert_eq!(window.children()[0].attrs.get("fill"), Some("url(#t)"));
+            let origin = window.affine().apply((0.0, 0.0));
+            assert_eq!(window.affine().apply((1.0, 1.0)), (origin.0 + KEY_SCALE, origin.1 + KEY_SCALE));
+            let lattice = crate::pattern::Lattice::of(tile).unwrap();
+            let (sin, cos) = tile.angle.to_radians().sin_cos();
+            let whole_near_middle = lattice.dots.iter().any(|dot| {
+                (-8..=8).flat_map(|i| (-8..=8).map(move |j| (i, j))).any(|(i, j)| {
+                    let (u, v) = (dot.center.0 + f64::from(i) * tile.width, dot.center.1 + f64::from(j) * tile.height);
+                    let (x, y) = window.affine().apply((u * cos - v * sin, u * sin + v * cos));
+                    let r = dot.half() * KEY_SCALE;
+                    (x - KEY_W / 2.0).abs() <= KEY_W / 4.0 && (y - KEY_H / 2.0).abs() <= KEY_H / 4.0 && x - r >= 1.0 && x + r <= KEY_W - 1.0 && y - r >= 1.0 && y + r <= KEY_H - 1.0
+                })
+            });
+            assert!(whole_near_middle, "{}x{} at {} from {:?}", tile.width, tile.height, tile.angle, tile.key_window);
+        }
     }
 
     #[test]

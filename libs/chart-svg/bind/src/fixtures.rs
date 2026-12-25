@@ -16,6 +16,7 @@ pub fn run_result(datasets: IndexMap<QueryId, Dataset>) -> RunResult {
     RunResult {
         focused_item: None,
         datasets,
+        derived_descriptions: IndexMap::new(),
         truncations: IndexMap::new(),
         default_datasets: IndexMap::new(),
         linked_legends: IndexMap::new(),

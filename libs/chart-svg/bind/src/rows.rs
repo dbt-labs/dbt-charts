@@ -12,6 +12,18 @@ pub fn tag_at<'a>(tags: &'a [CellRow], row: usize, column: &str) -> Option<&'a C
     tags.get(row)?.get(column)?.own()
 }
 
+/// The decimal places `columns` record: the deepest place where any of their `DECIMAL` cells has a nonzero digit. A
+/// column's declared scale is only a limit, so a place that is zero in every cell is not one. Zero where the rows carry no
+/// decimal text.
+pub fn recorded_places(text: &[CellRow], columns: &[&str]) -> u32 {
+    let cells = columns.iter().flat_map(|column| (0..text.len()).filter_map(move |row| tag_at(text, row, column)));
+    cells
+        .filter(|tag| tag.non_finite.is_none() && !tag.text.contains(['e', 'E']))
+        .filter_map(|tag| tag.text.split_once('.').map(|(_, places)| places.trim_end_matches('0').len() as u32))
+        .max()
+        .unwrap_or(0)
+}
+
 /// What [`decode_cells`] read off the rows besides their numbers.
 #[derive(Debug, Default)]
 pub struct Decoded {

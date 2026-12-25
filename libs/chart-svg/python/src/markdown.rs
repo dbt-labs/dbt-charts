@@ -48,6 +48,19 @@ fn markdown_image_urls(text: &str) -> Vec<String> {
     mdparse::types::image_urls(&mdparse::parse(text)).into_iter().map(str::to_string).collect()
 }
 
+/// The project image files markdown `text` writes, by destination, in document order: [`markdown_image_urls`] less remote
+/// and `data:` images, boards and folders.
+#[pyfunction]
+fn markdown_project_images(text: &str) -> Vec<String> {
+    mdparse::types::image_urls(&mdparse::parse(text)).into_iter().filter(|url| mdparse::types::is_project_image(url)).map(str::to_string).collect()
+}
+
+/// The board paths markdown `text` writes as images, each of which draws that board's card, in document order.
+#[pyfunction]
+fn markdown_board_cards(text: &str) -> Vec<String> {
+    mdparse::types::image_urls(&mdparse::parse(text)).into_iter().filter(|url| mdparse::types::is_board_path(url)).map(str::to_string).collect()
+}
+
 /// The intrinsic `(width, height)` in pixels of the image a `data:` URI carries, or `None` for an intact
 /// payload with no measurable size (an unknown format, an SVG with no pixel size). A malformed payload or
 /// a URL that is not a `data:` URI raises `ValueError`.
@@ -73,6 +86,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(is_markdown_board_content, m)?)?;
     m.add_function(wrap_pyfunction!(read_markdown_board, m)?)?;
     m.add_function(wrap_pyfunction!(markdown_image_urls, m)?)?;
+    m.add_function(wrap_pyfunction!(markdown_project_images, m)?)?;
+    m.add_function(wrap_pyfunction!(markdown_board_cards, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
     m.add_function(wrap_pyfunction!(render_markdown, m)?)?;
     Ok(())

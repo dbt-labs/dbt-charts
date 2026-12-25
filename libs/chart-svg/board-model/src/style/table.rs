@@ -1128,6 +1128,9 @@ pub struct TableColumnConfig {
     /// year"). Alias in SQL instead.
     #[model(absent = "the prettified column name")]
     pub label: Option<DisplayText>,
+    /// Plain-text header explanation. An empty string suppresses inherited dbt documentation.
+    #[model(absent = "the unchanged source column's dbt description, when available")]
+    pub description: Option<String>,
     /// Print this column as text, number, date or datetime whatever its source type. `text` prints every cell as stored; `number` reads a text cell as a number, and `date` / `datetime` as an ISO date or timestamp. A cell that does not read as the type is an error. Default: the column's source type decides.
     #[model(absent = "the column's source type decides")]
     pub r#type: Option<TableColumnType>,

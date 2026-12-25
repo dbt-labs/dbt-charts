@@ -1,15 +1,13 @@
-"""Carry a dbt column's ``meta.format`` through board SQL to its output columns.
+"""Carry dbt column metadata through board SQL to its output columns.
 
-Built on ``column_refs``' front end (Jinja skeleton, scope resolution). An
-output column takes a format only by one of the rules in ``infer``; anything
-else, or inputs that disagree, gives none. A missed format is acceptable and a
-guessed one is not, so every unmodeled expression and every SQL this cannot
-parse types nothing.
+Built on ``column_refs``' Jinja skeleton and scope resolution. Formats follow
+expression-specific rules; descriptions follow unchanged columns only. Anything
+unparseable or unattributable carries no metadata rather than a guess.
 """
 
 from __future__ import annotations
 
-from collections.abc import Container
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, field, replace
 
 import sqlglot.errors
@@ -22,7 +20,12 @@ from dbt_charts.core.column_refs import (
     qualify_without_schema,
     resolve_source,
 )
-from dbt_charts.core.dbt_manifest import RawFormats, RawTableFormats
+from dbt_charts.core.dbt_manifest import (
+    RawFormats,
+    RawTableFormats,
+    TableDescriptions,
+    unambiguous_names,
+)
 from dbt_charts.core.diagnostics.codes import ERR_DBT_COLUMN_FORMAT_UNKNOWN
 from dbt_charts.core.diagnostics.execution import ExecutionError
 
@@ -67,11 +70,10 @@ def _mark_alias_clashes(query: exp.Query) -> None:
 @dataclass
 class _Lineage:
     dialect: str | None
-    # lowercased manifest name -> (authored name, lowercased column -> format)
+    # lowercased manifest name -> (authored name, lowercased column -> metadata)
     base: dict[str, tuple[str, RawFormats]]
     # reserved identifier -> manifest name
     nodes: dict[str, str]
-    known: Container[str]
     # Relations the query's own setup_sql defines, typed only as a column is read.
     defined: dict[str, exp.Query] = field(default_factory=dict)
 
@@ -89,15 +91,7 @@ class _Lineage:
                 return None
             model, columns = entry
             spec = columns[name]
-            if not isinstance(spec, str) or spec not in self.known:
-                raise ExecutionError.from_code(
-                    ERR_DBT_COLUMN_FORMAT_UNKNOWN,
-                    kind="source" if "." in model else "model",
-                    model=model,
-                    column=col.name,
-                    spec=spec if isinstance(spec, str) else repr(spec),
-                )
-            return spec
+            return self.value(model, col.name, spec)
         if source.catalog or source.db or table not in self.defined:
             return None
         # A view's body reads the relations that exist before it, never itself.
@@ -126,6 +120,79 @@ class _Lineage:
         if not isinstance(query, exp.Query):
             return None
         return self.infer(scope, query.selects[index])
+
+    def value(
+        self,
+        model: str,
+        column: str,
+        spec: object,  # type-state: object_annotation — a format or a description
+    ) -> str:
+        if not isinstance(spec, str):
+            raise TypeError(f"{model}.{column} metadata must be a string")
+        return spec
+
+    def infer(self, scope: Scope, node: exp.Expr) -> str | None:
+        if isinstance(node, (exp.Alias, exp.Paren)):
+            return self.infer(scope, node.this)
+        if isinstance(node, exp.Column) and not node.meta.get(_ALIAS_CLASH):
+            return self.leaf(scope, node)
+        return None
+
+    def outputs(
+        self,
+        query: exp.Query,
+        exclude: Container[str] = (),
+        only: str | None = None,
+    ) -> dict[str, str | None]:
+        """Output name (as authored) -> metadata, for one SELECT or set operation.
+
+        ``only`` (lowercased) types that one output and no other.
+        """
+        if any(not isinstance(s.parent, exp.Count) for s in query.find_all(exp.Star)):
+            return {}
+        # Names and positions come from one list: an unnamed projection still
+        # holds its place.
+        names = [s.alias_or_name for s in query.selects]
+        query = query.copy()
+        _mark_alias_clashes(query)
+        try:
+            # Alias expansion stays off: a column sharing a projection's alias is
+            # marked above and types nothing, so it is never guessed either way.
+            root = build_scope(
+                qualify_without_schema(query, self.dialect, expand_alias_refs=False)
+            )
+        except sqlglot.errors.SqlglotError:
+            return {}
+        if root is None:
+            return {}
+        return {
+            name: self.output_at(root, i)
+            for i, name in enumerate(names)
+            if name
+            and name.lower() not in exclude
+            and (only is None or name.lower() == only)
+        }
+
+
+@dataclass(kw_only=True)
+class _FormatLineage(_Lineage):
+    known: Container[str]
+
+    def value(
+        self,
+        model: str,
+        column: str,
+        spec: object,  # type-state: object_annotation — meta.format as authored
+    ) -> str:
+        if not isinstance(spec, str) or spec not in self.known:
+            raise ExecutionError.from_code(
+                ERR_DBT_COLUMN_FORMAT_UNKNOWN,
+                kind="source" if "." in model else "model",
+                model=model,
+                column=column,
+                spec=spec if isinstance(spec, str) else repr(spec),
+            )
+        return spec
 
     def infer(self, scope: Scope, node: exp.Expr) -> str | None:
         if isinstance(node, (exp.Alias, exp.Paren, exp.Window)):
@@ -208,40 +275,16 @@ class _Lineage:
             return None
         return first
 
-    def outputs(
-        self,
-        query: exp.Query,
-        exclude: Container[str] = (),
-        only: str | None = None,
-    ) -> dict[str, str | None]:
-        """Output name (as authored) -> format, for one SELECT or set operation.
 
-        ``only`` (lowercased) types that one output and no other.
-        """
-        if any(not isinstance(s.parent, exp.Count) for s in query.find_all(exp.Star)):
-            return {}
-        # Names and positions come from one list: an unnamed projection still
-        # holds its place.
-        names = [s.alias_or_name for s in query.selects]
-        query = query.copy()
-        _mark_alias_clashes(query)
-        try:
-            # Alias expansion stays off: a column sharing a projection's alias is
-            # marked above and types nothing, so it is never guessed either way.
-            root = build_scope(
-                qualify_without_schema(query, self.dialect, expand_alias_refs=False)
-            )
-        except sqlglot.errors.SqlglotError:
-            return {}
-        if root is None:
-            return {}
-        return {
-            name: self.output_at(root, i)
-            for i, name in enumerate(names)
-            if name
-            and name.lower() not in exclude
-            and (only is None or name.lower() == only)
-        }
+class _DescriptionLineage(_Lineage):
+    def output_at(self, scope: Scope, index: int) -> str | None:
+        query = scope.expression
+        if not isinstance(query, exp.Select):
+            return None
+        names = [s.alias_or_name.lower() for s in query.selects]
+        if names.count(names[index]) != 1:
+            return None
+        return self.infer(scope, query.selects[index])
 
 
 def lineage_column_formats(
@@ -262,7 +305,52 @@ def lineage_column_formats(
     types nothing. Output columns named in ``exclude`` (lowercased) are not
     derived, so a bad format feeding only them is never read.
     """
-    nodes: dict[str, str] = {}
+    return _column_metadata(
+        sql,
+        setup_sql,
+        base_formats,
+        _FormatLineage(dialect=dialect, base={}, nodes={}, known=known),
+        exclude,
+    )
+
+
+def lineage_column_descriptions(
+    sql: str,
+    dialect: str | None,
+    setup_sql: str | None,
+    base_descriptions: TableDescriptions,
+) -> dict[str, str]:
+    """Descriptions of outputs that forward an unchanged, unambiguous dbt column."""
+    unique_nodes = unambiguous_names(base_descriptions)
+    base: TableDescriptions = {}
+    for table, columns in base_descriptions.items():
+        if table not in unique_nodes:
+            continue
+        unique_columns = unambiguous_names(columns)
+        base[table] = {
+            name: text for name, text in columns.items() if name in unique_columns
+        }
+    return _column_metadata(
+        sql,
+        setup_sql,
+        base,
+        _DescriptionLineage(dialect=dialect, base={}, nodes={}),
+        (),
+    )
+
+
+def _column_metadata(
+    sql: str,
+    setup_sql: str | None,
+    base: Mapping[
+        str,
+        Mapping[str, object],  # type-state: object_annotation — format or description
+    ],
+    lineage: _Lineage,
+    exclude: Container[str],
+) -> dict[str, str]:
+    nodes = lineage.nodes
+    dialect = lineage.dialect
     parsed = parse_sql_statements(name_dbt_nodes(sql, nodes), dialect)
     if isinstance(parsed, str):
         return {}
@@ -271,15 +359,10 @@ def lineage_column_formats(
     # output to type.
     if len(statements) != 1 or not isinstance(statements[0], exp.Query):
         return {}
-    lineage = _Lineage(
-        dialect=dialect,
-        base={
-            table.lower(): (table, {c.lower(): f for c, f in columns.items()})
-            for table, columns in base_formats.items()
-        },
-        nodes=nodes,
-        known=known,
-    )
+    lineage.base = {
+        table.lower(): (table, {c.lower(): value for c, value in columns.items()})
+        for table, columns in base.items()
+    }
     if setup_sql:
         setup = parse_sql_statements(name_dbt_nodes(setup_sql, nodes), dialect)
         if isinstance(setup, str):
@@ -290,7 +373,10 @@ def lineage_column_formats(
                 and isinstance(statement.this, exp.Table)
                 and isinstance(statement.expression, exp.Query)
             ):
-                lineage.defined[statement.this.name.lower()] = statement.expression
+                name = statement.this.name.lower()
+                if isinstance(lineage, _DescriptionLineage) and name in lineage.defined:
+                    return {}
+                lineage.defined[name] = statement.expression
     return {
         name: fmt
         for name, fmt in lineage.outputs(statements[0], exclude).items()

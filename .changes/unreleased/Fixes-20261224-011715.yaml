@@ -1,0 +1,3 @@
+kind: Fixes
+body: Hovering a stacked chart with gains and losses and no legend now lists its series top to bottom.
+time: 2026-12-24T01:17:15.391497-08:00

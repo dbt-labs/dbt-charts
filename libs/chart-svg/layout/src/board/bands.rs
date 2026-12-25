@@ -64,7 +64,7 @@ fn row_width(context: &Context, style: &Style, book: &FontBook) -> Result<f64, D
         return Ok(0.0);
     }
     let family = style.font.family.as_str();
-    let mut width = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, footer.font.size, family, &feature_tags(&style.font.features), book)?.width();
+    let mut width = Attribution::measure(&bind::theme_words::footer_text(style)?, weight_axis(&footer.font.weight)?, footer.brand_weight, footer.font.size, family, &feature_tags(&style.font.features), book)?.width();
     let stamp = &style.timestamp;
     if stamp.visible && stamp.position == TimestampPosition::Footer {
         width += stamp.gap.get();
@@ -73,14 +73,18 @@ fn row_width(context: &Context, style: &Style, book: &FontBook) -> Result<f64, D
     Ok(width + 2.0 * style.frame.card_padding)
 }
 
-fn advance(book: &FontBook, text: &str, family: &str, size: f64, weight: f64, features: &[String]) -> Result<f64, Diagnostic> {
-    let font = Font { family, size, weight: Some(weight as f32), italic: false, features };
+fn advance(book: &FontBook, text: &str, family: &str, size: f64, weight: Option<f32>, features: &[String]) -> Result<f64, Diagnostic> {
+    let font = Font { family, size, weight, italic: false, features };
     book.run(text, &font).map(|run| run.advance).map_err(diag::err_internal)
 }
 
 /// A slot's features as `measure` takes them: the run is measured with what it is painted with.
 fn feature_tags(features: &[board_model::facet::FontFeature]) -> Vec<String> {
     features.iter().map(|tag| tag.as_ref().to_string()).collect()
+}
+
+fn weight_axis(weight: &board_model::facet::FontWeightValue) -> Result<Option<f32>, Diagnostic> {
+    measure::fonts::css_weight_axis(&bind::table::css_weight(weight)).map_err(diag::err_internal)
 }
 
 fn stamp_features(style: &Style) -> Vec<String> {
@@ -91,10 +95,11 @@ fn stamp_features(style: &Style) -> Vec<String> {
 /// swapped for the face's widest one: digits are proportional, so no one instant is the widest.
 fn widest_stamp(context: &Context, style: &Style, book: &FontBook, family: &str, size: f64) -> Result<f64, Diagnostic> {
     let features = stamp_features(style);
+    let weight = weight_axis(&style.timestamp.font.weight)?;
     let mut digit = '0';
     let mut digit_width = f64::NEG_INFINITY;
     for d in '0'..='9' {
-        let w = advance(book, &d.to_string(), family, size, 400.0, &features)?;
+        let w = advance(book, &d.to_string(), family, size, weight, &features)?;
         if w > digit_width {
             (digit, digit_width) = (d, w);
         }
@@ -102,7 +107,7 @@ fn widest_stamp(context: &Context, style: &Style, book: &FontBook, family: &str,
     let mut widest = f64::NEG_INFINITY;
     for &at in SAMPLE_INSTANTS.iter() {
         let swapped = DIGIT.replace_all(&stamp_text(context, style, at)?, digit.to_string()).into_owned();
-        widest = widest.max(advance(book, &swapped, family, size, 400.0, &features)?);
+        widest = widest.max(advance(book, &swapped, family, size, weight, &features)?);
     }
     Ok(widest)
 }
@@ -138,19 +143,19 @@ struct Run {
 }
 
 impl Attribution {
-    fn measure(text: &str, brand_weight: u32, size: f64, family: &str, features: &[String], book: &FontBook) -> Result<Self, Diagnostic> {
-        let run = |text: &str, weight: f64| Ok::<_, Diagnostic>(Run { text: text.to_string(), width: advance(book, text, family, size, weight, features)? });
+    fn measure(text: &str, weight: Option<f32>, brand_weight: u32, size: f64, family: &str, features: &[String], book: &FontBook) -> Result<Self, Diagnostic> {
+        let run = |text: &str, weight: Option<f32>| Ok::<_, Diagnostic>(Run { text: text.to_string(), width: advance(book, text, family, size, weight, features)? });
         let Some(found) = BRAND.find(text).map_err(|e| diag::err_internal(e.to_string()))? else {
-            return Ok(Attribution { prefix: run(text, 400.0)?, brand: None, suffix: run("", 400.0)?, prefix_gap: 0.0, suffix_gap: 0.0 });
+            return Ok(Attribution { prefix: run(text, weight)?, brand: None, suffix: run("", weight)?, prefix_gap: 0.0, suffix_gap: 0.0 });
         };
         let (before, after) = (&text[..found.start()], &text[found.end()..]);
         let (prefix, suffix) = (before.trim_end(), after.trim_start());
-        let space = advance(book, " ", family, size, 400.0, features)?;
+        let space = advance(book, " ", family, size, weight, features)?;
         Ok(Attribution {
-            prefix: run(prefix, 400.0)?,
+            prefix: run(prefix, weight)?,
             // Measured at the weight it is painted at: the regular instance is narrower.
-            brand: Some(run(found.as_str(), f64::from(brand_weight))?),
-            suffix: run(suffix, 400.0)?,
+            brand: Some(run(found.as_str(), Some(brand_weight as f32))?),
+            suffix: run(suffix, weight)?,
             prefix_gap: if prefix.len() != before.len() { space } else { 0.0 },
             suffix_gap: if suffix.len() != after.len() { space } else { 0.0 },
         })
@@ -222,8 +227,8 @@ fn wrap_step(style: &Style, book: &FontBook, page_width: f64, stamp: &str) -> Re
     if !(footer.visible && stamp_style.visible && stamp_style.position == TimestampPosition::Footer) {
         return Ok(0.0);
     }
-    let credit = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, footer.font.size, footer.font.family.as_str(), &feature_tags(&footer.font.features), book)?;
-    let row = advance(book, stamp, stamp_style.font.family.as_str(), stamp_style.font.size, 400.0, &stamp_features(style))? + stamp_style.gap.get() + credit.width();
+    let credit = Attribution::measure(&bind::theme_words::footer_text(style)?, weight_axis(&footer.font.weight)?, footer.brand_weight, footer.font.size, footer.font.family.as_str(), &feature_tags(&footer.font.features), book)?;
+    let row = advance(book, stamp, stamp_style.font.family.as_str(), stamp_style.font.size, weight_axis(&stamp_style.font.weight)?, &stamp_features(style))? + stamp_style.gap.get() + credit.width();
     Ok(if row > page_width - 2.0 * edge(style) { stamp_style.font.size * stamp_style.font.line_height } else { 0.0 })
 }
 
@@ -251,6 +256,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
     let family = footer.font.family.as_str();
     let mut nodes = Vec::new();
     let mut footer_width = 0.0;
+    let footer_weight = bind::table::css_weight(&footer.font.weight);
     let wrap = wrap_step(style, book, page.width, stamp)?;
     if footer.visible {
         let size = footer.font.size;
@@ -268,7 +274,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
             nodes.push(Node::element(element("line", line, vec![])));
             nodes.push(Node::chars(Chars::new("\n", Escape::Attr)));
         }
-        let attribution = Attribution::measure(&bind::theme_words::footer_text(style)?, footer.brand_weight, size, family, &feature_tags(&footer.font.features), book)?;
+        let attribution = Attribution::measure(&bind::theme_words::footer_text(style)?, weight_axis(&footer.font.weight)?, footer.brand_weight, size, family, &feature_tags(&footer.font.features), book)?;
         let (runs, width) = attribution.place(footer_x);
         footer_width = width;
         for (run, brand, end) in runs {
@@ -280,7 +286,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
                 .set("fill", footer.font.color.as_str())
                 .set("font-family", family)
                 .set("data-dct-role", "footer-text")
-                .set_if(brand, "font-weight", footer.brand_weight.to_string())
+                .set_if(brand || footer_weight != "400", "font-weight", if brand { footer.brand_weight.to_string() } else { footer_weight.clone() })
                 .font_features(&footer.font.features);
             let run_node = element("text", attrs, text(&run.text));
             nodes.push(Node::element(match (&footer.link, brand) {
@@ -305,6 +311,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
         } else {
             (footer_x, "end")
         };
+        let stamp_weight = bind::table::css_weight(&stamp_style.font.weight);
         let attrs = Attrs::new()
             .set("data-role", "render-timestamp")
             .num("x", x)
@@ -313,6 +320,7 @@ pub fn draw(style: &Style, book: &FontBook, page: Page, stamp: &str) -> Result<R
             .num("font-size", stamp_style.font.size)
             .set("fill", stamp_style.font.color.as_str())
             .set("font-family", stamp_style.font.family.as_str())
+            .set_if(stamp_weight != "400", "font-weight", stamp_weight.as_str())
             .font_features(&stamp_style.font.features)
             .set("style", "font-variant-numeric: tabular-nums lining-nums;");
         Node::element(element("text", attrs, text(stamp)))

@@ -793,3 +793,60 @@ class TestManifestProjectDispatch:
 
         assert loaded is not None
         assert loaded.raw["nodes"]
+
+
+def test_column_descriptions_read_models_and_sources() -> None:
+    raw = json.loads(_MINIMAL_MANIFEST)
+    raw["nodes"]["model.analytics.orders"]["columns"] = {
+        "amount": {"description": "Gross **amount** <usd>\nincluding tax"},
+        "empty": {"description": "  "},
+        "missing": {},
+    }
+    raw["sources"] = {
+        "source.raw.events": {
+            "source_name": "raw",
+            "name": "events",
+            "schema": "raw",
+            "columns": {"id": {"description": "Event ID"}},
+        }
+    }
+    index = ref_index(_mod.LoadedManifest(raw, "target/manifest.json", "v1"))
+    assert index.descriptions == {
+        "orders": {"amount": "Gross **amount** <usd>\nincluding tax"},
+        "raw.events": {"id": "Event ID"},
+    }
+
+
+@pytest.mark.parametrize("description", [None, 4, {"text": "amount"}])
+def test_invalid_column_description_reports_manifest_context(
+    description: object,
+) -> None:
+    raw = json.loads(_MINIMAL_MANIFEST)
+    raw["nodes"]["model.analytics.orders"]["columns"] = {
+        "amount": {"description": description}
+    }
+    with pytest.raises(ExecutionError, match="orders.*amount.*description"):
+        ref_index(_mod.LoadedManifest(raw, "target/manifest.json", "v1"))
+
+
+@pytest.mark.parametrize("collision", ["column", "node"])
+def test_undescribed_manifest_names_still_make_case_collisions_ambiguous(
+    collision: str,
+) -> None:
+    from dbt_charts.core.column_lineage import lineage_column_descriptions
+
+    raw = json.loads(_MINIMAL_MANIFEST)
+    orders = raw["nodes"]["model.analytics.orders"]
+    orders["columns"] = {"amount": {"description": "Gross amount"}}
+    if collision == "column":
+        orders["columns"]["Amount"] = {}
+        sql = "select \"Amount\" from {{ ref('orders') }}"
+    else:
+        raw["nodes"]["model.analytics.Orders"] = {
+            "resource_type": "model",
+            "name": "Orders",
+            "schema": "analytics",
+        }
+        sql = "select amount from {{ ref('Orders') }}"
+    index = ref_index(_mod.LoadedManifest(raw, "target/manifest.json", "v1"))
+    assert lineage_column_descriptions(sql, None, None, index.descriptions) == {}

@@ -215,14 +215,6 @@ pub struct AxisStyle {
     /// abbreviate. Mutually exclusive with `ruler`.
     #[serde(default)]
     pub tick_label: Option<TickLabelConfig>,
-    /// A legend view cleared the baked ladder, so the ruler and `tick_label` resolve baked for the
-    /// whole chart's ladder no longer describe the one drawn: see [`AxisStyle::labeling`].
-    #[serde(skip)]
-    pub refit: bool,
-    /// The ticks of this axis stack into a column: every axis but a horizontal bar's measure axis.
-    /// Set with `refit`, which is where the renderer re-decides how the ticks are labeled.
-    #[serde(skip)]
-    pub column_forming: bool,
     /// Temporal cadence field — unsupported in Rust renderer.
     #[serde(default)]
     pub time_unit: Option<Value>,

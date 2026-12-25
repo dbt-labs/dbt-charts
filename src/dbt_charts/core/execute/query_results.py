@@ -28,6 +28,7 @@ from dbt_charts.core.execute.cache_backend import CacheRows, ResultRows
 from dbt_charts.core.execute.lookup import Ledger, Lookup, cache_hit_ats, lookup_names
 from dbt_charts.core.execute.plan import (
     ExecContext,
+    base_column_descriptions,
     base_column_formats,
     host_facts,
     query_keys,
@@ -44,7 +45,7 @@ from dbt_charts.core.execute.run import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.dbt_manifest import RawTableFormats
+    from dbt_charts.core.dbt_manifest import RawTableFormats, TableDescriptions
     from dbt_charts.core.engine.host_facts import HostFacts
     from dbt_charts.core.execute.cache_backend import TruncationInfo
     from dbt_charts.core.execute.query_plan import QueryPlan
@@ -68,9 +69,9 @@ class UncollectedQueryError(ExecutionError):
 class QueryResults:
     """What one render knows about its queries. Implements ``ChartDataProvider``.
 
-    ``link_facts`` and ``base_formats`` are resolve-time context: the facts the engine
-    decides automatic links from, and column-format
-    lineage starts from the dbt columns' formats. They are not collected query data.
+    ``link_facts``, ``base_formats`` and ``base_descriptions`` are resolve-time
+    context: automatic link facts and dbt column metadata for SQL lineage.
+    They are not collected query data.
     """
 
     variables: VariableValues
@@ -90,6 +91,7 @@ class QueryResults:
     # ``with_link_schema`` gathers it.
     link_facts: Mapping[str, JsonDict]
     base_formats: Callable[[str | None], RawTableFormats]
+    base_descriptions: Callable[[str | None], TableDescriptions]
     # Shared with the render's ledger and written during resolve: the lineage
     # failure of a query's dbt column formats, raised where a chart reading it
     # resolves.
@@ -156,6 +158,9 @@ class QueryResults:
             )
         return self.range_filters(self.key_of(query_name))
 
+    def base_column_descriptions(self, source: str | None) -> TableDescriptions:
+        return self.base_descriptions(source)
+
     def base_column_formats(self, source: str | None) -> RawTableFormats:
         """The dbt columns' ``meta.format`` behind the source *source* names."""
         return self.base_formats(source)
@@ -208,6 +213,7 @@ def collect(
         keys,
         {},
         partial(base_column_formats, ctx),
+        partial(base_column_descriptions, ctx),
         ledger.column_format_errors,
         partial(render_with_range_filters, ctx),
         host_facts(ctx),

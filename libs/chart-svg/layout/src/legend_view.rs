@@ -19,7 +19,6 @@
 use scene::{Attrs, Node, Role, Shape};
 use serde_json::Value;
 
-use crate::chrome::axis_style::AxisStyle;
 use crate::geom::{Insets, Rect};
 use crate::selected::Recede;
 use bind::bound::Toggle;
@@ -427,48 +426,6 @@ impl Inset {
 /// The series of `domain` a chart's legend view (if it has one) leaves shown: what a grouped band splits among.
 pub fn shown_among(view: Option<&LegendView>, domain: &[String]) -> Vec<String> {
     domain.iter().filter(|series| shown(view, series)).cloned().collect()
-}
-
-/// `axis` without the ladder resolve baked off the whole data, for an axis whose ladder the layout
-/// derives (a stacked total, a nominal axis's absent one): the shown rows fit it. An authored
-/// `scale.values` ladder stays, and so does an authored `scale.continuous.domain`: both are the
-/// author's, not the data's.
-pub fn unbake(axis: &mut AxisStyle, column_forming: bool) {
-    if axis.scale.get("values").is_none_or(Value::is_null) {
-        axis.tick_values.clear();
-        axis.refit = true;
-        axis.column_forming = column_forming;
-    }
-    axis.domain_min = None;
-    axis.domain_max = None;
-}
-
-/// `axis` baked again from the values the shown rows plot, by the law resolve bakes the whole
-/// chart's axis with (`d3rs::measure_axis::bake_ticks`): the same headroom, the same nice ladder,
-/// the same domain bounds a chart holding only those rows would get. The zero anchor resolve decided
-/// over every row stays, so a view of one series far from zero does not float the axis.
-pub fn refit(axis: &mut AxisStyle, shown: &[f64], column_forming: bool) {
-    if shown.is_empty() {
-        return;
-    }
-    let law = d3rs::measure_axis::MeasureAxis {
-        headroom: axis.scale.get("headroom").and_then(Value::as_f64),
-        percent: axis.labels.format.as_ref().is_some_and(|slot| slot.spec.contains('%')),
-        authored_domain: axis.authored_continuous_domain(),
-        authored_ladder: axis.authored_scale_values(),
-        target_count: axis.ticks.count.map(|count| count as usize),
-        step: None,
-        min_step: axis
-            .is_quantitative
-            .then(|| axis.labels.format.as_ref().and_then(|slot| d3rs::numeral_scale::tick_min_step_for_format(&slot.spec)))
-            .flatten(),
-    };
-    let baked = d3rs::measure_axis::bake_ticks(&law, shown, axis.zero_anchored);
-    axis.tick_values = baked.ticks;
-    axis.domain_max = baked.domain_max;
-    axis.domain_min = baked.domain_min;
-    axis.refit = true;
-    axis.column_forming = column_forming;
 }
 
 #[cfg(test)]

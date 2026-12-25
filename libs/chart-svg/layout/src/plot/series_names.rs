@@ -41,6 +41,8 @@ const MAX_SAMPLES: usize = 64;
 const NAME_GAP: f64 = 1.0;
 /// A band never thicker than this cannot be read at all.
 const TOO_THIN: f64 = 2.0;
+/// How many times farther than its own line a name keeps from every other: nearer than that, it reads as either's.
+const CLEARLY_OWN: f64 = 1.5;
 /// Scores are bucketed to this many pixels so near-equal spots tie and a later term decides.
 const STEP: f64 = 2.0;
 /// A name keeps this share of the plot width from each side, or a label height if larger:
@@ -153,6 +155,8 @@ pub struct Name {
     /// `key.direct.overlay_x`: the plot-pixel x the author wants this name set at. An acceptable spot
     /// there beats every other; with none, the name takes the usual search.
     pub prefer_x: Option<f64>,
+    /// The names share one ink, so place alone ties each to its line.
+    pub one_ink: bool,
 }
 
 /// Each glyph's center and angle, with its turned ink.
@@ -553,7 +557,7 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                 preferred: prefer.is_some(),
                 centered: prefer.is_some_and(|x| ((b.x1 + b.x2) / 2.0 - x).abs() < EPS),
                 moved,
-                ..own_stretch(n, runs, &others, line_cand(&[curve::box_quad(&b)], None, runs, &others, &extent, field, n.size.1))
+                ..own_stretch(n, runs, &others, line_cand(&[curve::box_quad(&b)], None, runs, &others, &extent, field, n.size.1, if n.one_ink { CLEARLY_OWN } else { 1.0 }))
             };
             // The twins along the line beside `x`, centered on it: a line's points can block the
             // name right against it, so it stands off a little further only then.
@@ -564,7 +568,7 @@ fn candidates(n: &Name, along: &Along, names: &[Name], field: &Field) -> Vec<Can
                     let twin = Cand {
                         off,
                         below,
-                        ..own_stretch(n, runs, &others, line_cand(&inks, Some(glyphs), runs, &others, &extent, field, n.size.1))
+                        ..own_stretch(n, runs, &others, line_cand(&inks, Some(glyphs), runs, &others, &extent, field, n.size.1, if n.one_ink { CLEARLY_OWN } else { 1.0 }))
                     };
                     // A name rounding a corner of its line bends where the line does not: near one
                     // it sits straight. The smooth it is drawn along reaches past its ends.
@@ -810,6 +814,7 @@ fn line_cand(
     room: &Bounds,
     field: &Field,
     font: f64,
+    clearly: f64,
 ) -> Cand {
     let mut b = curve::quad_bounds(&inks[0]);
     for q in &inks[1..] {
@@ -845,19 +850,21 @@ fn line_cand(
         )
     };
     let (first, last) = (inks[0], inks[inks.len() - 1]);
-    // A name is wide: it belongs to its own line along its whole length, not just at its center.
+    // A name is wide: it belongs to its own line along its whole length, and clearly so at its middle.
     let foreign = [
-        mean(&[first[0], first[3]]),
-        mean(&inks[inks.len() / 2]),
-        mean(&[last[1], last[2]]),
+        (mean(&[first[0], first[3]]), 1.0),
+        (mean(&inks[inks.len() / 2]), clearly),
+        (mean(&[last[1], last[2]]), 1.0),
     ]
     .into_iter()
-    .any(|p| {
+    .any(|(p, margin)| {
+        // A path drawn exactly on the name's own is no rival.
         let nearest_other = others
             .iter()
+            .filter(|runs| **runs != own)
             .map(|runs| runs_distance(runs, p))
             .fold(FAR, f64::min);
-        nearer_foreign(runs_distance(own, p), nearest_other)
+        nearer_foreign(margin * runs_distance(own, p), nearest_other)
     });
     // A crossing just past the name's end reads as the next line's: only the name's body must run alone.
     let trim = font / 4.0;
@@ -1136,7 +1143,7 @@ mod tests {
                 text: TEN.into(),
                 edges: even(w),
                 geometry: Geometry::Line(vec![p.clone()]),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             })
             .collect()
     }
@@ -1428,7 +1435,7 @@ mod tests {
                 text: "EMEA".into(),
                 edges: (0..=4).map(|k| 7.0 * f64::from(k)).collect(),
                 geometry: Geometry::Line(vec![emea]),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             },
             Name {
                 owner: 1,
@@ -1436,7 +1443,7 @@ mod tests {
                 text: "North America".into(),
                 edges: (0..=13).map(|k| 76.0 * f64::from(k) / 13.0).collect(),
                 geometry: Geometry::Line(vec![na]),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             },
         ];
         let mut f = field((447.0, 290.0));
@@ -1489,7 +1496,7 @@ mod tests {
                 text: text.into(),
                 edges: (0..=count).map(|k| 6.0 * k as f64).collect(),
                 geometry: Geometry::Line(vec![rise.clone()]),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             };
             let out = place_series_names(std::slice::from_ref(&n), &mut field(PLOT), true);
             let (Outcome::Placed(spot) | Outcome::Collides(spot)) = &out[0] else {
@@ -1618,7 +1625,7 @@ mod tests {
                     text: text.into(),
                     edges: (0..=count).map(|k| 7.0 * k as f64).collect(),
                     geometry: Geometry::Line(vec![line]),
-                    prefer_x: None,
+                    one_ink: true, prefer_x: None,
                 }
             })
             .collect();
@@ -1651,8 +1658,7 @@ mod tests {
                 &[],
                 &plot,
                 &field(PLOT),
-                14.0,
-            )
+                14.0, CLEARLY_OWN)
         };
         let law = Law::new(PLOT, 14.0, &[]);
         // Over a crest beats a level spot with more room around it.
@@ -1714,7 +1720,7 @@ mod tests {
                 text: text.into(),
                 edges: (0..=5).map(|k| w * f64::from(k) / 5.0).collect(),
                 geometry: Geometry::Line(vec![line]),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             })
             .collect();
         let along = Along::of(&names[0], true);
@@ -1754,8 +1760,7 @@ mod tests {
             &[],
             &plot,
             &field((493.0, 292.0)),
-            14.0,
-        );
+            14.0, CLEARLY_OWN);
         assert!(
             !c.leans && !c.askew,
             "rise across the box is no lean over a crest"
@@ -1777,8 +1782,7 @@ mod tests {
                 &[],
                 &plot,
                 &field((493.0, 292.0)),
-                14.0,
-            )
+                14.0, CLEARLY_OWN)
         };
         assert!(cand(3.0).crest == 0.0 && cand(10.0).crest > 0.0);
         // A dip stands out as far as a peak of the same depth.
@@ -1797,8 +1801,7 @@ mod tests {
                 &[],
                 &plot,
                 &field((493.0, 292.0)),
-                14.0,
-            )
+                14.0, CLEARLY_OWN)
         };
         let dip = {
             let line = vec![vec![
@@ -1815,8 +1818,7 @@ mod tests {
                 &[],
                 &plot,
                 &field((493.0, 292.0)),
-                14.0,
-            )
+                14.0, CLEARLY_OWN)
         };
         assert!(peak.crest > 0.0 && (peak.crest - dip.crest).abs() < EPS);
     }
@@ -1914,6 +1916,33 @@ mod tests {
         }
     }
 
+    /// Five lines on a small card: a seat midway between a name's line and another reads as either's.
+    #[test]
+    fn a_name_reads_clearly_nearer_its_own_line_than_any_other() {
+        let values = [[40.0, 42.0, 30.0, 22.0, 18.0], [3.0, 5.0, 7.0, 9.0, 16.0], [20.0, 22.0, 18.0, 16.0, 14.0], [12.0, 11.0, 13.0, 12.0, 12.0], [2.0, 3.0, 3.0, 4.0, 5.0]];
+        let paths: Vec<Vec<(f64, f64)>> = values.iter().map(|series| series.iter().enumerate().map(|(x, v)| (128.0 * x as f64, 128.0 - 2.84 * v)).collect()).collect();
+        let out = place_series_names(&line_names(&paths, 42.0), &mut field((512.0, 128.0)), true);
+        for (i, o) in out.iter().enumerate() {
+            let Outcome::Placed(spot) = o else { continue };
+            let c = match &spot.glyphs {
+                Some(glyphs) => glyphs[glyphs.len() / 2].0.at,
+                None => ((spot.b.x1 + spot.b.x2) / 2.0, (spot.b.y1 + spot.b.y2) / 2.0),
+            };
+            let own = path_distance(&paths[i], c);
+            for (j, other) in paths.iter().enumerate().filter(|(j, _)| *j != i) {
+                assert!(path_distance(other, c) >= CLEARLY_OWN * own - EPS, "series {i} name at {c:?} reads as series {j}'s too: {own} against {}", path_distance(other, c));
+            }
+        }
+    }
+
+    /// A line drawn exactly on a name's own is no rival: both names still find a seat on the shared path.
+    #[test]
+    fn lines_drawn_on_one_path_both_take_their_names() {
+        let path = vec![(0.0, 100.0), (400.0, 100.0)];
+        let out = place_series_names(&line_names(&[path.clone(), path], 60.0), &mut field(PLOT), true);
+        assert!(out.iter().all(|o| matches!(o, Outcome::Placed(_))));
+    }
+
     #[test]
     fn crossing_lines_split_the_plot_high_line_names_its_left_low_line_its_right() {
         // paths[1] (EMEA) starts high and falls; paths[0] (North America) starts low and rises.
@@ -1996,7 +2025,7 @@ mod tests {
                     text: TEN.into(),
                     edges: even(70.0),
                     geometry: Geometry::Band(runs),
-                    prefer_x: None,
+                    one_ink: true, prefer_x: None,
                 }
             })
             .collect()
@@ -2036,7 +2065,7 @@ mod tests {
             text: TEN.into(),
             edges: even(70.0),
             geometry: Geometry::Band(runs),
-            prefer_x: None,
+            one_ink: true, prefer_x: None,
         }];
         let out = place_series_names(&names, &mut field(PLOT), true);
         let b = placed(&out[0]);
@@ -2088,7 +2117,7 @@ mod tests {
                 text: TEN.into(),
                 edges: even(60.0),
                 geometry: Geometry::Line(a),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             },
             Name {
                 owner: 1,
@@ -2096,7 +2125,7 @@ mod tests {
                 text: TEN.into(),
                 edges: even(60.0),
                 geometry: Geometry::Line(gapped),
-                prefer_x: None,
+                one_ink: true, prefer_x: None,
             },
         ];
         // The line of A sits at y=60; the joined B segment (150,20)-(250,100) crosses it at x=200,
@@ -2121,7 +2150,7 @@ mod tests {
             text: TEN.into(),
             edges: even(60.0),
             geometry: Geometry::Line(vec![vec![(0.0, 100.0), (400.0, 100.0)]]),
-            prefer_x,
+            one_ink: true, prefer_x,
         }]
     }
 
@@ -2158,7 +2187,7 @@ mod tests {
             text: TEN.into(),
             edges: even(60.0),
             geometry: Geometry::Line(vec![vec![(0.0, 190.0), (400.0, 10.0)]]),
-            prefer_x: Some(200.0),
+            one_ink: true, prefer_x: Some(200.0),
         }];
         let out = place_series_names(&names, &mut field(PLOT), false);
         assert!(matches!(out[0], Outcome::Placed(_)), "{:?}", out[0]);
@@ -2174,7 +2203,7 @@ mod tests {
             text: TEN.into(),
             edges: even(60.0),
             geometry: Geometry::Line(vec![vec![(0.0, 100.0), (200.0, 100.0), (400.0, 20.0)]]),
-            prefer_x: Some(200.0),
+            one_ink: true, prefer_x: Some(200.0),
         }];
         let b = placed(&place_series_names(&names, &mut field(PLOT), false)[0]);
         assert!(centered_on(&b, 200.0), "{b:?}");
@@ -2191,7 +2220,7 @@ mod tests {
             text: TEN.into(),
             edges: even(60.0),
             geometry: Geometry::Line(vec![vec![(100.0, 190.0), (300.0, -170.0)]]),
-            prefer_x: Some(200.0),
+            one_ink: true, prefer_x: Some(200.0),
         }];
         let b = placed(&place_series_names(&names, &mut field(PLOT), true)[0]);
         assert!(
@@ -2291,7 +2320,7 @@ mod tests {
             text: TEN.into(),
             edges: even(350.0),
             geometry: Geometry::Band(runs),
-            prefer_x: None,
+            one_ink: true, prefer_x: None,
         }];
         let out = place_series_names(&names, &mut field(PLOT), true);
         assert!(matches!(out[0], Outcome::Collides(_)), "{:?}", out[0]);

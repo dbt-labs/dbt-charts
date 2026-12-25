@@ -174,9 +174,10 @@ pub(crate) fn secondary_ink(style: &Style) -> Result<String, Diagnostic> {
 }
 
 /// The looks some charts of a family cannot draw (a heatmap's `label_divides` on a date x, a map's `tints` over a category value, a
-/// scatter's `frame: range` over dots sized by a value),
+/// scatter's `frame: range` over dots sized by a value, a bar's `overlap` on a time x),
 /// as the ones `patch`, a tier an author wrote (a chart's own `style:` or a board's), sets for a chart in the family slot `slot`.
-/// Also a heat map's `tooltip_format`, which its color bar reads only when written.
+/// Also `tooltip_format`: a hover keeps recorded places under the theme's and not an author's, and a heat map's color bar
+/// reads one only when written.
 /// A theme sets them for every chart, and one a chart cannot draw stays off; one the author sets is that chart's error.
 /// A KPI's `compact_spec` is here too: the theme's takes the numeral law, an author's prints as written.
 pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
@@ -184,21 +185,49 @@ pub fn authored_looks(patch: &StylePatch, slot: &str) -> Vec<&'static str> {
     let (heatmap, geoshape, point_map, scatter) = (&patch.charts.heatmap, &patch.charts.geoshape, &patch.charts.point_map, &patch.charts.scatter);
     let looks: Vec<(&'static str, bool)> = match slot {
         "heatmap" => vec![("tints", heatmap.tints.is_authored()), ("strip_key", heatmap.strip_key.is_authored()), ("label_divides", heatmap.label_divides.is_authored()), ("tooltip_format", patch.charts.tooltip.format.is_authored())],
-        "geoshape" => vec![("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored()), ("canvas_borders", geoshape.canvas_borders.is_authored())],
-        "point_map" => vec![("tints", point_map.tints.is_authored()), ("named", point_map.named.is_authored()), ("size_key", point_map.size_key.is_authored())],
-        "scatter" => vec![("frame", scatter.frame.is_authored())],
+        "geoshape" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("tints", geoshape.tints.is_authored()), ("strip_key", geoshape.strip_key.is_authored()), ("canvas_borders", geoshape.canvas_borders.is_authored())],
+        "point_map" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("tints", point_map.tints.is_authored()), ("named", point_map.named.is_authored()), ("size_key", point_map.size_key.is_authored())],
+        "scatter" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("frame", scatter.frame.is_authored())],
+        "pie" | "donut" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored())],
         "kpi" => vec![("compact_spec", patch.charts.kpi.value.compact.spec.is_authored())],
-        "bar" => vec![("preferred_labels", patch.charts.marks.bar.labels.preferred.is_authored() || patch.charts.bar.marks.bar.labels.preferred.is_authored())],
-        "line" => vec![("line_labels", patch.charts.marks.line.labels.base.visible.is_authored() || patch.charts.line.marks.line.labels.base.visible.is_authored())],
+        "bar" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("preferred_labels", patch.charts.marks.bar.labels.preferred.is_authored() || patch.charts.bar.marks.bar.labels.preferred.is_authored()), ("overlap", patch.charts.bar.overlap.is_authored()), ("value_axis_labels", value_axis_labels_authored(patch))],
+        "line" => vec![("tooltip_format", patch.charts.tooltip.format.is_authored()), ("line_labels", patch.charts.marks.line.labels.base.visible.is_authored() || patch.charts.line.marks.line.labels.base.visible.is_authored())],
         _ => Vec::new(),
     };
     looks.into_iter().filter_map(|(look, set)| set.then_some(look)).collect()
+}
+
+/// Whether `patch` sets the labels' `visible` of a bar chart's measure axis: through `axis`, `axis_y` or `axis_quantitative`, the
+/// board's or the bar family's.
+fn value_axis_labels_authored(patch: &StylePatch) -> bool {
+    use model_core::{IsAuthored, Tri};
+    fn set<T>(slot: &Tri<T>, leaf: impl Fn(&T) -> bool) -> bool {
+        match slot {
+            Tri::Value(value) => leaf(value),
+            Tri::Null => true,
+            Tri::Unset => false,
+        }
+    }
+    let (charts, bar) = (&patch.charts, &patch.charts.bar.cartesian);
+    charts.axis.labels.visible.is_authored()
+        || set(&charts.axis_y, |axis| axis.labels.label.visible.is_authored())
+        || set(&charts.axis_quantitative, |axis| axis.base.labels.visible.is_authored())
+        || set(&bar.axis, |axis| axis.labels.visible.is_authored())
+        || set(&bar.axis_y, |axis| axis.labels.label.visible.is_authored())
+        || set(&patch.charts.bar.quantitative.axis_quantitative, |axis| axis.base.labels.visible.is_authored())
 }
 
 impl<'a> Placed<'a> {
     /// Whether the author set `look` (`authored_looks`), as against a theme setting it.
     pub fn authored(&self, look: &str) -> bool {
         self.authored_looks.contains(&look)
+    }
+
+    /// `format`, a hover's, keeping the `written` decimal places its measure records: a house format does, and so does
+    /// the theme's default `style.tooltip.format`; a format the author wrote prints as written.
+    pub fn recorded_hover(&self, format: crate::formats::ResolvedFormat, written: u32) -> crate::formats::ResolvedFormat {
+        let theme_default = !self.authored("tooltip_format") && format.raw.as_deref() == Some(self.style.charts.tooltip.format.as_str());
+        if theme_default { crate::formats::ResolvedFormat { written, ..format } } else { format.recorded(written) }
     }
 
     /// A title or subtitle as drawn (`filled_chart_text`): its template filled from the run's

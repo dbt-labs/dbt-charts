@@ -100,7 +100,7 @@ from dbt_charts.core.template.variables import VariableValues
 from dbt_charts.core.text.time_zones import TimeZoneName
 
 if TYPE_CHECKING:
-    from dbt_charts.core.dbt_manifest import RawTableFormats
+    from dbt_charts.core.dbt_manifest import RawTableFormats, TableDescriptions
     from dbt_charts.core.execute.cache_backend import QueryResultCache
     from dbt_charts.core.execute.env import ExecEnv
 
@@ -864,6 +864,15 @@ def base_column_formats(ctx: ExecContext, source: str | None) -> RawTableFormats
         source, ctx.plan["sources"]["project"], env.project.sources.sources
     )
     return env.dbt_refs.column_formats(target_path)
+
+
+def base_column_descriptions(ctx: ExecContext, source: str | None) -> TableDescriptions:
+    """Column descriptions from the manifest behind the query's source."""
+    env = ctx.env
+    target_path = named_source_target_path(
+        source, ctx.plan["sources"]["project"], env.project.sources.sources
+    )
+    return env.dbt_refs.column_descriptions(target_path)
 
 
 def text_listings(

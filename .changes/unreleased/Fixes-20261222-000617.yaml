@@ -1,0 +1,3 @@
+kind: Fixes
+body: A lone Inkwell area's first and last values stand beside its end points, each with a dot, or above it where there is no room beside.
+time: 2026-12-22T00:06:17.115377-08:00

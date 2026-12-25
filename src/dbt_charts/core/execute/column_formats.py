@@ -1,11 +1,14 @@
-"""The formats a query's columns print in: its own ``formats:`` over dbt lineage."""
+"""Derive query column formats and descriptions from dbt metadata lineage."""
 
 from __future__ import annotations
 
 from collections.abc import Container, Mapping
 from typing import TYPE_CHECKING
 
-from dbt_charts.core.column_lineage import lineage_column_formats
+from dbt_charts.core.column_lineage import (
+    lineage_column_descriptions,
+    lineage_column_formats,
+)
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.engine.host_facts import SqlHostQuery, sql_texts
 from dbt_charts.core.execute.dbt_jinja import has_dbt_jinja
@@ -88,6 +91,15 @@ def _derive(
     except DbtChartsError as exc:
         results.column_format_errors[query_name] = exc
         return None
+    return _result_column_names(found, results, query_name, variables)
+
+
+def _result_column_names(
+    found: dict[str, str],
+    results: QueryResults,
+    query_name: str,
+    variables: VariableValues,
+) -> dict[str, str]:
     try:
         rows = results.execute_query(query_name, variables)
     except DbtChartsError:
@@ -104,3 +116,32 @@ def _derive(
         elif col.lower() in lowered:
             decided[lowered[col.lower()]] = fmt
     return decided
+
+
+def dbt_column_descriptions(
+    results: QueryResults, variables: VariableValues
+) -> dict[str, dict[str, str]]:
+    """Identity-derived dbt descriptions for the queries drawn charts read, by plan key."""
+    plan = results.plan
+    sources = {**plan["sources"]["project"], **plan["sources"]["inline"]}
+    queries = sql_texts(results.facts["queries"])
+    derived: dict[str, dict[str, str]] = {}
+    for reads in plan["chart_queries"].values():
+        key = reads["query"]
+        if key is None or key in derived or key not in queries:
+            continue
+        derived[key] = {}
+        query = queries[key]
+        if not reads_dbt_node(query["sql"], query["setup_sql"]):
+            continue
+        base = results.base_column_descriptions(query["source"])
+        if not base:
+            continue
+        dialect = sqlglot_dialect(query["dialect"]) or sqlglot_dialect(
+            dialect_for_source(query["source"], sources)
+        )
+        found = lineage_column_descriptions(
+            query["sql"], dialect, query["setup_sql"], base
+        )
+        derived[key] = _result_column_names(found, results, key, variables)
+    return {key: columns for key, columns in derived.items() if columns}

@@ -12,6 +12,7 @@ model-core = { path = "../model-core" }
 column-types = { path = "../column-types" }
 d3rs = { path = "../d3rs" }
 libm = "0.2.16"
+mdparse = { path = "../mdparse" }
 diagnostic = { path = "../diagnostic" }
 display-text = { path = "../display-text" }
 minijinja = "=2.24.0"

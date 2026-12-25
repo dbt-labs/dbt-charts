@@ -88,6 +88,7 @@ class LinkFacts(TypedDict):
     root: str
     current_board_slug: str
     origin: str
+    thumbnail_origin: str
 
 
 class HostSettings(TypedDict):
@@ -124,6 +125,7 @@ class HostFacts(TypedDict):
     image_failures: dict[str, str]
     builtins: JsonDict
     derived_formats: dict[str, dict[str, str]]
+    derived_descriptions: dict[str, dict[str, str]]
     geo: str
     linked_legends: dict[str, JsonDict]
 
@@ -217,6 +219,7 @@ def _link_context(engine: EngineBoard) -> LinkFacts | None:
         root=context.root,
         current_board_slug=context.current_board_slug,
         origin=context.origin,
+        thumbnail_origin=context.thumbnail_origin,
     )
 
 
@@ -690,6 +693,7 @@ def _run_facts(
         image_failures=host["image_failures"],
         builtins=host["builtins"],
         derived_formats=host["derived_formats"],
+        derived_descriptions=host["derived_descriptions"],
         geo=host["geo"],
         default_view=engine.default_view,
         linked_legends={
@@ -806,6 +810,7 @@ def host_facts(
             )
         ),
         derived_formats=engine.derived_formats,
+        derived_descriptions=engine.derived_descriptions,
         geo=geo,
         linked_legends=legend_wire(engine.linked_legends),
     )

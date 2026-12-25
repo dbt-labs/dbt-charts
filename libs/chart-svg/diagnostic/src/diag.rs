@@ -1910,6 +1910,10 @@ pub fn warn_color_blind_lookalike(chart_id: impl Into<Value>, first: impl Into<V
     Diagnostic::new(&codes::WARN_COLOR_BLIND_LOOKALIKE, [("chart_id", chart_id.into()), ("first", first.into()), ("first_color", first_color.into()), ("second", second.into()), ("second_color", second_color.into()), ("reader", reader.into()), ("difference", difference.into()), ("floor", floor.into())])
 }
 
+pub fn warn_color_token_follows_ink(path: impl Into<Value>, token: impl Into<Value>) -> Diagnostic {
+    Diagnostic::new(&codes::WARN_COLOR_TOKEN_FOLLOWS_INK, [("path", path.into()), ("token", token.into())])
+}
+
 pub fn warn_column_check_unavailable(adapter_type: impl Into<Value>, mechanism: impl Into<Value>) -> Diagnostic {
     Diagnostic::new(&codes::WARN_COLUMN_CHECK_UNAVAILABLE, [("adapter_type", adapter_type.into()), ("mechanism", mechanism.into())])
 }

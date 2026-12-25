@@ -38,7 +38,10 @@ use crate::knockout::safe_scope;
 use crate::plot::bars::{band_of, hover_label};
 use crate::plot::annotation;
 use crate::plot::tear::{self, LineTear};
+use crate::pattern::Paint;
 use crate::plot::areas;
+use crate::plot::line_labels::Ground;
+use crate::plot::patterns;
 use crate::plot::cartesian::Painted;
 use crate::plot::points::{linear, x_at};
 use crate::plot::segments;
@@ -245,16 +248,24 @@ impl Metrics {
         let densest = Self::densest(plot);
         // A facet whose budget leaves no panel width has no density to measure; a lone line is sized at the view width (`Plane::sized_width`).
         // A base with no measurable x has no density either: its marks are sized undensed.
-        let metrics = if densest == 0 || (plot.panels() != &bound::Panels::Single && width <= 0.0) { Self::undensed(style.width, style.point_size) } else { Self::of(width, densest, style.width, style.point_size)? };
+        let undensable = densest == 0 || (plot.panels() != &bound::Panels::Single && width <= 0.0);
+        let metrics = if undensable { Self::undensed(style.width, style.point_size) } else { Self::of(width, densest, style.width, style.point_size)? };
         // Labels on anchors size the anchored points by the stroke, whatever the density (`anchored_only`); labels on every
         // point do so only where the density draws none. The edge and the ceiling keep room for the widest line's dot.
         let widest = plot.line_palette().iter().map(|line| line.width).fold(metrics.stroke, f64::max);
         // An area draws no dot under its labels, so its edge keeps the stroke-sized point it reserves, not a floored dot.
-        let dotted = area.is_none() && !matches!(layer.mark, Mark::Areas(_));
+        let flanked = area.and_then(|area| area.flank_dot);
+        let dotted = flanked.is_some() || (area.is_none() && !matches!(layer.mark, Mark::Areas(_)));
         let metrics = match &style.labels {
             Some(labels) if labels.anchored_only.is_some() && metrics.stroke > 0.0 && !(labels.dense_only && metrics.point.is_some()) => {
-                let size = (POINT_DIAMETER_RATIO * metrics.stroke).powi(2);
-                Self { point: Some(size), pad: x_edge_pad(if dotted { label_dot(size, widest) } else { size }).into(), labeled_only: true, ..metrics }
+                // A flanked area's dots are a line's, sized by a line's stroke, not by the area's edge.
+                let stroke = match flanked {
+                    Some(dot) if !undensable => Self::of(width, densest, dot.width, None)?.stroke,
+                    _ => metrics.stroke,
+                };
+                let size = (POINT_DIAMETER_RATIO * stroke).powi(2);
+                let size = if flanked.is_some() { label_dot(size, metrics.stroke) } else { size };
+                Self { point: Some(size), pad: x_edge_pad(if dotted && flanked.is_none() { label_dot(size, widest) } else { size }).into(), labeled_only: true, ..metrics }
             }
             _ => metrics,
         };
@@ -529,7 +540,12 @@ pub fn line_slots(plot: &bound::Plane, metrics: Metrics, size: Size) -> Result<V
         }
     }
     in_style_order(plot, &mut pool);
-    let slots = crate::plot::line_styles::assign_slots(&[pool.iter().map(|key| traces.get(key).cloned().unwrap_or_default()).collect()], plot.line_palette().len());
+    // In one ink the stroke alone tells the lines apart, so none shares a stroke while the palette lasts.
+    let slots = if plot.one_ink() && pool.len() <= plot.line_palette().len() {
+        (0..pool.len()).collect()
+    } else {
+        crate::plot::line_styles::assign_slots(&[pool.iter().map(|key| traces.get(key).cloned().unwrap_or_default()).collect()], plot.line_palette().len())
+    };
     let mut by_layer = vec![vec![0; plot.series().len()]; plot.layers().len()];
     for ((layer, series), slot) in pool.into_iter().zip(slots) {
         by_layer[layer][series] = slot;
@@ -654,8 +670,6 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
         })
         .collect();
     let patterns = crate::plot::patterns::plan(plot, chart_id)?;
-    let paints = crate::plot::patterns::series_paints(&patterns, plot)?;
-    let paints = if area.is_some() { crate::plot::patterns::hollowed(paints, &patterns, plot, canvas)? } else { paints };
     // What each area band drew, by series: its hover target takes the band's fill and ink.
     let mut bands_drawn: Vec<Option<crate::pattern::MarkPaint>> = vec![None; plot.series().len()];
     let px = |value: f64| tear::down(LineTear::on(plot, plot.y_scale(layer, panel)).as_ref(), y, value, size.height);
@@ -700,7 +714,8 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
     // A panel draws the series it holds, in the order its own rows first show them (Vega facets a panel's marks by
     // the color field); one plot draws them in the order bind seated them.
     let order: Vec<usize> = match plot.panels() {
-        bound::Panels::Single => (0..own).collect(),
+        // An unstacked area on a ladder draws its largest series at the back.
+        bound::Panels::Single => crate::plot::patterns::by_size(&patterns, plot).map_or_else(|| (0..own).collect(), |order| order.into_iter().filter(|&series| series < own).collect()),
         bound::Panels::Grid(_) => {
             let mut held: Vec<(usize, usize)> = (0..own).filter_map(|series| datums.iter().filter(|datum| datum.series == series).map(|datum| datum.row.0).min().map(|first| (first, series))).collect();
             held.sort_unstable();
@@ -903,6 +918,14 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
             let dropped = y.zero == bound::Zero::Pinned(false) && y.authored.is_none();
             areas::floor_y(lo, hi, log, dropped, pixel(y, 0.0, size.height, 0.0), size.height)
         });
+    // Crossing areas draw their smaller step when the thinnest is small by the bars' rule: its tallest column, as a bar's
+    // thickness. A series of nulls draws no area, so it is not the thinnest.
+    if let Some(floor) = floor.filter(|_| crate::plot::patterns::crosses(&patterns, plot)) {
+        let tallest = |runs: &[Vec<(f64, f64)>]| runs.iter().flatten().map(|&(_, y)| (floor - y).abs()).fold(0.0, f64::max);
+        patterns.fit_tiles(all_runs.iter().filter(|runs| !runs.is_empty()).map(|runs| tallest(runs)).fold(f64::INFINITY, f64::min));
+    }
+    let paints = crate::plot::patterns::series_paints(&patterns, plot)?;
+    let paints = if area.is_some() { crate::plot::patterns::hollowed(paints, &patterns, plot, canvas)? } else { paints };
     // The lines are drawn after the tints, so a halftone reads their runs: the widest stroke along every segment.
     let inked = || -> Vec<annotation::DataMark> {
         let width = plot.line_palette().iter().map(|style| style.width).fold(metrics.stroke, f64::max);
@@ -1183,7 +1206,7 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
 
     if has_points {
         let mut circles: Vec<Vec<Node>> = order.iter().map(|_| Vec::new()).collect();
-        for (series, dot) in hovered()
+        for (series, halo, dot) in hovered()
             .filter(|(_, index, _, _)| keeps_point(*index))
             .filter_map(|(series, index, datum, at)| point_of(datum).map(|point| (series, index, datum, dot(*series, point), at)))
             .map(|(series, index, datum, point, (x, y))| {
@@ -1208,11 +1231,14 @@ pub fn lines(plot: &bound::Plane, panel: usize, metrics: Metrics, chart_id: &str
                     None => attrs,
                 };
                 let role = Role::Mark { layer: 0, series: named(*series), datum: Some(*index) };
-                Ok((*series, linked(datum.href.as_ref(), style.link_open, symbol(patch.and_then(|patch| patch.shape.as_deref()), role, point, attrs)?.translate(*x, *y))))
+                let halo = area.and_then(|area| area.flank_dot).map(|dot| symbol(patch.and_then(|patch| patch.shape.as_deref()), Role::Chrome, halo_area(point, dot.halo_pad), Attrs::new().set("fill", canvas))).transpose()?.map(|halo| halo.translate(*x, *y));
+                Ok((*series, halo, linked(datum.href.as_ref(), style.link_open, symbol(patch.and_then(|patch| patch.shape.as_deref()), role, point, attrs)?.translate(*x, *y))))
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?
         {
-            circles[order.iter().position(|&own| own == series).unwrap_or_else(|| unreachable!("a point's series is drawn"))].push(dot);
+            let held = &mut circles[order.iter().position(|&own| own == series).unwrap_or_else(|| unreachable!("a point's series is drawn"))];
+            held.extend(halo);
+            held.push(dot);
         }
         for ((_, dots), circles) in units.iter_mut().zip(circles).filter(|(_, circles)| !circles.is_empty()) {
             *dots = Some(if metrics.labeled_only { hidden_mark_group("symbol", "layer_3_marks", circles) } else { mark_group("symbol", "layer_3_marks", circles).map_err(diag::err_internal)? });
@@ -1492,23 +1518,63 @@ fn late_labels(plot: &bound::Plane, panel: usize, metrics: Metrics, size: Size, 
         };
         Ok((x, tear::down(LineTear::on(plot, scale).as_ref(), y, datum.y1, size.height)))
     };
-    let fills = labels.series_ink.then(|| plot.series().iter().map(|series| dbt_charts_color::rgb01_to_hex(series.ink.0, series.ink.1, series.ink.2)).collect());
+    let inks: Vec<String> = plot.series().iter().map(|series| dbt_charts_color::rgb01_to_hex(series.ink.0, series.ink.1, series.ink.2)).collect();
+    let fills = labels.series_ink.then(|| inks.clone());
     let (LineStyle { patches, .. }, _) = edge_of(&layer.mark)?;
     let style = edge_of(&layer.mark)?.0;
     let lone = if style.point_size.is_none() { lone_series(datums) } else { HashSet::new() };
     let radius = |datum: &Datum| drawn_point(patches.get(&(datum.series, datum.row.0)).and_then(|patch| patch.size), lone.contains(&datum.series), metrics).map(|point| series_dot(plot, slots, metrics, datum.series, point)).map_or(0.0, VegaSymbol::radius);
-    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Line { named: plot.series().iter().map(|series| plot.series().len() > 1 || !matches!(series.key, bound::SeriesKey::Measure(_))).collect() }, drawn: metrics.ceiling.is_some_and(|ceiling| ceiling > 0.0), labeled_only: metrics.labeled_only, radius: &radius, names: crate::plot::line_labels::series_names(plot.series()) };
+    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Line { named: plot.series().iter().map(|series| plot.series().len() > 1 || !matches!(series.key, bound::SeriesKey::Measure(_))).collect() }, drawn: metrics.ceiling.is_some_and(|ceiling| ceiling > 0.0), labeled_only: metrics.labeled_only, radius: &radius, one_ink: plot.one_ink(), names: crate::plot::line_labels::series_names(plot.series()), inks: (!labels.series_ink && matches!(layer.mark, Mark::Lines(_)) && inks.iter().any(|ink| *ink != inks[0])).then_some(inks), flanks: matches!(&layer.mark, Mark::Areas(area) if area.flank_dot.is_some()) };
     // A cut datum draws no label.
     let pair = cut_pair(plot, y);
-    let labels = &bound::LineLabels { sites: labels.sites.iter().filter(|site| !is_past(pair, &datums[site.datum])).cloned().collect(), ..labels.clone() };
+    let labels = &bound::LineLabels { sites: labels.sites.iter().filter(|site| site.panel == panel && !is_past(pair, &datums[site.datum])).cloned().collect(), ..labels.clone() };
     let late = crate::plot::line_labels::plan(context, labels, panel, datums, at, marks, size, fills, Some(linear(&plot.y()[scale], "y")?), (book, chart_id))?;
     let band_of = |datum: &Datum| match (&plot.x().kind, &datum.x) {
         (ScaleKind::Plateau { domain, .. }, Pos::Band(slot)) => Some((*slot == 0, *slot + 1 == domain.keys().len())),
         _ => None,
     };
-    let late = late.banded(band_of, datums, labels)?;
+    let ground = match &layer.mark {
+        bound::Mark::Areas(area) if !area.stacked => {
+            let base = |datum: &Datum| tear::down(LineTear::on(plot, scale).as_ref(), y, datum.y0, size.height);
+            Some(area_ground(plot, datums, at, base, metrics.stroke, chart_id)?)
+        }
+        _ => None,
+    };
+    let late = late.banded(band_of, datums, labels)?.of_area(ground.as_ref());
     let patched = |datum: &Datum| patches.get(&(datum.series, datum.row.0)).map(|patch| (patch.label_color.clone(), patch.label_weight.clone()));
     Ok(Some(late.patched(patched, datums)))
+}
+
+/// What an unstacked area's start values are read against: each series' edge as segments of `stroke` width between its defined
+/// datums (`top`), and the fill under the edge down to its `base` where the series draws a pattern.
+fn area_ground(plot: &bound::Plane, datums: &[Datum], top: impl Fn(&Datum) -> Result<(f64, f64), Diagnostic>, base: impl Fn(&Datum) -> f64, stroke: f64, chart_id: &str) -> Result<Ground, Diagnostic> {
+    let mut runs: Vec<(usize, Vec<((f64, f64), f64)>)> = Vec::new();
+    let mut last: Option<usize> = None;
+    for datum in datums {
+        if !datum.defined {
+            last = None;
+            continue;
+        }
+        if last != Some(datum.series) {
+            runs.push((datum.series, Vec::new()));
+        }
+        last = Some(datum.series);
+        runs.last_mut().expect("a run was just opened").1.push((top(datum)?, base(datum)));
+    }
+    let patterned: Vec<bool> = match plot.pattern() {
+        Some(pattern) => {
+            let plan = patterns::plan(plot, chart_id)?;
+            patterns::hollowed(patterns::series_paints(&plan, plot)?, &plan, plot, &pattern.canvas)?.iter().map(|paint| matches!(paint, Paint::Pattern(_))).collect()
+        }
+        None => vec![false; plot.series().len()],
+    };
+    let edges = runs.iter().flat_map(|(_, run)| run.windows(2).map(|pair| annotation::DataMark::Line { points: vec![pair[0].0, pair[1].0], width: stroke })).collect();
+    let patterned = runs
+        .iter()
+        .filter(|(series, _)| patterned[*series])
+        .map(|(series, run)| (*series, annotation::DataMark::Polygon(run.iter().map(|(top, _)| *top).chain(run.iter().rev().map(|&(top, base)| (top.0, base))).collect())))
+        .collect();
+    Ok(Ground { edges, patterned })
 }
 
 /// The ink of each of the plot's value labels at its preferred spot, which grows the plot's margins.
@@ -1879,6 +1945,15 @@ pub fn layer_lines(plot: &bound::Plane, (layer, panel): (usize, usize), metrics:
             let earlier = [&nodes[..], &outside_captions[..]].concat();
             let mut seats = crate::plot::layer_labels::seats_over(ground.1, &earlier, &earlier, ground.2);
             let under = annotation::DataMark::plot_marks(ground.1);
+            let over_bars = matches!(marks.mark, Mark::Lines(_)) && plot.mark_style().bars.is_some();
+            let quiet = labels.untied.as_ref().filter(|_| over_bars && !crate::plot::layer_labels::crowds_bars(&points.iter().map(|(_, at)| *at).collect::<Vec<_>>(), &under));
+            let labels = &match quiet {
+                Some(ink) => bound::LayerLabels { ink: ink.clone(), ..labels.clone() },
+                None => labels.clone(),
+            };
+            if quiet.is_some() {
+                captions.iter_mut().for_each(|caption| caption.color = crate::plot::layer_labels::ink_color(labels, std::mem::take(&mut caption.color)));
+            }
             // Over bars, a line that draws no points of its own dots each point whose value prints: the value has its point to read from.
             // The dot is a scatter point's, unless the bars stand too dense for a line's own points (`Metrics::of`), where it is a line point's.
             // A step or a tick across each band is flat at every value: its value reads from the level, not from a point, so it takes no dot.

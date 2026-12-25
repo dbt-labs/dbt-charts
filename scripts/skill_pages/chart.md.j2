@@ -48,6 +48,8 @@ A source with `metricflow:` carries a semantic bundle: its queries use `AGG()` f
 
 Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with {{ key('chart:bar.field_labels') }}. Bar, line and area draw an axis title only from {{ key('chart:bar.x_label') }} or {{ key('chart:bar.y_label') }}; {{ key('chart:bar.style.axis_y.title.visible') }}: `false` hides a drawn one.
 
+Text true of the whole chart (a metric's definition) goes in {{ key('chart:bar.subtitle') }}, a board `text:` block, or a collapsible `details:` section. `tooltip` columns are for values that differ per mark.
+
 Name no channel on a chart whose query no other chart uses: the columns bind in order, dimensions first, measure last: {{ positional() }}. A query other charts share stays top-level and its charts name `x`, `y` or `color`; never split a shared query so a chart can skip them.
 
 Bar orientation, table pagination and sort are chosen from the data (horizontal category bars, largest first unless `color` splits them, else in the query's row order; pages only past one page's rows): write `style.orientation`, `style.pagination` or `sort` only to change that.
@@ -106,6 +108,15 @@ rows:
 ```
 
 A `rows` or `cols` entry may be an inline board with its own `title`, `variables`, `queries`, `charts` and `style`. A text row that starts a section puts its title on `title:`, not in a `##` opening its `text:`. Every name in `rows` or `cols` is a key under `charts:`, spelled the same. Read `board-layout` to lay out a board. Also exists: `grid:`, only when the user asks for a grid.
+
+## Links, images and board cards
+
+`text:` is markdown. For a landing page, link boards by path, not file:
+
+- `[Spend](/finance/spend?region=West)` links a board; another project's board takes its full URL.
+- `![Spend](/finance/spend)` draws a card: that board's thumbnail and title, linked. In dbt Charts Platform, the full URL of a board in another project is a card too. Cards in one paragraph wrap as a gallery, and one fits in a table cell; size it with `{width=144}`.
+- `![Logo](img/logo.png){width=120}` is an image.
+- For a page of boards, find the boards first, then write one link or card for each, grouped under headings. Copy each path exactly.
 
 ## Formats
 

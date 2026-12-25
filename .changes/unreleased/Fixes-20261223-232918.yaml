@@ -1,0 +1,3 @@
+kind: Fixes
+body: A heat map's `x` names that fit once turned now all print, instead of every other name being hidden.
+time: 2026-12-23T23:29:18.689648-08:00

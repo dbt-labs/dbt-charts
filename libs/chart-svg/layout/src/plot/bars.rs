@@ -22,7 +22,7 @@ use bind::plot::bar_width::bar_px;
 use d3rs::scale::Band;
 use measure::shaped::FontBook;
 use diagnostic::{diag, Diagnostic};
-use scene::{Attrs, Bounds as SceneBounds, Node, PathData, Role};
+use scene::{Affine, Attrs, Bounds as SceneBounds, Node, PathData, Role, Shape};
 use crate::vega_bounds::Bounds;
 
 use crate::contract::{aria_attrs, ghost_layer, ghost_rule, linked, linked_receded, mark_group, GhostRule, GhostRun, ItemRole};
@@ -196,7 +196,7 @@ pub fn name_rungs(plot: &Plane, size: Size, names: &[String], font_size: f64, (a
         let baseline_y = band.position(slot) + pad - bind::plot::bar_width::NAME_ABOVE_BASELINE_GAP_PX;
         let anchor = baseline_y - measure::baseline_shift("bottom", font_size);
         let ink = SceneBounds { x1: left, y1: baseline_y - font_size, x2: left + width, y2: baseline_y };
-        rungs.push(crate::plot::value_axis::PlacedRung { dx: 0.0, value: slot as f64, text: shown.clone(), x: left, y: anchor, align: Align::Left, baseline: Baseline::Bottom, visible: true, ink, space: vega_space((ink.x1, ink.x2), (left, anchor), Baseline::Bottom, font_size, 1, 0.0), width });
+        rungs.push(crate::plot::value_axis::PlacedRung { dx: 0.0, gap: 0.0, value: slot as f64, text: shown.clone(), x: left, y: anchor, align: Align::Left, baseline: Baseline::Bottom, visible: true, ink, space: vega_space((ink.x1, ink.x2), (left, anchor), Baseline::Bottom, font_size, 1, 0.0), width });
         fulls.push(Some(name.clone()).filter(|full| *full != shown));
     }
     Ok((rungs, fulls))
@@ -377,7 +377,8 @@ fn bar(
             Node::rect(role, (x, y, w, h), attrs)
         }
     };
-    let mut filled = Attrs::new().set("fill", fill).quick_some("data-dbt-ink", ink);
+    let swatch = mark.key.as_deref().filter(|_| patch.color.is_none());
+    let mut filled = Attrs::new().set("fill", fill).quick_some("data-dbt-ink", ink).quick_some("data-dbt-swatch", swatch);
     if let Some(opacity) = patch.opacity.or(style.opacity) {
         filled = filled.num("fill-opacity", opacity);
     }
@@ -461,7 +462,7 @@ impl Columns {
         let step = bandwidth / series as f64;
         let (width, pad) = grouped_column(step, steps, (style.size, style.max_size));
         let columns = Self { step, width, pad, anchor: step / 2.0, lead, among: style.columns_among.clone(), coincident: false };
-        if plot.pattern().is_some() { columns.touched(series) } else { columns }
+        if plot.pattern().is_some() && !style.gapped { columns.touched(series) } else { columns }
     }
 
     /// These columns closed up to touch (`BandColumns::touched`): patterned columns on the chart's own ground share one ink edge, each
@@ -789,7 +790,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
         if fill.3 != 1.0 {
             return Err(diag::err_internal(format!("a translucent bar fill {fill:?}")));
         }
-        let label = base_hover_label(plot, panel, datum)?;
+        let label = hover_label(plot, panel, datum)?;
         let (end, from) = (at(datum.y1), at(if numeric { floor_anchor(y, datum.y0) } else { datum.y0 }));
         let (left, bar_width) = spots.extent(context, datum)?;
         let fill = dbt_charts_color::rgb01_to_hex(fill.0, fill.1, fill.2);
@@ -1006,7 +1007,7 @@ pub fn bars(plot: &Plane, layer: usize, panel: usize, marks: &MarkLayer, datums:
             let taken = rephased.iter().find(|rephase| rephase.mark == mark).map(|rephase| rephase.shift);
             let (shift, dots) = tiling.lattice.seat(tiling.origin, &rect, &mark, &ink, taken);
             if taken.is_none() {
-                let rephase = Rephase { mark, origin: tiling.origin, from: tiling.id.clone(), shift };
+                let rephase = Rephase { mark, from: tiling.id.clone(), shift };
                 rephase_marks(&mut nodes, patterns, std::slice::from_ref(&rephase))?;
                 rephased.push(rephase);
             }
@@ -1198,21 +1199,31 @@ fn rephase_marks(nodes: &mut [Node], patterns: &crate::pattern::PatternPlan, rep
     for rephase in rephased {
         let phased = format!("url(#{})", patterns.phased(&rephase.from, rephase.shift)?);
         let from = format!("url(#{})", rephase.from);
-        let (ox, oy) = rephase.origin;
-        let drawn = [rephase.mark.x1 - ox, rephase.mark.y1 - oy, rephase.mark.x2 - ox, rephase.mark.y2 - oy];
-        let mut swapped = false;
-        scene::for_each_mut(nodes, &mut |node| {
-            let on_mark = node.bounds().is_some_and(|b| [b.x1, b.y1, b.x2, b.y2].iter().zip(drawn).all(|(a, b)| (a - b).abs() < 1e-6));
-            if on_mark && node.attrs.get("fill") == Some(from.as_str()) {
-                node.attrs = std::mem::replace(&mut node.attrs, Attrs::new()).map_values(&["fill"], |_| phased.clone());
-                swapped = true;
-            }
-        });
-        if !swapped {
-            return Err(diag::err_internal(format!("a knockout moved the tile of a bar at {drawn:?} that draws no {from}")));
+        if !swap_fill(nodes, &mut Vec::new(), &rephase.mark, &from, &phased) {
+            return Err(diag::err_internal(format!("a knockout moved the tile of a bar at {:?} that draws no {from}", rephase.mark)));
         }
     }
     Ok(())
+}
+
+/// Swaps `from` for `to` on each node filled with it that stands at `mark` once its `parents`' shifts apply: a bar is drawn at
+/// its tile's origin and shifted back, so bars of one size share their own bounds.
+fn swap_fill(nodes: &mut [Node], parents: &mut Vec<Affine>, mark: &SceneBounds, from: &str, to: &str) -> bool {
+    let mut swapped = false;
+    for node in nodes {
+        parents.push(node.affine());
+        let stands = node.bounds().map(|own| parents.iter().rev().fold(own, |b, shift| b.transformed(shift)));
+        let on_mark = stands.is_some_and(|b| [b.x1, b.y1, b.x2, b.y2].iter().zip([mark.x1, mark.y1, mark.x2, mark.y2]).all(|(a, b)| (a - b).abs() < 1e-6));
+        if on_mark && node.attrs.get("fill") == Some(from) {
+            node.attrs = std::mem::replace(&mut node.attrs, Attrs::new()).map_values(&["fill"], |_| to.to_string());
+            swapped = true;
+        }
+        if let Shape::Group(children) | Shape::Link(children) = &mut node.shape {
+            swapped |= swap_fill(children, parents, mark, from, to);
+        }
+        parents.pop();
+    }
+    swapped
 }
 
 /// What a label stands on: where it centers, the width of its bar, the label, its bar's description and, for a
@@ -1250,7 +1261,7 @@ fn label_layers<'a>(plot: &'a Plane, panel: usize, datums: &'a [Datum], spots: &
             let series_fill = own_series.then(|| patch.and_then(|patch| patch.color.clone()).unwrap_or_else(|| paints[datum.series].color().to_string()));
             let (center, bar_width) = spots.center(context, datum)?;
             let aria = match &label.aria {
-                LabelAria::Bar => Some(base_hover_label(plot, panel, datum)?),
+                LabelAria::Bar => Some(hover_label(plot, panel, datum)?),
                 LabelAria::Own(aria) => Some(aria.clone()),
                 LabelAria::Bare => None,
             };
@@ -1272,9 +1283,6 @@ fn xray_labels(plot: &Plane, panel: usize, datums: &[Datum], spots: &Spots, (sty
         rephase_marks(marks, patterns, &rephased[earlier..])?;
         Ok(nodes)
     };
-    // A 100% stack's segment says its share over its count where it holds both lines, its share alone elsewhere.
-    let lines = label_layers(plot, panel, datums, spots, (style, &style.xray_shares.lines), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))?;
-    let lines: Vec<(&BarLabels, Vec<Site>)> = lines.iter().map(|(layer, parts)| (*layer, sites_of(parts))).collect();
     for (layer, parts) in label_layers(plot, panel, datums, spots, (style, std::slice::from_ref(values)), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
         let mut sites = sites_of(&parts);
         // A value that rests reads there: hover prints only those left off.
@@ -1284,63 +1292,17 @@ fn xray_labels(plot: &Plane, panel: usize, datums: &[Datum], spots: &Spots, (sty
                 continue;
             }
         }
-        if lines.is_empty() {
-            labels.push(crate::plot::xray::segment_values(print(layer, &sites)?, on_hover));
-            continue;
-        }
-        let mut nodes = Vec::new();
-        for site in &sites {
-            let mut own = Vec::new();
-            for (line, line_sites) in &lines {
-                own.push((*line, *line_sites.iter().find(|own| own.label.row == site.label.row).ok_or_else(|| diag::err_internal("a share's line has no site"))?));
-            }
-            // Where every line prints, the lines are one label: they stand on one knockout around all their ink.
-            let mut inks = Vec::new();
-            // A line with nothing to say (a count that restates its share) leaves the share alone.
-            for (line, line_site) in own.iter().filter(|(_, line_site)| line_site.label.text.is_some()) {
-                let (said, _, _) = value_labels(line, horizontal, std::slice::from_ref(line_site), at, size, None, layer_at, (canvas, under, strikes), &mut Seats::of(under, strikes), &mut Vec::new(), book, style.link_open)?;
-                if !said.iter().any(says) {
-                    break;
-                }
-                inks.extend(scene::texts(&said));
-            }
-            if inks.len() < own.len() {
-                nodes.extend(print(layer, std::slice::from_ref(site))?);
-                continue;
-            }
-            let ink = inks.iter().skip(1).fold(inks[0], |all, line| all.union(*line));
-            for (at_line, (line, line_site)) in own.iter().enumerate() {
-                let block = crate::plot::bar_labels::Block { ink, line: inks[0].y2 - inks[0].y1, opens: at_line == 0 };
-                nodes.extend(print(line, &[Site { block: Some(block), ..*line_site }])?);
-            }
-        }
-        labels.push(crate::plot::xray::segment_values(nodes, on_hover));
+        labels.push(crate::plot::xray::segment_values(print(layer, &sites)?, on_hover));
     }
     // Hovered, a 100% stack's column total stands over it, hidden until the page shows it.
-    for (layer, sites) in label_layers(plot, panel, datums, spots, (style, &style.xray_shares.totals), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
+    for (layer, sites) in label_layers(plot, panel, datums, spots, (style, style.xray_totals.as_deref().unwrap_or_default()), size, cell, at, paints, decors, &|datum| selection_recede(plot, datum))? {
         labels.push(crate::plot::xray::hovered(print(layer, &sites_of(&sites))?));
     }
     Ok(labels)
 }
 
-/// Whether `node` prints any text: a label the fit blanked still stands, empty, for its bar.
-fn says(node: &Node) -> bool {
-    fn run_says(run: &scene::Run) -> bool {
-        match run {
-            scene::Run::Chars(chars) => !chars.text.trim().is_empty(),
-            scene::Run::Title(_) => false,
-            scene::Run::Tspan { runs, .. } => runs.iter().any(run_says),
-        }
-    }
-    match &node.shape {
-        scene::Shape::Text { runs, .. } => runs.iter().any(run_says),
-        scene::Shape::Group(children) | scene::Shape::Link(children) => children.iter().any(says),
-        _ => false,
-    }
-}
-
 fn sites_of<'a>(parts: &'a [SiteParts<'a>]) -> Vec<Site<'a>> {
-    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect, tiling), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, tiling: tiling.as_ref(), series: *series, block: None }).collect()
+    parts.iter().map(|(center, bar_width, label, aria, series_fill, href, patch, (on, rect, tiling), recede, series)| Site { center: *center, bar_width: *bar_width, label, aria: aria.as_deref(), series_fill: series_fill.as_deref(), href: *href, recede: *recede, patch: *patch, on, rect: *rect, tiling: tiling.as_ref(), series: *series }).collect()
 }
 
 /// For each label layer of a bar plot on a plot of `size` in a cell of `cell`, whether its labels crowd in any panel: small
@@ -1373,8 +1335,12 @@ fn crowded_layers(plot: &Plane, size: Size, cell: Size, book: &FontBook) -> Resu
 pub fn value_label_inks(plot: &Plane, panel: usize, size: Size, cell: Size, book: &FontBook) -> Result<Vec<(Option<usize>, SceneBounds)>, Diagnostic> {
     let (Some(style), [marks, ..]) = (&plot.mark_style().bars, plot.layers()) else { return Ok(Vec::new()) };
     let (Mark::Bars, Some(datums)) = (&marks.mark, marks.panels.get(panel)) else { return Ok(Vec::new()) };
-    let y = &linear(&plot.y()[plot.y_scale(marks, panel)], "y")?.domain;
+    let value_axis = linear(&plot.y()[plot.y_scale(marks, panel)], "y")?;
+    let y = &value_axis.domain;
     let horizontal = plot.orient() == Orient::Horizontal;
+    // The fit measures the labels as `bars` draws them: each run repainted beside the axis it will stand by.
+    let repainted = crate::plot::bar_labels::with_runs(plot.context(), style, value_axis, if horizontal { size.width } else { size.height }, if horizontal { d3rs::ticks::HORIZONTAL } else { d3rs::ticks::VERTICAL })?;
+    let style = repainted.as_ref().unwrap_or(style);
     let spots = Spots::of(plot, panel, marks, if horizontal { size.height } else { size.width }, 0, None)?;
     let at = |value: f64| if horizontal { pixel(y, value, 0.0, size.width) } else { pixel(y, value, size.height, 0.0) };
     let torn = torn_of(plot, y, size, cell);
@@ -1389,6 +1355,12 @@ pub fn value_label_inks(plot: &Plane, panel: usize, size: Size, cell: Size, book
             let Some(ink) = label.ink else { continue };
             // Only a horizontal bar's category clearance reads the band; a bar standing at its number has none.
             inks.push((match by_row[&label.site.label.row.0].x { Pos::Band(slot) => Some(slot), _ => None }, ink));
+        }
+    }
+    // A 100% stack's columns reach the plot's top, so its hovered total has its seat there at rest: nothing moves on hover.
+    if !horizontal {
+        for (layer, parts) in label_layers(plot, panel, datums, &spots, (style, style.xray_totals.as_deref().unwrap_or_default()), size, cell, &at, &plain, &HashMap::new(), &|_| None)? {
+            inks.extend(place(layer, horizontal, &sites_of(&parts), &at, size, torn.as_ref().map(|(law, _)| law), book)?.into_iter().filter_map(|label| Some((None, label.ink?))));
         }
     }
     Ok(inks)
@@ -1510,7 +1482,7 @@ pub fn top_reach(plot: &Plane, size: Size, cell: Size) -> Result<f64, Diagnostic
     let marks = plot.layers().iter().filter_map(|layer| match (&layer.mark, &plot.mark_style().bars) {
         // A ranged bar's rect spans its own two ends: the fit counts that extent (`authored_reach`), and the legend clears none of it.
         (Mark::Bars, Some(style)) if !style.ranged => Some((layer, style)),
-        (Mark::BarLayer(BarLayerMark { bars, .. }), _) => Some((layer, bars)),
+        (Mark::BarLayer(mark), _) => Some((layer, &mark.bars)),
         _ => None,
     });
     let mut reach = 0.0_f64;
@@ -1603,7 +1575,11 @@ pub fn across_reach(plot: &Plane, size: Size) -> Result<(f64, f64), Diagnostic> 
     // A horizontal bar layer outside the plot's clip reaches wherever its ends do, in the fit's `xBounds` (`horizontal.rs`).
     if plot.orient() == Orient::Horizontal {
         for layer in plot.layers() {
-            let Mark::BarLayer(BarLayerMark { bars, clip: false, .. }) = &layer.mark else { continue };
+            let Mark::BarLayer(mark) = &layer.mark else { continue };
+            if mark.clip {
+                continue;
+            }
+            let bars = &mark.bars;
             let y = &linear(&plot.y()[plot.y_scale(layer, 0)], "y")?.domain;
             let stroke = bars.outline.as_ref().map_or(0.0, |(_, stroke)| *stroke);
             for datum in layer.panels[0].iter().filter(|datum| datum.defined) {
@@ -1614,15 +1590,6 @@ pub fn across_reach(plot: &Plane, size: Size) -> Result<(f64, f64), Diagnostic> 
         }
     }
     Ok(reach)
-}
-
-/// A base bar's hover text: a vertical facet panel's bar is just the rows, Vega-Lite's own description, which bind wrote whole;
-/// any other datum's is [`hover_label`].
-fn base_hover_label(plot: &Plane, panel: usize, datum: &Datum) -> Result<String, Diagnostic> {
-    if matches!(plot.panels(), bind::bound::Panels::Grid(_)) && plot.orient() == bind::bound::Orient::Vertical {
-        return Ok(datum.tooltip.text());
-    }
-    hover_label(plot, panel, datum)
 }
 
 /// A datum's hover text: its category's header, then the tooltip's rows.

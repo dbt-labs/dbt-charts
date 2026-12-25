@@ -16,7 +16,7 @@ use model_core::{Engine, Leaf, Tri};
 use serde_json::Value;
 
 use board_model::style::style::Style;
-use crate::bound::{Authored, AxisLabeling, Bounds, BoundsReason, DotRing, DotStyle, EdgeInk, Extent, FixedLadder, Invalid, Ladder, Rung, Scale, ScaleKind, ValueAxis, ValueDomain, ValueScale, Zero};
+use crate::bound::{Authored, AxisLabeling, Bounds, BoundsReason, DotRing, DotStyle, EdgeInk, Extent, FixedLadder, Invalid, Ladder, LayerPrinter, Rung, RungPrinter, Scale, ScaleKind, ValueAxis, ValueDomain, ValueScale, Zero};
 use crate::derived::Placed;
 use crate::families::cartesian;
 use crate::formats::ResolvedFormat;
@@ -936,7 +936,7 @@ pub fn number(n: f64) -> Value {
 pub type OwnSteps = Vec<(f64, Vec<String>, Vec<f64>)>;
 
 #[allow(clippy::too_many_arguments)]
-pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), fit: Option<&ValueDomain>, (ticks, steps): (&[f64], OwnSteps), texts: Vec<String>, title: String, format: ResolvedFormat, composed: bool, labeling: AxisLabeling) -> Result<Scale, Invalid> {
+pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), fit: Option<&ValueDomain>, (ticks, steps): (&[f64], OwnSteps), texts: Vec<String>, title: String, format: ResolvedFormat, (composed, printer): (bool, LayerPrinter), labeling: AxisLabeling) -> Result<Scale, Invalid> {
     let bounds = Extent::new(bounds.0, bounds.1)?;
     let spelled = |ticks: &[f64], texts: Vec<String>| ticks.iter().zip(texts).map(|(&value, text)| Rung { value, text, pad: None }).collect::<Vec<_>>();
     let by_step = steps.into_iter().map(|(step, texts, rungs)| Ok((step, FixedLadder::new(spelled(&rungs, texts), bounds)?))).collect::<Result<Vec<_>, Invalid>>()?;
@@ -957,7 +957,7 @@ pub fn own_scale((bounds, authored): ((f64, f64), Option<Authored>), fit: Option
             gutter: None,
         },
     };
-    Ok(Scale { kind: ScaleKind::Linear(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false }), title: Some(title) })
+    Ok(Scale { kind: ScaleKind::Linear(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false, printer: RungPrinter::Layer(printer) }), title: Some(title) })
 }
 
 /// `companion_for_fill`: the companion ink in `fill`'s palette slot, else the fill itself.

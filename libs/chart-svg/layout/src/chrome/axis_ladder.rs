@@ -4,10 +4,9 @@
 use bind::context::Context;
 use serde::Deserialize;
 
-use ::bind::formats::{suffix_at_register, Notation, Repeat, ResolvedFormat};
+use ::bind::formats::ResolvedFormat;
 use bind::bound::Pad;
 use diagnostic::{diag, Diagnostic};
-use measure::FontBook;
 
 use super::axis_labels::label_case;
 use super::axis_style::AxisStyle;
@@ -92,7 +91,7 @@ impl MirrorGhost {
             .zip(primary)
             .enumerate()
             .map(|(i, (&tv, painted))| {
-                let label = format_y_label(context, tv, axis.ruler.as_ref(), axis.tick_label.as_ref(), axis.labels.format.as_ref(), i, ticks.len())?;
+                let label = format_y_label(context, tv, axis.ruler.as_ref(), axis.tick_label.as_ref(), axis.labels.format.as_ref(), ticks)?;
                 let raw = axis.labels.apply_expr_uncased(context, "y", tv, label, i, ticks.len())?;
                 Ok(if label_case(case, &raw)? == *painted { raw } else { painted.clone() })
             })
@@ -104,10 +103,9 @@ impl MirrorGhost {
         if let Some(slot) = &self.format {
             return ticks
                 .iter()
-                .enumerate()
-                .map(|(i, &tv)| {
+                .map(|&tv| {
                     match &self.tick_label {
-                        Some(tl) => format_y_label(context, tv, None, Some(tl), Some(slot), i, ticks.len()),
+                        Some(tl) => format_y_label(context, tv, None, Some(tl), Some(slot), ticks),
                         None => slot.paint_tick(&context.number_locale, tv).map_err(|e| e.to_string()),
                     }
                     .map_err(|e| format!("axis_y.mirror.format: {e}"))
@@ -118,8 +116,7 @@ impl MirrorGhost {
         let Some(ruler) = &self.ruler else { return Ok(None) };
         ticks
             .iter()
-            .enumerate()
-            .map(|(i, &tv)| format_y_label(context, tv, Some(ruler), None, None, i, ticks.len()))
+            .map(|&tv| format_y_label(context, tv, Some(ruler), None, None, ticks))
             .collect::<Result<_, _>>()
             .map(Some)
     }
@@ -155,20 +152,16 @@ impl MirrorGhost {
 /// `"$,.0f"`) gets no `tick_label` at all; `labels.format`
 /// (`axis.format` on the VL spec) is read directly in that case (measured:
 /// charts/line-graphs_2's revenue_formatted).
-/// `prefix`/`anchor_at_start` mirror `RulerConfig`'s pair for the
+/// `prefix`/`anchor` mirror `RulerConfig`'s pair for the
 /// non-compacting case: when the author's format carries a currency symbol,
-/// the symbol paints on the anchor tick only. `tick_label.anchor_at_start`
-/// follows the ruler's sign-aware rule over the drawn ticks (largest positive
-/// tick when any exist, else most-negative — baked at resolve; the ruler alone
-/// keeps the largest-magnitude tick on an unbaked top edge) and is set only
-/// when `prefix` is non-empty (None otherwise).
+/// the symbol paints on the `anchor` tick of the drawn ladder only, on every tick when it is `None`.
 #[derive(Deserialize, Clone)]
 pub struct TickLabelConfig {
     pub format: String,
     #[serde(default)]
     pub prefix: String,
     #[serde(default)]
-    pub anchor_at_start: Option<bool>,
+    pub anchor: Option<d3rs::numeral_scale::Anchor>,
     /// One pad string per possible trimmed-decimal missing length
     /// (`ResolvedTickLabel.decimal_pad_table`) — appended so every label has
     /// equal rendered advance under a tabular font. Empty when the axis is
@@ -187,124 +180,6 @@ pub struct TickLabelConfig {
     /// treats it as optional.
     #[serde(default)]
     pub scientific_format: Option<String>,
-    /// Whether this ladder-less axis's ticks stack into a column (a vertical value axis): the
-    /// ladder drawn at render time is labeled at one shared tier, anchored on the top tick when
-    /// they do, repeated on every tick when they do not. Set with `si_format`.
-    #[serde(default)]
-    pub column_forming: Option<bool>,
-}
-
-/// The ruler and `tick_label` a ladder is labeled with.
-#[derive(Clone, Default)]
-pub struct Labeling {
-    pub ruler: Option<RulerConfig>,
-    pub tick_label: Option<TickLabelConfig>,
-}
-
-impl AxisStyle {
-    /// How the ladder `ticks` is labeled. The baked ruler and `tick_label` describe the ladder resolve
-    /// saw; on an axis a legend view refit ([`Self::refit`]) they are decided again for the ladder
-    /// drawn, by the functions resolve decides with (`d3rs::numeral_scale::decide_ruler` and
-    /// `decide_tick_label`) over the same inputs. Resolve baked nothing for a format the author wrote
-    /// themselves, and that stays as written.
-    pub fn labeling(&self, context: &Context, ticks: &[f64], fonts: &FontBook) -> Result<Labeling, String> {
-        let baked = Labeling { ruler: self.ruler.clone(), tick_label: self.tick_label.clone() };
-        // A ladder-less axis (its ticks are drawn at render time) is labeled as a baked one: one
-        // shared tier for the whole ladder.
-        let ladderless = self.tick_label.as_ref().filter(|tl| tl.si_format.is_some()).and_then(|tl| tl.column_forming);
-        let refitted = self.refit && (self.ruler.is_some() || self.tick_label.is_some());
-        let Some(format) = self.labels.format.as_ref().filter(|_| ticks.len() >= 2 && (refitted || ladderless.is_some())) else {
-            return Ok(baked);
-        };
-        let column_forming = ladderless.unwrap_or(self.column_forming);
-        let parts = d3rs::format::parse_parts(&format.spec).map_err(|e| format!("{}: {e}", format.spec))?;
-        let case = self.labels.font.case.as_deref().unwrap_or("none");
-        let edge = self.position.as_deref().filter(|position| matches!(*position, "left" | "right"));
-        let fallback = d3rs::numeral_scale::label_align_fallback_fires(self.labels.align.as_deref(), edge, case);
-        let inputs = d3rs::numeral_scale::LabelInputs {
-            si_format: (parts.type_ == 's').then_some(format.spec.as_str()),
-            fixed_decimal_format: (format.is_house() && matches!(parts.type_, 'f' | '%') && parts.precision.is_some_and(|p| p > 0)).then_some(format.spec.as_str()),
-            format_is_house: format.is_house(),
-            format_affixed: format.has_affix_text(),
-            notation: format.notation.map(Notation::as_str),
-            repeat: format.repeat.map(Repeat::as_str),
-            label_expr_authored: self.labels.expr.is_some(),
-            column_forming,
-            start_anchored: d3rs::numeral_scale::render_align(self.labels.align.as_deref(), edge, fallback) == Some("left"),
-            tabular: self.labels.font.tabular_figures,
-        };
-        let family = self.labels.font.family.as_deref().unwrap_or_default();
-        let drawn: Vec<f64> =
-            ticks.iter().copied().filter(|&tick| self.domain_min.is_none_or(|lo| tick >= lo) && self.domain_max.is_none_or(|hi| tick <= hi)).collect();
-        let ruler = if self.ruler.is_some() || ladderless.is_some() {
-            d3rs::numeral_scale::decide_ruler(&inputs, &drawn).map_err(|e| match e {
-                d3rs::numeral_scale::LabelError::ColumnNeedsTabularFont => "a column-forming axis needs a tabular label font".to_string(),
-                d3rs::numeral_scale::LabelError::Other(message) => message,
-            })?
-        } else {
-            None
-        };
-        if let Some(choice) = &ruler {
-            // The same magnitude and end keep the ruler resolve baked; another takes its word and width.
-            let anchor_at_start = d3rs::numeral_scale::ruler_anchor_at_start(&drawn, self.domain_max.is_some());
-            let mut rescaled = match &self.ruler {
-                Some(baked_ruler) => {
-                    if choice.exponent == baked_ruler.exponent && anchor_at_start == baked_ruler.anchor_at_start {
-                        return Ok(baked);
-                    }
-                    baked_ruler.clone()
-                }
-                None => RulerConfig::from_choice(choice, &drawn, self.domain_max.is_some()),
-            };
-            rescaled.anchor_at_start = anchor_at_start;
-            rescaled.exponent = choice.exponent;
-            rescaled.mode = choice.mode.as_str().to_string();
-            rescaled.register = choice.register.clone();
-            if choice.reserve {
-                rescaled.reservation = measure::reservation::compose_suffix_reservation(
-                    &*fonts.measurer(family)?,
-                    &suffix_at_register(&context.number_locale, choice.exponent, rescaled.register()?)?,
-                    family,
-                    &self.labels.font.features,
-                )?;
-            }
-            return Ok(Labeling { ruler: Some(rescaled), tick_label: None });
-        }
-        if ladderless.is_some() && d3rs::numeral_scale::shared_scale_for_ladder(ticks).is_some() {
-            // A compacting ladder the ruler declined (a start-anchored column) stays as resolve baked it.
-            return Ok(baked);
-        }
-        let Some(choice) = d3rs::numeral_scale::decide_tick_label(&inputs, ticks, &drawn)? else {
-            // A ruler that no longer applies to a literal format leaves its ticks to the format as written.
-            return Ok(Labeling { ruler: None, tick_label: self.tick_label.clone() });
-        };
-        let pad_table = match choice.precision {
-            Some(precision) if choice.pad_decimals => decimal_pad_table(context, &choice.digit_spec, precision, ticks, (family, &self.labels.font.features), fonts)?,
-            _ => Vec::new(),
-        };
-        Ok(Labeling {
-            ruler: None,
-            tick_label: Some(TickLabelConfig {
-                format: choice.digit_spec,
-                prefix: choice.prefix,
-                anchor_at_start: choice.anchor_at_start,
-                decimal_pad_table: pad_table,
-                si_format: None,
-                scientific_format: None,
-                column_forming: None,
-            }),
-        })
-    }
-}
-
-/// The pad table that aligns the decimals of `values` printed with `digit_spec`; empty when every
-/// value carries the same number of decimals.
-fn decimal_pad_table(context: &Context, digit_spec: &str, precision: usize, values: &[f64], (family, features): (&str, &[String]), fonts: &FontBook) -> Result<Vec<String>, String> {
-    if !::bind::formats::locale::mixed_fraction_depths(&context.number_locale, digit_spec, values)? {
-        return Ok(Vec::new());
-    }
-    let (digit_unit, dot_unit) = measure::reservation::compose_decimal_units(&*fonts.measurer(family)?, family, features)?;
-    Ok(d3rs::numeral_pad::build_decimal_pad_table(precision, &digit_unit, &dot_unit))
 }
 
 /// Format a y-axis tick label using the ruler discipline.
@@ -361,8 +236,7 @@ pub fn format_y_label(context: &Context,
     ruler: Option<&RulerConfig>,
     tick_label: Option<&TickLabelConfig>,
     labels_format: Option<&ResolvedFormat>,
-    idx: usize,
-    total: usize,
+    drawn: &[f64],
 ) -> Result<String, String> {
     let Some(ruler) = ruler else {
         // Non-ruler axes: `tick_label.format` is baked only for the
@@ -394,18 +268,13 @@ pub fn format_y_label(context: &Context,
                 // The authored affix wraps the band's digits
                 // on every tick, or on the anchor alone once resolve bakes one;
                 // zero stays the bare digits.
-                let affixed_text = guarded(Some(tl.anchor_at_start.is_some()))?;
-                return Ok(match tl.anchor_at_start {
-                    None => affixed_text,
-                    Some(at_start) if idx == if at_start { 0 } else { total - 1 } => affixed_text,
-                    Some(_) => bare,
-                });
+                let affixed_text = guarded(Some(tl.anchor.is_some()))?;
+                return Ok(if tl.anchor.is_none_or(|anchor| anchor.rung(drawn) == Some(value)) { affixed_text } else { bare });
             }
             // The ladder's affix — the baked currency symbol (`tl.prefix`,
-            // folded into the d3 spec so the sign leads it, "−$500") and the
+            // folded into the d3 spec) and the
             // authored `labels.format` prefix/suffix — paints on the anchor
-            // tick alone (`anchor_at_start` baked: `datum.index === {0|1}`,
-            // the first or last drawn tick) or, with `anchor_at_start: None`,
+            // tick alone or, with `anchor: None`,
             // on every non-zero tick (`inject_axis_numeral_expr`'s
             // `prefix_present`); a zero tick never wears one.
             let affixed_slot = labels_format.filter(|s| s.has_affix_text());
@@ -414,13 +283,8 @@ pub fn format_y_label(context: &Context,
             } else {
                 d3rs::format::with_symbol(&tl.format, &tl.prefix)
             };
-            let anchored = tl.anchor_at_start.is_some();
-            let on_anchor = value != 0.0
-                && match tl.anchor_at_start {
-                    Some(true) => idx == 0,
-                    Some(false) => idx + 1 == total,
-                    None => true,
-                };
+            let anchored = tl.anchor.is_some();
+            let on_anchor = value != 0.0 && tl.anchor.is_none_or(|anchor| anchor.rung(drawn) == Some(value));
             let text = match affixed_slot {
                 Some(slot) if on_anchor => slot
                     .paint_anchored(&context.number_locale, &anchor_spec, value, anchored)
@@ -429,6 +293,7 @@ pub fn format_y_label(context: &Context,
                     .bare_digits(&context.number_locale, &tl.format, value)
                     .map_err(|e| format!("tick_label format {:?}: {e}", tl.format))?,
                 None if on_anchor && !tl.prefix.is_empty() => ::bind::formats::locale::d3_format(&context.number_locale, &anchor_spec, value)
+                    .map(|text| if anchored { ::bind::formats::sign_on_digits(&text) } else { text })
                     .map_err(|e| format!("tick_label anchor spec {anchor_spec:?}: {e}"))?,
                 None => ::bind::formats::locale::d3_format(&context.number_locale, &tl.format, value)
                     .map_err(|e| format!("tick_label format {:?}: {e}", tl.format))?,
@@ -453,7 +318,7 @@ pub fn format_y_label(context: &Context,
         return ::bind::formats::locale::d3_format(&context.number_locale, ",.0~f", value)
             .map_err(|e| format!("default axis format ,.0~f: {e}"));
     };
-    let (text, at, reserves) = ruler.paint(&context.number_locale, value, idx, total, labels_format)?;
+    let (text, at, reserves) = ruler.paint(&context.number_locale, value, drawn, labels_format)?;
     Ok(if reserves { format!("{}{}{}", &text[..at], ruler.reservation, &text[at..]) } else { text })
 }
 

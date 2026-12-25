@@ -1,0 +1,3 @@
+kind: Fixes
+body: Percent value labels in one set share their places (`40.0%` beside `39.8%`), and float noise no longer adds a `.0`; a sub-1% stray beside the axis prints `<1`.
+time: 2026-12-23T15:08:47.715301-08:00

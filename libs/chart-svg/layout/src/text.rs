@@ -184,6 +184,14 @@ pub fn text_revealing_full_name(role: Role, at: (f64, f64), attrs: Attrs, (shown
     Node::new(role, attrs, Shape::Text { at, bounds, runs })
 }
 
+/// A one-line number with `gap` px between its prefix and its digits; its characters stay the plain label's, which is what a
+/// reader or a hover takes from it.
+pub fn gapped(fonts: &impl RailFonts, role: Role, at: (f64, f64), attrs: Attrs, text: &str, gap: f64) -> Result<Node, String> {
+    let (lead, digits) = text.split_at(crate::text_ink::number_start(text).ok_or_else(|| format!("a gap before {text:?}, which holds no number"))?);
+    let tail = Run::Tspan { x: None, y: None, dx: Some(gap), dy: None, attrs: Attrs::new(), runs: vec![Run::Chars(Chars::new(digits, Escape::Attr))] };
+    node(fonts, role, at, attrs, vec![Run::Chars(Chars::new(lead, Escape::Attr)), tail])
+}
+
 /// A text node painting `text` on one line at `at`, which [`ink`] measures.
 pub fn plain(fonts: &impl RailFonts, role: Role, at: (f64, f64), attrs: Attrs, text: &str) -> Result<Node, String> {
     node(fonts, role, at, attrs, vec![Run::Chars(Chars::new(text, Escape::Attr))])

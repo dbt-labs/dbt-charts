@@ -18,14 +18,14 @@ use layout::plot::{draw, empty, plan, Env, Heading, Painted};
 use measure::shaped::FontBook;
 use scene::Node;
 
-type Painter = Box<dyn Fn(&bound::Plane, Size) -> Result<Painted, Diagnostic>>;
+type Painter = Box<dyn Fn(&bound::Plane, Size, &str) -> Result<Painted, Diagnostic>>;
 
 /// The gutter law, the x inset (the mark pad a continuous x keeps off the plot edges) and the painter of a plot whose one layer is `mark`.
 fn family(mark: &Mark) -> Result<(GutterRule, Option<layout::geom::EdgePad>, Painter), Diagnostic> {
     match mark {
-        Mark::Bins => Ok((GutterRule::BAR_FIT, None, Box::new(|plot, size| {
+        Mark::Bins => Ok((GutterRule::BAR_FIT, None, Box::new(|plot, size, chart_id| {
             let layer = &plot.layers()[0];
-            bins(plot, 0, layer, &layer.panels[0], size, "marks").map(|marks| Painted { marks, y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, early_ends: None, diagnostics: Vec::new(), foreground: Vec::new(), defs: None, line_slots: Vec::new() })
+            bins(plot, 0, layer, &layer.panels[0], size, ("marks", chart_id)).map(|(marks, defs)| Painted { marks, y_first: false, rules_at: 0, nested_rules: Vec::new(), labels: Vec::new(), late: None, names: None, early_ends: None, diagnostics: Vec::new(), foreground: Vec::new(), defs, line_slots: Vec::new() })
         }))),
         Mark::Points { .. } | Mark::Bars | Mark::Lines(_) | Mark::Dots(_) | Mark::BarLayer(_) | Mark::Areas(_) => Err(diag::err_internal("a scatter, a bar, a line or an area is laid out as a card")),
     }
@@ -43,7 +43,7 @@ fn as_card(mark: &Mark) -> bool {
 /// subtitle, its marks background and the "No results" card. The height drawn is the cell's, but
 /// for a strip card, whose canvas the strip's overshoot decides.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_plot(chart: &bound::Chart, (chart_id, placement): (&str, usize), cell: Size, band: TitleShift, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, in_cols: bool, title_width: f64, cut: Option<&CutMarker>, align: Align) -> Result<(f64, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
+pub(crate) fn draw_plot(chart: &bound::Chart, (chart_id, placement): (&str, usize), cell: Size, band: TitleShift, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, (in_cols, room): (bool, layout::board::assemble::Room), title_width: f64, cut: Option<&CutMarker>, align: Align) -> Result<(f64, Vec<Node>, Vec<Diagnostic>), Diagnostic> {
     let Ok(Family::Cartesian(cartesian)) = &chart.family else {
         return Err(diag::err_internal("a plot is drawn from a plot body"));
     };
@@ -64,7 +64,7 @@ pub(crate) fn draw_plot(chart: &bound::Chart, (chart_id, placement): (&str, usiz
     let context = plot.context();
     let fill = Constraints { height: Height::Fill(cell.height), band: Some(band), align, ..Constraints::natural(cell.width) };
     if as_card(&layer.mark) {
-        let card = PlotCard { id: chart_id, placement, chart, style: placed, context, card_padding, in_cols, title_width, cut, draws: Some(draws) };
+        let card = PlotCard { id: chart_id, placement, chart, style: placed, context, card_padding, in_cols, room, title_width, cut, draws: Some(draws) };
         let (laid, hidden) = card.layout_hiding(&fill, book)?;
         // A faceted card stamps the canvas it drew, which may fall short of the box its slot holds.
         let height = if (plot.support().is_some() && !hidden && !in_cols) || plot.panels() != &bound::Panels::Single { laid.extent()?.height } else { cell.height };
@@ -73,9 +73,9 @@ pub(crate) fn draw_plot(chart: &bound::Chart, (chart_id, placement): (&str, usiz
     fill.align.refuse_unhonored("a histogram")?;
     let (rule, x_inset, paint) = family(&layer.mark)?;
     let heading = (chart.title.is_some() || chart.subtitle.is_some() || cut.is_some()).then_some(Heading { chart_id, style: placed, title: &frame.title, tier: title_width, cut });
-    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false };
+    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false, right_reserve: 0.0 };
     let planned = plan(chart, heading.as_ref(), cell, &env)?;
-    let drawn = draw(plot, &planned, |plot, size, _off| paint(plot, size), book)?;
+    let drawn = draw(plot, &planned, |plot, size, _off| paint(plot, size, chart_id), book)?;
     Ok((cell.height, drawn.nodes, [planned.diagnostics(), drawn.warnings].concat()))
 }
 
@@ -91,7 +91,7 @@ fn floored(chart: &bound::Chart, (chart_id, placement): (&str, usize), cell: Siz
 /// (`PlotCard::alignable_plot`); `None` for any other chart, and for a plot too narrow for its legend, which draws its error card.
 /// Measured on a layout the board never paints: its warnings are not the chart's.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn alignable_plot(chart: &bound::Chart, (chart_id, placement): (&str, usize), cell: Size, band: TitleShift, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, in_cols: bool, title_width: f64, cut: Option<&CutMarker>) -> Result<Option<(Rect, Reading)>, Diagnostic> {
+pub(crate) fn alignable_plot(chart: &bound::Chart, (chart_id, placement): (&str, usize), cell: Size, band: TitleShift, book: &FontBook, draws: &DrawMemo, placed: &Style, card_padding: f64, (in_cols, room): (bool, layout::board::assemble::Room), title_width: f64, cut: Option<&CutMarker>) -> Result<Option<(Rect, Reading)>, Diagnostic> {
     let Ok(Family::Cartesian(bound::Cartesian::Plane(plot))) = &chart.family else {
         return Ok(None);
     };
@@ -99,7 +99,7 @@ pub(crate) fn alignable_plot(chart: &bound::Chart, (chart_id, placement): (&str,
         return Ok(None);
     }
     let cell = floored(chart, (chart_id, placement), cell, band, book, draws, placed, card_padding, title_width, cut)?;
-    let card = PlotCard { id: chart_id, placement, chart, style: placed, context: plot.context(), card_padding, in_cols, title_width, cut, draws: Some(draws) };
+    let card = PlotCard { id: chart_id, placement, chart, style: placed, context: plot.context(), card_padding, in_cols, room, title_width, cut, draws: Some(draws) };
     let fill = Constraints { height: Height::Fill(cell.height), band: Some(band), ..Constraints::natural(cell.width) };
     diagnostic::collect(|| card.alignable_plot(&fill, book)).0
 }
@@ -117,13 +117,13 @@ pub(crate) fn plot_floor(chart: &bound::Chart, (chart_id, placement): (&str, usi
     };
     let context = plot.context();
     if as_card(&layer.mark) {
-        let card = PlotCard { id: chart_id, placement, chart, style: placed, context, card_padding, in_cols: false, title_width, cut, draws: Some(draws) };
+        let card = PlotCard { id: chart_id, placement, chart, style: placed, context, card_padding, in_cols: false, room: Default::default(), title_width, cut, draws: Some(draws) };
         // A horizontal bar's canvas also grows to the height its categories need (`horizontal.rs`: `payload_height.max(derived)`).
         let categories = layout::plot::bars::horizontal_floor(plot)?.unwrap_or(0.0);
         return Ok(Some(card.layout(&Constraints { band: Some(band), ..Constraints::natural(width) }, book)?.min_height.max(categories)));
     }
     let (rule, x_inset, _) = family(&layer.mark)?;
-    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false };
+    let env = Env { book, context, rule, card_padding, x_inset, x_spill: Default::default(), chart_id, placement, legend: Strip::Decide, strip_hidden: false, band, railless: false, right_reserve: 0.0 };
     let heading = chart.frame.as_ref().filter(|_| chart.title.is_some() || chart.subtitle.is_some() || cut.is_some()).map(|frame| Heading { chart_id, style: placed, title: &frame.title, tier: title_width, cut });
     Ok(Some(floor(chart, heading.as_ref(), width, &env)?))
 }
@@ -153,7 +153,7 @@ pub(crate) fn facet_box_height(sizing: PlotSizing<'_>) -> Result<Option<f64>, Di
         return Ok(None);
     }
     let context = plot.context();
-    let card = PlotCard { id: chart_id, placement: 0, chart, style: placed, context, card_padding, in_cols: false, title_width, cut: None, draws: Some(draws) };
+    let card = PlotCard { id: chart_id, placement: 0, chart, style: placed, context, card_padding, in_cols: false, room: Default::default(), title_width, cut: None, draws: Some(draws) };
     let canvas = card.layout(&Constraints::natural(width), book)?.extent()?.height;
     // Only a line's or area's sizing render clamps to the estimate; a scatter's or bar's box is its canvas.
     if !matches!(plot.layers().first().map(|layer| &layer.mark), Some(Mark::Lines(_) | Mark::Areas(_))) {
@@ -182,7 +182,7 @@ pub(crate) fn strip_canvas_height(sizing: PlotSizing<'_>, (in_cols, in_pane): (b
         return Ok(None);
     }
     let context = plot.context();
-    let card = PlotCard { id: chart_id, placement: 0, chart, style: placed, context, card_padding, in_cols, title_width, cut: None, draws: Some(draws) };
+    let card = PlotCard { id: chart_id, placement: 0, chart, style: placed, context, card_padding, in_cols, room: Default::default(), title_width, cut: None, draws: Some(draws) };
     let (laid, hidden) = card.layout_hiding(&Constraints::natural(width), book)?;
     // A strip that hid itself grows no card: the chart draws at the slot as authored.
     if hidden {
@@ -229,6 +229,7 @@ pub(crate) fn plot_height(
         strip_hidden: false,
         band,
         railless: false,
+        right_reserve: 0.0,
     };
     layout::plot::cartesian::plot_height_facts(chart, heading.as_ref(), width, &env)
 }

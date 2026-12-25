@@ -608,7 +608,7 @@ pub struct ChartBase {
     /// Identifier for this chart. Generated from its `charts:` key, or, written inline, from its title (its `label:` on type: kpi), falling back to its position.
     #[model(absent = "the id comes from the chart's `charts:` key, or its title, or its position")]
     pub id: Option<String>,
-    /// Human-readable notes used by AI search. Emitted into the SVG DOM as a data-chart-notes attribute; never painted as visible pixels.
+    /// Plain prose readers open from the chart's info button; search and AI tools read it too. Emitted into the SVG DOM as a data-chart-notes attribute; never painted on the chart.
     #[model(absent = "no notes")]
     pub notes: Option<DisplayText>,
     /// What a screen reader says for this chart, in place of the description generated from its data: write the finding a sighted reader takes from it, not what it looks like. It cannot be empty.

@@ -12,7 +12,7 @@ use diagnostic::{diag, Diagnostic};
 use model_core::Engine;
 
 use crate::plot::domain::{Decided, End, StepBy};
-use crate::bound::{Zero, Ladder, SeriesKey, Face, FrameEnds, FrameKey, FrameTicks, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, ValueScale};
+use crate::bound::{Zero, Ladder, SeriesKey, Face, FrameEnds, FrameKey, FramePoint, FrameTicks, Mark, Panels, Plane, Pos, RangeFrame, ScaleKind, Shape, Side, Tooltip, TooltipEntry, ValueScale};
 use crate::formats::{resolve_format_parts, AuthoredFormat, Formats, ResolvedFormat};
 use crate::style::axis::AxisLadder;
 use board_model::style::axis::TextAlign;
@@ -30,6 +30,8 @@ pub(super) struct Framed<'a> {
     pub scale: ValueScale,
     /// The axis' authored label format; `None` prints the range-end rule.
     pub format: Option<&'a ResolvedFormat>,
+    /// The hover card's title and format for this axis: what the point under the pointer prints in full.
+    pub hover: (&'a str, &'a ResolvedFormat),
 }
 
 /// The frame of `plane` (`x` and `y` the axes' ladders) over the formats of its labels, `id` naming the chart in an error. The
@@ -56,7 +58,25 @@ pub(super) fn range_frame(context: &Context, id: &str, plane: &Plane, halo: Opti
     };
     let (symbols, key) = series_ink(id, plane, symbols, planned)?;
     let key_max_width = plane.naming().authored.style.base.label.max_width;
-    Ok(RangeFrame { x: x_ends, y: y_ends, halo, symbols, key, key_max_width, scale: (x_scale, y_scale), names: None })
+    // The x-ray prints the point under the pointer on each frame line, in full: a point with nothing else to say takes no card.
+    let locale = &context.number_locale;
+    let points = match styles.xray.as_ref().filter(|xray| xray.on_hover) {
+        Some(_) => datums
+            .iter()
+            .zip(xs.iter().zip(&ys))
+            .map(|(datum, (xv, yv))| {
+                let (x_text, y_text) = (x.hover.1.paint_hover(locale, *xv)?, y.hover.1.paint_hover(locale, *yv)?);
+                // A row the frame prints: an axis' title over that axis' value.
+                let printed = |entry: &TooltipEntry| (entry.title == x.hover.0 && entry.value == x_text) || (entry.title == y.hover.0 && entry.value == y_text);
+                let unsaid = Tooltip { heads: datum.tooltip.heads.clone(), entries: datum.tooltip.entries.iter().filter(|entry| !printed(entry)).cloned().collect() };
+                // A box that opens for anything says everything: the two values join the series' name.
+                let card = if unsaid.text().is_empty() { &unsaid } else { &datum.tooltip };
+                Ok(FramePoint { x: x_text, y: y_text, unsaid: card.text() })
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?,
+        None => Vec::new(),
+    };
+    Ok(RangeFrame { x: x_ends, y: y_ends, halo, symbols, key, key_max_width, points, scale: (x_scale, y_scale), names: None })
 }
 
 /// The zero verdict the plane bound for a framed axis: the author's pin, else the smart-zero law.

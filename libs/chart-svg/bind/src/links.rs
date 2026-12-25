@@ -19,11 +19,14 @@ pub struct LinkContext {
     pub root: String,
     pub current_board_slug: String,
     pub origin: String,
+    /// The public origin of a host that serves a picture of each board at `{board url}/t/latest.svg`;
+    /// empty for a host that serves none.
+    #[serde(default)]
+    pub thumbnail_origin: String,
 }
 
 const PASSTHROUGH_PREFIXES: &[&str] =
     &["http://", "https://", "mailto:", "#", "?", "command:", "cursor://", "vscode://", "file://"];
-const BOARD_SUFFIXES: &[&str] = &[".yml", ".yaml", ".md", ".markdown"];
 
 /// `svg_utils.checked_href`: `href` unchanged when it has no scheme or an
 /// `http`, `https` or `mailto` one, else `ERR-LINK-SCHEME-UNSAFE-AT-RENDER` naming
@@ -57,8 +60,10 @@ impl LinkContext {
         if !(self.root.is_empty() || self.root.starts_with('/') && !self.root.ends_with('/')) {
             return Err(format!("root {:?} must be empty or start with `/` and not end with one", self.root));
         }
-        if self.origin.ends_with('/') {
-            return Err(format!("origin {:?} must not end with `/`", self.origin));
+        for (name, origin) in [("origin", &self.origin), ("thumbnail_origin", &self.thumbnail_origin)] {
+            if origin.ends_with('/') {
+                return Err(format!("{name} {origin:?} must not end with `/`"));
+            }
         }
         Ok(())
     }
@@ -79,7 +84,7 @@ impl LinkContext {
             let joined = if board_dir.is_empty() { normpath(path) } else { normpath(&format!("{board_dir}/{path}")) };
             if joined.starts_with("..") { joined.trim_start_matches(['.', '/']).to_string() } else { joined }
         };
-        if let Some(stem) = BOARD_SUFFIXES.iter().find_map(|suffix| resolved.strip_suffix(suffix)) {
+        if let Some(stem) = mdparse::types::board_stem(&resolved) {
             resolved = stem.to_string();
         }
         let slug = resolved.trim_end_matches('/');
@@ -97,6 +102,33 @@ impl LinkContext {
             url = format!("{}{url}", self.origin);
         }
         if fragment.is_empty() { url } else { format!("{url}#{fragment}") }
+    }
+
+    /// The slug of the board the full URL `href` names on this host, in this project or another: what
+    /// follows the root's own last segment (`/d` of `/org/project/d`) below `thumbnail_origin`.
+    pub fn hosted_slug<'a>(&self, href: &'a str) -> Option<&'a str> {
+        if self.thumbnail_origin.is_empty() {
+            return None;
+        }
+        let path = href.strip_prefix(&self.thumbnail_origin)?.split(['?', '#']).next()?;
+        let mount = format!("/{}/", self.root.rsplit('/').next().filter(|segment| !segment.is_empty())?);
+        path.starts_with('/').then(|| path.split_once(&mount))?.map(|(_, slug)| slug)
+    }
+
+    /// The picture this host serves of the board at `url`, a resolved board link or a full URL on this
+    /// host: on the page's own origin unless the links carry one.
+    pub fn thumbnail(&self, url: &str) -> Option<String> {
+        if self.thumbnail_origin.is_empty() {
+            return None;
+        }
+        let page = url.split('#').next().unwrap_or_default();
+        let page = match page.strip_prefix(&self.thumbnail_origin) {
+            Some(path) => format!("{}{path}", self.origin),
+            None => page.to_string(),
+        };
+        let (path, query) = page.split_once('?').map_or((page.as_str(), None), |(path, query)| (path, Some(query)));
+        let picture = format!("{path}/t/latest.svg");
+        Some(query.map_or(picture.clone(), |query| format!("{picture}?{query}")))
     }
 }
 
@@ -212,7 +244,7 @@ mod tests {
     use super::*;
 
     fn at(root: &str, slug: &str, origin: &str) -> LinkContext {
-        LinkContext { root: root.into(), current_board_slug: slug.into(), origin: origin.into() }
+        LinkContext { root: root.into(), current_board_slug: slug.into(), origin: origin.into(), thumbnail_origin: String::new() }
     }
 
     /// Expected values are `board_links.rewrite_board_links`' own output.

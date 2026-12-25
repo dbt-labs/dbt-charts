@@ -423,7 +423,7 @@ pub struct Heatmap {
     pub label_divides: bool,
     /// `style.gap`: the widest canvas gap between two neighboring cells, half of it inset on each side of every cell.
     pub gap: f64,
-    /// `style.strip_key`: the two ends of the strip key that stands over the cells in place of the legend, in the column's datum format.
+    /// `style.strip_key`: the two ends of the strip key that stands over the cells in place of the legend, in the color bar's format, spelled as a horizontal axis spells them ([`crate::legend_numerals`]).
     pub strip_ends: Option<[String; 2]>,
     /// The calendar grain of a date x: its bands are ISO dates in date order, which layout's label ladder reads.
     pub x_grain: Option<TimeUnit>,
@@ -877,6 +877,9 @@ pub struct PieLabel {
     pub on_fill: Option<String>,
     /// The CSS `font-weight` a matched rule paints the label at, over the label font's.
     pub weight: Option<String>,
+    /// While its wedge is hovered, where the x-ray adds the value a default label leaves out: the lines the label shows, and
+    /// the hover rows it does not say: the value row, which a box holds where those lines cannot seat, then any tooltip fields.
+    pub hovered: Option<(Vec<String>, Vec<String>)>,
 }
 
 /// A pie's center total: the formatted sum and its caption, which a pie-typed chart over a board's
@@ -1326,6 +1329,8 @@ pub struct TableColumn {
     /// The source column the table draws (`Drawn.name`): the key the engine orders its width allocation by.
     pub key: String,
     pub header: String,
+    /// Plain-text explanation of this output column, independent of its cell tooltips.
+    pub description: Option<String>,
     pub cells: Vec<TableCell>,
     pub lane: ColumnLane,
     /// `style.columns.<name>.align`; a column that authors none starts its text, and a number column ends it on its lane.
@@ -1812,6 +1817,16 @@ pub struct Plane {
     frame: Option<Box<RangeFrame>>,
 }
 
+/// What the x-ray says of one framed point under the pointer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FramePoint {
+    /// Its x and y in full, as printed on the frame lines.
+    pub x: String,
+    pub y: String,
+    /// The rest of its hover (series, `tooltip:` fields), as a mark's `aria-label` spells it: empty when the frame says it all.
+    pub unsaid: String,
+}
+
 /// What a range-framed scatter draws beyond its [`Plane`]: where each axis' frame stands and what its two ends say.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeFrame {
@@ -1826,6 +1841,8 @@ pub struct RangeFrame {
     pub key: Option<FrameKey>,
     /// The authored cap on a key name's width, which a wider name is refused for.
     pub key_max_width: Option<f64>,
+    /// Each point's hover, in the layer's datum order. Empty where the x-ray is off or nothing is hovered (a static render).
+    pub points: Vec<FramePoint>,
     /// The x-ray's scale on the x and y frames. Empty where the x-ray is off.
     pub scale: (FrameTicks, FrameTicks),
     /// The face the frame names each point beside it in, drawing no key: a chart whose series hold one point each, laid out
@@ -2359,6 +2376,30 @@ impl Plane {
         Plane { naming, legends, keyed: key.to_vec(), ..self }
     }
 
+    /// This plane with every series named in a top legend and its rail printing the values alone, for a rail of one
+    /// ink whose ends stand too close to match to their lines. `None` where the ink tells the series apart, the author
+    /// asked for the rail, or there is no legend to name them in.
+    pub fn with_names_in_legend(&self) -> Option<Plane> {
+        let rail = self.naming.rail.as_ref().filter(|rail| !self.naming.asked_endpoints && !rail.values_only)?;
+        if !rail.shows_values || rail.ends.len() < 2 || !rail.ends.windows(2).all(|pair| pair[0].ink == pair[1].ink) {
+            return None;
+        }
+        let tiny = self.without_rail().ok()?;
+        let legends = tiny.legends.clone();
+        if legends.is_empty() {
+            return None;
+        }
+        let mut plane = Plane { legends, ..self.clone() }.with_key(&self.series.iter().map(|series| series.display.clone()).collect::<Vec<_>>(), LegendEdge::Top);
+        plane.naming.rail = Some(Rail { values_only: true, early: Vec::new(), ..rail.clone() });
+        // The rail moved the value axis left. Start values take the side they have with no rail: left of their dots.
+        for (layer, bare) in plane.layers.iter_mut().zip(&tiny.layers) {
+            if let (Some(labels), Some(bare)) = (layer.mark.line_labels_mut(), bare.mark.line_labels()) {
+                labels.right = bare.right;
+            }
+        }
+        Some(plane)
+    }
+
     /// The series a key lists instead of the plot naming them.
     pub fn keyed(&self) -> &[String] {
         &self.keyed
@@ -2367,6 +2408,11 @@ impl Plane {
     /// How it names its series inside the plot (their font and the neutral text ink); `None` for a plane that names them on a rail or a legend.
     pub fn names_in_plot(&self) -> Option<&InPlotNames> {
         self.names_in_plot.as_ref()
+    }
+
+    /// Whether every series is painted one ink, so color tells none apart.
+    pub fn one_ink(&self) -> bool {
+        self.series.windows(2).all(|pair| pair[0].paint.css() == pair[1].paint.css())
     }
 
     pub fn direct_placement(&self) -> DirectPlacement {
@@ -2825,6 +2871,9 @@ pub struct LayerLabels {
     pub features: Vec<String>,
     pub size: f64,
     pub ink: LabelInk,
+    /// Set where `ink` is [`LabelInk::Series`] only because the line lies over other marks: the ink its captions take
+    /// instead over bars the line stays clear of.
+    pub untied: Option<LabelInk>,
     /// The ink of a [`LabelInk::Neutral`] caption (`Placed::label_ink`).
     pub neutral: String,
     /// The board's hex `style.roles.ink`, which a `series` caption keeps as written.
@@ -2875,10 +2924,29 @@ pub enum Mark {
     /// One dot per datum at its band's center, in its series' paint: a bar's scatter layer.
     Dots(DotStyle),
     /// One segment per datum, centered on its band, from `y0` to `y1` in its series' paint: a bar's `type: bar` layer.
-    BarLayer(BarLayerMark),
+    /// Boxed: the bar style is far larger than any other mark's.
+    BarLayer(Box<BarLayerMark>),
     /// One filled region per series under its datums in x order, `y0` to `y1`; a `defined: false` datum
     /// breaks it. The edge is the line mark of the same series.
     Areas(AreaStyle),
+}
+
+impl Mark {
+    fn line_labels(&self) -> Option<&LineLabels> {
+        match self {
+            Mark::Lines(line) => line.labels.as_ref(),
+            Mark::Areas(area) => area.edge.labels.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn line_labels_mut(&mut self) -> Option<&mut LineLabels> {
+        match self {
+            Mark::Lines(line) => line.labels.as_mut(),
+            Mark::Areas(area) => area.edge.labels.as_mut(),
+            _ => None,
+        }
+    }
 }
 
 /// An area mark's walked leaves for one series: a
@@ -2903,6 +2971,16 @@ pub struct AreaStyle {
     pub clip: bool,
     /// A stack's `total_label`, where it prints (`None` where `visible` draws none): bind turns it into the edge's labels.
     pub total: Option<Box<board_model::style::marks::AreaTotalLabelStyle>>,
+    /// Set on a lone area whose theme prints its totals: its first and last values stand beside their points, each with a
+    /// line's end dot, or not at all.
+    pub flank_dot: Option<EndDot>,
+}
+
+/// What sizes a line's end dot: its stroke width (`None`: the density's) and its halo.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EndDot {
+    pub width: Option<f64>,
+    pub halo_pad: f64,
 }
 
 /// The color of a line's stroke where it is not the series' own.
@@ -3045,7 +3123,7 @@ impl SizeScale {
         let (low, high) = self.domain.bounds();
         let ticks = d3rs::ticks::legend_ticks(low, high, 5, None);
         let values: Vec<f64> = ticks.into_iter().filter(|&tick| (tick != 0.0 || high == 0.0) && self.area(tick) > 0.0).collect();
-        let labels = legend_numerals(context, &self.format, &values)?;
+        let labels = legend_numerals(context, &self.format, &values, true)?;
         Ok((values, labels))
     }
 }
@@ -3293,6 +3371,8 @@ pub struct Rail {
     /// Whether a label leads with its series' last value (`{value} {name}`) or names the series alone (a layered
     /// chart's, a stack's).
     pub shows_values: bool,
+    /// A legend names the series, so each label is the value alone.
+    pub values_only: bool,
     /// Whether each label carries its series' `data-dbt-series` join key: a `color:` or list `y:` series does, a
     /// layered colorless line's names do not.
     pub keyed: bool,
@@ -3330,6 +3410,8 @@ pub struct RailEnd {
     pub anchor: f64,
     /// The anchor printed as the y axis prints a sole tick, the label's leading value.
     pub value: String,
+    /// The value as it prints where a legend takes the name: one of the set of end values.
+    pub alone: String,
     /// The label's ink: the dark companion of the series' paint, readable on the chart's canvas.
     pub ink: Rgba,
 }
@@ -3462,6 +3544,8 @@ pub struct Xray {
     pub face: Face,
     /// Hidden at rest and shown while the card is hovered: the page ships the hover runtime. A static render draws it.
     pub on_hover: bool,
+    /// A scatter point's drops to its frame: the hover drop line's ink, width and dash (`hover_emphasis.drop_line_*`).
+    pub drop: (String, f64, Vec<f64>),
 }
 
 /// One axis's parts. A part is `None` where the engine draws nothing for it and reserves no
@@ -3659,6 +3743,8 @@ pub struct BarStyle {
     /// Each column's width in sub-steps (`1 + overlap`, floored) where a band holds one column per
     /// series; `None` where a band holds one bar (one series, or a color with one value per category).
     pub column_steps: Option<f64>,
+    /// The author set columns apart (`overlap` below zero, or `none`), so patterned ones do not close up to touch.
+    pub gapped: bool,
     /// The bars a `group:` sets side by side in each band, each a pile of the color series; `None` without `group:`.
     pub groups: Option<usize>,
     /// A bar layer over grouped bars on a bucketed time scale: the engine's offset scale leaves it no column, so it stands at its
@@ -3690,8 +3776,9 @@ pub struct BarStyle {
     /// `labels` so nothing that places or sizes by the resting labels reads it. `None` where the x-ray is off or the bars
     /// do not stack.
     pub xray_values: Option<Box<BarLabels>>,
-    /// Empty but on a 100% stack.
-    pub xray_shares: Box<XrayShares>,
+    /// Some on a 100% stack with an x-ray: each column's total, standing over it while it is hovered; empty off a page that
+    /// ships the hover runtime.
+    pub xray_totals: Option<Vec<BarLabels>>,
     /// How a linked bar's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
     /// A bar on a time scale: how it is sized and how far the scale's range stands off the plot's edges.
@@ -3913,15 +4000,6 @@ pub enum LabelKind {
     /// A stack's totals above its piles (`total_label`, or anchored labels on a stack): never flipped or hidden, and
     /// not stamped as value labels.
     Total,
-}
-
-/// A 100% stack's x-ray beyond each segment's share alone (`BarStyle.xray_values`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct XrayShares {
-    /// The share, then the count, each on a line of its own about the segment's middle, for a segment that holds both.
-    pub lines: Vec<BarLabels>,
-    /// Each column's total, standing over it while it is hovered: one layer on a page that ships the hover runtime, else none.
-    pub totals: Vec<BarLabels>,
 }
 
 /// One text layer over a bar: how its labels sit and read, and the labels themselves. The face is what the engine
@@ -4329,8 +4407,10 @@ pub struct BinStyle {
     pub radius: f64,
     /// The share of a bin's pixel span a bar fills.
     pub band_width: f64,
-    /// The color a `color:` legend's square swatches stroke in: the bar's border color as the style settled it.
+    /// The color a bin outlines in, and its `color:` legend's square swatches stroke in: the bar's border color as the style settled it.
     pub border: String,
+    /// The bin outline's width in pixels; `0` draws none.
+    pub border_width: f64,
     /// How a linked bin's `<a>` opens; read only where a datum carries an `href`.
     pub link_open: LinkOpen,
     /// Every segment is unpainted (a one-color scale or null colors alone): the engine raises `ERR-CHART-PAINTED-NO-MARKS`
@@ -4575,6 +4655,33 @@ pub struct ValueAxis {
     /// The axis is an ordinal number x's: its rows stand at the positions `0..n` of the range's ends (a point scale with no padding), where every other
     /// number x keeps its marks a pad inside its edges.
     pub ordinal: bool,
+    /// What printed the rungs' texts, which an axis description prints its ends with (`cartesian::axis_text`).
+    pub printer: RungPrinter,
+}
+
+/// The function that prints a value axis's rungs. A counted ladder prints by its own law whatever this says.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RungPrinter {
+    /// `cartesian::rung_text`. `whole` is the ladder the labels are decided over where it is authored or draws fewer than two rungs; `drawn`
+    /// its rungs a ruler is read off, which on a stack include those past the top.
+    Baked { whole: Vec<f64>, drawn: Vec<f64> },
+    /// [`ResolvedFormat::label_unbaked`].
+    Unbaked,
+    /// [`ResolvedFormat::paint_tick`] of this format: a log ladder's, whose unformatted x prints in d3's `,` and not the axis's empty format.
+    Log(Box<ResolvedFormat>),
+    /// `cartesian::layer_text`.
+    Layer(LayerPrinter),
+}
+
+/// How a layer's own axis prints a rung.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LayerPrinter {
+    /// Through the format the layer authors.
+    Own,
+    /// Through the bare spec of the base's format, where the base axis composes its labels ([`ValueAxis::composed`]).
+    BaseSpec,
+    /// Through the base's format, with no ruler.
+    Base,
 }
 
 /// A value axis whose domain layout resolves at the plot's width ([`ScaleKind::Padded`]). `axis`'s bounds are the
@@ -4704,6 +4811,8 @@ pub struct AxisLabeling {
     pub chart_id: String,
     pub family: String,
     pub column_forming: bool,
+    /// The value axis runs from its high end (`y_reverse`, or a descending authored domain).
+    pub reversed: bool,
     pub label_expr: bool,
     pub tabular: bool,
     pub start_anchored: bool,
@@ -4743,25 +4852,6 @@ impl ValueAxis {
     /// Whether no value feeds this independent panel's axis, which Vega draws over an infinite domain with no tick.
     pub fn is_unfed(&self) -> bool {
         self.domain.bounds.reason == BoundsReason::Unfed
-    }
-
-    /// The `format` Vega's axis carries for this axis's `labels.format` (`slot_format`,
-    /// `compose_axis_format`): a d3 spec, or `None` where the engine paints through a `labelExpr`
-    /// and leaves it unset, which the axis description then writes in Vega's own default format.
-    pub fn vega_format(&self) -> Result<Option<&str>, String> {
-        let format = &self.format;
-        if matches!(format.spec.as_str(), "bytes" | "duration") {
-            return Ok(None);
-        }
-        let spec = Some(format.spec.as_str());
-        if self.composed {
-            return Ok(spec);
-        }
-        if !format.prefix.is_empty() || !format.suffix.is_empty() {
-            return Ok(None);
-        }
-        let parts = d3rs::format::parse_parts(&format.spec)?;
-        Ok(if !parts.symbol && format.notation.is_some() && parts.type_ == 's' { None } else { spec })
     }
 }
 

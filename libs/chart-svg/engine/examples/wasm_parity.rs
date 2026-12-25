@@ -68,7 +68,7 @@ fn main() {
             "variables": {"values": planned["variables"]["render"], "presets": planned["variables"]["presets"], "overridden": [], "dropped": []},
             "clock": {"rendered_at": RENDERED_AT},
             "host": {"page_runtime": false, "interactive_controls": false, "template_output_bytes": 10_000_000, "template_output_consumed": 0},
-            "images": {}, "image_failures": {}, "builtins": {}, "derived_formats": {}, "geo": {}, "default_view": {"kind": "same_as_run"}, "linked_legends": {}
+            "images": {}, "image_failures": {}, "builtins": {}, "derived_formats": {}, "derived_descriptions": {}, "geo": {}, "default_view": {"kind": "same_as_run"}, "linked_legends": {}
         });
         let options = json!({"background": "own", "grid": false, "margins": false, "spacing": false});
 

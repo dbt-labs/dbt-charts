@@ -232,7 +232,7 @@ objects:
   s_column:
     path: chart:table.style.columns
     label: table style.columns.<column>
-    keys: [visible, label, format, align, width, link, background, font, scale, glyph, spark, conditional]
+    keys: [visible, label, description, format, align, width, link, background, font, scale, glyph, spark, conditional]
   s_cond_rule:
     path: chart:table.style.columns.conditional
     label: style.columns.<column>.conditional[]

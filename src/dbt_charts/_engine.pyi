@@ -269,7 +269,13 @@ class LinkContext:
         def __init__(self) -> None: ...
 
     class Served(LinkContext):
-        def __init__(self, root: str, current_board_slug: str, origin: str) -> None: ...
+        def __init__(
+            self,
+            root: str,
+            current_board_slug: str,
+            origin: str,
+            thumbnail_origin: str,
+        ) -> None: ...
 
 class Focus:
     """What the host renders alone, if not the whole board: one chart or one top-level layout
@@ -386,6 +392,7 @@ class RunFacts:
         image_failures: Mapping[str, str],
         builtins: Mapping[str, Any],
         derived_formats: Mapping[str, Mapping[str, str]],
+        derived_descriptions: Mapping[str, Mapping[str, str]],
         geo: str,
         default_view: DefaultView,
         linked_legends: Mapping[str, LinkedLegend],
@@ -484,6 +491,16 @@ def render_markdown(text: str, width: float, padding: float, fonts: ShapedFonts)
 def markdown_image_urls(text: str) -> list[str]:
     """The image destinations markdown `text` writes, standalone or inline, in document order;
     text in a code span or fence is not an image."""
+    ...
+
+def markdown_project_images(text: str) -> list[str]:
+    """The project image files markdown `text` writes, by destination, in document order:
+    `markdown_image_urls` less remote and `data:` images, boards and folders."""
+    ...
+
+def markdown_board_cards(text: str) -> list[str]:
+    """The board paths markdown `text` writes as images, each of which draws that board's card,
+    in document order."""
     ...
 
 def image_size(url: str) -> tuple[float, float] | None:

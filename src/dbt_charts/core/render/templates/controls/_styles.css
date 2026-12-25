@@ -1057,18 +1057,18 @@
   fill: color-mix(in srgb, var(--dbt-link) 8%, transparent);
 }
 
-{# The full value of a cut table cell (table_cell_reveal.js): a card under
-   the hovered cell that offers "Open" when the pointer reaches it, and a click
-   pins it in place as a popover. Its surface is the board theme's tooltip
+{# The reveal card (reveal_card.js): the full value of a cut table cell, a
+   column's description, or a chart's notes, under its anchor. It offers "Open"
+   when the pointer reaches it, and a click pins it in place as a popover. Its surface is the board theme's tooltip
    style, which the runtime sets as the --dbt-tip-* properties on show. The
    width cap is the card's own: a cut value is often a sentence or more, wider
    than a chart tooltip's cap. The value keeps its own line breaks and wraps. #}
-.dbt-table-cell-tip {
+.dbt-reveal-card {
   display: none;
   position: fixed;
   z-index: 10000;
   box-sizing: border-box;
-  max-width: min(420px, 90vw);
+  max-width: var(--dbt-tip-max-width, min(420px, 90vw));
   padding: var(--dbt-tip-pad);
   border: var(--dbt-tip-border);
   border-radius: var(--dbt-tip-radius);
@@ -1081,9 +1081,20 @@
   cursor: pointer;
 }
 
+{# The name of what a definition defines, over the definition. #}
+.dbt-reveal-card-name {
+  padding-right: 18px;
+  font-weight: 600;
+}
+
+.dbt-reveal-card-name[hidden],
+.dbt-reveal-card-open[hidden] {
+  display: none;
+}
+
 {# The right padding reserves the close button's place in both states, so
    pinning never rewraps the text. #}
-.dbt-table-cell-tip-text {
+.dbt-reveal-card-text {
   max-height: min(300px, 60vh);
   overflow: auto;
   padding-right: 18px;
@@ -1094,7 +1105,7 @@
 
 {# The hint straddles the card's top edge so it never covers the value, in the
    card's own colors inverted. #}
-.dbt-table-cell-tip-open {
+.dbt-reveal-card-open {
   position: absolute;
   top: -9px;
   right: 8px;
@@ -1109,11 +1120,11 @@
   pointer-events: none;
 }
 
-.dbt-table-cell-tip-hot .dbt-table-cell-tip-open {
-  animation: dbt-table-cell-tip-open 1.4s ease-out;
+.dbt-reveal-card-hot .dbt-reveal-card-open {
+  animation: dbt-reveal-card-open 1.4s ease-out;
 }
 
-@keyframes dbt-table-cell-tip-open {
+@keyframes dbt-reveal-card-open {
   0%, 60% {
     opacity: 1;
   }
@@ -1122,11 +1133,11 @@
   }
 }
 
-.dbt-table-cell-tip-pinned {
+.dbt-reveal-card-pinned {
   cursor: auto;
 }
 
-.dbt-table-cell-tip-close {
+.dbt-reveal-card-close {
   position: absolute;
   top: 4px;
   right: 6px;
@@ -1140,17 +1151,17 @@
   cursor: pointer;
 }
 
-.dbt-table-cell-tip-pinned .dbt-table-cell-tip-close {
+.dbt-reveal-card-pinned .dbt-reveal-card-close {
   display: block;
 }
 
-.dbt-table-cell-tip-close:hover,
-.dbt-table-cell-tip-close:focus-visible {
+.dbt-reveal-card-close:hover,
+.dbt-reveal-card-close:focus-visible {
   opacity: 1;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dbt-table-cell-tip-hot .dbt-table-cell-tip-open {
+  .dbt-reveal-card-hot .dbt-reveal-card-open {
     animation: none;
     opacity: 1;
   }
@@ -1392,4 +1403,39 @@
 .dbt-interactive [data-dbt-variable-reset]:focus-visible {
     outline: 2px solid color-mix(in srgb, var(--dbt-panel-ink) 55%, transparent);
     outline-offset: 1px;
+}
+{# The info mark, on a table header and on a chart's toolbar: one ink, a ring
+   and its i; active, the ring fills and the i takes the canvas color. #}
+:is(.dbt-info-mark, [data-chart-button="info"]) {
+  cursor: pointer;
+}
+:is(.dbt-info-mark, [data-chart-button="info"]) .dbt-info-ring {
+  fill: transparent;
+  stroke: var(--dbt-info-ink);
+}
+:is(.dbt-info-mark, [data-chart-button="info"]) .dbt-info-i {
+  fill: var(--dbt-info-ink);
+}
+:is(.dbt-info-mark, [data-chart-button="info"]):is(:hover, :focus-visible, [aria-expanded="true"]) .dbt-info-ring {
+  fill: var(--dbt-info-ink);
+}
+:is(.dbt-info-mark, [data-chart-button="info"]):is(:hover, :focus-visible, [aria-expanded="true"]) .dbt-info-i {
+  fill: var(--dbt-info-canvas);
+}
+:is(.dbt-info-mark, [data-chart-button="info"]) .dbt-info-focus {
+  display: none;
+  fill: none;
+  stroke: var(--dbt-info-ink);
+  stroke-width: 1;
+}
+:is(.dbt-info-mark, [data-chart-button="info"]):focus-visible {
+  outline: none;
+}
+:is(.dbt-info-mark, [data-chart-button="info"]):focus-visible .dbt-info-focus {
+  display: inline;
+}
+{# The chart's button draws no frame: the mark carries its own states. #}
+.dbt-chart-button[data-chart-button="info"] > rect {
+  fill: transparent;
+  stroke: none;
 }

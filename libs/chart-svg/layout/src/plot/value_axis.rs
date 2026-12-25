@@ -252,6 +252,8 @@ pub struct PlacedRung {
     /// How far a centered numeral's text slides off its tick so its digits stand under it (`text_ink::numeral_shift`), held to the
     /// room the fit left; the tick, the gridline, the `x` and the boxes the fit read stay on the anchor.
     pub dx: f64,
+    /// The room left before the label's digits, so an anchored prefix stands left of the column's widest (`text_ink::prefix_gaps`).
+    pub gap: f64,
     pub y: f64,
     pub align: Align,
     pub baseline: Baseline,
@@ -331,6 +333,8 @@ pub struct GhostLabel {
     pub y: f64,
     pub text: String,
     pub dx: f64,
+    /// [`PlacedRung::gap`].
+    pub gap: f64,
 }
 
 impl Placement {
@@ -723,7 +727,7 @@ impl<'a> ValueAxis<'a> {
                 }
                 _ => rungs,
             }),
-            Ladder::BySize { .. } => inside(&format.label_unbaked(context, locale, ticks(), labeling, self.domain.max.is_some())?),
+            Ladder::BySize { .. } => inside(&format.label_unbaked(context, locale, ticks(), labeling)?),
             Ladder::Counted(_) => inside(&format.counted_rungs(locale, ticks(), labeling)?),
             Ladder::Dates { count } => crate::time_ladder::zone_instants(context, lo, hi, count.unwrap_or_else(|| default_tick_count(length)), None)
                 .map_err(diag::err_internal)?
@@ -783,31 +787,16 @@ impl<'a> ValueAxis<'a> {
         format.paint_unbaked_rung(locale, value, None)
     }
 
-    /// A mirror's `format` over a baked ladder: one decision over every rung (a preset such as `number` writes `2,000`, not the
-    /// compact `2k` a rung painted alone gets); Vega's own ticks paint alone, so none there.
-    fn spell_relabel(&self, context: &Context, own: Option<&ResolvedFormat>, texts: &[(f64, String, f64, f64)]) -> Result<Option<Vec<bind::bound::Spelling>>, Diagnostic> {
-        let baked = matches!(self.domain.ladder, Ladder::Fixed(_) | Ladder::Authored(_));
+    /// The texts of a mirror's own `format` over the rungs, where it has one.
+    fn spell_relabel(&self, context: &Context, own: Option<&ResolvedFormat>, texts: &[(f64, String, f64, f64)]) -> Result<Option<Vec<String>>, Diagnostic> {
         let rungs: Vec<f64> = texts.iter().map(|(value, ..)| *value).collect();
-        // A mirror forms no column of its own (every nonzero rung wears an affix) and reads no `labels.expr` of the primary's: its own
-        // `mirror.expr` speaks it.
-        let ghost = bind::bound::AxisLabeling { column_forming: false, label_expr: false, ..self.labels.labeling.clone() };
-        match own.filter(|_| baked) {
-            Some(format) if !bind::families::cartesian::takes_ruler(format, &ghost, &rungs)? => {
-                Ok(Some(bind::families::cartesian::rung_text(context, format, &ghost, &rungs, &rungs, self.domain.max.is_some())?))
-            }
-            _ => Ok(None),
-        }
+        own.map(|format| bind::families::cartesian::relabel_text(context, self.domain, self.labels.labeling, format, &rungs, &rungs)).transpose()
     }
 
-    /// Rung `index`'s label under a mirror's relabeling: its own `format` (one decision over a baked ladder's rungs, `spelled`), then
-    /// the `expr` it speaks through, which reads the label at the tick's place among all the rungs.
-    fn relabeled(&self, context: &Context, index: usize, (own, expr, spelled): (Option<&ResolvedFormat>, Option<&str>, Option<&[bind::bound::Spelling]>), texts: &[(f64, String, f64, f64)]) -> Result<String, Diagnostic> {
+    /// Rung `index`'s label under a mirror's relabeling: its own `format`'s text (`spelled`), then the `expr` it speaks through, which reads the label at the tick's place among all the rungs.
+    fn relabeled(&self, context: &Context, index: usize, (expr, spelled): (Option<&str>, Option<&[String]>), texts: &[(f64, String, f64, f64)]) -> Result<String, Diagnostic> {
         let (value, text, ..) = &texts[index];
-        let base = match (spelled, own) {
-            (Some(spelled), _) => spelled[index].text.clone(),
-            (None, Some(format)) => format.paint_tick(self.labels.locale, *value)?,
-            (None, None) => text.clone(),
-        };
+        let base = spelled.map_or(text, |spelled| &spelled[index]).clone();
         let spoken = match expr {
             None => base,
             Some(src) => crate::labels_expr::speak_value(context, "y", src, *value, &base, index, texts.len(), &crate::labels_expr::env()).map_err(Diagnostic::refused)?,
@@ -833,14 +822,18 @@ impl<'a> ValueAxis<'a> {
         let mut labels = Vec::new();
         let mut widths = Vec::new();
         for (index, ((_, _, advance, y), _)) in texts.iter().zip(shown).enumerate().filter(|(_, (_, &shown))| shown) {
-            let text = self.relabeled(context, index, (own, expr, spelled.as_deref()), texts)?;
+            let text = self.relabeled(context, index, (expr, spelled.as_deref()), texts)?;
             widths.push(if own.is_none() && expr.is_none() { *advance } else { self.book.run(&text, &font).map_err(diag::err_internal)?.advance });
-            labels.push(GhostLabel { y: *y, text, dx: 0.0 });
+            labels.push(GhostLabel { y: *y, text, dx: 0.0, gap: 0.0 });
         }
-        let shifts = self.decimal_shifts(labels.iter().map(|label| label.text.as_str()))?;
+        let painted: Vec<&str> = labels.iter().map(|label| label.text.as_str()).collect();
+        let gaps = self.prefix_gaps(&painted, font)?;
+        let shifts = self.decimal_shifts(&painted, &gaps)?;
         let (mut widest, mut reach) = (0.0_f64, 0.0_f64);
-        for ((label, width), shift) in labels.iter_mut().zip(widths).zip(shifts) {
+        for (((label, width), shift), gap) in labels.iter_mut().zip(widths).zip(shifts).zip(gaps) {
             label.dx = shift;
+            label.gap = gap;
+            let width = width + gap;
             widest = widest.max(width.min(limit));
             reach = reach.max((shift + width).min(limit));
         }
@@ -848,10 +841,18 @@ impl<'a> ValueAxis<'a> {
     }
 
     /// [`text_ink::decimal_shifts`] of a column of these labels, in their face and the board's number locale.
-    fn decimal_shifts<'t>(&self, texts: impl Iterator<Item = &'t str>) -> Result<Vec<f64>, Diagnostic> {
+    fn decimal_shifts(&self, texts: &[&str], gaps: &[f64]) -> Result<Vec<f64>, Diagnostic> {
         let font = self.labels.font;
-        let texts: Vec<&str> = texts.collect();
-        text_ink::decimal_shifts(&texts, &self.labels.locale.locale, |part| Ok(self.book.run(part, &font)?.advance)).map_err(diag::err_internal)
+        text_ink::decimal_shifts(texts, gaps, &self.labels.locale.locale, |part| Ok(self.book.run(part, &font)?.advance)).map_err(diag::err_internal)
+    }
+
+    /// [`text_ink::prefix_gaps`] of a column of these labels in `font`. A turned label, a date and text an authored `expr`
+    /// printed form no number column.
+    fn prefix_gaps(&self, texts: &[&str], font: Font) -> Result<Vec<f64>, Diagnostic> {
+        if self.hidden || self.angle != 0.0 || self.labels.expr.is_some() || matches!(self.domain.ladder, Ladder::Dates { .. }) {
+            return Ok(vec![0.0; texts.len()]);
+        }
+        text_ink::prefix_gaps(texts, |part| Ok(self.book.run(part, &font)?.advance)).map_err(diag::err_internal)
     }
 
     /// The labels on a plot of `plot` px, centered on their rung. A label's box
@@ -909,7 +910,7 @@ impl<'a> ValueAxis<'a> {
                 let plain = texts.clone();
                 let spelled = self.spell_relabel(context, own, &texts)?;
                 for (index, label) in texts.iter_mut().enumerate() {
-                    let text = self.relabeled(context, index, (own, expr, spelled.as_deref()), &plain)?;
+                    let text = self.relabeled(context, index, (expr, spelled.as_deref()), &plain)?;
                     label.2 = self.book.run(&text, &font).map_err(diag::err_internal)?.advance;
                     label.1 = text;
                 }
@@ -917,6 +918,8 @@ impl<'a> ValueAxis<'a> {
             }
             _ => None,
         };
+        let gaps = self.prefix_gaps(&texts.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), font)?;
+        texts.iter_mut().zip(&gaps).for_each(|(label, gap)| label.2 += gap);
         // A stack's gutter is sized over its resolved ladder, before the flush-pinned top drops the
         // rungs past it (`vertical.rs`, `drawn_tick_values`), so those rungs still reserve their width.
         let mut measured: Vec<f64> = texts.iter().filter(|_| !self.hidden).map(|t| t.2).collect();
@@ -934,11 +937,14 @@ impl<'a> ValueAxis<'a> {
             Some(rungs) => rungs.iter().map(String::as_str).collect(),
             None => texts.iter().filter(|_| !self.hidden).map(|t| t.1.as_str()).collect(),
         };
+        // In the labels' own face: the measuring instance below has no tabular figures, whose widths would pad a column that paints none.
+        let sized_gaps = self.prefix_gaps(&sized, font)?;
         let baked_gutter = sized
             .into_iter()
+            .zip(sized_gaps)
+            .chain(beyond.iter().map(|(_, text)| (text.as_str(), 0.0)))
             .filter(|_| !hidden)
-            .chain(beyond.iter().map(|(_, text)| text.as_str()).filter(|_| !hidden))
-            .map(|text| self.book.run(text, &painted).map(|run| run.advance).map_err(diag::err_internal))
+            .map(|(text, gap)| self.book.run(text, &painted).map(|run| run.advance + gap).map_err(diag::err_internal))
             .try_fold(0.0_f64, |widest, width| Ok::<_, Diagnostic>(widest.max(width?)))?
             .min(limit);
         let by_size = matches!(self.domain.ladder, Ladder::BySize { .. } | Ladder::Counted(_)) || self.labels.estimate.is_some_and(|estimate| estimate.unbaked || estimate.log_base.is_some());
@@ -985,6 +991,15 @@ impl<'a> ValueAxis<'a> {
         } else {
             None
         };
+        // A padded prefix stands out past every number, where a right axis's gutter, measured in the default face, has no room
+        // for it: the gutter grows by the prefix, in the labels' own face, as the gap it stands behind is.
+        let overhang = match texts.iter().zip(&gaps).find(|(_, gap)| **gap > 0.0) {
+            Some(((_, text, ..), _)) if !hidden => {
+                let prefix = text_ink::number_start(text).map_or("", |at| &text[..at]);
+                self.book.run(prefix, &font).map_err(diag::err_internal)?.advance
+            }
+            _ => 0.0,
+        };
         let (distance, left_of_anchor, reach) = match side {
             Side::Left => {
                 let widest = match rule.left_width {
@@ -1011,7 +1026,8 @@ impl<'a> ValueAxis<'a> {
                         baked_gutter
                     } else {
                         baked_gutter + RIGHT_GUTTER_PAD
-                    };
+                    }
+                    + overhang;
                 (plot.width + reach, true, reach)
             }
             Side::Bottom | Side::Top => unreachable!("a horizontal axis is placed across"),
@@ -1038,7 +1054,7 @@ impl<'a> ValueAxis<'a> {
         };
         // Labels that start at their anchor stand on their decimal marks, and reach the farther by the widest slide.
         let starts = tilt.is_none() && !hidden && !left_of_anchor;
-        let shifts = if starts { self.decimal_shifts(texts.iter().map(|t| t.1.as_str()))? } else { vec![0.0; texts.len()] };
+        let shifts = if starts { self.decimal_shifts(&texts.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), &gaps)? } else { vec![0.0; texts.len()] };
         let slid = texts.iter().zip(&shifts).map(|(t, shift)| t.2 + shift).fold(0.0_f64, f64::max) - texts.iter().map(|t| t.2).fold(0.0_f64, f64::max);
         let (distance, reach) = if side == Side::Left { (distance - slid, reach + slid) } else { (distance, reach + slid) };
         let reach = if texts.is_empty() && rule.empty_axis == EmptyAxis::Zero {
@@ -1096,7 +1112,8 @@ impl<'a> ValueAxis<'a> {
             .into_iter()
             .zip(shown)
             .zip(shifts)
-            .map(|(((value, text, width, y), visible), dx)| {
+            .zip(gaps)
+            .map(|((((value, text, width, y), visible), dx), gap)| {
                 let (align, baseline) = tilt.unwrap_or((if left_of_anchor { Align::Right } else { Align::Left }, if self.above { Baseline::Bottom } else { Baseline::Middle }));
                 let ink = match tilt {
                     None => boxed(if self.above { y + rise } else { y }, width.min(limit), height),
@@ -1109,7 +1126,7 @@ impl<'a> ValueAxis<'a> {
                     None => (ink.x1, ink.x2),
                     Some(_) => spanning(align, distance, width.min(limit)),
                 };
-                PlacedRung { dx,
+                PlacedRung { dx, gap,
                     value,
                     text,
                     x: distance,
@@ -1343,7 +1360,7 @@ impl<'a> ValueAxis<'a> {
             .into_iter()
             .zip(shown)
             .map(
-                |((value, text, (x, dx), align, ink, space), visible)| PlacedRung { dx,
+                |((value, text, (x, dx), align, ink, space), visible)| PlacedRung { dx, gap: 0.0,
                     value,
                     text,
                     x,
@@ -1474,7 +1491,7 @@ impl<'a> ValueAxis<'a> {
                     _ => self.labels.expr.is_some(),
                 };
                 let dx = if self.angle == 0.0 { self.numeral(&label.text, rung.align, advance, expr)? } else { 0.0 };
-                Ok(PlacedRung { dx, value: rung.value, text: label.text, x: label.y, y: anchor, align: rung.align, baseline, visible: true, ink, space, width: ink.x2 - ink.x1 })
+                Ok(PlacedRung { dx, gap: 0.0, value: rung.value, text: label.text, x: label.y, y: anchor, align: rung.align, baseline, visible: true, ink, space, width: ink.x2 - ink.x1 })
             })
             .collect()
     }

@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'A hover card''s shares print at the places their set takes: 33.0% beside 19.1% and 47.8%, never 33%.'
+time: 2026-12-24T15:51:34.98136-08:00

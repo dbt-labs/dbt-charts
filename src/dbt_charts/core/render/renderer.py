@@ -40,7 +40,10 @@ from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
 from dbt_charts.core.diagnostics.base import DbtChartsError
 from dbt_charts.core.diagnostics.suppression import partition as _partition_warnings
 from dbt_charts.core.execute.cache_backend import ResultRows
-from dbt_charts.core.execute.column_formats import dbt_column_formats
+from dbt_charts.core.execute.column_formats import (
+    dbt_column_descriptions,
+    dbt_column_formats,
+)
 from dbt_charts.core.execute.linked_legend import read_linked_legends
 from dbt_charts.core.execute.lookup import Ledger, lookup_names
 from dbt_charts.core.execute.plan import ExecContext
@@ -70,7 +73,7 @@ from dbt_charts.core.render.engine import query_truncations
 from dbt_charts.core.render.engine_cell import (
     EngineBoard,
     engine_board,
-    note_derived_formats,
+    note_derived_metadata,
     note_format_errors,
 )
 from dbt_charts.core.render.engine_router import current_run_input, require_plan_under
@@ -476,7 +479,10 @@ def _render(
 
     # The derived column formats every drawing path reads.
     try:
-        note_derived_formats(dbt_column_formats(results, merged_variables))
+        note_derived_metadata(
+            dbt_column_formats(results, merged_variables),
+            dbt_column_descriptions(results, merged_variables),
+        )
         note_format_errors(results.column_format_errors)
     except DbtChartsError as e:
         return _failed_before_draw(e.to_diagnostic())

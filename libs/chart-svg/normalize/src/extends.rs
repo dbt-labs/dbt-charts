@@ -516,7 +516,7 @@ fn anchor_images(node: &mut Node, dir: &str) -> Result<(), Diagnostic> {
 fn written_image_refs(markdown: &str) -> Vec<String> {
     let mut seen = Vec::new();
     for url in mdparse::types::image_urls(&mdparse::parse(markdown)) {
-        if mdparse::types::is_local_image(url) && !url.contains("{{") && !url.contains("{%") && !seen.iter().any(|s| s == url) {
+        if mdparse::types::is_project_image(url) && !url.contains("{{") && !url.contains("{%") && !seen.iter().any(|s| s == url) {
             seen.push(url.to_string());
         }
     }

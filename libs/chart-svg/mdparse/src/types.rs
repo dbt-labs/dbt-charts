@@ -34,6 +34,17 @@ pub struct Span {
     pub italic: bool,
     /// Drawn with a line through it (`~~struck~~`); any span type can be struck.
     pub strike: bool,
+    /// Image spans only: what the image is a card of ([`Card`]); a parse never sets it.
+    pub card: Option<Card>,
+}
+
+/// A board an image stands for: drawn as the board's picture with the alt text as its title below, both
+/// linked to `href`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Card {
+    pub href: String,
+    /// The picture to load; none draws the static one alone.
+    pub thumbnail: Option<String>,
 }
 
 impl Span {
@@ -59,6 +70,7 @@ impl Span {
             bold: false,
             italic: false,
             strike: false,
+            card: None,
         }
     }
 
@@ -166,6 +178,8 @@ pub struct ImageBlock {
     pub title: Option<String>,
     pub width: Option<f64>,
     pub height: Option<f64>,
+    /// What the image is a card of ([`Card`]); a parse never sets it.
+    pub card: Option<Card>,
 }
 
 /// A raw HTML block to be rendered via foreignObject when enabled.
@@ -193,6 +207,40 @@ pub enum AnyBlock {
 pub fn is_local_image(url: &str) -> bool {
     let lower = url.to_lowercase();
     !["http://", "https://", "//", "data:"].iter().any(|origin| lower.starts_with(origin))
+}
+
+/// Whether image destination `url` names a project image file: a local one that names no board
+/// ([`is_board_path`]) and no folder ([`is_folder_path`]).
+pub fn is_project_image(url: &str) -> bool {
+    is_local_image(url) && !is_board_path(url) && !is_folder_path(url)
+}
+
+/// Whether image destination `url` names a board: a local path whose last segment has no suffix, or a
+/// board file's.
+pub fn is_board_path(url: &str) -> bool {
+    let Some(path) = local_path(url) else { return false };
+    let name = path.rsplit('/').next().unwrap_or_default();
+    match board_stem(name) {
+        Some(stem) => !stem.is_empty(),
+        None => !name.is_empty() && !name.contains('.'),
+    }
+}
+
+/// `path` less a board file's suffix; none for a path that has no such suffix.
+pub fn board_stem(path: &str) -> Option<&str> {
+    [".yml", ".yaml", ".md", ".markdown"].iter().find_map(|suffix| path.strip_suffix(suffix))
+}
+
+/// Whether image destination `url` names a folder: a local path that ends in `/`.
+pub fn is_folder_path(url: &str) -> bool {
+    local_path(url).is_some_and(|path| path.ends_with('/'))
+}
+
+/// The path of a local destination, less its query and fragment; none for one with a scheme.
+fn local_path(url: &str) -> Option<&str> {
+    let path = url.split(['?', '#']).next().unwrap_or_default();
+    let has_scheme = path.split('/').next().is_some_and(|first| first.contains(':'));
+    (is_local_image(url) && !has_scheme).then_some(path)
 }
 
 /// Every image destination, standalone or inline, in document order.

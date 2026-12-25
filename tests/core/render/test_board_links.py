@@ -108,3 +108,14 @@ class TestLinkTargetSlug:
 
     def test_image_syntax_is_not_a_board_link(self) -> None:
         assert markdown_link_slugs("![alt](/logo.png)", "overview") == []
+
+    def test_a_board_card_yields_the_board_it_links(self) -> None:
+        markdown = (
+            "[Spend](/spend)\n\n![Detail](detail?region=West)\n\n"
+            "| A |\n|---|\n| ![](/ops/hiring.yml) |\n\n![Folder](/ops/)\n"
+        )
+        assert markdown_link_slugs(markdown, "revenue/list") == [
+            "spend",
+            "revenue/detail",
+            "ops/hiring",
+        ]

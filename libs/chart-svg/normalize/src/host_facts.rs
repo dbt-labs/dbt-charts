@@ -464,22 +464,20 @@ fn links(node: &Value, path: &str, parent: &str, grand: &str, table: bool, out: 
     }
 }
 
-/// Every nested board's and tab's own `style:` links, a board's nested ones before its own, in
-/// layout order; each path starts at `style` whatever the depth, as Python's walk names them.
+/// Every nested board's and tab's own `style:` links and its title's and text's cards, a board's nested ones before its own, in
+/// layout order; each path starts at `style`, `title` or `text` whatever the depth.
 fn nested_links(layout: &LayoutPatch, out: &mut Vec<Slot>) {
-    fn scope(style: &Tri<Box<impl Spell>>, inner: Option<&LayoutPatch>, out: &mut Vec<Slot>) {
-        if let Some(inner) = inner {
+    fn scope(body: &BoardBodyPatch, out: &mut Vec<Slot>) {
+        if let Some(inner) = &body.layout {
             nested_links(inner, out);
         }
-        if let Tri::Value(style) = style {
-            links(&style.spell(), "style", "", "", false, out);
-        }
+        body_links(body, out);
     }
     match layout {
         LayoutPatch::Rows(items) | LayoutPatch::Cols(items) => {
             for item in items {
                 if let LayoutItemPatch::Board(b) = item {
-                    scope(&b.body.style, b.body.layout.as_ref(), out);
+                    scope(&b.body, out);
                 }
             }
         }
@@ -491,15 +489,34 @@ fn nested_links(layout: &LayoutPatch, out: &mut Vec<Slot>) {
                 .filter_map(|cell| cell.item.as_ref())
             {
                 if let LayoutItemPatch::Board(b) = item {
-                    scope(&b.body.style, b.body.layout.as_ref(), out);
+                    scope(&b.body, out);
                 }
             }
         }
         LayoutPatch::Tabs(t) => {
             for tab in t.values() {
-                scope(&tab.body.style, tab.body.layout.as_ref(), out);
+                scope(&tab.body, out);
             }
         }
+    }
+}
+
+/// A board's own `style:` links, then each board its title and text draw a card of. A card's path a template builds names no
+/// board until it is filled.
+fn body_links(body: &BoardBodyPatch, out: &mut Vec<Slot>) {
+    if let Tri::Value(style) = &body.style {
+        links(&style.spell(), "style", "", "", false, out);
+    }
+    let mut cards = |field: &str, markdown: &str| {
+        let blocks = mdparse::parse(markdown);
+        let boards = mdparse::types::image_urls(&blocks).into_iter().filter(|url| mdparse::types::is_board_path(url) && !url.contains('{'));
+        out.extend(boards.map(|url| (field.to_string(), url.to_string(), true)));
+    };
+    if let Tri::Value(title) = &body.title {
+        cards("title", &format!("# {}", title.as_str()));
+    }
+    if let Tri::Value(text) = &body.text {
+        cards("text", text.as_str());
     }
 }
 
@@ -507,7 +524,7 @@ fn nested_links(layout: &LayoutPatch, out: &mut Vec<Slot>) {
 pub(crate) type Slot = (String, String, bool);
 
 /// Every authored link slot of the board, in Python's order: nested boards'
-/// and tabs' styles, the root's style, then each chart (`public` names it as users see it). One
+/// and tabs' styles and cards, the root's, then each chart (`public` names it as users see it). One
 /// list serves the host's link-target check and compile's scheme check.
 pub(crate) fn link_slots(patch: &Patch, public: &dyn Fn(&str) -> String) -> Vec<Slot> {
     let body = &patch.body;
@@ -515,9 +532,7 @@ pub(crate) fn link_slots(patch: &Patch, public: &dyn Fn(&str) -> String) -> Vec<
     if let Some(layout) = &body.layout {
         nested_links(layout, &mut out);
     }
-    if let Tri::Value(style) = &body.style {
-        links(&style.spell(), "style", "", "", false, &mut out);
-    }
+    body_links(body, &mut out);
     for (name, chart) in &body.charts {
         let Some(chart) = chart else { continue };
         links(

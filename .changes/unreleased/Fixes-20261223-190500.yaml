@@ -1,0 +1,3 @@
+kind: Fixes
+body: An image URL that a template builds from query data, as in `![x]({{ queries.q.one.url }}.png)`, no longer fails the board with ERR-INTERNAL.
+time: 2026-12-23T19:05:00.000000-08:00

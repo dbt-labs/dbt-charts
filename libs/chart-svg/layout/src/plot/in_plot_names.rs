@@ -79,6 +79,7 @@ impl Names {
             }
         };
         let ordered = series.iter().all(|named| xs(&named.geometry).windows(2).all(|pair| pair[1] >= pair[0]));
+        let one_ink = series.windows(2).all(|pair| pair[0].ink == pair[1].ink);
         let (mut names, mut labels, mut unnamed) = (Vec::new(), Vec::new(), Vec::new());
         for (owner, named) in series.into_iter().enumerate() {
             if xs(&named.geometry).is_empty() {
@@ -90,7 +91,7 @@ impl Names {
             }
             let measure = |text: &str| book.painted(text, &family, size, &weight);
             let edges = named.text.char_indices().map(|(at, _)| at).chain([named.text.len()]).map(|at| measure(&named.text[..at])).collect::<Result<Vec<f64>, String>>().map_err(diag::err_internal)?;
-            names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: named.prefer_x });
+            names.push(Name { owner, size: (edges[edges.len() - 1], size), text: named.text.clone(), edges, geometry: named.geometry, prefer_x: named.prefer_x, one_ink });
             labels.push(Label { text: named.text, ink: named.ink, band: named.band, recede: named.recede });
         }
         Ok(Names { names, labels, family, size, weight, slant, annotations, plot, canvas: canvas.to_string(), neutral: neutral.to_string(), ordered, through_points, unnamed, forced: forced.map(str::to_string), view: None })

@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 import dbt_charts.core.defaults.themes as themes
+from dbt_charts.core.engine.style_facts import theme_style
 from dbt_charts.core.utils import YAML_LOADER
 
 THEMES = ("stark", "clarity", "paper", "vivid", "neon", "inkwell")
@@ -51,3 +52,33 @@ def test_a_theme_rebinds_the_role_not_the_root_key(theme: str, ink: str) -> None
 @pytest.mark.parametrize("theme", THEMES)
 def test_every_theme_binds_its_muted_ink(theme: str) -> None:
     assert "muted" in _folded_roles(theme)
+
+
+def _weights(node: object, path: str) -> list[tuple[str, int]]:
+    if not isinstance(node, dict):
+        return []
+    found = []
+    for key, value in node.items():
+        here = f"{path}{key}"
+        weight_key = (
+            key == "weight" or key.endswith("_weight") or key.startswith("weight_")
+        )
+        if weight_key and not isinstance(value, dict) and value is not None:
+            found.append((here, int(float(value))))
+        found += _weights(value, f"{here}.")
+    return found
+
+
+def test_inkwell_prints_text_in_two_weights() -> None:
+    other = {
+        path: weight
+        for path, weight in _weights(theme_style("inkwell"), "")
+        if weight not in (500, 600)
+    }
+    assert not other
+
+
+def test_inkwell_narrow_cards_keep_the_title_weights() -> None:
+    style = theme_style("inkwell")
+    for title in (style["title"], style["charts"]["title"]):
+        assert title["compact_weight"] == title["font"]["weight"]

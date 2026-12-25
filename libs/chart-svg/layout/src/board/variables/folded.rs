@@ -465,7 +465,7 @@ fn readout(ink: &Ink, set: &[&Control], limit: f64, at: f64, align: Align, mid: 
                     .set("x", px(x))
                     .set("y", px(baseline(&ink.label_family)?))
                     .set("font-size", px(size))
-                    .set("font-weight", "400")
+                    .set("font-weight", super::weight_css(&vars.placeholder.font.weight))
                     .set("font-family", ink.label_family.as_str())
                     .set("fill", vars.placeholder.font.color.as_str()),
                 &item.name,

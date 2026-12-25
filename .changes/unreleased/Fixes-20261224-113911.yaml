@@ -1,0 +1,3 @@
+kind: Fixes
+body: In one-ink themes, the top legend of grouped horizontal bars starts under the chart's title.
+time: 2026-12-24T11:39:11.743392-08:00

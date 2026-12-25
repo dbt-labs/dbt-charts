@@ -784,31 +784,6 @@ pub fn tick_format(
     count: usize,
     value: f64,
 ) -> Result<String, String> {
-    tick_format_by(exponent, locale, specifier, (start, stop), count, value)
-}
-
-/// [`tick_format`] under Vega's bundled d3-format, whose `exponent(0)` is 0: a collapsed
-/// span or an all-zero domain prints whole numbers where d3-format 3.1.2 prints NaN or
-/// six decimals.
-pub fn vega_tick_format(
-    locale: &Locale,
-    specifier: Option<&str>,
-    start: f64,
-    stop: f64,
-    count: usize,
-    value: f64,
-) -> Result<String, String> {
-    tick_format_by(vega_exponent, locale, specifier, (start, stop), count, value)
-}
-
-fn tick_format_by(
-    exponent: fn(f64) -> f64,
-    locale: &Locale,
-    specifier: Option<&str>,
-    (start, stop): (f64, f64),
-    count: usize,
-    value: f64,
-) -> Result<String, String> {
     let mut s = parse_spec(specifier.unwrap_or(",f"))?;
     let step = crate::ticks::d3_tick_step(start, stop, count);
     let max = start.abs().max(stop.abs());

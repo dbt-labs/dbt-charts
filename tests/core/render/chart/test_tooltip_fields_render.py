@@ -16,7 +16,9 @@ from dbt_charts.core.render import render
 
 from ...._run import Run
 
-EXTRA = "‍"
+EXTRA = "\u200d"
+# Follows EXTRA on a row the runtime draws as text: a string column no format paints.
+TEXT_ROW = EXTRA + "\u206e"
 _ROWS = [
     {"month": "2024-01-01", "dept": "A", "cost": 10, "share": 0.25, "ok": "yes"},
     {"month": "2024-01-01", "dept": "B", "cost": 20, "share": 0.5, "ok": None},
@@ -56,7 +58,7 @@ def test_authored_rows_follow_the_value_row_and_use_the_resolved_label_and_forma
             ],
         }
     )
-    assert f"{EXTRA}Ok: yes; {EXTRA}% of budget: 25.0%" in svg
+    assert f"{TEXT_ROW}Ok: yes; {EXTRA}% of budget: 25.0%" in svg
     assert f"{EXTRA}Ok: —" in svg
 
 
@@ -77,7 +79,7 @@ def test_with_layers_the_rows_reach_the_base_marks_only(family: str) -> None:
         rows,
     )
     labels = re.findall(r'aria-label="([^"]*)"', svg)
-    assert any(f"{EXTRA}Ok: yes" in label for label in labels), labels
+    assert any(f"{TEXT_ROW}Ok: yes" in label for label in labels), labels
     plan = [label for label in labels if "Plan" in label]
     assert plan, labels
     assert not any(EXTRA in label for label in plan), plan
@@ -113,7 +115,7 @@ def test_a_semicolon_in_a_value_is_escaped_for_the_runtime() -> None:
         env=build_exec_env(FilesystemProject(Path.cwd())),
     )
     svg = render(executor.ctx, executor.ledger, format="svg").output
-    assert f"{EXTRA}Note: Q1\ue000 Q2" in svg
+    assert f"{TEXT_ROW}Note: Q1\ue000 Q2" in svg
     assert "Q1;" not in svg
 
 

@@ -25,7 +25,7 @@ use d3rs::time::Unit;
 use diagnostic::{diag, Diagnostic};
 use jiff::tz::TimeZone;
 
-use super::intervals::Intervals;
+use super::intervals::{crowded, intervals, Intervals};
 use super::on_ticks::edge_clear;
 use super::TimeAxis;
 use crate::plot::time_cadence::decision_width;
@@ -138,7 +138,7 @@ pub struct ClockPlan {
 impl ClockPlan {
     /// `None` where Vega's own ticks and labels are kept: an authored interval (a day or
     /// coarser, so every tick lands on midnight).
-    pub fn of(context: &Context, 
+    pub fn of(context: &Context,
         extent: &ClockExtent,
         clock: &Clock,
         cadence: Option<AuthoredTickCadence>,
@@ -492,12 +492,14 @@ impl TimeAxis<'_> {
     /// start, or the labels crowd: the clock axis stays.
     fn day_intervals(&self, context: &Context, plot_w: f64) -> Result<Option<Vec<Bare>>, Diagnostic> {
         let (lo, hi) = self.extent;
+        let size = |text: &str| self.decided_width(text);
+        let frame = self.interval_frame(&size);
         let Some(Intervals { ticks, spans }) =
-            self.intervals(context, TimeUnit::YearMonthDate, 1, plot_w, self.aware)?
+            intervals(&frame, context, TimeUnit::YearMonthDate, 1, plot_w, self.aware)?
         else {
             return Ok(None);
         };
-        if self.crowded(&spans, plot_w)? {
+        if crowded(&frame, &spans, plot_w)? {
             return Ok(None);
         }
         let frac = |day: f64| (day - lo) / (hi - lo);

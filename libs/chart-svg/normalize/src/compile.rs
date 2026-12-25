@@ -1226,6 +1226,8 @@ fn compile_found(
     if let Some(found) = crate::palette_checks::role_checks(&style, &nested) {
         return Err(CompileError::Invalid(vec![found]));
     }
+    let inked = crate::palette_checks::inked_hues(&structure.source.node, &style.total);
+    structure.diagnostics.extend(inked);
     let mut restated = crate::restated::tree(&structure, &style, &nested, &scopes.restated)?;
     restated.retain(|d| !written_by_migration(d, &structure.migrated));
     structure.diagnostics.extend(restated);

@@ -1,0 +1,5 @@
+kind: Features
+body: 'Under a one-ink pattern palette (`pattern-one-ink`), the largest series takes solid ink and smaller ones step down the ladder by size, a lone series draws a pattern instead of flat gray, labels stand on knockouts that leave no sliver of pattern, histogram categories draw in patterns, and a hue token the palette cannot draw follows the ink with `WARN-COLOR-TOKEN-FOLLOWS-INK`. Two overlapping areas on the ladder cross as open fine lines and sparse dots on one 45° grid, stepping down together on a short chart, three to five each take their own open pattern (45° lines, dots, the opposite 45° lines, level lines, upright lines) in series order, and, in every theme, an unstacked area''s start value whose seat over its first point collides with a pattern, a line or another label stands left of the plot instead.'
+time: 2026-12-17T15:00:00.000000-08:00
+custom:
+    Feature: one_ink_pattern_ladder

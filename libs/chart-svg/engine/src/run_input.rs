@@ -55,6 +55,8 @@ pub struct RunInput {
     pub builtins: Map<String, Value>,
     /// `{plan key: {column: format}}`: the formats the host read off the dbt columns each query selects.
     pub derived_formats: IndexMap<String, IndexMap<String, String>>,
+    /// Plain-text descriptions proven to pass through each query unchanged, by plan key and output column.
+    pub derived_descriptions: IndexMap<String, IndexMap<String, String>>,
     /// The geo sources the board's maps draw, `{source a chart names: descriptor and document}` (`bind::geo_source::GeoInput`; `{}` for a board that draws no map).
     #[serde(deserialize_with = "geo")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "schema::geo"))]
@@ -203,6 +205,7 @@ impl RunInput {
         facts.overridden = self.variables.overridden;
         facts.dropped = self.variables.dropped;
         facts.derived_formats = self.derived_formats;
+        facts.derived_descriptions = self.derived_descriptions;
         facts.geo = self.geo;
         facts.images = self.images;
         facts.image_failures = self.image_failures;
@@ -365,6 +368,8 @@ mod schema {
         root: String,
         current_board_slug: String,
         origin: String,
+        #[serde(default)]
+        thumbnail_origin: String,
     }
 
     pub fn linked_legends(_: &mut SchemaGenerator) -> Schema {

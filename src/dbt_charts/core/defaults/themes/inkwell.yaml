@@ -27,9 +27,14 @@ style:
     fill_category: pattern-one-ink
     line_category: line-one-ink
 
+  # Two weights: 600 for titles, legend titles, table headers, totals, bold and
+  # the active tab; 500 for everything else.
   font:
     color: &ink ink
+    weight: 500
   fonts:
+    subtitle:
+      weight: 500
     caption:
       color: *ink
     label:
@@ -43,6 +48,8 @@ style:
       color: *ink
   text:
     code:
+      # One ink: syntax tokens paint in the code's own color, not a highlighting palette.
+      highlight: false
       font:
         color: *ink
       background: theme.background
@@ -60,6 +67,7 @@ style:
         color: *ink
   layout:
     tabs:
+      inactive_weight: '500'
       border:
         color: *ink
   comments:
@@ -71,6 +79,7 @@ style:
         color: *ink
 
   title:
+    compact_weight: 500
     subtitle:
       font:
         color: *ink
@@ -107,6 +116,7 @@ style:
 
   charts:
     title:
+      compact_weight: 600
       font:
         size: 14
         weight: 600
@@ -133,7 +143,7 @@ style:
       title:
         font:
           color: *ink
-          weight: 400
+          weight: 500
     axis_x:
       ticks:
         visible: false
@@ -143,7 +153,6 @@ style:
         font:
           color: *ink
           size: 11
-          weight: 500
       legend:
         border:
           color: *ink
@@ -164,6 +173,8 @@ style:
         thumb_color: *ink
       # Every pager glyph is the ink; the current page stands out by weight.
       paginator:
+        weight_inactive: 500
+        weight_chevron: 500
         color_active: *ink
         color_inactive: *ink
         color_disabled: *ink
@@ -207,6 +218,9 @@ style:
           font:
             weight: 500
       area:
+        # Overlapping series draw opaque, the largest at the back on the ladder's solid step;
+        # two that cross take the open crossing pair of lines and dots instead.
+        opacity: 1
         total_label:
           visible: [first, last, max]
           dy: -6
@@ -262,12 +276,16 @@ style:
           color: *ink
       border:
         color: *ink
+      active_marker: triangle
 
     hover_emphasis:
       drop_line_color: *ink
       details:
         visible: true
         color: *ink
+        labels:
+          font:
+            weight: 500
 
     histogram:
       axis_y:
@@ -277,6 +295,9 @@ style:
         bar:
           border:
             radius: 0
+            # A motif or an open rung reads against the canvas only by its outline.
+            width: 1
+            color: *ink
 
     spark_bar:
       border:
@@ -295,6 +316,8 @@ style:
           color: *ink
 
     bar:
+      # Bars in a group touch and never overlap: in one ink an overlapped bar reads as the other's shadow.
+      overlap: flush
       max_thickness:
         horizontal: 64
         vertical: 64
@@ -339,7 +362,6 @@ style:
         label:
           font:
             color: *ink
-            weight: 400
 
     scatter:
       frame: range
@@ -393,6 +415,9 @@ style:
   variables:
     font:
       color: *ink
+    value:
+      font:
+        weight: 500
     placeholder:
       font:
         color: *ink

@@ -16,6 +16,8 @@ use crate::plot::annotation::DataMark;
 use crate::plot::bar_labels::{ground_at, knockout_ink, label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{value_label_anchor, CaptionSpot, DIAGONALS};
 use crate::plot::seat::{Own, Seats};
+use crate::plot::line_labels::NEAR_TIE;
+use crate::plot::placement::segment_box_distance;
 use crate::text_ink::{numeral_shift, slide_within, text_ink};
 use crate::vega_bounds::Bounds;
 
@@ -67,11 +69,7 @@ pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), plot_w
             if let Some(band) = plateau {
                 anchor.0 = edged_x(anchor.0, band.bandwidth, spot.edge, horizontal);
             }
-            let color = match &labels.ink {
-                LabelInk::Neutral => labels.neutral.clone(),
-                LabelInk::Series => series_ink,
-                LabelInk::Fixed(color) => color.clone(),
-            };
+            let color = ink_color(labels, series_ink);
             let measure = |text: &str| book.shaped_width(text, measure::Typeface { family: &labels.family, features: &labels.features }, labels.size);
             let width = measure(&site.text).map_err(diag::err_internal)?;
             let shift = match site.digits {
@@ -83,6 +81,15 @@ pub fn captions(labels: &LayerLabels, (panel, datums): (usize, &[Datum]), plot_w
             Ok(Caption { datum: site.datum, series: datums[site.datum].series, value: datums[site.datum].y1, anchor, text: site.text.clone(), aria: site.aria.clone(), spot, slide, width, color, href: datums[site.datum].href.clone() })
         })
         .collect()
+}
+
+/// The color `labels` gives a caption whose series paints `series_ink`.
+pub fn ink_color(labels: &LayerLabels, series_ink: String) -> String {
+    match &labels.ink {
+        LabelInk::Neutral => labels.neutral.clone(),
+        LabelInk::Series => series_ink,
+        LabelInk::Fixed(color) => color.clone(),
+    }
 }
 
 /// The ink of each caption, which the plot's margins grow to hold.
@@ -195,6 +202,19 @@ pub fn seat(labels: &LayerLabels, captions: &[Caption], size: (f64, f64), seats:
         ends.iter().filter(|at| **at != kept).for_each(|at| repeats[*at] = true);
     }
     Ok((seated, repeats))
+}
+
+/// Whether `line` crosses a bar of `under`, or runs within [`NEAR_TIE`] of one.
+pub fn crowds_bars(line: &[(f64, f64)], under: &[DataMark]) -> bool {
+    let bars = under.iter().filter_map(|mark| match mark {
+        DataMark::Box(bar) => Some(bar),
+        DataMark::Tinted(inner, ..) => match &**inner {
+            DataMark::Box(bar) => Some(bar),
+            _ => None,
+        },
+        _ => None,
+    });
+    bars.into_iter().any(|bar| line.windows(2).any(|w| segment_box_distance(w[0], w[1], bar) <= NEAR_TIE))
 }
 
 /// The runs of one series' captions in order: each a stretch of neighbors printing the same text.

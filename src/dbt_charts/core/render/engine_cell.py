@@ -27,7 +27,6 @@ from dbt_charts.core.execute.linked_legend import LegendAnswer, legend_engine
 from dbt_charts.core.execute.plan_names import document_keys
 from dbt_charts.core.execute.query_plan import ChartQueries, QueryPlan
 from dbt_charts.core.execute.rows_wire import JsonDict
-from dbt_charts.core.file_refs import is_local_image
 from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.image_assets import image_anchor, resolve_image_ref
 from dbt_charts.core.models.config import ConfigNode
@@ -192,6 +191,9 @@ class EngineBoard:
     # The formats the host read off the dbt columns each query selects (`dbt_column_formats`), by
     # plan key: set where the render resolves, before the engine's first draw reads them.
     derived_formats: dict[str, dict[str, str]] = dataclasses.field(default_factory=dict)
+    derived_descriptions: dict[str, dict[str, str]] = dataclasses.field(
+        default_factory=dict
+    )
     # The lineage failure of each dbt-reading query, by plan key: it fails the charts reading that query and no others.
     format_errors: dict[str, DbtChartsError] = dataclasses.field(default_factory=dict)
     # The documents the engine's draw also writes (its layout words a percent range at the ticks' precision), and
@@ -275,6 +277,7 @@ class EngineBoard:
             image_failures={},
             builtins={},
             derived_formats=self.derived_formats,
+            derived_descriptions=self.derived_descriptions,
             geo="{}",
             default_view=_engine.DefaultView.SameAsRun(),
             linked_legends={
@@ -303,7 +306,10 @@ def engine_link_context(engine: EngineBoard) -> _engine.LinkContext:
     if context is None:
         return _engine.LinkContext.Unserved()
     return _engine.LinkContext.Served(
-        context.root, context.current_board_slug, context.origin
+        context.root,
+        context.current_board_slug,
+        context.origin,
+        context.thumbnail_origin,
     )
 
 
@@ -320,13 +326,15 @@ def engine_board(board: EngineBoard) -> Generator[None]:
         _current.reset(token)
 
 
-def note_derived_formats(by_key: Mapping[str, dict[str, str]]) -> None:
-    """The formats `by_key` (plan key -> column -> format) the render in progress gives the engine's
-    queries; outside an engine render, nothing."""
+def note_derived_metadata(
+    formats: Mapping[str, dict[str, str]], descriptions: Mapping[str, dict[str, str]]
+) -> None:
+    """Give this render's query column formats and descriptions to the engine."""
     engine = _current.get()
     if engine is None:
         return
-    engine.derived_formats.update(by_key)
+    engine.derived_formats.update(formats)
+    engine.derived_descriptions.update(descriptions)
 
 
 def note_format_errors(by_key: Mapping[str, DbtChartsError]) -> None:
@@ -365,8 +373,8 @@ def board_text_images(
     ) -> dict[str, set[tuple[str, str]]]:
         found: dict[str, set[tuple[str, str]]] = {}
         for markdown, base_dir in texts:
-            for ref in _engine.markdown_image_urls(markdown):
-                if not is_local_image(ref) or "{{" in ref or "{%" in ref or ref in skip:
+            for ref in _engine.markdown_project_images(markdown):
+                if "{{" in ref or "{%" in ref or ref in skip:
                     continue
                 try:
                     outcome = ("uri", resolve_image_ref(ref, image_anchor(base_dir)))

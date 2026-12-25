@@ -188,6 +188,8 @@ pub struct Chart {
     /// Whether a tab pane holds it ([`board_model::board::layout::Placement::pane`]). The board tree sets it; facts
     /// state `false`.
     pub in_pane: bool,
+    /// Whether it is a lone area, which may print values past its plot's sides.
+    pub lone_area: bool,
 }
 
 /// Whether a chart can use more height than its natural height.

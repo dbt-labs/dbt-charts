@@ -529,3 +529,37 @@ class TestUnknownSource:
         diag = exc_info.value.to_diagnostic()
         assert diag.hint is not None
         assert "stripe.payments" in diag.hint
+
+
+@pytest.mark.parametrize("manifest", [None, _DEV])
+def test_column_descriptions_are_empty_without_column_metadata(
+    tmp_path: Path,
+    in_memory_project: Callable[[Path, dict[str, str]], Project],
+    manifest: dict[str, object] | None,
+) -> None:
+    files = {} if manifest is None else {"target/manifest.json": json.dumps(manifest)}
+    resolver = DbtRefResolver(in_memory_project(tmp_path, files))
+    assert resolver.column_descriptions(None) == {}
+
+
+def test_column_descriptions_use_the_sources_target_path(
+    tmp_path: Path,
+    in_memory_project: Callable[[Path, dict[str, str]], Project],
+) -> None:
+    manifest = json.loads(json.dumps(_DEV))
+    manifest["nodes"]["model.test.orders"]["columns"] = {
+        "amount": {"description": "Target amount"}
+    }
+    resolver = DbtRefResolver(
+        in_memory_project(
+            tmp_path,
+            {
+                "target/manifest.json": json.dumps(_DEV),
+                "target_prod/manifest.json": json.dumps(manifest),
+            },
+        )
+    )
+    assert resolver.column_descriptions(None) == {}
+    assert resolver.column_descriptions("target_prod") == {
+        "orders": {"amount": "Target amount"}
+    }

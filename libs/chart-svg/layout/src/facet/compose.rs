@@ -366,6 +366,8 @@ pub struct PanelGeometry<A> {
     /// The y the primary axis paints each of `val_ticks`' labels at: its tick's own y, or on an above-gridline axis the
     /// baseline a fixed gap over the rule it sits on. A ghost's gridlines keep `val_ticks`' rows.
     pub val_label_ys: Vec<f64>,
+    /// Each of `val_ticks`' labels' room before its digits (`PlacedRung::gap`).
+    pub val_gaps: Vec<f64>,
     /// The mirror ghost's own label for each of `val_ticks` when its format
     /// relabels them; empty when the ghost repeats the primary's.
     pub ghost_labels: Vec<String>,
@@ -420,21 +422,19 @@ impl<A> PanelGeometry<A> {
 }
 
 /// A value-axis label in the primary's own paint style: the mirror ghost's and the shared row axis's.
-pub(crate) fn ghost_label(fonts: &impl RailFonts, style: &GhostStyle, anchor: &str, at: (f64, f64), label: &str) -> Result<Node, String> {
-    crate::text::label(
-        fonts,
-        Role::Axis,
-        at,
-        Attrs::new()
+pub(crate) fn ghost_label(fonts: &impl RailFonts, style: &GhostStyle, anchor: &str, at: (f64, f64), (label, gap): (&str, f64)) -> Result<Node, String> {
+    let attrs = Attrs::new()
             .set("text-anchor", anchor)
             .vega("font-family", style.val_family.as_str())
             .font_features(&style.val_features)
             .num("font-size", style.val_font_size)
             .quick_some("font-style", style.val_style.as_deref())
             .set("font-weight", style.val_weight.as_str())
-            .set("fill", style.val_color.as_str()),
-        label,
-    )
+            .set("fill", style.val_color.as_str());
+    if gap > 0.0 {
+        return crate::text::gapped(fonts, Role::Axis, at, attrs, label, gap);
+    }
+    crate::text::label(fonts, Role::Axis, at, attrs, label)
 }
 
 /// The gridlines a mirror ghost's above-gridline labels sit on, running from the plot edge `plot_x` out to
@@ -452,12 +452,18 @@ fn ghost_label_y(above: bool, row: f64, y: f64, style: &GhostStyle) -> f64 {
 }
 
 /// The labels a panel's mirror ghost paints: its own relabeling, else the primary's.
-fn ghost_texts<A>(geom: &PanelGeometry<A>) -> Vec<&String> {
+fn ghost_texts<A>(geom: &PanelGeometry<A>) -> Vec<(&str, f64)> {
     if geom.ghost_labels.is_empty() {
-        geom.val_ticks.iter().map(|(_, label)| label).collect()
+        tick_texts(geom)
     } else {
-        geom.ghost_labels.iter().collect()
+        // A relabeling forms no anchored column: every nonzero label of it wears its affix.
+        geom.ghost_labels.iter().map(|label| (label.as_str(), 0.0)).collect()
     }
+}
+
+/// The primary's labels, each with its gap.
+fn tick_texts<A>(geom: &PanelGeometry<A>) -> Vec<(&str, f64)> {
+    geom.val_ticks.iter().zip(&geom.val_gaps).map(|((_, label), &gap)| (label.as_str(), gap)).collect()
 }
 
 /// The shared x axis's labels, which end its bounds below the grid.
@@ -812,14 +818,14 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
     let above = spec.axis_facts.y_labels_above;
     // A left ghost starts its above-gridline labels at the outer edge; a left axis does only when authored `align: left`, else it ends them where its beside labels end.
     let left_starts = above && (!spec.left_primary || spec.axis_facts.y_labels_start_outer);
-    let slides = |style: &GhostStyle, labels: &[&String]| -> Result<Vec<f64>, String> {
-        let texts: Vec<&str> = labels.iter().map(|label| label.as_str()).collect();
-        crate::text_ink::decimal_shifts(&texts, &context.number_locale.locale, |part| fonts.shaped_width(part, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size))
+    let slides = |style: &GhostStyle, labels: &[(&str, f64)]| -> Result<Vec<f64>, String> {
+        let (texts, gaps): (Vec<&str>, Vec<f64>) = labels.iter().copied().unzip();
+        crate::text_ink::decimal_shifts(&texts, &gaps, &context.number_locale.locale, |part| fonts.shaped_width(part, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size))
     };
     // The widest of a ghost column's labels, each past its slide where the column starts at its x.
-    let reach = |style: &GhostStyle, labels: &[&String], starts: bool| -> Result<f64, String> {
+    let reach = |style: &GhostStyle, labels: &[(&str, f64)], starts: bool| -> Result<f64, String> {
         let slid = if starts { slides(style, labels)? } else { vec![0.0; labels.len()] };
-        labels.iter().zip(slid).try_fold(0.0_f64, |acc, (label, slide)| fonts.shaped_width(label, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size).map(|w| acc.max(w + slide)))
+        labels.iter().zip(slid).try_fold(0.0_f64, |acc, (&(label, gap), slide)| fonts.shaped_width(label, measure::Typeface { family: &style.val_family, features: &style.val_features }, style.val_font_size).map(|w| acc.max(w + gap + slide)))
     };
     let widest_of = |g: &PanelGeometry<A>| -> Result<f64, String> {
         match &g.mirror_style {
@@ -931,7 +937,7 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
     // The view's right extent: the last column's cell, the shared axis's last label, and a left
     // axis's mirror hung off `row_footer`'s anchor, `ceil(cell x2)`.
     let ghost_right_reach = match &probe[0].mirror_style {
-        Some(style) if ghost_right && !above => primary_reserve + 0.5 + reach(style, &probe[0].val_ticks.iter().map(|(_, label)| label).collect::<Vec<_>>(), true)?.max(probe[0].widest_val_tick_label_width),
+        Some(style) if ghost_right && !above => primary_reserve + 0.5 + reach(style, &tick_texts(&probe[0]), true)?.max(probe[0].widest_val_tick_label_width),
         _ if ghost_right => primary_reserve + 0.5 + probe[0].widest_val_tick_label_width,
         _ => 0.0,
     };
@@ -1330,10 +1336,10 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
                 &[],
             )?;
             ink.extend(
-                geom.val_ticks
-                    .iter()
+                tick_texts(geom)
+                    .into_iter()
                     .zip(&geom.val_label_ys)
-                    .map(|((_, label), label_y)| ghost_label(fonts, style, axis.label_anchor, (canvas_x(dx, geom) + geom.row_axis_placed(axis).1, canvas_y(dy, geom) + label_y), label))
+                    .map(|(label, label_y)| ghost_label(fonts, style, axis.label_anchor, (canvas_x(dx, geom) + geom.row_axis_placed(axis).1, canvas_y(dy, geom) + label_y), label))
                     .collect::<Result<Vec<_>, _>>()?,
             );
             ink.extend(crate::chrome::axis_title::axis_title_rotated(
@@ -1449,7 +1455,7 @@ fn compose_facet_at<A: FacetXAxis>(context: &Context,
             };
             let ys: Vec<f64> = geom.val_ticks.iter().map(|(abs_y, _)| canvas_y(dy, geom) + abs_y).collect();
             let rows = ghost_rows(ys.iter().copied(), style.val_font_size);
-            let texts: Vec<&String> = geom.val_ticks.iter().map(|(_, label)| label).collect();
+            let texts = tick_texts(geom);
             let slid = if above { vec![0.0; texts.len()] } else { slides(style, &texts)? };
             let mut ink: Vec<Node> = ys
                 .iter()

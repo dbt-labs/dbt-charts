@@ -470,6 +470,9 @@
             var end = Number(line.getAttribute('x') || label.getAttribute('x'));
             if (anchor === 'start') end += line.getComputedTextLength();
             else if (anchor === 'middle') end += line.getComputedTextLength() / 2;
+            /*{# A described header's info mark sits first; the state mark hangs after it. #}*/
+            var info = header.querySelector('[data-dbt-column-info-x]');
+            if (info) end = Number(info.getAttribute('data-dbt-column-info-x')) + Number(info.getAttribute('data-dbt-column-info-size'));
             var baseline = Number(line.getAttribute('y') || label.getAttribute('y'));
             var lift = Math.max(0, (MARK_CY + MARK_REACH) * k + MARK_STROKE * k / 2 - (rule - MARK_CLEAR - baseline));
             var cx = MARK_CX * k, cy = MARK_CY * k - lift, r = MARK_DOT * k, reach = MARK_REACH * k;
@@ -885,6 +888,7 @@
     /*{# Idempotent, like the variable runtime's mount: a host calls it after #}*/
     /*{# every board swap, and a bound table is left alone. #}*/
     function mount(root) {
+        if (window.dbtRevealCard) window.dbtRevealCard.mount(root || document);
         var scope = root || document;
         if (_menu && !document.contains(_menu.header)) _closeMenu();
         /*{# Scroll first: its observer then sees the rows this runtime lays out. #}*/
@@ -908,6 +912,10 @@
         if (event.target.closest('[data-dbt-sortable]') === _menu.header) return;
         _closeMenu();
     });
+    /*{# A header's info mark keeps its click from bubbling, so its press is caught on the way down. #}*/
+    document.addEventListener('click', function(event) {
+        if (event.target.closest('[data-dbt-column-info]')) _closeMenu();
+    }, true);
     document.addEventListener('keydown', function(event) {
         if (event.key !== 'Escape' || !_menu) return;
         var header = _menu.header;

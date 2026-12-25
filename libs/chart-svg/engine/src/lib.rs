@@ -244,7 +244,7 @@ type Drawn = (
 #[allow(clippy::too_many_arguments)]
 fn lay_out_and_draw(board: &Board, styles: &ChartStyles, bound: &bind::bound::Board, reads_data: &BTreeMap<ItemId, texts::ReadsData>, templated: &BTreeMap<String, String>, run: &RunResult, book: &FontBook, facts: &impl EngineFacts) -> Result<Drawn, Diagnostic> {
     let slots = slot::plan(board, styles, bound, reads_data, run, facts)?;
-    let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated };
+    let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated, links: run.env.link_context.as_ref(), unfilled: false };
     let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book, pictures))?;
     let mut boxes = compose::boxes(board, &laid, &slots, bound.drawn());
     // Layout raises its geometry warnings into the diagnostic sink as it paints; the report keeps
@@ -280,7 +280,7 @@ fn shifted_by_layout(board: &Board, styles: &ChartStyles, bound: &mut bind::boun
     }
     loop {
         let attempt = slot::plan(board, styles, bound, reads_data, run, facts).and_then(|slots| {
-            let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated };
+            let pictures = layout::board::prose::Pictures { uris: &run.images, failures: &run.image_failures, templated, links: run.env.link_context.as_ref(), unfilled: false };
             let laid = layout::board::assemble::lay_out(board, bound.drawn(), &mut slots.facts(facts, book, pictures))?;
             let mut out = std::collections::BTreeSet::new();
             collect(&laid.root, &mut out);

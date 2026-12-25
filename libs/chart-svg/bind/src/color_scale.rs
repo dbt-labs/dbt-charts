@@ -367,6 +367,8 @@ pub struct ContinuousColor {
     pub pivot: Option<f64>,
     /// How many equal steps the round ladder over `lo..hi` takes, which the scale's key labels; 0 when the domain is not niced.
     intervals: u32,
+    /// A date scale whose every value opens a calendar period (a month or a year): the period and the days the data opens.
+    periods: Option<(crate::temporal::TimeUnit, Vec<f64>)>,
 }
 
 impl ContinuousColor {
@@ -378,7 +380,7 @@ impl ContinuousColor {
 
     #[cfg(test)]
     pub fn stops(colors: Vec<Rgb>, lo: f64, hi: f64) -> Self {
-        Self { ramp: Ramp::Stops(colors.into_iter().map(Color::opaque).collect()), lo, hi, dates: false, aware: false, pivot: None, intervals: 0 }
+        Self { ramp: Ramp::Stops(colors.into_iter().map(Color::opaque).collect()), lo, hi, dates: false, aware: false, pivot: None, intervals: 0, periods: None }
     }
 
     /// The scale a table column's cell or a KPI background reads: hex `palette` over `[lo, hi]`, diverging about `hinge`
@@ -398,7 +400,7 @@ impl ContinuousColor {
         }
         let hinge = hinge.map(|hinge| hinge.clamp(lo, hi));
         let ramp = Ramp::Table { colors, hinge, asymmetric: arm_mode == "asymmetric" };
-        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None, intervals: 0 })
+        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None, intervals: 0, periods: None })
     }
 
     /// The stop texts of a named palette's baked ramp, which a legend bar spaces evenly.
@@ -415,13 +417,13 @@ impl ContinuousColor {
             .iter()
             .map(|stop| d3rs::color::parse_hex(stop).ok_or_else(|| diag::err_internal(format!("heatmap: gradient stop {stop:?} is not a #rrggbb color"))))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { ramp: Ramp::Baked { texts, colors }, lo, hi, dates: false, aware: false, pivot: None, intervals: 0 })
+        Ok(Self { ramp: Ramp::Baked { texts, colors }, lo, hi, dates: false, aware: false, pivot: None, intervals: 0, periods: None })
     }
 
     /// Vega-Lite's default ramp, the Blues scheme, over the extent `[lo, hi]` of the values drawn.
     #[cfg(test)]
     pub fn blues(lo: f64, hi: f64) -> Self {
-        Self { ramp: Ramp::Rgb(&d3rs::vega_schemes::BLUES), lo, hi, dates: false, aware: false, pivot: None, intervals: 0 }
+        Self { ramp: Ramp::Rgb(&d3rs::vega_schemes::BLUES), lo, hi, dates: false, aware: false, pivot: None, intervals: 0, periods: None }
     }
 
     /// The theme's default ramp for a number `color:` with no authored gradient: its `sequence` palette over the drawn extent `[lo, hi]`.
@@ -435,7 +437,17 @@ impl ContinuousColor {
     /// A time scale over `[lo, hi]` days colored from `scheme` (Vega's Blues, a heatmap's `yellowgreenblue`) sampled at a third and two thirds and mixed in HCL
     /// (`quantize(scheme, 2)`); `aware` when its dates are instants the board zone reads.
     pub fn dates(scheme: &'static [Rgb], lo: f64, hi: f64, aware: bool) -> Self {
-        Self { ramp: Ramp::DatePair(scheme), lo, hi, dates: true, aware, pivot: None, intervals: 0 }
+        Self { ramp: Ramp::DatePair(scheme), lo, hi, dates: true, aware, pivot: None, intervals: 0, periods: None }
+    }
+
+    /// This date scale over data whose every value opens a `grain` period, `starts` the distinct days it opens, in order.
+    pub fn bucketed(self, grain: crate::temporal::TimeUnit, starts: Vec<f64>) -> Self {
+        Self { periods: Some((grain, starts)), ..self }
+    }
+
+    /// The period every value opens and the days the data opens, for a date scale over bucketed data.
+    pub fn periods(&self) -> Option<&(crate::temporal::TimeUnit, Vec<f64>)> {
+        self.periods.as_ref()
     }
 
     /// The round ladder whose ends are `lo` and `hi`; empty when the domain is not niced.
@@ -491,7 +503,7 @@ impl ContinuousColor {
                         Palette::Array(stops) if asymmetric => Ramp::Stops(stops.iter().copied().map(Color::opaque).collect()),
                         Palette::Array(colors) => Ramp::Halved { ramp: colors, pivot, hcl: true },
                     };
-                    return Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: Some(pivot), intervals: intervals_within(lo, hi) });
+                    return Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: Some(pivot), intervals: intervals_within(lo, hi), periods: None });
                 }
             }
         }
@@ -503,7 +515,7 @@ impl ContinuousColor {
             Palette::Ramp(ramp) => Ramp::Rgb(ramp),
             Palette::Array(colors) => Ramp::Stops(colors.iter().copied().map(Color::opaque).collect()),
         };
-        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None, intervals: data.map_or(0, |ticks| intervals_of(&ticks, (lo, hi))) })
+        Ok(Self { ramp, lo, hi, dates: false, aware: false, pivot: None, intervals: data.map_or(0, |ticks| intervals_of(&ticks, (lo, hi))), periods: None })
     }
 
     /// The color at `v`, printed the way d3 formats an `rgb()` (a table scale's as hex). A value past either end takes that
@@ -587,7 +599,7 @@ impl ContinuousColor {
     pub fn symbol_ladder(&self, context: &Context, format: &crate::formats::ResolvedFormat) -> Result<Vec<(LegendNumeral, String)>, Diagnostic> {
         let rungs = self.rungs();
         let ticks = if rungs.is_empty() { d3rs::ticks::legend_ticks(self.lo, self.hi, SYMBOL_LEGEND_TICKS, None) } else { rungs };
-        let labels = legend_numerals(context, format, &ticks)?;
+        let labels = legend_numerals(context, format, &ticks, true)?;
         Ok(labels.into_iter().zip(ticks.into_iter().map(|v| self.fill(v))).collect())
     }
 }

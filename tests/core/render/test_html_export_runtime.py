@@ -46,8 +46,8 @@ def test_a_static_export_ships_every_runtime_that_needs_no_host() -> None:
     assert ".dbt-chart text.dbt-table-cell-inert" in page
     assert "window.dbtChartHover" in page
     assert "window.dbtTableRuntime" in page
-    assert "window.dbtTableCellReveal" in page
-    assert ".dbt-table-cell-tip-pinned" in page
+    assert "window.dbtRevealCard" in page
+    assert ".dbt-reveal-card-pinned" in page
     assert "window.dbtControls = {" not in page
     assert "window.dbtLinkModal" not in page
 

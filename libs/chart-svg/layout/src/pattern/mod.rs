@@ -3,6 +3,7 @@
 //!
 //! Tiles are `userSpaceOnUse`, sized in multiples of 4 px, and never carry an
 //! `objectBoundingBox`, so the period stays integral at the device scales a chart is shown at.
+//! The see-through fills crossing areas take ([`library::Crossing`]) share one grid anchored at the plot's origin.
 //! A mark that holds a value label on a tile of dots takes a copy of its tile shifted by a
 //! `patternTransform` translate ([`PatternPlan::phased`]).
 
@@ -94,9 +95,10 @@ pub struct PatternPaint {
 }
 
 impl PatternPaint {
-    /// The tile a mark whose short side is `short_side` px draws: none below [`MIN_REPEATS`] repeats.
+    /// The tile a mark whose short side is `short_side` px draws: none below [`MIN_REPEATS`] repeats, but a ladder's tile, which
+    /// the mark clips at its edges rather than paint a flat tint no other step tells apart.
     fn tile_at(&self, short_side: f64) -> Option<&TileRef> {
-        self.tile.as_ref().filter(|tile| short_side / tile.spacing >= MIN_REPEATS)
+        self.tile.as_ref().filter(|tile| short_side > 0.0 && (self.ladder || short_side / tile.spacing >= MIN_REPEATS))
     }
 }
 
@@ -294,6 +296,8 @@ pub struct MarkPaint {
     pub stroke_w: f64,
     /// A pattern's outline color.
     pub ink: Option<String>,
+    /// The legend key's pattern, on a mark too thin for its tile: what a tooltip swatch draws.
+    pub key: Option<String>,
     /// The fill is ink-heavy (see [`PatternPaint`]).
     pub ink_heavy: bool,
     /// The fill is a ladder tile, to be cut from the mark's own center line and base.
@@ -391,8 +395,8 @@ impl Paint {
     /// repeats across the short side draws its flat tint in place of the tile.
     pub fn for_mark(&self, short_side: f64, stroke: &str, stroke_w: f64) -> MarkPaint {
         match self {
-            Paint::Color(color) => MarkPaint { fill: color.clone(), stroke: stroke.to_string(), stroke_w, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color, edge_w: stroke_w, crisp: false },
-            Paint::Hollow { canvas, ink } => MarkPaint { fill: canvas.clone(), stroke: ink.clone(), stroke_w: OUTLINE_W, ink: Some(ink.clone()), ink_heavy: false, anchored: false, label_on: LabelOn::Canvas, edge_w: OUTLINE_W, crisp: false },
+            Paint::Color(color) => MarkPaint { fill: color.clone(), stroke: stroke.to_string(), stroke_w, ink: None, key: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color, edge_w: stroke_w, crisp: false },
+            Paint::Hollow { canvas, ink } => MarkPaint { fill: canvas.clone(), stroke: ink.clone(), stroke_w: OUTLINE_W, ink: Some(ink.clone()), key: None, ink_heavy: false, anchored: false, label_on: LabelOn::Canvas, edge_w: OUTLINE_W, crisp: false },
             Paint::Pattern(pattern) => {
                 let tiled = pattern.tile_at(short_side);
                 let fill = if let Some(tile) = tiled {
@@ -409,7 +413,8 @@ impl Paint {
                     pattern.flat.clone()
                 };
                 let label_on = self.label_on_mark(short_side);
-                MarkPaint { fill, stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: tiled.is_some() && pattern.ladder, label_on, edge_w: pattern.edge_w, crisp: pattern.crisp }
+                let key = (tiled.is_none() && pattern.tile.is_some() && short_side > 0.0).then(|| pattern.key.clone());
+                MarkPaint { key, fill, stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: tiled.is_some() && pattern.ladder, label_on, edge_w: pattern.edge_w, crisp: pattern.crisp }
             }
         }
     }
@@ -436,7 +441,7 @@ impl Paint {
     pub fn swatch(&self, stroke: &str, stroke_w: f64) -> MarkPaint {
         match self {
             Paint::Color(_) | Paint::Hollow { .. } => self.for_mark(f64::INFINITY, stroke, stroke_w),
-            Paint::Pattern(pattern) => MarkPaint { fill: format!("url(#{})", pattern.key), stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), ink_heavy: pattern.ink_heavy, anchored: false, label_on: LabelOn::Color, edge_w: pattern.edge_w, crisp: pattern.crisp },
+            Paint::Pattern(pattern) => MarkPaint { fill: format!("url(#{})", pattern.key), stroke: pattern.ink.clone(), stroke_w: OUTLINE_W, ink: Some(pattern.ink.clone()), key: None, ink_heavy: pattern.ink_heavy, anchored: false, label_on: LabelOn::Color, edge_w: pattern.edge_w, crisp: pattern.crisp },
         }
     }
 }
@@ -606,8 +611,12 @@ impl PatternPlan {
                     return Ok(Paint::Color(hue.to_string()));
                 }
                 let (ink, ground, outline) = self.inks(spec, Some(slot), hue, forced)?;
+                // On a ladder every series is the ink but one the author pinned to a color of their own, which keeps its slot and
+                // paints solid in that color under the ink outline.
+                let authored = authored(spec, hue, forced);
                 let paint = match (pinned, &spec.ladder) {
                     (Some(motif), _) => self.motif_paint(motif, &ink, &ground, &outline, spec.inverse)?,
+                    (None, Some(name)) if authored => self.ladder_flat(name, hue, &outline, false, LabelOn::Color)?,
                     (None, Some(name)) => self.ladder_paint(name, rung, count, &ink, &ground, &outline)?,
                     (None, None) => self.motif_paint(&spec.motifs[slot % spec.motifs.len()], &ink, &ground, &outline, spec.inverse)?,
                 };
@@ -616,6 +625,54 @@ impl PatternPlan {
             Some(spec) => Err(format!("pattern on {:?}: a {:?} scale paints ramp steps, not category slots", spec.field, spec.scale)),
             None => Ok(Paint::Color(hue.to_string())),
         }
+    }
+
+    /// The open fill of the `rank`th of `count` crossing areas. A pinned or author-colored series, a plan with no ladder and a
+    /// tinted plan keep their [`Self::category`] fill.
+    pub fn crossing(&self, value: Option<&str>, slot: usize, rank: usize, count: usize, hue: &str, forced: bool) -> Result<Paint, String> {
+        let Some(spec) = self.spec.as_ref().filter(|spec| spec.ladder.is_some() && !self.flat) else {
+            return self.slot_paint(value, slot, rank, count, hue, forced);
+        };
+        let pinned = value.is_some_and(|value| spec.pins.contains_key(value));
+        if pinned || authored(spec, hue, forced) {
+            return self.slot_paint(value, slot, rank, count, hue, forced);
+        }
+        let (ink, ground, outline) = self.inks(spec, Some(slot), hue, forced)?;
+        let (motif, name) = library::CROSSING_MOTIFS[rank];
+        // Both steps are defined whichever draws, and the key shows the full one: a facet's panels, its root and its legend each
+        // hold a plan of their own, and a panel `fit_tiles` finds small draws the smaller step.
+        let small = self.size.get() != TileSize::Full;
+        let ink_hex = hex(&ink)?;
+        let full = library::crossing_tile(motif, 1.0);
+        let full_id = format!("dbt-pat-{}-{name}-{ink_hex}", self.chart_key);
+        let small_id = format!("dbt-pat-{}-{name}{}-{ink_hex}", self.chart_key, TileSize::ThreeQuarter.suffix());
+        let key_id = format!("{}{}-{name}-{ink_hex}-{}", library::KEY_PREFIX, self.chart_key, hex(&outline)?);
+        {
+            let mut used = self.used.borrow_mut();
+            if !used.iter().any(|(seen, _)| *seen == full_id) {
+                used.push((full_id.clone(), tile_node(&full_id, &key_id, &full, &ink, "none")));
+                used.push((small_id.clone(), tile_node(&small_id, &key_id, &library::crossing_tile(motif, library::CROSSING_SMALL_SCALE), &ink, "none")));
+                used.push((key_id.clone(), library::key_node(&key_id, &full_id, &full, &outline)));
+            }
+        }
+        let id = if small { small_id } else { full_id };
+        Ok(Paint::Pattern(PatternPaint {
+            // Its marks lie on the shared grid, which a label's knockout cannot seat against.
+            tile: Some(TileRef { id, spacing: full.spacing, lattice: None }),
+            key: key_id,
+            flat: dbt_charts_color::lin_mix(&ground, &ink, full.coverage)?,
+            ladder: true,
+            flat_fill: false,
+            ink_heavy: false,
+            label: LabelOn::LightPattern { ink: outline.clone() },
+            ink: outline,
+            named_by_axis: false,
+            series: 0,
+            edge_w: self.edge_w(),
+            crisp: self.crisp(),
+            fallbacks: self.fallbacks.clone(),
+        })
+        .in_series(slot))
     }
 
     /// The fill of the `rank`th series among those that take the light end of the ladder: the open step first, then the lightest
@@ -717,6 +774,24 @@ impl PatternPlan {
         Ok((spec, &self.lib.ramps[name][&steps.to_string()]))
     }
 
+    /// A ladder `name`'s flat fill of `color` under `outline`: its solid ink, its open canvas, or a series' own authored color.
+    fn ladder_flat(&self, name: &str, color: &str, outline: &str, ink_heavy: bool, label: LabelOn) -> Result<Paint, String> {
+        Ok(Paint::Pattern(PatternPaint {
+            tile: None,
+            key: self.define_flat_key(name, color, outline)?,
+            flat: color.to_string(),
+            ladder: true,
+            flat_fill: true,
+            ink_heavy,
+            label,
+            ink: outline.to_string(),
+            named_by_axis: false,
+            series: 0,
+            edge_w: self.edge_w(), crisp: self.crisp(),
+            fallbacks: self.fallbacks.clone(),
+        }))
+    }
+
     /// The fill of slot `slot` of `count` series on ladder `name`: solid at slot 0, open at the
     /// last slot, the ladder's steps between, darkest first. Past the ladder's longest count a
     /// slot wraps on it, as every categorical palette wraps; a slot beyond a shorter chart's
@@ -728,44 +803,33 @@ impl PatternPlan {
             return Err(format!("pattern ladder {name:?}: slot {slot} of {count} series"));
         }
         let (count, slot) = (count.min(longest), slot % longest);
-        let flat = |color: &str| -> Result<Paint, String> {
-            Ok(Paint::Pattern(PatternPaint {
-                tile: None,
-                key: self.define_flat_key(name, color, outline)?,
-                flat: color.to_string(),
-                ladder: true,
-                flat_fill: true,
-                ink_heavy: color == ink,
-                label: if color == ink { LabelOn::Ink } else { LabelOn::Canvas },
-                ink: outline.to_string(),
-                named_by_axis: false,
-                series: 0,
-                edge_w: self.edge_w(), crisp: self.crisp(),
-                fallbacks: self.fallbacks.clone(),
-            }))
-        };
         if slot == 0 {
-            return flat(ink);
+            return self.ladder_flat(name, ink, outline, true, LabelOn::Ink);
         }
         if slot == count - 1 {
-            return flat(ground);
+            return self.ladder_flat(name, ground, outline, false, LabelOn::Canvas);
         }
         let rung = &ladders[&count.to_string()][slot - 1];
         let full = &rung.step;
         let (marks, bed) = if full.inverse { (ground, ink) } else { (ink, ground) };
         let key = format!("{name}{count}-{}", slot - 1);
         let size = self.size.get();
-        let shown = match size {
-            TileSize::Full => Some(&full.tile),
-            TileSize::ThreeQuarter => rung.three_quarter.as_ref(),
-            TileSize::Half => rung.half.as_ref(),
+        // A size the rung ships no tile for takes the next larger one it does.
+        let sizes: &[TileSize] = match size {
+            TileSize::Full => &[TileSize::Full],
+            TileSize::ThreeQuarter => &[TileSize::ThreeQuarter, TileSize::Full],
+            TileSize::Half => &[TileSize::Half, TileSize::ThreeQuarter, TileSize::Full],
         };
+        let shown = sizes.iter().find_map(|&size| match size {
+            TileSize::Full => Some((size, &full.tile)),
+            TileSize::ThreeQuarter => rung.three_quarter.as_ref().map(|tile| (size, tile)),
+            TileSize::Half => rung.half.as_ref().map(|tile| (size, tile)),
+        });
         let full_id = self.tile_id(&key, marks, bed)?;
         let key_id = self.define_key(&key, &full_id, &full.tile, marks, bed, outline)?;
         self.define_tile(&full_id, &key_id, &full.tile, marks, bed);
-        // A size the floor ruled out has no tile: its marks draw the step's flat tint.
         let tile = shown
-            .map(|shown| {
+            .map(|(size, shown)| {
                 let id = self.tile_id(&format!("{key}{}", size.suffix()), marks, bed)?;
                 self.define_tile(&id, &key_id, shown, marks, bed);
                 Ok::<_, String>(TileRef { id, spacing: shown.spacing, lattice: Lattice::of(shown) })
@@ -952,7 +1016,8 @@ pub fn tile_node(id: &str, key: &str, tile: &Tile, marks_color: &str, ground: &s
         }
     }
     let attrs = Attrs::new().set("id", id).set("patternUnits", "userSpaceOnUse").set("data-dbt-key", key);
-    Node::new(Role::Chrome, attrs, Shape::Pattern { w, h, transform: None, children })
+    let transform = (tile.angle != 0.0).then_some(Transform::Rotate { deg: tile.angle, about: None });
+    Node::new(Role::Chrome, attrs, Shape::Pattern { w, h, transform, children })
 }
 
 /// The id of the copy of tile `id` shifted by `shift` px.
@@ -1014,9 +1079,34 @@ fn lightness(color: &str) -> Result<f64, String> {
     Ok(if y > 216.0 / 24389.0 { 116.0 * y.cbrt() - 16.0 } else { y * 24389.0 / 27.0 })
 }
 
+/// Whether `hue` is a color the author gave one series over the ladder's own ink; a `forced` hue is a rule's, not the series'.
+fn authored(spec: &ResolvedPattern, hue: &str, forced: bool) -> bool {
+    !forced && spec.color.as_deref().is_some_and(|ink| !ink.eq_ignore_ascii_case(hue))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The crossing pair as measured: the lines cover 12.5% of the canvas in ink (L* 89.9), the dots 7.5% (L* 93.5), and
+    /// the two together, which never touch, 20.0% (L* 84.3), each as the sRGB mix of the Inkwell ink into its canvas; a small pair's
+    /// smaller step inks the canvas as much.
+    #[test]
+    fn the_crossing_pair_inks_the_canvas_as_measured() {
+        let mix = |share: f64| {
+            let [c, i] = [[0xfe, 0xfc, 0xf9], [0x2a, 0x2a, 0x2a]].map(|rgb: [u8; 3]| rgb.map(f64::from));
+            let rgb: Vec<u8> = c.iter().zip(i).map(|(c, i)| (c * (1.0 - share) + i * share).round() as u8).collect();
+            format!("#{:02x}{:02x}{:02x}", rgb[0], rgb[1], rgb[2])
+        };
+        for scale in [1.0, library::CROSSING_SMALL_SCALE] {
+            let [lines, dots] = [library::Crossing::Lines, library::Crossing::Dots].map(|motif| library::crossing_tile(motif, scale).coverage);
+            for (name, share, measured, l_star) in [("lines", lines, 0.125, 89.9), ("dots", dots, 0.075, 93.5), ("overlap", lines + dots, 0.200, 84.3)] {
+                assert!((share - measured).abs() < 0.001, "{name} at scale {scale} cover {share:.4}, measured {measured}");
+                let lightness = lightness(&mix(share)).unwrap();
+                assert!((lightness - l_star).abs() < 0.1, "{name} at scale {scale} at L* {lightness:.2}, measured {l_star}");
+            }
+        }
+    }
 
     fn library() -> &'static Library {
         let json = r#"{
@@ -1173,7 +1263,8 @@ mod tests {
                     let step = format!("one-ink7-{}{suffix}-", slot - 1);
                     assert!(fill.contains(&step), "{thickness} px, slot {slot}: {fill}");
                 } else {
-                    assert!(fill.starts_with('#'), "{thickness} px, slot {slot}: the floor ruled the {size} tile out, so the tint: {fill}");
+                    let step = format!("one-ink7-{}", slot - 1);
+                    assert!(fill.starts_with("url(#") && fill.contains(&step), "{thickness} px, slot {slot}: the floor ruled the {size} tile out, so a larger tile: {fill}");
                 }
             }
         }
@@ -1247,32 +1338,23 @@ mod tests {
         assert_eq!(mark.seam(), ("#4c78a8", STACK_EDGE_W));
     }
 
+    /// A ladder mark under the repeat threshold keeps its step's tile, which the mark clips at its edges: no flat tint, no fallback.
     #[test]
-    fn a_ladder_mark_under_the_repeat_threshold_draws_its_steps_flat_tint() {
-        let data: serde_json::Value = serde_json::from_str(include_str!("../../assets/pattern_motifs.json")).unwrap();
-        let steps = data["ladders"]["one-ink"]["7"].as_array().unwrap();
+    fn a_ladder_mark_under_the_repeat_threshold_clips_its_steps_tile() {
         let plan = ladder_plan();
-        for (rung, step) in steps.iter().enumerate() {
+        for rung in 0..5 {
             let mark = ladder_fill(&plan, rung + 1, 7, 1.0);
-            let tint = lightness(&mark.fill).unwrap_or_else(|e| panic!("slot {}: {} is no flat color: {e}", rung + 1, mark.fill));
-            let l_star = step["L_star"].as_f64().unwrap();
-            assert!((tint - l_star).abs() <= 8.0, "slot {}: tint L* {tint:.1} vs step {l_star}", rung + 1);
+            assert!(mark.fill.starts_with(&format!("url(#dbt-pat-c-one-ink7-{rung}-")), "slot {}: {}", rung + 1, mark.fill);
             assert_eq!(mark.stroke, INK, "the outline stays");
         }
-    }
-
-    #[test]
-    fn two_ladder_series_falling_back_to_the_same_tint_raise_the_error() {
-        let plan = ladder_plan();
-        // Slots 1 and 13 of fourteen series are one step of the twelve-series ladder.
+        // Slots 1 and 13 of fourteen series are one step of the twelve-series ladder: neither falls back, so nothing collides.
         ladder_fill(&plan, 1, 14, 1.0);
         ladder_fill(&plan, 13, 14, 1.0);
-        let err = plan.finish(true).unwrap_err();
-        assert_eq!(err.code, "ERR-PATTERN-FALLBACK-FLAT");
+        assert!(plan.finish(true).is_ok());
     }
 
     #[test]
-    fn a_step_with_no_small_tile_draws_its_tint_where_the_chart_needs_one() {
+    fn a_step_with_no_small_tile_draws_a_larger_one_where_the_chart_needs_one() {
         let data: serde_json::Value = serde_json::from_str(include_str!("../../assets/pattern_motifs.json")).unwrap();
         let (count, rung) = ["3", "4", "5", "6", "7", "8", "9", "10", "11", "12"]
             .iter()
@@ -1284,8 +1366,8 @@ mod tests {
         let plan = ladder_plan();
         plan.fit_tiles(8.0);
         let mark = ladder_fill(&plan, rung + 1, count, 100.0);
-        assert!(mark.fill.starts_with('#'), "{count} series, step {rung}: no half tile, so the tint: {}", mark.fill);
-        assert!(!mark.anchored);
+        assert!(mark.fill.starts_with(&format!("url(#dbt-pat-c-one-ink{count}-{rung}-")) && !mark.fill.contains("-s50-"), "{count} series, step {rung}: no half tile, so a larger one: {}", mark.fill);
+        assert!(mark.anchored);
     }
 
     #[test]
@@ -1466,9 +1548,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_too_thin_for_its_tile_names_the_key_a_swatch_draws() {
+        let plan = plan(Some(category(&["hatch-45"], background(), false)));
+        let paint = plan.category(None, 0, 0, 3, "#4c78a8").unwrap();
+        let key = paint.swatch("none", 0.0).fill;
+        assert_eq!(paint.for_mark(2.0, "none", 0.0).key.map(|id| format!("url(#{id})")), Some(key));
+        assert_eq!(paint.for_mark(100.0, "none", 0.0).key, None, "a tiled mark names its key on its tile");
+        let solid = ladder_plan().category(None, 0, 0, 3, INK).unwrap();
+        assert_eq!(solid.for_mark(100.0, "none", 0.0).key, None, "a flat fill keys by its own color");
+    }
+
+    #[test]
     fn a_plain_color_keeps_the_stroke_it_was_given() {
         let mark = Paint::Color("#abc".into()).for_mark(1.0, "#fff", 1.5);
-        assert_eq!(mark, MarkPaint { fill: "#abc".into(), stroke: "#fff".into(), stroke_w: 1.5, ink: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color, edge_w: 1.5, crisp: false });
+        assert_eq!(mark, MarkPaint { fill: "#abc".into(), stroke: "#fff".into(), stroke_w: 1.5, ink: None, key: None, ink_heavy: false, anchored: false, label_on: LabelOn::Color, edge_w: 1.5, crisp: false });
     }
 
     #[test]

@@ -10,17 +10,6 @@ use crate::bound::TooltipEntry;
 use diagnostic::Diagnostic;
 use crate::rows::{row_num, row_str};
 
-/// A stack's series as its legend lists them and its hover ranks them (`apply_legend_entry_order`,
-/// `tooltip_order_domain`): a vertical pile from the top down, a horizontal one left first, which is
-/// baseline first.
-pub fn stack_listed(baseline_first: &[String], vertical: bool) -> Vec<&str> {
-    let mut listed: Vec<&str> = baseline_first.iter().map(String::as_str).collect();
-    if vertical {
-        listed.reverse();
-    }
-    listed
-}
-
 /// A color split's bars in series-major paint order, each as `(series, band)`: every band of the first series,
 /// then of the next (`painted_series_bars`). A horizontal bar paints so; a vertical one reorders this to its rows.
 pub fn series_major(series: usize, bands: usize) -> impl Iterator<Item = (usize, usize)> {
@@ -108,15 +97,6 @@ pub fn centered_by_layer(values: &[Vec<f64>], center: &CenterStack) -> Vec<Vec<[
         .collect()
 }
 
-/// A normalized segment's hover entry, its share of the column (`%: 50%`); `None` for a segment with no share (NaN).
-pub fn share_entry(context: &Context, span: [f64; 2]) -> Result<Option<TooltipEntry>, Diagnostic> {
-    let share = span[1] - span[0];
-    if share.is_nan() {
-        return Ok(None);
-    }
-    Ok(Some(TooltipEntry { title: "%".into(), value: crate::formats::hover_share(&context.number_locale, share)? }))
-}
-
 /// A bound stack: the series of one stacked chart piled over its columns (a bar's categories, an area's
 /// x values). The one law bar and area both read, so no family re-derives an offset, a pile or an order.
 ///
@@ -198,6 +178,18 @@ impl Stack {
     /// Where a value label sits: a split center stack's both-signs span, else the drawn one.
     pub fn label_span(&self, slot: usize, column: usize) -> [f64; 2] {
         self.label_spans.as_ref().map_or(self.spans[slot][column], |spans| spans[slot][column])
+    }
+
+    /// A normalized segment's hover entry, its share of the column among the column's shares (`%: 33.0%` beside `19.1%`);
+    /// `None` for a segment with no share (NaN).
+    pub fn share_entry(&self, context: &Context, slot: usize, column: usize) -> Result<Option<TooltipEntry>, Diagnostic> {
+        let share = |[start, end]: [f64; 2]| end - start;
+        let shares: Vec<f64> = self.spans.iter().map(|series| share(series[column])).filter(|share| !share.is_nan()).collect();
+        let mine = share(self.spans[slot][column]);
+        if mine.is_nan() {
+            return Ok(None);
+        }
+        Ok(Some(TooltipEntry { title: "%".into(), value: crate::formats::hover_share(&context.number_locale, mine, &shares)? }))
     }
 
     /// The cell's raw value, beside its share under `normalize`. NaN where it has no row.
@@ -775,8 +767,6 @@ mod stack_tests {
         assert_eq!((stack.total(0), stack.total(1)), (7.0, 1.0));
         assert_eq!(stack.pile(1), (2.0, -1.0));
         assert_eq!(stack.tallest(), 7.0);
-        assert_eq!(stack_listed(stack.order(), true), ["b", "a"]);
-        assert_eq!(stack_listed(stack.order(), false), ["a", "b"]);
     }
 
     #[test]

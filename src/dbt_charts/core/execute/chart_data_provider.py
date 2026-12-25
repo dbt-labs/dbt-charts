@@ -35,7 +35,7 @@ from dbt_charts.core.execute.cache_backend import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.dbt_manifest import RawTableFormats
+    from dbt_charts.core.dbt_manifest import RawTableFormats, TableDescriptions
     from dbt_charts.core.diagnostics.base import DbtChartsError
     from dbt_charts.core.execute.query_plan import QueryPlan
     from dbt_charts.core.execute.rows_wire import JsonDict
@@ -115,6 +115,8 @@ class ResolveDataProvider(ChartDataProvider, Protocol):
     def truncations(self) -> Mapping[str, TruncationInfo]: ...
 
     def base_column_formats(self, source: str | None) -> RawTableFormats: ...
+
+    def base_column_descriptions(self, source: str | None) -> TableDescriptions: ...
 
     @property
     def column_format_errors(self) -> dict[str, DbtChartsError]: ...

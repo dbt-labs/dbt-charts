@@ -246,6 +246,7 @@ pub fn bind_pie(
     // A slice's card prints its share (a unit of its own) and its value, each alone in its unit, and one row of each `tooltip:` column.
     let register = hover_register(1);
     let tooltip = column_format(Kind::Number, Tiers { column: declared.as_ref(), board: Some(&board_tooltip), ..Tiers::default() }, formats, None, Some(register), &vote)?;
+    let tooltip = placed.recorded_hover(tooltip, crate::rows::recorded_places(&dataset.cell_text, &[theta]));
     let locale = &context.number_locale;
     let extra = match crate::tooltip::resolve(&chart.tooltip.tooltip, &chart.radial.labels.field_labels, board, query, rows, formats, placed.public_id, 1) {
         Err(error) if crate::tooltip::is_chart_error(&error) => return Ok(Err(Failure { chart: id.clone(), diagnostic: error, table: None })),
@@ -322,10 +323,14 @@ pub fn bind_pie(
         }
         // A pie is read by share, so the share leads. Shares always add to 100%, so the hover names no total.
         aria.extend([
-            format!("%: {}", crate::formats::hover_share(&context.number_locale, share)?),
+            format!("%: {}", crate::formats::hover_share(&context.number_locale, share, &shares)?),
             format!("{MUTED}{value_title}: {}", tooltip.paint_hover(locale, thetas[idx])?),
         ]);
-        aria.extend(extra.rows(context, row, &dataset.schema, locale)?);
+        let value_row = aria[aria.len() - 1].clone();
+        let extras = extra.rows(context, row, &dataset.schema, locale)?;
+        // What a label without the value leaves a box to say.
+        let unsaid = std::iter::once(value_row).chain(extras.iter().cloned()).collect::<Vec<_>>();
+        aria.extend(extras);
         let aria = aria.join("; ");
         let scope = Scope { row, theta_field: theta, color_field: identity, percent: share, total };
         // `prepare_label_data`: a slice its `where` rejects gets no label.
@@ -403,7 +408,11 @@ pub fn bind_pie(
                     },
                 },
             };
-            (!lines.is_empty()).then_some(PieLabel { lines, ink, on_fill: on_fill.clone().filter(|_| shares[idx] > WEDGE_LABEL_MIN_SHARE), weight: ruled.label_weight.clone() })
+            // A default label that leaves the value out gains it on a line of its own while hovered, where the x-ray shows on a
+            // page that hovers.
+            let gains = placed.style.charts.hover_emphasis.details.visible && run.env.page_runtime && default_theme.is_some_and(|theme| !theme.contains("{value_line}"));
+            let hovered = gains.then(|| (lines.iter().cloned().chain([slice_values[idx].clone()]).collect(), unsaid));
+            (!lines.is_empty()).then_some(PieLabel { lines, ink, on_fill: on_fill.clone().filter(|_| shares[idx] > WEDGE_LABEL_MIN_SHARE), weight: ruled.label_weight.clone(), hovered })
         } else {
             None
         };
@@ -778,7 +787,7 @@ fn attached_table(context: &Context, at: &Attached<'_>, listed: &[usize], headin
     }
     let schema = ColumnTypes::default().with("swatch", ColumnType::String).with("share", ColumnType::String).with("name", at.identity_kind.clone()).with("value", at.theta_kind.clone());
     let dataset = Dataset { truncation: None, rows: data.into(), schema, cell_text: Vec::new() };
-    let column = |swatch: Option<bool>, align: Option<CellAlign>, format: Option<FormatSpec>| TableColumnConfig { visible: None, label: None, r#type: None, format, spark: None, swatch, list: None, width: None, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new(), tooltip: Vec::new() };
+    let column = |swatch: Option<bool>, align: Option<CellAlign>, format: Option<FormatSpec>| TableColumnConfig { visible: None, label: None, description: None, r#type: None, format, spark: None, swatch, list: None, width: None, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new(), tooltip: Vec::new() };
     let columns: IndexMap<String, TableColumnConfig> = [
         ("swatch", column(Some(true), None, None)),
         ("share", column(None, Some(CellAlign::Right), None)),

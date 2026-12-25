@@ -28,7 +28,7 @@ from dbt_charts.core.render.engine_router import (
     capturing_run_input,
 )
 
-RUN_BUNDLE_VERSION = 3
+RUN_BUNDLE_VERSION = 4
 """The shape of a stored `BoardRunInput`: a reader of a different version has no bundle."""
 
 RUN_BUNDLE_MAX_BYTES = 10 * 1024 * 1024

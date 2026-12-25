@@ -434,7 +434,7 @@ fn plan(context: &Context, card: &GeoshapeCard, book: &FontBook, title: Option<C
                 Some(MapKey::Gradient(key)) => Some(&key.base),
                 None => None,
             });
-            base.map(|base| Ok::<_, Diagnostic>(NoDataKey { text: display_text::language::tr("map.no_data_key", None, &[]).map_err(diag::err_internal)?, face: LabelFace::of(base)?.regular()? })).transpose()?
+            base.map(|base| Ok::<_, Diagnostic>(NoDataKey { text: display_text::language::tr("map.no_data_key", None, &[]).map_err(diag::err_internal)?, face: LabelFace::of(base)?.body(&card.placed.font.weight)? })).transpose()?
         }
         _ => None,
     };

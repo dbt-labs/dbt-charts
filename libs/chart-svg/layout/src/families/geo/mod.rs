@@ -7,6 +7,7 @@ pub mod projection;
 pub mod simplify;
 pub mod vega;
 
+use board_model::facet::FontWeightValue;
 use board_model::style::legend::LegendStyleBase;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::FontBook;
@@ -97,10 +98,11 @@ impl LabelFace {
         Ok(Self { family: font.family.as_ref().to_string(), size: font.size, weight, color: font.color.as_ref().to_string(), features: font.features.iter().map(|feature| feature.as_str().to_string()).collect(), axis })
     }
 
-    /// This face at regular weight.
-    pub(super) fn regular(self) -> Result<Self, Diagnostic> {
-        let axis = measure::fonts::css_weight_axis("400").map_err(diag::err_internal)?;
-        Ok(Self { weight: "400".to_string(), axis, ..self })
+    /// This face in the board's body `weight`.
+    pub(super) fn body(self, weight: &FontWeightValue) -> Result<Self, Diagnostic> {
+        let weight = crate::families::failed::Weight::of(weight).attr();
+        let axis = measure::fonts::css_weight_axis(&weight).map_err(diag::err_internal)?;
+        Ok(Self { weight, axis, ..self })
     }
 
     pub(super) fn advance(&self, book: &FontBook, text: &str) -> Result<f64, String> {

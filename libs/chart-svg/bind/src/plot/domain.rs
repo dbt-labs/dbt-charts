@@ -133,7 +133,15 @@ pub fn effective_domain(authored: Option<(f64, f64)>, (floor, ceiling): (Option<
 /// of it Vega draws (inside the baked domain's ends: its top rung is often dropped), which pick the
 /// end a symbol anchors on, and whether the domain's top end is baked (an unbaked one is fitted by
 /// Vega, and the ruler anchors on the magnitude extreme).
-pub type RungText<'a> = &'a dyn Fn(&[f64], &[f64], bool) -> Vec<Spelling>;
+pub type RungText<'a> = &'a dyn Fn(&[f64], &[f64]) -> Vec<Spelling>;
+
+/// The rungs of an unstacked authored ladder its ruler is read off: those inside the baked ends, or every one under an authored domain.
+pub(crate) fn authored_drawn(domain: &ValueDomain, ladder: &[f64]) -> Vec<f64> {
+    let bounds = domain.bounds;
+    let end = |pin: Option<Pin>, niced: f64| pin.map(|pin| if bounds.reason == BoundsReason::Niced { niced } else { pin.value });
+    let ends = if domain.authored.is_some() { (None, None) } else { (end(domain.min, bounds.extent.lo()), end(domain.max, bounds.extent.hi())) };
+    drawn(ends, ladder)
+}
 
 /// The rungs of `ticks` inside the baked domain's `(min, max)` ends.
 fn drawn((min, max): (Option<f64>, Option<f64>), ticks: &[f64]) -> Vec<f64> {
@@ -431,8 +439,7 @@ fn stacked_scale(axis: &Axis, (values, domain_floor, annotations, panel_max, flu
     // A bar's pile bakes no domain max into its tick resolution (`bar.py`: `_CartesianTickResolution(tick_values, None, None)`), so its ruler
     // anchors on the whole ladder's magnitude extreme, where an area's is baked; the rungs it paints are the ones inside its domain, a
     // pile's floor included.
-    let bar_text = |ticks: &[f64], drawn: &[f64], top_baked: bool| text(ticks, drawn, top_baked && axis.mark == Mark::Plotted);
-    let ladder_of = |ticks: Vec<f64>| fixed_to(ticks, (None, drawn_top), ((axis.mark != Mark::Plotted).then(|| bounds.extent.lo()), (!flush_top).then(|| bounds.extent.hi())), None, &bar_text);
+    let ladder_of = |ticks: Vec<f64>| fixed_to(ticks, (None, drawn_top), ((axis.mark != Mark::Plotted).then(|| bounds.extent.lo()), (!flush_top).then(|| bounds.extent.hi())), None, text);
     // `auto` also bakes the ladder of every step the axis may draw at; layout picks by the plot's length.
     let by_step = match axis.count {
         Some(Count::Auto) => d3rs::ticks::candidate_steps(tick_min, tick_max, axis.min_step, printed_unit(axis.percent), d3rs::ticks::AXIS_K_TIER)
@@ -639,7 +646,7 @@ pub fn log(base: f64, count: usize, values: &[f64], authored_domain: Option<(f64
         }
         None => ticks.ticks(count),
     };
-    let rungs = values_at.iter().zip(text(&values_at, &values_at, false)).map(|(&value, text)| Rung::spelled(value, text)).collect();
+    let rungs = values_at.iter().zip(text(&values_at, &values_at)).map(|(&value, text)| Rung::spelled(value, text)).collect();
     Ok(Some(ValueDomain { scale, extent, zero: Zero::Free, headroom: 0.0, authored, ladder: Ladder::Log { rungs, cadence: authored_rungs.is_none() }, min: None, max: None, bounds, gutter: None }))
 }
 
@@ -676,7 +683,7 @@ pub(crate) fn fixed_to(ticks: Vec<f64>, ends: (Option<f64>, Option<f64>), drawn_
             Extent::new(lo, hi)?
         }
     };
-    let baked: Vec<Rung> = ticks.iter().zip(text(&ticks, &ticks, ends.1.is_some())).map(|(&value, spelling)| Rung::spelled(value, spelling)).collect();
+    let baked: Vec<Rung> = ticks.iter().zip(text(&ticks, &ticks)).map(|(&value, spelling)| Rung::spelled(value, spelling)).collect();
     Ok(crate::bound::FixedLadder::new(rungs_to(&ticks, ends, drawn_within, text), bounds)?.with_baked(baked))
 }
 
@@ -694,7 +701,7 @@ fn rungs_to(values: &[f64], ends: (Option<f64>, Option<f64>), (drawn_from, drawn
         let slack = (hi.abs() + 1.0) * 1e-9;
         shown.retain(|tick| *tick <= hi + slack);
     }
-    let texts = text(values, &shown, ends.1.is_some());
+    let texts = text(values, &shown);
     assert_eq!(texts.len(), values.len(), "rung text must name every rung");
     values.iter().zip(texts).map(|(&value, spelling)| Rung::spelled(value, spelling)).collect()
 }
@@ -997,7 +1004,7 @@ mod tests {
         assert_eq!(effective_domain(None, (None, Some(5.0)), false, None), None);
     }
 
-    fn digits(values: &[f64], _drawn: &[f64], _top_baked: bool) -> Vec<Spelling> {
+    fn digits(values: &[f64], _drawn: &[f64]) -> Vec<Spelling> {
         values.iter().map(|v| Spelling::plain(v.to_string())).collect()
     }
 
@@ -1440,7 +1447,7 @@ mod end_tick_tests {
 mod stacked_tests {
     use super::*;
 
-    fn digits(values: &[f64], _drawn: &[f64], _top_baked: bool) -> Vec<Spelling> {
+    fn digits(values: &[f64], _drawn: &[f64]) -> Vec<Spelling> {
         values.iter().map(|v| Spelling::plain(v.to_string())).collect()
     }
 
@@ -1499,9 +1506,9 @@ mod stacked_tests {
         // magnitude word sits on the last of them (`100K`, not a dropped `150K`).
         let axis = Axis { headroom: 0.1, ..axis() };
         let seen = std::cell::RefCell::new(None);
-        let text = |ticks: &[f64], drawn: &[f64], top_baked: bool| {
+        let text = |ticks: &[f64], drawn: &[f64]| {
             *seen.borrow_mut() = Some((ticks.to_vec(), drawn.to_vec()));
-            digits(ticks, drawn, top_baked)
+            digits(ticks, drawn)
         };
         let domain = linear(&axis, &[3.0, 4.0, 2.0], 0.0, &[], Some(95.0), true, &text).unwrap().unwrap();
         assert!(domain.max.is_some_and(|pin| pin.value < 125.0), "the pin sits below the top rung");

@@ -10,7 +10,7 @@ use board_model::chart::kpi::KpiBackground;
 use board_model::chart::ChartPatch;
 use board_model::palette::hook::{python_refusal, unknown_name, unusable_name};
 use board_model::palette::{
-    color_from_theme, palette_list, palette_names, resolve_palette_ref, ThemeColors,
+    color_from_theme, follows_ink, palette_list, palette_names, resolve_palette_ref, ThemeColors,
 };
 use board_model::primitives::PaletteChoice;
 use board_model::style::style::Style;
@@ -284,4 +284,37 @@ pub fn role_checks(
         .values()
         .chain(std::iter::once(root))
         .find_map(|s| role_error(&s.total))
+}
+
+/// WARN-COLOR-TOKEN-FOLLOWS-INK for each string the board file writes under a `style:` that asks a one-ink palette for a hue it has
+/// no alias for, at its authored path: the color pass draws it as the ink. A `queries:` subtree is data, never a color.
+pub fn inked_hues(as_written: &yaml::Node, style: &Style) -> Vec<Diagnostic> {
+    let palettes = style.palettes.iter().map(|(k, v)| (k.clone(), v.as_str().to_string())).collect();
+    let theme = ThemeColors { palettes: &palettes, roles: &style.roles, single_series: None, category: None };
+    let mut found = Vec::new();
+    walk_hues(as_written, false, &mut Vec::new(), &theme, &mut found);
+    found
+}
+
+fn walk_hues(node: &yaml::Node, styled: bool, path: &mut Vec<String>, theme: &ThemeColors, found: &mut Vec<Diagnostic>) {
+    match &node.kind {
+        yaml::Kind::Seq(items) => {
+            for (at, item) in items.iter().enumerate() {
+                path.push(at.to_string());
+                walk_hues(item, styled, path, theme, found);
+                path.pop();
+            }
+        }
+        yaml::Kind::Map(entries) => {
+            for (name, entry) in entries.iter().filter(|(name, _)| !matches!(name.as_str(), "queries" | "query")) {
+                path.push(name.clone());
+                walk_hues(&entry.value, styled || name == "style", path, theme, found);
+                path.pop();
+            }
+        }
+        yaml::Kind::Scalar(yaml::Value::Str(token)) if styled && follows_ink(token, theme) => {
+            found.push(diag::warn_color_token_follows_ink(path.join("."), token.as_str()).at_path(ModelPath(path.clone())));
+        }
+        yaml::Kind::Scalar(_) => {}
+    }
 }

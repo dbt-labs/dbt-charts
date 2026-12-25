@@ -26,6 +26,9 @@ use board_model::style::legend::LegendStyleBase;
 use bind::color_scale::{unit_position, ContinuousColor};
 use bind::legend_numerals::{legend_numerals, LegendNumeral};
 use bind::legend::KeyTick;
+use bind::temporal::{floor_to_bucket_start, next_bucket, TimeUnit};
+use d3rs::calendar::{civil_from_days, days_from_civil};
+use board_model::style::font::LetterCase;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{Font, FontBook};
 use measure::{baseline_shift, optical_middle_drop};
@@ -37,6 +40,8 @@ use crate::chrome::axis_ticks::value_stubs;
 use super::label::close;
 use super::legend::{ink, inset, reserved_origin, right_origin, Backdrop, OFFSET, TITLE_PADDING};
 use crate::contract::legend_label_attrs;
+use super::time_axis::intervals::{crowded, intervals, Frame};
+use super::time_cadence::Words;
 use crate::geom::{Insets, Size};
 
 /// Vega-Lite's `gradientThickness`: the bar's width.
@@ -149,6 +154,9 @@ pub struct GradientLegend {
     length: f64,
     range: (f64, f64),
     values: Vec<f64>,
+    /// The values an upright bar ticks when its labels are periods centered on their spans: every boundary, in place of a tick
+    /// under each label.
+    boundaries: Option<Vec<f64>>,
     labels: Vec<String>,
     /// Each label's shaped width, which a horizontal bar's row places by.
     label_widths: Vec<f64>,
@@ -211,15 +219,20 @@ impl GradientLegend {
             None => stops(context, colors)?,
         };
         let length = bar_length(placement.edge, across, plot, placement.overlay);
-        Self::assemble(context, (placement, across), (base, tick), id, stops, range, (values.to_vec(), labels.to_vec()), (label_ink, base.label.element.padding), title, book, length)
+        Self::assemble(context, (placement, across), (base, tick), id, stops, range, (values.to_vec(), labels.to_vec()), None, (label_ink, base.label.element.padding), title, book, length)
     }
 
     fn build(context: &Context, (scale, ends, format): (&ContinuousColor, Option<&[f64]>, Option<&ResolvedFormat>), (placement, across): (Placement, bool), (base, tick): (&LegendStyleBase, &KeyTick), id: &str, ink: (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
-        let ladder = ladder(context, scale, ends, format, length)?;
-        Self::assemble(context, (placement, across), (base, tick), id, stops(context, scale)?, (scale.lo, scale.hi), ladder, ink, title, book, length)
+        let intervals = if across || ends.is_some() || !scale.is_dated() { None } else { interval_ladder(context, scale, ink.0.size, length)? };
+        let stops = stops(context, scale)?;
+        let (stops, range, ladder, boundaries) = match intervals {
+            Some(Periods { range, stops: own, boundaries, centers, labels }) => (own.unwrap_or_else(|| widened(stops, (scale.lo, scale.hi), range)), range, (centers, labels), Some(boundaries)),
+            None => (stops, (scale.lo, scale.hi), ladder(context, scale, ends, format, length)?, None),
+        };
+        Self::assemble(context, (placement, across), (base, tick), id, stops, range, ladder, boundaries, ink, title, book, length)
     }
 
-    fn assemble(context: &Context, (placement, across): (Placement, bool), (base, tick): (&LegendStyleBase, &KeyTick), id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<LegendNumeral>), (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
+    fn assemble(context: &Context, (placement, across): (Placement, bool), (base, tick): (&LegendStyleBase, &KeyTick), id: &str, stops: Vec<(f64, String)>, range: (f64, f64), (values, labels): (Vec<f64>, Vec<LegendNumeral>), boundaries: Option<Vec<f64>>, (label_ink, offset): (Ink, f64), title: Option<(Ink, String)>, book: &FontBook, length: f64) -> Result<Self, Diagnostic> {
         // Every run of the bar is shaped at the face's default weight, a bold title included
         // (`measure_shaped`).
         let advance = |text: &str, ink: &Ink| book.run(text, &Font { weight: Some(400.0), italic: false, ..ink.font() }).map(|run| run.advance).map_err(diag::err_internal);
@@ -239,7 +252,7 @@ impl GradientLegend {
         } else {
             title_width.unwrap_or(0.0).max(THICKNESS + offset + widest).ceil()
         };
-        Ok(Self { placement, across, id: named_for(id, &stops), stops, length, range, values, labels, label_widths, label_ink, column, overhang, tick: tick.clone(), offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
+        Ok(Self { placement, across, id: named_for(id, &stops), stops, length, range, values, boundaries, labels, label_widths, label_ink, column, overhang, tick: tick.clone(), offset, title, title_width, width, pad: inset(base, placement.overlay), backdrop: Backdrop::of(base, placement.overlay) })
     }
 
     /// A horizontal bar whose box holds no labels: a date bar's ladder is drawn at paint, by
@@ -322,20 +335,22 @@ impl GradientLegend {
         let (label_x, size) = (x + THICKNESS + self.offset, self.label_ink.size);
         let (min, max) = self.range;
         // Each label stands optically centered on its value, the end ones reaching past the bar.
-        let placed: Vec<f64> = self
-            .values
-            .iter()
-            .map(|&value| {
-                let t = unit_position(value, min, max);
-                bar_y + if t.is_nan() { 0.0 } else { self.length * (1.0 - t) }
-            })
-            .collect();
-        // Every label shares one column, so only the vertical gaps decide an overlap.
+        let at = |value: f64| {
+            let t = unit_position(value, min, max);
+            bar_y + if t.is_nan() { 0.0 } else { self.length * (1.0 - t) }
+        };
+        let placed: Vec<f64> = self.values.iter().map(|&value| at(value)).collect();
+        // Every label shares one column, so only the vertical gaps decide an overlap. A bar of periods labels each one
+        // ([`interval_ladder`] checked they fit) and ticks every boundary.
         let ink: Vec<Bounds> = placed.iter().map(|&y| Bounds { x1: label_x, y1: y - size / 2.0, x2: label_x + 1.0, y2: y + size / 2.0 }).collect();
-        let kept = ends_kept(&ink);
+        let kept = if self.boundaries.is_some() { vec![true; placed.len()] } else { ends_kept(&ink) };
         // An end tick sits flush: its stroke stops at the bar's end instead of straddling it.
         let half = self.tick.width / 2.0;
-        let ticked = placed.iter().zip(&kept).filter_map(|(&y, &shown)| shown.then_some(y.max(bar_y + half).min(bar_y + self.length - half)));
+        let ticked: Vec<f64> = match &self.boundaries {
+            Some(boundaries) => boundaries.iter().map(|&value| at(value)).collect(),
+            None => placed.iter().zip(&kept).filter_map(|(&y, &shown)| shown.then_some(y)).collect(),
+        };
+        let ticked = ticked.into_iter().map(|y| y.max(bar_y + half).min(bar_y + self.length - half));
         nodes.extend(value_stubs((&self.tick.color, self.tick.width), ticked, x + THICKNESS, 1.0, self.tick.length, &[]));
         let widest = self.label_widths.iter().copied().fold(0.0_f64, f64::max);
         let (anchor, anchor_x) = if self.column { ("end", label_x + widest) } else { ("start", label_x) };
@@ -370,14 +385,15 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
             let labels = pinned.iter().map(|&day| LegendNumeral::date(context, day, scale.is_aware())).collect::<Result<_, _>>()?;
             return Ok((pinned.to_vec(), labels));
         }
-        // A date scale's ticks are the time ladder's, labeled `%b %d, %Y` on the scale's own clock.
+        // A date scale's ticks are the time ladder's, spelled as the date axis spells its own.
         let same = lo == hi || (lo.is_nan() && hi.is_nan());
         let ticks = if same { vec![lo] } else { time_ticks(context, scale, count)? };
-        let values = match (ticks.len() < 3, same) {
-            (false, _) | (true, true) => ticks,
-            (true, false) => vec![lo, hi],
+        let (values, on_ticks) = match (ticks.len() < 3, same) {
+            (false, _) => (ticks, true),
+            (true, true) => (ticks, false),
+            (true, false) => (vec![lo, hi], false),
         };
-        let labels = values.iter().map(|&day| LegendNumeral::date(context, day, scale.is_aware())).collect::<Result<_, _>>()?;
+        let labels = if on_ticks { LegendNumeral::date_ticks(context, &values, scale.is_aware())? } else { values.iter().map(|&day| LegendNumeral::date(context, day, scale.is_aware())).collect::<Result<_, _>>()? };
         return Ok((values, labels));
     }
     let rungs = scale.rungs();
@@ -401,7 +417,7 @@ pub fn ladder_at(context: &Context, scale: &ContinuousColor, ends: Option<&[f64]
         }
     };
     let format = format.ok_or_else(|| diag::err_internal("a number scale's key holds its column's format"))?;
-    let labels = legend_numerals(context, format, &values)?;
+    let labels = legend_numerals(context, format, &values, true)?;
     Ok((values, labels))
 }
 
@@ -416,6 +432,93 @@ fn stops(context: &Context, scale: &ContinuousColor) -> Result<Vec<(f64, String)
     let lead = ticks.first().is_none_or(|&t| t != lo).then_some(lo);
     let tail = ticks.last().is_none_or(|&t| t != hi).then_some(hi);
     Ok(lead.into_iter().chain(ticks.iter().copied()).chain(tail).map(|value| ((value - lo) / (hi - lo), scale.fill(value))).collect())
+}
+
+/// `stops` over `from` restated over the wider `to`, each end's color held across the added length.
+fn widened(stops: Vec<(f64, String)>, (lo, hi): (f64, f64), (from, to): (f64, f64)) -> Vec<(f64, String)> {
+    let at = |offset: f64| (lo + offset * (hi - lo) - from) / (to - from);
+    let (first, last) = (stops.first().map(|stop| stop.1.clone()), stops.last().map(|stop| stop.1.clone()));
+    let lead = (from < lo).then(|| first.map(|color| (0.0, color))).flatten();
+    let tail = (to > hi).then(|| last.map(|color| (1.0, color))).flatten();
+    lead.into_iter().chain(stops.into_iter().map(|(offset, color)| (at(offset), color))).chain(tail).collect()
+}
+
+/// A date bar of calendar periods: the range it draws, the boundaries to tick, each period's label and the value it centers on.
+struct Periods {
+    range: (f64, f64),
+    /// The bar's stops where they are not the scale's own.
+    stops: Option<Vec<(f64, String)>>,
+    boundaries: Vec<f64>,
+    centers: Vec<f64>,
+    labels: Vec<LegendNumeral>,
+}
+
+/// A key over bucketed dates: each period in the data takes an equal slice of the bar, as the band axis gives it a band, so a
+/// label stands beside the color its cells carry and no month missing from the data has one. The bar is positioned in slices
+/// (`0..n`), its color held flat across the half slice before the first period and after the last. `None` where a slice is
+/// shorter than a label.
+fn bucketed_periods(context: &Context, scale: &ContinuousColor, (grain, starts): (TimeUnit, &[f64]), size: f64, length: f64) -> Result<Option<Periods>, Diagnostic> {
+    let slices = starts.len() as f64;
+    if starts.len() < 2 || length / slices < size {
+        return Ok(None);
+    }
+    let dates: Vec<_> = starts.iter().map(|&day| civil_from_days(day as i64)).collect();
+    let middle = |at: usize| (at as f64 + 0.5) / slices;
+    let colored = starts.iter().enumerate().map(|(at, &day)| (middle(at), scale.fill(day)));
+    let stops = std::iter::once((0.0, scale.fill(starts[0]))).chain(colored).chain(std::iter::once((1.0, scale.fill(starts[starts.len() - 1])))).collect();
+    Ok(Some(Periods {
+        range: (0.0, slices),
+        stops: Some(stops),
+        boundaries: (0..=starts.len()).map(|at| at as f64).collect(),
+        centers: (0..starts.len()).map(|at| at as f64 + 0.5).collect(),
+        labels: LegendNumeral::periods(context, &dates, grain)?,
+    }))
+}
+
+/// An upright date bar whose ladder steps one calendar period at a time and whose every period fits its own label. The bar
+/// runs from the start of the period holding its first value to the end of the one holding its last (a band axis over the
+/// same months does), so a last value on a boundary still has its period to stand in; the color holds its end value over the
+/// added length. `None` where the ladder skips periods or a label would crowd: those bars keep one tick per labeled value
+/// ([`LegendNumeral::date_ticks`]).
+fn interval_ladder(context: &Context, scale: &ContinuousColor, size: f64, length: f64) -> Result<Option<Periods>, Diagnostic> {
+    let (lo, hi) = (scale.lo, scale.hi);
+    if lo.is_nan() || hi.is_nan() || lo >= hi {
+        return Ok(None);
+    }
+    if let Some((grain, starts)) = scale.periods() {
+        return bucketed_periods(context, scale, (*grain, starts), size, length);
+    }
+    let ladder = time_ticks(context, scale, ((length / 100.0).floor() as usize * 2).max(2))?;
+    let zone = &context.zone;
+    let wall = |value: f64| if scale.is_aware() { bind::time_zone::wall_day(zone, value).map_err(diag::err_internal) } else { Ok(value) };
+    let instant = |day: f64| if scale.is_aware() { bind::time_zone::instant_day(zone, day).map_err(diag::err_internal) } else { Ok(day) };
+    let day_of = |(y, m, d): (i32, u8, u8)| days_from_civil(y, m, d) as f64;
+    // An upright label takes its height of the length, and the space between two takes none.
+    let measure = |text: &str| Ok(if text.trim().is_empty() { 0.0 } else { size });
+    for (period, days) in [(TimeUnit::Year, 365.25), (TimeUnit::YearMonth, 30.4), (TimeUnit::YearMonthDate, 1.0)] {
+        // A ladder that steps one period has about one boundary per tick; a wider extent would walk every period for nothing.
+        if (hi - lo) / days > ladder.len() as f64 + 1.0 {
+            continue;
+        }
+        let fiscal = context.fiscal_year_start;
+        let first = floor_to_bucket_start(civil_from_days(wall(lo)?.floor() as i64), period, fiscal);
+        let last = floor_to_bucket_start(civil_from_days(wall(hi)?.floor() as i64), period, fiscal);
+        let range = (instant(day_of(first))?, instant(day_of(next_bucket(last, period)))?);
+        let frame = Frame { extent: range, words: Words { case: LetterCase::None, format: None }, size: &measure };
+        let Some(found) = intervals(&frame, context, period, fiscal, length, scale.is_aware())? else { continue };
+        let inside: Vec<f64> = found.ticks.iter().copied().filter(|&tick| tick >= lo && tick <= hi).collect();
+        let on_ladder = inside.len() == ladder.len() && inside.iter().zip(&ladder).all(|(a, b)| (a - b).abs() < 1e-6);
+        if !on_ladder {
+            continue;
+        }
+        if crowded(&frame, &found.spans, length)? {
+            return Ok(None);
+        }
+        let dates: Vec<_> = found.spans.iter().map(|span| span.date).collect();
+        let centers = found.spans.iter().map(|span| (span.lo + span.hi) / 2.0).collect();
+        return Ok(Some(Periods { range, stops: None, boundaries: found.ticks, centers, labels: LegendNumeral::periods(context, &dates, period)? }));
+    }
+    Ok(None)
 }
 
 /// The time ladder's ticks over a date scale, in days, on the zone its instants read.
@@ -470,6 +573,7 @@ mod tests {
             length,
             range,
             values: values.to_vec(),
+            boundaries: None,
             labels: labels.iter().map(|label| label.to_string()).collect(),
             label_widths: vec![0.0; labels.len()],
             label_ink: face("'Q', \"R\"", 11.0, "#626366"),
@@ -527,6 +631,94 @@ mod tests {
         }
     }
 
+    /// A date bar's ticks are labeled as the date axes label theirs, each on one line, the year on the first tick and on each
+    /// tick that opens a year.
+    #[test]
+    fn a_date_bar_labels_its_ticks_as_the_date_axes_do() {
+        let texts = |context: &Context, lo: f64, hi: f64, aware: bool| {
+            let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, lo, hi, aware);
+            ladder_at(context, &scale, None, None, 8).unwrap().1.iter().map(|label| label.as_ref().to_string()).collect::<Vec<_>>()
+        };
+        let day = |y, m, d| d3rs::calendar::days_from_civil(y, m, d) as f64;
+        let utc = &Context::default();
+        let over = |context: &Context, from: (i32, u8, u8), to: (i32, u8, u8), aware: bool, shift: f64| texts(context, day(from.0, from.1, from.2) + shift, day(to.0, to.1, to.2) + shift, aware);
+        assert_eq!(over(utc, (2005, 4, 1), (2005, 10, 1), false, 0.0), ["Apr 2005", "May", "Jun", "Jul", "Aug", "Sep", "Oct"], "April to October in one year");
+        assert_eq!(over(utc, (2024, 10, 1), (2025, 7, 1), false, 0.0), ["Oct 2024", "Nov", "Dec", "Jan 2025", "Feb", "Mar", "Apr", "May", "Jun", "Jul"], "crossing January");
+        assert_eq!(over(utc, (2003, 6, 15), (2007, 6, 15), false, 0.0), ["2004", "2005", "2006", "2007"], "a mid-year start over years");
+        assert_eq!(over(utc, (2005, 3, 1), (2005, 3, 12), false, 0.0)[..3], ["1 Mar'05", "2", "3"], "days within one month");
+        assert_eq!(over(utc, (2005, 3, 6), (2005, 4, 10), false, 0.0), ["6 Mar'05", "13", "20", "27", "3 Apr", "10"], "weeks across a month change");
+        let fiscal = &Context { fiscal_year_start: 2, ..Context::default() };
+        assert_eq!(over(fiscal, (2005, 2, 1), (2008, 2, 1), false, 0.0), ["Apr FY06", "Jul", "Oct", "Jan", "Apr", "Jul", "Oct", "Jan", "Apr", "Jul", "Oct", "Jan"], "a February fiscal start: the first tick carries the fiscal year");
+        assert_eq!(over(fiscal, (2005, 1, 1), (2005, 5, 1), false, 0.0), ["Jan FY05", "Feb FY06", "Mar", "Apr", "May"], "months over a February start");
+        assert_eq!(over(fiscal, (2000, 1, 1), (2010, 1, 1), false, 0.0), ["FY00", "FY01", "FY02", "FY03", "FY04", "FY05", "FY06", "FY07", "FY08", "FY09", "FY10"], "years that open in January, over a February start");
+        let new_york = &Context::in_zone("America/New_York");
+        assert_eq!(over(new_york, (2005, 4, 1), (2005, 10, 1), true, 4.0 / 24.0), ["Apr 2005", "May", "Jun", "Jul", "Aug", "Sep", "Oct"], "a zoned scale's ticks sit on its own midnights");
+    }
+
+    /// An upright date bar that labels every period centers each label on its slice and ticks every boundary; one whose ladder
+    /// skips periods keeps a tick under each labeled value.
+    #[test]
+    fn a_date_bar_of_periods_labels_each_between_its_ticks() {
+        let context = &Context::default();
+        let day = |y, m, d| d3rs::calendar::days_from_civil(y, m, d) as f64;
+        let bar = |lo: f64, hi: f64| {
+            let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, lo, hi, false);
+            legend(context, &scale, None, "d", None, 200.0)
+        };
+        let months = bar(day(2005, 4, 1), day(2005, 10, 1));
+        assert_eq!(months.labels, ["Apr 2005", "May", "Jun", "Jul", "Aug", "Sep", "Oct"], "the last month stands in the length the bar runs on to");
+        assert_eq!(months.boundaries.as_ref().map(Vec::len), Some(8));
+        assert_eq!(months.range, (day(2005, 4, 1), day(2005, 11, 1)));
+        assert_eq!(months.values[0], (day(2005, 4, 1) + day(2005, 5, 1)) / 2.0, "the label stands mid-period");
+        let new_york = &Context::in_zone("America/New_York");
+        let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, day(2005, 4, 1) + 5.0 / 24.0, day(2005, 10, 1) + 4.0 / 24.0, true);
+        let zoned = legend(new_york, &scale, None, "z", None, 200.0);
+        assert_eq!(zoned.labels, months.labels, "a zoned scale's periods are its zone's months");
+        assert_eq!(zoned.boundaries.as_ref().map(Vec::len), Some(8));
+        let part = bar(day(2003, 6, 15), day(2007, 6, 15));
+        assert_eq!(part.labels, ["2003", "2004", "2005", "2006", "2007"], "a partial period at either end is run out to its whole");
+        assert_eq!(part.range, (day(2003, 1, 1), day(2008, 1, 1)));
+        assert_eq!(part.values[0], (day(2003, 1, 1) + day(2004, 1, 1)) / 2.0);
+        let thinned = bar(day(2000, 1, 1), day(2024, 1, 1));
+        assert!(thinned.boundaries.is_none(), "a ladder that skips years keeps one tick per labeled year");
+        assert_eq!(thinned.labels, ["2000", "2005", "2010", "2015", "2020"]);
+        assert!(legend(context, &blues((0.0, 1_000_000.0)), None, "n", None, 200.0).boundaries.is_none(), "a number scale has no periods");
+    }
+
+    /// A key over bucketed dates gives each period in the data an equal slice, labeled beside the color its cells carry: the
+    /// last period has a label, a month missing from the data has none, and a short February is no shorter than the rest.
+    #[test]
+    fn a_bucketed_date_bar_gives_each_period_in_the_data_a_slice_of_its_own_color() {
+        let context = &Context::default();
+        let day = |y, m, d| d3rs::calendar::days_from_civil(y, m, d) as f64;
+        let bar = |starts: &[(i32, u8, u8)], grain| {
+            let days: Vec<f64> = starts.iter().map(|&(y, m, d)| day(y, m, d)).collect();
+            let scale = ContinuousColor::dates(&d3rs::vega_schemes::BLUES, days[0], days[days.len() - 1], false).bucketed(grain, days.clone());
+            (legend(context, &scale, None, "b", None, 200.0), scale, days)
+        };
+        let colored = |(bar, scale, days): &(GradientLegend, ContinuousColor, Vec<f64>)| {
+            let n = days.len() as f64;
+            for (at, &start) in days.iter().enumerate() {
+                let center = (at as f64 + 0.5) / n;
+                let stop = bar.stops.iter().find(|stop| (stop.0 - center).abs() < 1e-9).unwrap_or_else(|| panic!("no stop at the middle of slice {at}"));
+                assert_eq!(stop.1, scale.fill(start), "slice {at} carries its own cells' color");
+                assert!((bar.values[at] - (at as f64 + 0.5)).abs() < 1e-9, "label {at} stands at the middle of its slice");
+            }
+        };
+        let months = bar(&[(2005, 4, 1), (2005, 5, 1), (2005, 6, 1), (2005, 7, 1), (2005, 8, 1), (2005, 9, 1), (2005, 10, 1)], TimeUnit::YearMonth);
+        assert_eq!(months.0.labels, ["Apr 2005", "May", "Jun", "Jul", "Aug", "Sep", "Oct"]);
+        assert_eq!(months.0.boundaries.as_ref().map(Vec::len), Some(8));
+        colored(&months);
+        let gap = bar(&[(2005, 4, 1), (2005, 5, 1), (2005, 7, 1), (2005, 8, 1)], TimeUnit::YearMonth);
+        assert_eq!(gap.0.labels, ["Apr 2005", "May", "Jul", "Aug"], "no label beside a color no cell has");
+        colored(&gap);
+        let february = bar(&[(2005, 1, 1), (2005, 2, 1), (2005, 3, 1)], TimeUnit::YearMonth);
+        colored(&february);
+        let years = bar(&[(2000, 1, 1), (2001, 1, 1), (2002, 1, 1), (2003, 1, 1), (2004, 1, 1), (2005, 1, 1)], TimeUnit::Year);
+        assert_eq!(years.0.labels, ["2000", "2001", "2002", "2003", "2004", "2005"]);
+        colored(&years);
+    }
+
     /// A small-decimal ladder stops at the bar's end: no rung of float noise past it.
     #[test]
     fn a_niced_ladder_never_overshoots_its_end() {
@@ -559,14 +751,14 @@ mod tests {
         assert_eq!((length(30.0), length(150.0), length(900.0)), (64.0, 150.0, 200.0));
     }
 
-    /// A column's declared format prints each labeled value as a value axis ticks it: the symbol on
-    /// every value, the zero bare.
+    /// A column's declared format prints each labeled value as a value axis ticks it: the symbol once, on the top value, the
+    /// zero bare.
     #[test]
-    fn a_declared_format_prints_every_label() {
+    fn a_declared_format_prints_its_symbol_once_on_the_top_value() {
     let context = &Context::default();
         let currency = ResolvedFormat { spec: "$,.0f".into(), raw: Some("currency".into()), ..ResolvedFormat::default() };
-        assert_eq!(ladder(context, &blues((0.0, 30.0)), None, Some(&currency), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "$10", "$20", "$30"]);
-        assert_eq!(ladder(context, &blues((10.0, 40.0)), None, Some(&currency), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["$10", "$20", "$30", "$40"]);
+        assert_eq!(ladder(context, &blues((0.0, 30.0)), None, Some(&currency), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "10", "20", "$30"]);
+        assert_eq!(ladder(context, &blues((10.0, 40.0)), None, Some(&currency), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["10", "20", "30", "$40"]);
     }
 
     /// A bar of `length` px labels `floor(length / 100) * 2` ticks, at least two (`gradient_tick_count`); fewer than three
@@ -578,7 +770,7 @@ mod tests {
         assert_eq!(ladder(context, &scale, None, Some(&number(context)), 200.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "10", "20", "30"]);
         assert_eq!(ladder(context, &scale, None, Some(&number(context)), 150.0).unwrap().1.iter().map(AsRef::<str>::as_ref).collect::<Vec<_>>(), ["0", "30"]);
         let (values, labels) = ladder(context, &blues((5.0, 5.0)), None, Some(&number(context)), 200.0).unwrap();
-        assert_eq!((values, labels), (vec![5.0], legend_numerals(context, &number(context), &[5.0]).unwrap()));
+        assert_eq!((values, labels), (vec![5.0], legend_numerals(context, &number(context), &[5.0], true).unwrap()));
     }
 
     /// The ends a chart pins replace the ticks, labeled as an axis would tick them (1.5 keeps its decimal); a repeat is one

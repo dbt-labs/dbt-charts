@@ -41,7 +41,7 @@ use crate::title::{facet_title, ChartTitle, TitleMetrics};
 use crate::knockout::placed_scope;
 use crate::plot::seat::Seats;
 use crate::plot::bars::{bars, ink as bar_ink, over_bars, painted_bar_layer, value_label_inks, CHROME_PX};
-use crate::plot::cartesian::{canvas_hex, CAP_HEIGHT_EM, AuthoredAngle, caption, parts, Ink, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
+use crate::plot::cartesian::{canvas_hex, CAP_HEIGHT_EM, AuthoredAngle, caption, EndLabels, parts, Ink, Parts, marks_background, plan_panel, plot_body, x_axis_group, x_grid_reach, Env, Heading, Painted, PanelAt, Planned, PlotPlan, XPlanned};
 use crate::plot::label::Align;
 use crate::plot::time_axis::TimeAxis;
 use crate::plot::gradient_legend::GradientLegend;
@@ -380,7 +380,7 @@ impl<'a> Facet<'a> {
         let y_labels = &plan.y.labels;
         // A narrowed panel draws its own x axis in its cell (`cell_x_axis`).
         let narrowed = self.plot.panels_narrow_x();
-        let (mut body, y_at, _, _, _, _) = plot_body(
+        let (mut body, y_at, _, _, _, _, _) = plot_body(
             self.env.book,
             self.plot,
             &plan,
@@ -605,7 +605,10 @@ impl<'a> Facet<'a> {
         };
         // The ghost paints the primary's labels as drawn; it draws no title (`mirror_axis.py`).
         let mirror_style = (self.mirror || self.left_primary || self.row_left).then(|| -> Result<GhostStyle, Diagnostic> {
-            let untitled = caption(context, "Y", None, &self.plot.y()[0], None, &self.env.context.number_locale, None, false)?;
+            let ladder: Vec<f64> = plan.y.placement.rungs.iter().map(|rung| rung.value).collect();
+            // A left primary's ghost repeats the plain labels ([`Mirror::Swapped`]), as does the one across from a row's left axis.
+            let labels = self.relabel.filter(|_| self.mirror && !self.left_primary && !self.row_left).and_then(|relabel| relabel.format.as_ref()).map_or(EndLabels::Own, EndLabels::FacetRelabeled);
+            let untitled = caption(context, "Y", None, &self.plot.y()[0], (labels, &ladder), None, false)?;
             Ok(GhostStyle {
                 caption: Some(GhostCaption { titled: plan.y.caption.clone(), untitled }),
                 val_font_size: y_labels.size,
@@ -628,6 +631,7 @@ impl<'a> Facet<'a> {
             val_tick_size: tick_len,
             val_ticks: label_ys.iter().zip(&shown).map(|(&y, rung)| (y, rung.text.clone())).collect(),
             val_label_ys: label_ys,
+            val_gaps: shown.iter().map(|rung| rung.gap).collect(),
             // A left primary's in-cell axis is the mirror, which wears the relabeling; the composer's left ghost repeats the plain labels.
             ghost_labels: match (&plan.y.placement.ghost, self.left_primary && self.relabel.is_some()) {
                 (Some(ghost), true) => ghost.labels.iter().map(|label| label.text.clone()).collect(),
@@ -669,7 +673,7 @@ impl<'a> Facet<'a> {
     fn horizontal_panel(&self, context: &Context, index: usize, size: Size, left_overhang: f64, datums: &[bound::Datum]) -> Result<PanelGeometry<PanelX<'a>>, Diagnostic> {
         let plan = plan_panel(self.chart, PanelAt { index, size, stand_off: 0.0, marks: None, decision_width: self.decision_width, title_extent: self.title_extent, x_title_extent: self.x_title_extent, left_primary: false, row_title: !self.cell_categories }, self.env)?;
         let layer = &self.plot.layers()[0];
-        let (mut body, y_at, _, _, _, _) = plot_body(
+        let (mut body, y_at, _, _, _, _, _) = plot_body(
             self.env.book,
             self.plot,
             &plan,
@@ -732,11 +736,11 @@ impl<'a> Facet<'a> {
             rows => CAP_HEIGHT_EM * labels.size / 2.0 - crate::text::line_height(labels.size) * (rows - 1) as f64 / 2.0 + top,
         };
         let rows: Vec<(f64, String)> = plan.y.placement.rungs.iter().map(|rung| (rung.y + shift(&rung.text), rung.text.clone())).collect();
-        let untitled = caption(context, "Y", None, self.plot.x(), None, &self.env.context.number_locale, None, false)?;
+        let untitled = caption(context, "Y", None, self.plot.x(), (EndLabels::Own, &[]), None, false)?;
         // The category axis' own title, where it has one, heads its description (`Y-axis titled 'Region' for a discrete scale`).
         // It names the text the composer draws: the title wrapped and cut in the facet's budget.
         let drawn = category_title(self.plot, self.env, self.title_extent)?.0;
-        let titled = caption(context, "Y", Some(drawn.as_str()).filter(|title| !title.is_empty()), self.plot.x(), None, &self.env.context.number_locale, None, false)?;
+        let titled = caption(context, "Y", Some(drawn.as_str()).filter(|title| !title.is_empty()), self.plot.x(), (EndLabels::Own, &[]), None, false)?;
         let (reach_left, reach_right) = value_label_reach(&plan, width)?;
         Ok(PanelGeometry {
             content,
@@ -749,6 +753,7 @@ impl<'a> Facet<'a> {
             val_gutter: 0.0,
             val_tick_size: 0.0,
             val_label_ys: rows.iter().map(|(y, _)| *y).collect(),
+            val_gaps: vec![0.0; rows.len()],
             val_ticks: rows,
             val_tick_marks: Vec::new(),
             ghost_labels: Vec::new(),
@@ -1293,9 +1298,9 @@ impl DrawMemo {
 /// outlives the render's memo, and a copy of a chart is a different key.
 pub fn draw_fitted_memoized(memo: &DrawMemo, chart: &bound::Chart, plot: &bound::Plane, card: FacetCard, heading: Option<&Heading>, env: &Env) -> Result<(Vec<Node>, Option<TitleMetrics>), Diagnostic> {
     let FacetCard { cell, padding, frame, sizing } = card;
-    let Env { book, context, rule, card_padding, x_inset, x_spill, chart_id, placement, legend, strip_hidden, band, railless } = env;
+    let Env { book, context, rule, card_padding, x_inset, x_spill, chart_id, placement, legend, strip_hidden, band, railless, right_reserve } = env;
     let heading_key = heading.map(|Heading { chart_id, style, title, tier, cut }| format!("{chart_id}/{:p}/{:p}/{:?}/{cut:?}", *style, *title, tier));
-    let key = format!("{chart:p} {plot:p} {cell:?} {padding:?} {frame:p} {sizing} {:p} {context:?} {rule:?} {card_padding:?} {x_inset:?} {x_spill:?} {chart_id} {placement} {legend:?} {strip_hidden} {band:?} {railless} {heading_key:?}", *book);
+    let key = format!("{chart:p} {plot:p} {cell:?} {padding:?} {frame:p} {sizing} {:p} {context:?} {rule:?} {card_padding:?} {x_inset:?} {x_spill:?} {chart_id} {placement} {legend:?} {strip_hidden} {band:?} {railless} {right_reserve} {heading_key:?}", *book);
     memo.draw(key, || draw_fitted(chart, plot, card, heading, env))
 }
 

@@ -567,6 +567,27 @@ rows:
     assert 'href="https://charts.example/boards/reports/revenue"' in rendered.output
 
 
+def test_a_board_card_loads_its_thumbnail_from_the_hosts_link_context(
+    local_project: Callable[..., FilesystemProject],
+) -> None:
+    run = Run(
+        "text: '![Spend](/finance/spend)'\n",
+        env=build_exec_env(local_project(Path.cwd())),
+    )
+    rendered = render(
+        run.ctx,
+        run.ledger,
+        format="svg",
+        link_context=LinkContext(
+            root="/boards",
+            current_board_slug="home",
+            thumbnail_origin="https://charts.example",
+        ),
+    )
+    assert isinstance(rendered.output, str)
+    assert 'href="/boards/finance/spend/t/latest.svg"' in rendered.output
+
+
 def test_a_kpi_shown_by_a_query_probe_is_drawn_in_its_cell(
     local_project: Callable[..., FilesystemProject],
 ) -> None:

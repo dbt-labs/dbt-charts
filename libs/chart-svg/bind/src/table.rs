@@ -701,7 +701,12 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
             Some(entries) => column_tips(id, name, entries, (pivot.as_ref(), index), (dataset, &style.columns), (placed, board, source.query), formats)?,
             None => Vec::new(),
         };
-        columns.push(TableColumn { key: name.to_string(), header, cells, lane: column_lane, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() }, format: named_format(config, declared.get(name.as_str()), defaults_format.as_ref(), rows, name), tips });
+        let description = config.and_then(|c| c.description.clone()).or_else(|| {
+            // A flattened table's columns and a pivot's leaves are no query column's.
+            if source.authored.is_some() || leaf.is_some() { return None; }
+            source.query.and_then(|query| run.derived_descriptions.get(query)).and_then(|columns| columns.get(name)).cloned()
+        }).filter(|text| !text.trim().is_empty());
+        columns.push(TableColumn { key: name.to_string(), header, description, cells, lane: column_lane, align, width, swatch, list, max_width, paint, scale, header_max_lines, header_link, sort: Some(sort), spark, glyphs, flaws: if flawed { flaws } else { Vec::new() }, format: named_format(config, declared.get(name.as_str()), defaults_format.as_ref(), rows, name), tips });
     }
     if columns.is_empty() {
         return Err(diag::err_table_shape_invalid("no column is visible"));
@@ -716,7 +721,7 @@ pub fn bind_table(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let inputs: Vec<NumberInput<'_>> = pending
         .iter()
         .zip(&numbers)
-        .map(|(column, cells)| NumberInput { cells, name: &column.name, tiers: Tiers { own: column.own.as_ref(), column: column.declared, board: column.board, inferred: None }, at: &column.at, every_row: pivot.as_ref().is_some_and(|wide| wide.col_order.iter().skip(wide.n_row_dims).any(|leaf| *leaf == column.name)) || shaded(&column.name), role: if column.out.is_some() { Role::Painted } else if column.text { Role::TextVote } else { Role::Vote } })
+        .map(|(column, cells)| NumberInput { cells, name: &column.name, tiers: Tiers { own: column.own.as_ref(), column: column.declared, board: column.board, inferred: None }, at: &column.at, every_row: pivot.as_ref().is_some_and(|wide| wide.col_order.iter().skip(wide.n_row_dims).any(|leaf| *leaf == column.name)) || shaded(&column.name), role: if column.out.is_some() { Role::Painted } else if column.text { Role::TextVote } else { Role::Vote }, written: crate::rows::recorded_places(&dataset.cell_text, &[pivot.as_ref().and_then(|wide| wide.col_order.iter().skip(wide.n_row_dims).position(|leaf| *leaf == column.name).map(|at| wide.leaves[at].measure.as_str())).unwrap_or(&column.name)]) })
         .collect();
     match number_columns(&inputs, formats, style.symbol_mode, &summary, source.shared_scale) {
         Err(error) if error.code == codes::ERR_PERCENT_RANGE.id => return Ok(Err(chart_failure(id, error))),
@@ -966,7 +971,7 @@ fn leaf_columns<'a>(authored: &IndexMap<String, TableColumnConfig>, wide: &'a Pi
             continue;
         };
         if let Some(measure) = measure {
-            (config.label, config.header_link, config.conditional) = (None, None, Vec::new());
+            (config.label, config.description, config.header_link, config.conditional) = (None, None, None, Vec::new());
             addressed.insert(measure);
         }
         if leaf && (measure.is_some() || !wide.levels.is_empty()) {
@@ -1142,7 +1147,7 @@ fn bind_flattened(id: &ChartId, placed: &Placed, board: &Board, run: &RunResult,
     let dataset = Dataset { truncation: None, rows: rows.into(), schema, cell_text: Vec::new() };
     let column = |label: String, width: Option<PixelWidth>, align: Option<CellAlign>| -> Result<TableColumnConfig, Diagnostic> {
         let label = Some(DisplayText::try_from(label).map_err(diag::err_internal)?);
-        Ok(TableColumnConfig { visible: None, label, r#type: None, format: None, spark: None, swatch: None, list: None, width, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new(), tooltip: Vec::new() })
+        Ok(TableColumnConfig { visible: None, label, description: None, r#type: None, format: None, spark: None, swatch: None, list: None, width, max_width: None, align, header_max_lines: None, header_link: None, link: None, background: None, font: None, scale: None, glyph: None, glyph_color: None, conditional: Vec::new(), tooltip: Vec::new() })
     };
     let flat_columns: IndexMap<String, TableColumnConfig> = IndexMap::from([
         (METRIC_KEY.to_string(), column(metric, Some(PixelWidth::Css(format!("{METRIC_WIDTH_PERCENT}%"))), None)?),
@@ -1638,6 +1643,8 @@ pub struct NumberInput<'a> {
     /// The column prints its symbols on every row: a pivot's leaf, whose cross-tab has no top row to carry a unit down, or a
     /// column a one-ink theme shades in tints, whose fills leave no row to carry it.
     pub every_row: bool,
+    /// The decimal places the column records (`rows::recorded_places`), which a house number keeps.
+    pub written: u32,
 }
 
 /// What a column bakes before its cells are formatted.
@@ -1681,7 +1688,7 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
                 input.name)));
         }
         // No values to vote over: a money name's sub-unit sibling is picked per value.
-        let format = column_format(Kind::Number, input_tiers, formats, None, None, &[])?;
+        let format = column_format(Kind::Number, input_tiers, formats, None, None, &[])?.recorded(input.written);
         if format.sign_placement.is_some() {
             return Err(diag::err_format_sign_placement_table_unsupported(input.at));
         }
@@ -1768,7 +1775,6 @@ pub fn number_columns(inputs: &[NumberInput<'_>], formats: Formats<'_>, symbols:
         })
         .collect()
 }
-
 /// What the page runtime sorts column `name` by: each cell's raw value (table/layout.rs:`sort_key`) and, in a column
 /// of ISO dates or timestamps (table/bind.rs:`ColMeta.is_day`, no number column is one), each cell's day (`iso_day`).
 fn sort_facts(context: &Context, rows: &[serde_json::Map<String, Value>], name: &str, kind: &ColumnType) -> SortFacts {
@@ -1876,23 +1882,34 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
                 let repeat = raw.mode == d3rs::numeral_scale::SuffixMode::Repeat;
                 if format.is_house() {
                     let places = house_places(values, raw.exponent, parts.precision);
-                    return Ok(ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::digit_spec_str(parts.sign, places as usize), repeat, places: Some(places) });
+                    return Ok(ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::digit_spec_str(parts.sign, places as usize), repeat, places: Some(places), written: format.written });
                 }
                 let places = d3rs::numeral_scale::set_places(values, raw.exponent, d3rs::numeral_scale::Ceiling::Figures(parts.precision), false).ok_or_else(|| diag::err_internal(format!("the column's shared scale 10^{} has no value in its tier", raw.exponent)))?;
-                Ok(ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::digit_spec_str(parts.sign, (places.decimals as usize).max(floor)), repeat, places: None })
+                Ok(ColumnScale { exponent: raw.exponent, digit_spec: d3rs::numeral_scale::digit_spec_str(parts.sign, (places.decimals as usize).max(floor)), repeat, places: None, written: format.written })
             })
             .transpose()?,
         _ => None,
     };
     let mut format = format.clone();
     let mut exact = false;
-    // The vote declined to compact a column whose spec is the engine's default: print every row as exact
-    // digits rather than letting each pick its own tier. An authored SI spec, or a board's own `number`, keeps it.
+    // The vote declined to compact a column whose spec is the engine's default or a house SI format: print every row as
+    // exact digits rather than letting each pick its own tier. An author-written SI spec keeps its letters.
     if allow_shared_scale && scale.is_none() {
         if let Some(texts) = si_cell_texts(&format, formats, values)? {
             if !d3rs::numeral_pad::column_shares_one_printed_unit(&texts, &locale.locale.currency[1]) {
-                let defaulted = column_format(Kind::Number, Tiers { inferred: None, ..tiers }, formats, Some(UNCOMPACTED_COLUMN_SPEC), None, &[])?;
+                let mut defaulted = column_format(Kind::Number, Tiers { inferred: None, ..tiers }, formats, Some(UNCOMPACTED_COLUMN_SPEC), None, &[])?;
+                if format.is_house_si() && defaulted.is_house_si() {
+                    let parts = d3rs::format::parse_parts(&format.spec).map_err(Diagnostic::refused)?;
+                    let sign = if parts.sign == '-' { String::new() } else { parts.sign.to_string() };
+                    // Money writes out whole units, and cents where a value under a hundred has them (`cents_spec`).
+                    let spec = if parts.symbol { format!("{sign}$,.0f") } else { format!("{sign}{UNCOMPACTED_COLUMN_SPEC}") };
+                    defaulted = ResolvedFormat { spec, ..format.clone() };
+                }
                 if d3rs::format::parse_parts(&defaulted.spec).is_ok_and(|parts| parts.type_ != 's') {
+                    // Exact digits already print every place a value has: a recorded column fills each cell to its depth.
+                    if format.written > 0 {
+                        defaulted.spec = format!(",.{}f", format.written);
+                    }
                     format = defaulted;
                     exact = true;
                 }
@@ -1935,7 +1952,7 @@ fn bake_column(tiers: Tiers<'_>, values: &[f64], format: &ResolvedFormat, has_fo
             for (&value, &raw) in pad_values.iter().zip(values) {
                 // The depth gate uses the bare `d3_format` package, which reads en-US text whatever the board's locale.
                 let spec = match &scale {
-                    _ if per_value => format.at_value(value)?.spec,
+                    _ if per_value || (scale.is_none() && format.written > 0) => format.at_value(value)?.spec,
                     Some(scale) => scale.scaled().cell_spec(raw),
                     None => pad_spec.to_string(),
                 };

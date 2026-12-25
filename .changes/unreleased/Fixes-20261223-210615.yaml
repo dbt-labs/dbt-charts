@@ -1,0 +1,3 @@
+kind: Fixes
+body: Hovering a chart now fades the outlines of the other bars along with their fills.
+time: 2026-12-23T21:06:15.670259-08:00

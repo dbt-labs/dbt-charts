@@ -30,6 +30,8 @@ use crate::table_dates::{parse_temporal, strftime, TemporalError};
 pub const ROLE_EXTRA: char = '\u{200D}';
 /// `ROLE_LINK`: follows `ROLE_EXTRA` on a row whose value is a link's href, which the runtime draws as a link a pinned card can follow.
 pub const ROLE_LINK: char = '\u{206F}';
+/// `ROLE_TEXT`: follows `ROLE_EXTRA` on a row whose value is prose from a string column, which the runtime draws as text rather than a number.
+pub const ROLE_TEXT: char = '\u{206E}';
 /// `SEMICOLON_ESCAPE`: what a `;` inside a value becomes, since `;` separates a hover card's rows.
 pub const SEMICOLON_ESCAPE: char = '\u{E000}';
 
@@ -194,27 +196,28 @@ impl Tooltip {
         self.fields
             .iter()
             .map(|field| {
-                let (value, linked) = field.value(context, row, schema, locale)?;
-                Ok(crate::bound::TooltipEntry { title: format!("{ROLE_EXTRA}{}{}", if linked { ROLE_LINK.to_string() } else { String::new() }, field.label), value })
+                let (value, role) = field.value(context, row, schema, locale)?;
+                Ok(crate::bound::TooltipEntry { title: format!("{ROLE_EXTRA}{}{}", role.map(String::from).unwrap_or_default(), field.label), value })
             })
             .collect()
     }
 }
 
 impl Field {
-    /// `TooltipField.value` and `tooltip_extra::row`: a cell printed with its column's format, `;` escaped. A `url` or `email` cell is the
-    /// href it implies and its row a link row (`true`); a blank one is an empty value, no link.
-    fn value(&self, context: &Context, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<(String, bool), Diagnostic> {
+    /// `TooltipField.value` and `tooltip_extra::row`: a cell printed with its column's format, `;` escaped, and its row's role. A `url` or
+    /// `email` cell is the href it implies and its row a link row (`ROLE_LINK`); a blank one is an empty value, no link. A string column's
+    /// cell that no format paints is a text row (`ROLE_TEXT`).
+    fn value(&self, context: &Context, row: &Map<String, Value>, schema: &ColumnTypes, locale: &NumberLocale) -> Result<(String, Option<char>), Diagnostic> {
         let wrong = |why: String| diag::err_internal(format!("tooltip column {:?}: {why}", self.column));
         let cell = row.get(&self.column).ok_or_else(|| wrong("missing from the row".into()))?;
-        let mut linked = false;
+        let mut role = None;
         let text = match (cell, &self.format) {
             (Value::Null, _) => NULL_DISPLAY.to_string(),
             (cell, _) if self.link.is_some() => {
                 let name = self.link.expect("the guard names a text format");
                 match table_text_format::text_format_link(name, &py_str(cell), &format!("tooltip column {:?}", self.column))? {
                     Some(href) => {
-                        linked = true;
+                        role = Some(ROLE_LINK);
                         href
                     }
                     None => String::new(),
@@ -233,11 +236,16 @@ impl Field {
                 }
             }
             (_, Some(format)) => return Err(wrong(format!("{cell} does not fit the format {:?}", format.spec))),
-            (Value::String(text), None) => text.clone(),
+            (Value::String(text), None) => {
+                if *schema.get(&self.column).map_err(wrong)? == ColumnType::String {
+                    role = Some(ROLE_TEXT);
+                }
+                text.clone()
+            }
             (Value::Number(_) | Value::Bool(_), None) => cell.to_string(),
             (_, None) => return Err(wrong(format!("{cell} is not a scalar"))),
         };
-        Ok((escape_semicolons(&text, &format!("tooltip column {:?}", self.column))?, linked))
+        Ok((escape_semicolons(&text, &format!("tooltip column {:?}", self.column))?, role))
     }
 }
 

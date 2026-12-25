@@ -5,7 +5,6 @@
 //! scale's type and final domain, and the axis's `format`.
 
 use ::bind::context::Context;
-use ::bind::formats::ResolvedFormat;
 use ::bind::table_dates::{strftime, Moment};
 use d3rs::calendar::MS_PER_DAY;
 use d3rs::format::format;
@@ -89,14 +88,14 @@ pub fn date_value_caption(text: &str, axis: &AxisStyle, domain: (f64, f64)) -> R
         utc: false,
         aware: false,
         domain: (domain.0 * MS_PER_DAY, domain.1 * MS_PER_DAY),
-        format: vega_axis_format(axis, false)?.filter(|spec| d3rs::format_spec::is_time_format(spec)),
+        format: vega_axis_format(axis)?.filter(|spec| d3rs::format_spec::is_time_format(spec)),
     };
     Ok(AxisCaption::new(text, &axis.title, scale).bare_if_undrawn(axis))
 }
 
 /// The caption of a band or point axis over its domain `values`.
 pub fn category_axis_caption(text: &str, axis: &AxisStyle, values: &[String]) -> Result<AxisCaption, String> {
-    let scale = CaptionScale::Discrete { values: values.to_vec(), format: vega_axis_format(axis, false)? };
+    let scale = CaptionScale::Discrete { values: values.to_vec(), format: vega_axis_format(axis)? };
     Ok(AxisCaption::new(text, &axis.title, scale).bare_if_undrawn(axis))
 }
 
@@ -165,31 +164,23 @@ fn time_text(context: &bind::context::Context, utc: bool, aware: bool, spec: Opt
 /// The `format` Vega's axis carries for `axis.labels.format`
 /// (`compose_axis_format`, `axis_to_vl`): a d3 or strftime spec, or `None`
 /// where the axis paints through a `labelExpr` and leaves the axis
-/// `format` unset. `quantitative` is the axis's channel type.
-pub fn vega_axis_format(axis: &AxisStyle, quantitative: bool) -> Result<Option<String>, String> {
-    let composed = axis.ruler.is_some() || axis.tick_label.is_some() || axis.labels.expr.is_some();
-    axis.labels.format.as_ref().map_or(Ok(None), |slot| slot_format(slot, composed, quantitative))
-}
-
-/// [`vega_axis_format`] for one slot; `composed` is whether a ruler, a
-/// `tick_label` ladder or an authored `labels.expr` paints the labels, which
+/// `format` unset. A ruler, a `tick_label` ladder or an authored `labels.expr`
 /// leaves the slot's spec as the axis `format` whatever its affix.
-pub fn slot_format(slot: &ResolvedFormat, composed: bool, quantitative: bool) -> Result<Option<String>, String> {
-    let native = matches!(slot.spec.as_str(), "bytes" | "duration");
-    let spec = (!native).then(|| slot.spec.clone());
+pub fn vega_axis_format(axis: &AxisStyle) -> Result<Option<String>, String> {
+    let Some(slot) = &axis.labels.format else { return Ok(None) };
+    if matches!(slot.spec.as_str(), "bytes" | "duration") {
+        return Ok(None);
+    }
+    let composed = axis.ruler.is_some() || axis.tick_label.is_some() || axis.labels.expr.is_some();
+    let spec = Some(slot.spec.clone());
     if composed {
         return Ok(spec);
     }
     if !slot.prefix.is_empty() || !slot.suffix.is_empty() {
         return Ok(None);
     }
-    let is_time = d3rs::format_spec::is_time_format(&slot.spec);
-    let symbol = quantitative && !is_time && !native && d3rs::format::parse_parts(&slot.spec)?.symbol;
-    let si = !is_time && !native && d3rs::format::parse_parts(&slot.spec)?.type_ == 's';
-    if native || symbol || (slot.notation.is_some() && si) {
-        return Ok(symbol.then(|| slot.spec.clone()));
-    }
-    Ok(spec)
+    let si = !d3rs::format_spec::is_time_format(&slot.spec) && d3rs::format::parse_parts(&slot.spec)?.type_ == 's';
+    Ok(spec.filter(|_| !(slot.notation.is_some() && si)))
 }
 
 /// The labeled axis group Vega draws around an axis's ticks, labels and
@@ -225,6 +216,7 @@ pub fn axis_group(context: &bind::context::Context,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::bind::formats::ResolvedFormat;
 
     fn describe(scale: CaptionScale, title: Option<&str>) -> String {
         let caption = AxisCaption { title: title.map(String::from), scale, bare: false };
@@ -317,13 +309,13 @@ mod tests {
         (axis.ruler, axis.tick_label, axis.labels.expr) = (None, None, None);
         let slot = |spec: &str| ResolvedFormat { spec: spec.into(), ..ResolvedFormat::default() };
         axis.labels.format = Some(slot(",.0f"));
-        assert_eq!(vega_axis_format(&axis, true).unwrap().as_deref(), Some(",.0f"));
+        assert_eq!(vega_axis_format(&axis).unwrap().as_deref(), Some(",.0f"));
         axis.labels.format = Some(ResolvedFormat { prefix: "EUR ".into(), ..slot(",.0f") });
-        assert_eq!(vega_axis_format(&axis, true).unwrap(), None);
+        assert_eq!(vega_axis_format(&axis).unwrap(), None);
         axis.labels.format = Some(slot("bytes"));
-        assert_eq!(vega_axis_format(&axis, true).unwrap(), None);
+        assert_eq!(vega_axis_format(&axis).unwrap(), None);
         axis.labels.format = Some(slot("$,.0f"));
-        assert_eq!(vega_axis_format(&axis, true).unwrap().as_deref(), Some("$,.0f"));
+        assert_eq!(vega_axis_format(&axis).unwrap().as_deref(), Some("$,.0f"));
     }
 
 

@@ -568,6 +568,8 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
     let color_for = {
         let color_of = color_of.clone();
         let note = note.clone();
+        // A theme that tells series apart by pattern repeats its palette, so a value past its free colors reuses one.
+        let patterned = r.pattern.is_some();
         Value::from_function(
             move |value: Value, rest: Rest<Value>| -> Result<Value, Error> {
                 if rest.len() > 1 {
@@ -575,7 +577,7 @@ pub fn render(r: &Chart, job: &Job, book: &measure::shaped::FontBook) -> Result<
                 }
                 let column = column_arg("color_for", rest.first())?;
                 let value = py_str(&value);
-                let (color, _) = color_of(value.clone(), column.as_ref(), false)?;
+                let (color, _) = color_of(value.clone(), column.as_ref(), patterned)?;
                 note(&column, &value, &color);
                 Ok(Value::from(color))
             },

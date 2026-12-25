@@ -1,0 +1,3 @@
+kind: Fixes
+body: A date color key labels its ticks as a date axis does, with the month and year on one line (`Apr 2005`, `May`, `Jun`), instead of a full date on every tick.
+time: 2026-12-24T08:46:16.370776-08:00

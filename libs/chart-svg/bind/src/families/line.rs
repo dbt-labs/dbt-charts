@@ -418,9 +418,15 @@ pub(crate) fn wide_series(y: &Option<Columns>) -> bool {
     matches!(y, Some(Columns::Many(measures)) if measures.len() > 1)
 }
 
+/// Labels on the last points alone are a line's end values: one set, which votes its format once wherever it prints.
+fn reads_ends(base: &board_model::style::marks::MarkLabelsBase) -> bool {
+    base.field.is_none() && base.format.is_none() && matches!(&base.visible, Engine::Value(LabelVisible::Anchors(anchors)) if anchors.as_slice() == [LabelAnchor::Last])
+}
+
 /// A colored line's series named on an endpoint rail, at the value each ends on, where the engine draws one
 /// ([`Placed::rail_wanted`]); any other legend keeps its legend, which the plot's layout places or refuses by name.
-fn rail_of(lines: &Lines, placed: &Placed<'_>, run: &RunResult, field: Option<&str>, every_point_labeled: bool) -> Result<Option<bound::Rail>, Diagnostic> {
+fn rail_of(lines: &Lines, placed: &Placed<'_>, run: &RunResult, field: Option<&str>, labels: Option<&PointLabelsStyle>) -> Result<Option<bound::Rail>, Diagnostic> {
+    let every_point_labeled = labels.is_some_and(|labels| labels_unplaced(labels) && !matches!(labels.base.visible, Engine::Value(LabelVisible::Anchors(_))));
     let context = placed.context;
     // A single series has no legend and nothing to name.
     if lines.legends.is_empty() {
@@ -456,6 +462,21 @@ fn rail_of(lines: &Lines, placed: &Placed<'_>, run: &RunResult, field: Option<&s
             ends.push(end);
         }
     }
+    // Where the author labels the last points, the rail prints those labels: the same set, in the same format.
+    let axis_shown = lines.axis_styles.y[0].labels.is_some();
+    if labels.is_some_and(|labels| reads_ends(&labels.base)) && !stacked {
+        let voted = y_axis.format.end_values(&ends.iter().chain(&early).map(|end| end.anchor).collect::<Vec<_>>(), axis_shown)?;
+        for end in ends.iter_mut().chain(&mut early) {
+            end.value = voted.paint_label(&context.number_locale, end.anchor)?;
+            end.alone.clone_from(&end.value);
+        }
+    } else {
+        // Where a legend takes the names, the values left at the ends print as the line's value labels do.
+        let printed = y_axis.format.label_fallback(Some(&ends.iter().map(|end| end.anchor).collect::<Vec<_>>()), false, axis_shown)?.0;
+        for end in &mut ends {
+            end.alone = printed.paint_label(&context.number_locale, end.anchor)?;
+        }
+    }
     // A fold's series are measures, which no legend view hides and no description names (`LegendView::of`, `rail_announces`).
     let (field, toggle) = match field {
         Some(field) => (Some(field.to_string()), lines.legends.first().and_then(|legend| legend.toggle.clone())),
@@ -463,7 +484,7 @@ fn rail_of(lines: &Lines, placed: &Placed<'_>, run: &RunResult, field: Option<&s
     };
     // Auto value labels print every point's value, so the rail names its series alone (`rail_has_value`).
     let direct = placed.direct_key()?;
-    Ok(Some(bound::Rail { below: false, shows_values: !stacked && !every_point_labeled, keyed: true, cascade: lines.cascade, toggle, field, label_offset: direct.offset, strip_height: direct.height, font: direct.font, more_ink: crate::derived::secondary_ink(placed.style)?, page_runtime: run.env.page_runtime, ends, early }))
+    Ok(Some(bound::Rail { below: false, shows_values: !stacked && !every_point_labeled, values_only: false, keyed: true, cascade: lines.cascade, toggle, field, label_offset: direct.offset, strip_height: direct.height, font: direct.font, more_ink: crate::derived::secondary_ink(placed.style)?, page_runtime: run.env.page_runtime, ends, early }))
 }
 
 
@@ -529,8 +550,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
     let base = &labels.base;
     // Labels on every mark printing the measure are a run.
     let run = base.visible == Engine::Value(LabelVisible::All) && base.field.is_none();
-    // Labels on the last points alone are a line's end values: one set.
-    let reads_ends = base.field.is_none() && base.format.is_none() && matches!(&base.visible, Engine::Value(LabelVisible::Anchors(anchors)) if anchors.as_slice() == [LabelAnchor::Last]);
+    let reads_ends = reads_ends(base);
     let field_is_text = base.field.as_ref().is_some_and(|field| crate::value_labels::field_is_text(rows, field));
     let mut sites = Vec::new();
     // A color or a list `y:` labels every datum in row order, each series' marks interleaved as its rows are; one series
@@ -598,7 +618,7 @@ pub(crate) fn line_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, datums
         }
         let row = &rows[datum.row.0];
         let text = match &base.field {
-            Some(field) => crate::value_labels::field_text(row.get(field), field, field_is_text, |number| format.paint_label(locale, number).map_err(String::from)).map_err(Diagnostic::refused)?,
+            Some(field) => crate::value_labels::field_text(row.get(field), field, field_is_text, |number| format.own_letters().paint_label(locale, number).map_err(String::from)).map_err(Diagnostic::refused)?,
             None => Some(format.paint_label(locale, value(datum))?),
         };
         let digits = if field_is_text { None } else { text.as_deref().and_then(crate::formats::DigitRun::of) };
@@ -783,7 +803,7 @@ pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &P
         let (text, described) = if datum.defined {
             let row = &rows[datum.row.0];
             let text = match &base.field {
-                Some(field) => crate::value_labels::field_text(row.get(field), field, field_is_text, paint).map_err(Diagnostic::refused)?.unwrap_or_default(),
+                Some(field) => crate::value_labels::field_text(row.get(field), field, field_is_text, |number| format.as_ref().unwrap_or(&labeled).own_letters().paint_label(locale, number).map_err(String::from)).map_err(Diagnostic::refused)?.unwrap_or_default(),
                 None => paint(datum.y1)?,
             };
             (text, aria(datum, row)?)
@@ -815,6 +835,7 @@ pub(crate) fn layer_labels(labels: &PointLabelsStyle, placed: &Placed<'_>, p: &P
         family: face.family,
         features: face.features,
         size: face.size,
+        untied: tied.then(|| face.ink.clone()),
         ink: if tied { bound::LabelInk::Series } else { face.ink },
         neutral: placed.label_ink()?,
         board_ink: placed.ink().map(str::to_string),
@@ -1040,6 +1061,12 @@ pub(crate) fn line_style(marks: &LineChartMarksStyle, ordered: bool) -> Result<L
         _ => None,
     };
     pointed(LineStyle { connect: ordered || matches!(line.connect, Engine::Value(true)), band_step: matches!(line.connect, Engine::Value(false)).then_some(bound::BandStep { dated: false, disconnected: true, share: line.disconnected_width, cap: line.disconnected_cap }), unfit_dash, ..read_stroke(&stroke, shape_curve(line.curve), line.halo_pad, (LineCap::Round, LineJoin::Round))? }, &marks.point)
+}
+
+/// Whether an overlapping area is one band over its layers: no `color:`, `pattern:` or several `y:` columns splits it, and no
+/// pile stacks it. A theme that binds `palettes.fill_category` paints such a band the ladder's lightest rung (`hollowed`).
+pub(crate) fn lone_band(fields: &CartesianChartFields, pattern_field: Option<&str>, layered: bool, piled: bool) -> bool {
+    layered && !piled && series_color(fields, pattern_field).is_none() && !wide_series(&fields.y)
 }
 
 /// The field that splits a chart's series: its `color:`, else (`pattern_series`) its `pattern:` where that names neither axis, so the
@@ -1587,11 +1614,15 @@ pub(crate) fn plotted(
     // `resolve_pattern`, then the palette every series paints in the pattern's one ink (`inked_palette`).
     let pattern_style = (&placed.style.charts.area.pattern, placed.own.charts.area.pattern.color.as_ref());
     // A theme binding `palettes.fill_category` patterns an area that authors no `pattern:` by its series.
-    let identity = if kind.is_line() { None } else { crate::pattern::identity_series(placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY), pattern_field, authored_color, &drawn_axes(fields), fold.is_some(), 0) };
+    let fill_bound = placed.style.palettes.contains_key(crate::pattern::FILL_CATEGORY);
+    let identity = if kind.is_line() { None } else { crate::pattern::identity_series(fill_bound, pattern_field, authored_color, &drawn_axes(fields), fold.is_some(), 0) };
+    // A lone band has no series column: its pattern is the ladder's alone, over no rows.
+    let band = fill_bound && !kind.is_line() && lone_band(fields, pattern_field, !layers.is_empty(), pile.is_some());
+    let identity = identity.or(band.then_some(WIDE_LABEL_FIELD));
     let canvas_hex = cartesian::hex(derived.frame.canvas);
     let pattern = match (pattern_field, identity) {
         (Some(field), _) => Some(cartesian::plane_pattern(placed, dataset, (field, authored_color), pattern_style, &canvas_hex)?),
-        (None, Some(series)) => Some(cartesian::identity_pattern(placed, fold.is_none().then_some(dataset), series, pattern_style, &canvas_hex)?),
+        (None, Some(series)) => Some(cartesian::identity_pattern(placed, (fold.is_none() && !band).then_some(dataset), series, pattern_style, &canvas_hex)?),
         (None, None) if kind.is_line() => None,
         (None, None) => authored_color.map(|field| cartesian::pinned_pattern(placed, field, pattern_style, &canvas_hex)).transpose()?.flatten(),
     };
@@ -1783,7 +1814,7 @@ pub(crate) fn plotted(
     }).collect::<Result<_, Diagnostic>>()?;
     let queried_cells = decode(context, unfilled)?.keys(y_field)?.iter().map(value).collect::<Result<Vec<_>, _>>()?;
     // The zero verdict is decided over every row the query returned, a held view's hidden ones too, so a view of one series far from
-    // zero does not float the axis (`legend_view::refit`); the domain spans the rows the view shows.
+    // zero does not float the axis; the domain spans the rows the view shows.
     let queried_whole: Vec<f64> = queried_cells.iter().copied().flatten().collect();
     let queried: Vec<f64> = queried_cells
         .into_iter()
@@ -2013,7 +2044,7 @@ pub(crate) fn plotted(
     // A base with no row has no values to read, so the layers' stand for them.
     let held_by_layers: Vec<f64> = layer_values.iter().flatten().flatten().copied().filter(|_| source.rows.is_empty()).collect();
     let verdict_values: Vec<f64> = queried_whole.iter().chain(&held_by_layers).chain(&annotated_ys).copied().collect();
-    // A narrowing view refits the axis over the rows it shows alone (`legend_view::refit`): a y annotation off that domain draws nothing.
+    // A narrowing view refits the axis over the rows it shows alone: a y annotation off that domain draws nothing.
     let domain_values: Vec<f64> = shared.iter().chain(annotated_ys.iter().filter(|_| !narrows)).copied().collect();
 
     // A normalized pile's axis is a share axis whatever format the author wrote (`pin_normalize_axis_format`); its
@@ -2156,7 +2187,7 @@ pub(crate) fn plotted(
         }
     };
     // A held view that shows one value refits to a flat ladder with no pin, so Vega's own scale stands: its implicit zero, niced over
-    // `[min(v, 0), max(v, 0)]` (`legend_view::refit` over a flat extent).
+    // `[min(v, 0), max(v, 0)]`.
     let mut implicit_zero = false;
     if narrows && y_axis.domain.min.is_none() && y_axis.domain.max.is_none() && y_axis.domain.authored.is_none() {
         if let [value] = queried.iter().copied().fold(Vec::<f64>::new(), |mut distinct, v| { if !distinct.contains(&v) { distinct.push(v); } distinct })[..] {
@@ -2192,14 +2223,20 @@ pub(crate) fn plotted(
     let Some(board_model::chart::ChartQuery::Hoisted(query)) = &fields.shared.base.query else {
         return Err(diag::err_internal("a cartesian chart reaches bind with its query hoisted"));
     };
-    // The runtime gathers the marks sharing one x header into a card (`collectMatchingMarks`), so the value's unit prints a row
-    // per series and per layer on the base's format there, and a pile's total; a panel's marks carry no header and each stands
-    // alone. A share is a unit of its own, and each numeric `tooltip:` column prints one row per gathered series: one row reads
+    // The runtime gathers the marks of one plot sharing one x header into a card (`collectMatchingMarks`), so the value's
+    // unit prints a row per series (a panel's own, under `multiples:`) and per layer on the base's format there, and a pile's
+    // total. A share is a unit of its own, and each numeric `tooltip:` column prints one row per gathered series: one row reads
     // as prose, several as a column.
-    let gathered = if fields.multiples.is_some() { 1 } else { seated.len().max(1) };
-    let base_layers = if fields.multiples.is_some() { 0 } else { layers.iter().zip(&declared).filter(|(layer, declared)| !layer_axis::has_own_format(**layer, declared.as_ref())).count() };
-    let register = hover_register(gathered + base_layers + usize::from(piled.is_some() && fields.multiples.is_none()));
-    let tooltip_format = p.tooltip_format(context, register, &drawn)?;
+    let gathered = if fields.multiples.is_some() {
+        partition.panels.iter().map(|panel| panel.rows.iter().map(|&row| of_row[row]).collect::<std::collections::HashSet<_>>().len()).max().unwrap_or(0).max(1)
+    } else {
+        seated.len().max(1)
+    };
+    let base_layers = layers.iter().zip(&declared).filter(|(layer, declared)| !layer_axis::has_own_format(**layer, declared.as_ref())).count();
+    let register = hover_register(gathered + base_layers + usize::from(piled.is_some()));
+    // The measure's recorded places are a value's digits, never a tick's.
+    let written = crate::rows::recorded_places(&source.cell_text, &y_fields);
+    let tooltip_format = p.placed.recorded_hover(p.tooltip_format(context, register, &drawn)?, written);
     if tooltip_format.spec.is_empty() {
         return Err(diag::err_internal("a plotted chart's tooltip format resolves to a spec (the engine paints no hover text without one)"));
     }
@@ -2267,55 +2304,24 @@ pub(crate) fn plotted(
             let span = piled
                 .as_ref()
                 .map(|piled| piled.stack.span(seated[slot], piled.columns[row]));
-            if let (Some(piled), Some([start, end])) = (&piled, span) {
+            if let (Some(piled), Some(_)) = (&piled, span) {
                 // A normalized pile's hover opens on the segment's share and, like a zero pile's, closes on the column's
                 // total; a centered one has no group sum.
                 let mode = piled.stack.mode();
                 if mode == StackMode::Normalize {
-                    entries.splice(0..0, crate::stack::share_entry(context, [start, end])?);
+                    entries.splice(0..0, piled.stack.share_entry(context, seated[slot], piled.columns[row])?);
                 }
                 if let Some(total) = piled.stack.hover_total(piled.columns[row]) {
                     entries.push(TooltipEntry::total(tooltip_format.paint_hover(locale, total)?));
                 }
             }
-            if fields.multiples.is_some() {
-                // A panel's marks carry Vega-Lite's own description: one `title: value` row per channel, the x, the y, the
-                // series, then the extras, with no share or total; `StructuredTooltipFeature` does not apply under `multiples:`.
-                let x_text = match (&x.at[row], &x.scale) {
-                    (Some(Pos::Time(_)), ScaleKind::Time(domain)) if domain.is_lone() => crate::rows::row_str(&dataset.rows[row], x_field),
-                    (Some(Pos::Time(instant)), ScaleKind::Time(domain)) => crate::temporal::default_time_unit_text(context, instant.date, domain.unit).map_err(diag::err_internal)?,
-                    // A number x the query declares a format for reads as its hover header.
-                    (Some(Pos::Num(_)), _) if p.x_declared.is_some() => x.header[row].clone(),
-                    // Any other x reads as its raw cell: an ordinal date's header is a formatted bucket, not what the cell holds.
-                    _ => crate::rows::row_str(&dataset.rows[row], x_field),
-                };
-                let mut rows = vec![TooltipEntry { title: p.x_title.clone(), value: x_text }];
-                if let Some(y) = y {
-                    rows.push(TooltipEntry { title: p.y_hover.clone(), value: tooltip_format.paint_hover(locale, y)? });
-                }
-                if let Some(name) = name_of(slot) {
-                    // A wide fold names its series by its label column's title, the measure as written.
-                    let (title, name) = match (&strip_color_title, &fold) {
-                        (None, Some(fold)) => (described_title(WIDE_LABEL_FIELD)?, fold.series[seated[slot]].key.as_str()),
-                        _ => (strip_color_title.clone().expect("a colored series has its field's title"), name),
-                    };
-                    rows.push(TooltipEntry { title, value: name.to_string() });
-                }
-                if y.is_some() {
-                    rows.extend(extras.entries(context, &dataset.rows[row], &dataset.schema, locale)?);
-                }
-                entries = rows;
-            }
-            let mut heads = Vec::new();
-            if fields.multiples.is_none() {
-                heads.push(TooltipHeader::plain(x.header[row].clone()));
-                if let Some(name) = name_of(slot) {
-                    heads.push(TooltipHeader::series(name.to_string()));
-                    heads.push(TooltipHeader::rank(listed.iter().position(|s| *s == slot).expect("every series is listed")));
-                } else if !layers.is_empty() {
-                    // A layered hover names every series, the base's by its measure's title like a layer's by its name.
-                    heads.push(TooltipHeader::series(p.y_hover.clone()));
-                }
+            let mut heads = vec![TooltipHeader::plain(x.header[row].clone())];
+            if let Some(name) = name_of(slot) {
+                heads.push(TooltipHeader::series(name.to_string()));
+                heads.push(TooltipHeader::rank(listed.iter().position(|s| *s == slot).expect("every series is listed")));
+            } else if !layers.is_empty() {
+                // A layered hover names every series, the base's by its measure's title like a layer's by its name.
+                heads.push(TooltipHeader::series(p.y_hover.clone()));
             }
             Ok(Datum {
                 x: x.at[row].clone().expect("a drawn row is placed"),
@@ -2513,9 +2519,10 @@ pub(crate) fn plotted(
             // A layer's own format, voted over its own values, is the format its hover prints in.
             let own_values: Vec<f64> = values.iter().flatten().copied().collect();
             let own_format = layer_axis::own_format(context, &p, *layer, declared[layer_no].as_ref(), hover_register(1), &own_values)?;
-            let layer_format = own_format.clone().unwrap_or_else(|| tooltip_format.clone());
+            let layer_written = crate::rows::recorded_places(&layer_ds[layer_no].cell_text, layer.base().y.as_deref().as_slice());
+            let layer_format = p.placed.recorded_hover(own_format.clone().unwrap_or_else(|| tooltip_format.clone()), layer_written);
             // A layer's value labels fall back on the format its axis reads in, as the main mark's do: its own, else the base's.
-            let label_format = own_format.unwrap_or_else(|| y_axis.format.clone());
+            let label_format = own_format.unwrap_or_else(|| y_axis.format.clone()).recorded(layer_written);
             // The hover names the row's color value after the layer where its color splits it into several series (`layer_series_text`).
             // The layer's own legend names a gradient's values, so its hover does not.
             let promoted = matches!(of, layers::LayerSeries::ByValue { values, gradient: false, .. } if values.len() > 1);
@@ -2602,7 +2609,7 @@ pub(crate) fn plotted(
                     let describe = |datum: &Datum, row: &serde_json::Map<String, serde_json::Value>| described.then(|| layers::layer_caption(x_title, datum, || crate::rows::row_str(row, layer_x_field), name)).transpose();
                     let labels = super::bar::layer_value_labels(context, &super::bar::LayerLabelsOf { prelude: &p, run, rows: &ds.rows, datums: &datums, describe: &describe, locale, format: &label_format }, bar_layer, &bar)?;
                     let bars = bound::BarStyle { double_stroke: radius > 0.0 && !ranged, ranged, radius, link_open: layer_open, band_width, time, numeric: layer_numeric_bars(&x, at, ds.rows.len(), &bar), labels, ..super::bar::plain_bar_style(&bar)? };
-                    (Mark::BarLayer(bound::BarLayerMark { bars, split: matches!(of, layers::LayerSeries::ByValue { .. }), clip: bar_clip }), (None, false))
+                    (Mark::BarLayer(Box::new(bound::BarLayerMark { bars, split: matches!(of, layers::LayerSeries::ByValue { .. }), clip: bar_clip })), (None, false))
                 }
                 (Drawn::Line(_), _) => unreachable!("a line layer draws lines"),
             };
@@ -2666,13 +2673,13 @@ pub(crate) fn plotted(
                 .map(|(_, series, anchor)| {
                     let fill = claimed.series[series].paint.rgba();
                     let ink = layers::companion_for_fill(&cartesian::hex(fill), &rail_palette, &companions);
-                    Ok(bound::RailEnd { series, anchor, value: cartesian::rail_text(context, &y_axis, anchor)?, ink: color::parse_css_color(&ink).map_err(diag::err_internal)? })
+                    Ok(bound::RailEnd { series, anchor, value: cartesian::rail_text(context, &y_axis, anchor)?, alone: String::new(), ink: color::parse_css_color(&ink).map_err(diag::err_internal)? })
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
             // A pile cascades its layered rail over the stack's own range, each end anchored at its raw value.
             let cascade = piled.as_ref().map(|piled| crate::stack::stacked_cascade_bounds(piled.stack.mode() == StackMode::Normalize, piled.stack.tallest()));
             let direct = placed.direct_key()?;
-                    Ok(bound::Rail { below: false, shows_values: false, keyed: false, cascade, toggle: None, field: Some("__label".to_string()), label_offset: direct.offset, strip_height: direct.height, font: direct.font, more_ink: crate::derived::secondary_ink(placed.style)?, page_runtime: run.env.page_runtime, ends, early: Vec::new() })
+                    Ok(bound::Rail { below: false, shows_values: false, values_only: false, keyed: false, cascade, toggle: None, field: Some("__label".to_string()), label_offset: direct.offset, strip_height: direct.height, font: direct.font, more_ink: crate::derived::secondary_ink(placed.style)?, page_runtime: run.env.page_runtime, ends, early: Vec::new() })
             })
             .transpose()?;
         // Under `multiples:` the rail is off and one legend above the panels names the base and each layer.
@@ -2710,20 +2717,21 @@ pub(crate) fn plotted(
         (Mark::Areas(area), _) if area.total.is_some() => {
             let total = area.total.as_ref().expect("matched above");
             let piled = piled.as_ref().expect("a total_label is bound on a zero pile");
-            let totals = total_labels(total, placed, &p, &datums, piled, &row_panels_of(&partition.panels, dataset.rows.len()), &y_axis.format, locale)?;
+            let totals = total_labels(total, placed, &p, &datums, piled, &row_panels_of(&partition.panels, dataset.rows.len()), &y_axis.format.recorded(written), locale)?;
             Mark::Areas(bound::AreaStyle { edge: LineStyle { labels: Some(totals), ..area.edge.clone() }, ..area })
         }
         (Mark::Lines(style), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
             let stepped = style.band_step.is_some() || matches!(style.curve, d3rs::shape::Curve::Step | d3rs::shape::Curve::StepBefore | d3rs::shape::Curve::StepAfter);
-            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
+            let bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &y_axis.format.recorded(written), &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed, style.width, style.point_size, !stepped, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
             let mut bound_labels = bound::LineLabels { right, ..bound_labels };
             rest_in_themed_ink(&mut bound_labels, placed);
             Mark::Lines(LineStyle { labels: Some(bound_labels), ..style })
         }
         (Mark::Areas(area), Some(labels)) => {
             let right = axis_styles.y.first().is_some_and(|axis| axis.side == bound::Side::Right);
-            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, if normalized { &unpinned_format } else { &y_axis.format }, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
+            let measure_format = if normalized { &unpinned_format } else { &y_axis.format }.recorded(written);
+            let mut bound_labels = line_labels(labels, placed, &datums, &dataset.rows, &measure_format, &p, &drawn, locale, (fields.color.is_some() || wide_series(&fields.y), railed && !area.stacked && !layered_rail, area.edge.width, area.edge.point_size, false, run.env.page_runtime), &row_panels_of(&partition.panels, dataset.rows.len()), &|datum| y_values[datum.row.0].unwrap_or(datum.y1), crate::value_labels::Reading::Line)?;
             // A normalized pile's labels read the format the axis had before its `.0%` pin: the raw value, as the resolve fallback does.
             // A pile's rail prints no values and a layered rail names the layers, so neither takes the last label's place (`rail_has_value`).
             // A pile's subtotals do not read as values, so only an authored position labels them.
@@ -2835,7 +2843,7 @@ pub(crate) fn plotted(
         }), pair, dated)?,
         None => None,
     };
-    let support = fields.support_table.as_ref().map(|table| crate::support_table::bind(context, table, support_style, crate::support_table::Site { chart_id: placed.public_id, category_axis: crate::support_table::CategoryAxis::Horizontal, stacked: pile.is_some(), link_open: board_model::primitives::LinkOpen::Page, fonts: &placed.style.fonts, ribbon_rows: false, stage_ink: None, prefold: fold.as_ref().map(|_| (&source.rows[..], y_fields.len())) }, &dataset.rows, &p, &y_fields, &header_inks, board, query, color_field, &x, &series, pile_order.as_deref().map_or(crate::support_table::SeriesOrder::LastYAscending, crate::support_table::SeriesOrder::Baseline), strip_color_title, None)).transpose()?;
+    let support = fields.support_table.as_ref().map(|table| crate::support_table::bind(context, table, support_style, crate::support_table::Site { chart_id: placed.public_id, category_axis: crate::support_table::CategoryAxis::Horizontal, stacked: pile.is_some(), link_open: board_model::primitives::LinkOpen::Page, fonts: &placed.style.fonts, ribbon_rows: false, stage_ink: None, prefold: fold.as_ref().map(|_| (&source.rows[..], y_fields.len())), cell_text: if fold.is_some() { &source.cell_text } else { &dataset.cell_text } }, &dataset.rows, &p, &y_fields, &header_inks, board, query, color_field, &x, &series, pile_order.as_deref().map_or(crate::support_table::SeriesOrder::LastYAscending, crate::support_table::SeriesOrder::Baseline), strip_color_title, None)).transpose()?;
     let percent_reads_raw = (matches!(kind, Kind::Area) && normalized && unpinned_format.spec.contains('%')).then(|| {
         let measures = wide.as_ref().map_or_else(|| y_field.to_string(), |wide| wide.measures.join(", "));
         let panels: Vec<&[usize]> = partition.panels.iter().map(|panel| panel.rows.as_slice()).collect();
@@ -3403,7 +3411,7 @@ fn number_x(family: &str, p: &Prelude<'_>, placed: &Placed<'_>, xs: &[Key], base
         };
         let target = cartesian::count(&p.x_ladder)?.unwrap_or(Count::Auto).target();
         let rungs = format
-            .label_unbaked(context, &context.number_locale, d3rs::ticks::vega_ticks(all_lo, all_hi, target, p.x_ladder.min_step()), &labeling, false)?
+            .label_unbaked(context, &context.number_locale, d3rs::ticks::vega_ticks(all_lo, all_hi, target, p.x_ladder.min_step()), &labeling)?
             .into_iter()
             .map(|rung| Ok(bound::Rung { value: along(rung.value).map_err(&internal)?, ..rung }))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
@@ -3528,7 +3536,7 @@ pub(crate) fn bind_plotted(
         let rail = match lines.layered_rail.take() {
             Some(rail) => Some(rail),
             None if rail_off || (layered && !lines.declined_rail) || fields.multiples.is_some() => None,
-            None => rail_of(&lines, placed, run, series_color(fields, pattern_field), drawn.is_some_and(|labels| labels_unplaced(labels) && !matches!(labels.base.visible, Engine::Value(LabelVisible::Anchors(_)))))?,
+            None => rail_of(&lines, placed, run, series_color(fields, pattern_field), drawn)?,
         };
         let railed = rail.is_some();
         let frame = lines.derived.frame.clone();

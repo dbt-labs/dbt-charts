@@ -1,0 +1,5 @@
+kind: Features
+body: Table headers can explain columns with `description`, overriding dbt descriptions inherited through unchanged column references.
+time: 2026-12-10T18:52:55.2116-08:00
+custom:
+    Feature: table_column_descriptions

@@ -78,7 +78,7 @@ def test_pie_reads_share_then_value_and_no_total():
     chart = {"type": "pie", "theta": "user_count", "color": "plan"}
     labels = _render_pie(chart, _PIE_DATA)
     row = next(lb for lb in labels if f"{ROLE_HEADER_SWATCHED}starter_monthly" in lb)
-    assert "%: 72%" in row, row
+    assert "%: 72.0%" in row, row
     assert "User count: 8.5" in row, row
     assert ROLE_TOTAL not in row, row
     assert "Σ" not in row, row

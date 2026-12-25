@@ -12,6 +12,7 @@ pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_a
     let background = leaf(style.background.as_ref(), "style.background")?.as_str();
     let highlight = leaf(style.comments.highlight.as_ref(), "style.comments.highlight")?.as_str();
     let highlight_new = leaf(style.comments.highlight_new.as_ref(), "style.comments.highlight_new")?.as_str();
+    let muted = leaf(model_core::first_set(style.fonts.get("secondary").map(|font| font.color.as_ref())), "style.fonts.secondary.color")?.as_str();
     Ok(Attrs::new()
         .set("preserveAspectRatio", "xMinYMin meet")
         .set("style", "display: block;")
@@ -24,6 +25,7 @@ pub fn root_attrs(style: &StylePatch, family: &str, page_title: &str, rendered_a
         .set("data-dbt-comment-highlight", highlight)
         .set("data-dbt-comment-highlight-new", highlight_new)
         .set("data-dbt-page-background", background)
+        .set("data-dbt-muted-color", muted)
         .set_if(cut_notice.is_some(), "data-dbt-truncated-notice", cut_notice.unwrap_or_default())
         .set("aria-label", page_title)
         .set_if(live, "data-dbt-flow-box", ""))

@@ -366,7 +366,7 @@ pub fn late_labels(plot: &bound::Plane, panel: usize, size: Size, (book, chart_i
     }).collect());
     let area = point_area(plot, size)?;
     let radius = |datum: &Datum| VegaSymbol::radius(style.patches.get(&datum.row.0).and_then(|patch| patch.size).unwrap_or_else(|| area_of(area, sizes.as_ref(), datum)));
-    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Points { group: crate::plot::rules::labels_group(plot) }, drawn: true, labeled_only: false, radius: &radius, names: crate::plot::line_labels::series_names(plot.series()) };
+    let marks = crate::plot::line_labels::Marks { law: crate::plot::line_labels::Law::Points { group: crate::plot::rules::labels_group(plot) }, drawn: true, labeled_only: false, radius: &radius, one_ink: false, names: crate::plot::line_labels::series_names(plot.series()), inks: None, flanks: false };
     let datums = layer.panels.get(panel).ok_or_else(|| diag::err_internal(format!("no panel {panel}")))?;
     let late = crate::plot::line_labels::plan(context, labels, panel, datums, at, marks, size, fills, match &plot.y()[y_scale].kind {
         ScaleKind::Linear(axis) => Some(axis),
@@ -418,9 +418,7 @@ pub fn layer_dots(plot: &bound::Plane, (layer, panel): (usize, usize), size: Siz
     let dots = datums
         .iter()
         .map(|datum| {
-            // A facet panel's scatter layer over bars may carry Vega-Lite's own description with no heading, which bind wrote whole.
-            let described = datum.tooltip.heads.is_empty() && matches!(plot.panels(), bind::bound::Panels::Grid(_)) && plot.orient() == bind::bound::Orient::Vertical && matches!(plot.x_scale(panel).kind, bind::bound::ScaleKind::Band(_));
-            let label = (!datum.tooltip.heads.is_empty() || !datum.tooltip.entries.is_empty()).then(|| if described { Ok(datum.tooltip.text()) } else { hover_label(plot, panel, datum) }).transpose()?;
+            let label = (!datum.tooltip.heads.is_empty() || !datum.tooltip.entries.is_empty()).then(|| hover_label(plot, panel, datum)).transpose()?;
             let (ring, radius) = light_ring(plot, datum.series, (ring, radius), ground.0);
             let at = dot_at(plot, y_scale, datum, size, pad, unclamped)?;
             let dot = crate::contract::linked(datum.href.as_ref(), style.link_open, layer_point(layer, ring, at, radius, &series_ink(plot, datum.series)?, label.as_deref()).map_err(diag::err_internal)?);

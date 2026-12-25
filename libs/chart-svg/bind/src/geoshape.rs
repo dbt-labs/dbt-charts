@@ -225,7 +225,7 @@ fn bind_tints(id: &ChartId, chart: &GeoshapeChart, run: &RunResult, placed: &Pla
 
 /// `datum_format` over `field`'s `rows`: the format a value-label prints a cell of the column in. The column's declared format
 /// first, then the type default its cells read as, then the board's.
-pub(crate) fn datum_label_format(board: &Board, query: Option<&board_model::ids::QueryId>, placed: &Placed, field: &str, rows: &[Map<String, Value>]) -> Result<crate::formats::ResolvedFormat, Diagnostic> {
+pub(crate) fn datum_label_format(board: &Board, query: Option<&board_model::ids::QueryId>, placed: &Placed, field: &str, rows: &[Map<String, Value>], text: &[column_types::CellRow]) -> Result<crate::formats::ResolvedFormat, Diagnostic> {
     let context = placed.context;
     let aliases = crate::formats::aliases(&placed.style.formats);
     let formats = Formats::new(&context.number_locale, Some(&aliases));
@@ -233,7 +233,7 @@ pub(crate) fn datum_label_format(board: &Board, query: Option<&board_model::ids:
     let cells: Vec<Option<&serde_json::Number>> = rows.iter().map(|row| row.get(field).and_then(Value::as_number)).collect();
     let values: Vec<f64> = cells.iter().flatten().filter_map(|cell| cell.as_f64()).collect();
     let tiers = Tiers { column: declared.as_ref(), inferred: crate::formats::inferred_number_format(field, &cells), ..Tiers::default() };
-    column_format(Kind::Number, tiers, formats, None, Some(Notation::Narrative), &values)
+    Ok(column_format(Kind::Number, tiers, formats, None, Some(Notation::Narrative), &values)?.recorded(crate::rows::recorded_places(text, &[field])))
 }
 
 /// The format a map's color bar or size key prints `field` in ([`crate::legend_numerals::column_key_format`]).
@@ -455,11 +455,14 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
             tooltip_over(&drawn.iter().map(|&(_, n, _)| n).collect::<Vec<_>>())?,
             "style.tooltip.format",
         )?;
+        // A region's own value keeps the places its column records; the key's steps are a scale's.
+        let written = crate::rows::recorded_places(&dataset.cell_text, &[value_field]);
+        let hover = placed.recorded_hover(tooltip.clone(), written);
         let format = column_legend_format(board, query, placed, value_field)?;
         let locale = &context.number_locale;
         let mut regions = Vec::with_capacity(drawn.len());
         for (feature, n, row) in drawn {
-            let value = tooltip.paint_hover(locale, n)?;
+            let value = hover.paint_hover(locale, n)?;
             let patch = region_patch(conditional, Some(row), stroke)?;
             // A tinted region paints its ramp step unless a rule sets its fill.
             let (fill, tint) = match (tints, patch.fill) {
@@ -468,8 +471,8 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
                 (Some(_), None) => (None, Some(n)),
             };
             // The x-ray prints the region's value in its labels' register, where the map draws one.
-            let printed = placed.style.charts.hover_emphasis.details.visible.then(|| tooltip.paint_label(locale, n)).transpose()?;
-            regions.push(Region { feature, fill, tint, category: None, label: describe(feature, tooltip.has_affix(), value), stroke: patch.stroke, value: printed });
+            let printed = placed.style.charts.hover_emphasis.details.visible.then(|| hover.paint_label(locale, n)).transpose()?;
+            regions.push(Region { feature, fill, tint, category: None, label: describe(feature, hover.has_affix(), value), stroke: patch.stroke, value: printed });
         }
         if let Some(tints) = tints {
             // The key lists each step's tint from its lower bound; one value is one step, the ramp's middle, named once. Its fills
@@ -486,9 +489,9 @@ fn bind_choropleth(id: &ChartId, chart: &GeoshapeChart, board: &Board, run: &Run
             };
             let strip = match extent.filter(|_| placed.style.charts.geoshape.strip_key == Some(true)) {
                 Some((lo, hi)) => {
-                    let datum = datum_label_format(board, query, placed, value_field, rows)?;
-                    let end = |value: f64| crate::value_labels::format_mark_label(context, Some(&datum), value, datum.is_house_si()).map_err(diag::err_internal);
-                    Some(StripKey { ends: [end(lo)?, end(hi)?], title: value_title.clone(), base: legend.clone() })
+                    // The strip is a scale along a row: its ends in the color bar's format, spelled as a horizontal axis spells them.
+                    let [low, high] = <[_; 2]>::try_from(crate::legend_numerals::legend_numerals(context, &format, &[lo, hi], false)?).map_err(|_| diag::err_internal("a numeral per end"))?;
+                    Some(StripKey { ends: [low.as_ref().to_string(), high.as_ref().to_string()], title: value_title.clone(), base: legend.clone() })
                 }
                 None => None,
             };

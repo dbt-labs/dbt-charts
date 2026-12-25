@@ -12,7 +12,7 @@ use board_model::style::marks::BarLabelPosition;
 use diagnostic::{diag, Diagnostic};
 use measure::shaped::{self, FontBook};
 use serde_json::Value;
-use scene::{Attrs, Bounds, Node, Role, Shape};
+use scene::{Attrs, Bounds, Node, Role, Shape, Transform};
 
 use crate::contract::{aria_attrs, linked_receded, mark_group, value_label_group, ItemRole};
 use super::constants::LABEL_FIT_LINE_HEIGHT_MULTIPLIER;
@@ -133,17 +133,23 @@ pub fn pattern_ground(on: &LabelOn, neutral: &str, canvas: &str) -> Result<(Stri
     Ok((ink.to_string(), ground.clone()))
 }
 
-/// A label's ground rectangle: its [`label_box`] around the middle of its `ink`, `line` tall a line, grown to the ink's
-/// other lines, kept half a seam inside `mark`. Where the mark cuts one side short, the other side is cut to match, so the label
-/// stays in the middle of its ground.
-fn ground_rect(ink: &Bounds, line: f64, mark: &Bounds, font_size: f64) -> Bounds {
+/// A label's ground rectangle: its [`label_box`] around the middle of its `ink`, kept half a seam inside `mark`. Where the mark
+/// cuts one side short, the other side is cut to match, so the label stays in the middle of its ground.
+fn ground_rect(ink: &Bounds, mark: &Bounds, font_size: f64) -> Bounds {
     let center = ((ink.x1 + ink.x2) / 2.0, (ink.y1 + ink.y2) / 2.0);
     let (w, h) = label_box(ink.x2 - ink.x1, font_size);
-    let h = h + (ink.y2 - ink.y1) - line;
     let half = STACK_EDGE_W / 2.0;
     let reach_x = (w / 2.0).min(center.0 - (mark.x1 + half)).min(mark.x2 - half - center.0);
     let reach_y = (h / 2.0).min(center.1 - (mark.y1 + half)).min(mark.y2 - half - center.1);
     Bounds { x1: center.0 - reach_x, y1: center.1 - reach_y, x2: center.0 + reach_x, y2: center.1 + reach_y }
+}
+
+/// `ground` reaching each edge of `mark` it stands nearer than a label's padding to, so no sliver of a hatch or motif shows
+/// between them. A tile of dots needs none: its knockout covers the dots it touches whole.
+fn without_slivers(ground: Bounds, mark: &Bounds) -> Bounds {
+    let half = STACK_EDGE_W / 2.0;
+    let to = |side: f64, edge: f64| if (edge - side).abs() < LABEL_FIT_PADDING { edge } else { side };
+    Bounds { x1: to(ground.x1, mark.x1 + half), y1: to(ground.y1, mark.y1 + half), x2: to(ground.x2, mark.x2 - half), y2: to(ground.y2, mark.y2 - half) }
 }
 
 fn ground_fill(rect: &Bounds, fill: &str) -> Node {
@@ -152,31 +158,30 @@ fn ground_fill(rect: &Bounds, fill: &str) -> Node {
 
 /// A label's ground: its [`ground_rect`] in `fill`.
 pub fn ground_node(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64) -> Node {
-    ground_fill(&ground_rect(ink, ink.y2 - ink.y1, mark, font_size), fill)
+    ground_fill(&ground_rect(ink, mark, font_size), fill)
 }
 
 /// The canvas a knockout keeps past a dot it removes, so the dot's antialiased edge goes with it.
 const DOT_MARGIN: f64 = 0.5;
 
 /// A mark's tile moved to a new phase: the tile `from` is drawn as `to` (an id [`PatternPlan::phased`] defines) on the mark whose
-/// drawn rectangle is `mark`, `origin` in from the plot's.
+/// drawn rectangle is `mark`.
 pub struct Rephase {
     pub mark: Bounds,
-    pub origin: (f64, f64),
     pub from: String,
     pub shift: (f64, f64),
 }
 
-/// A label's knockout on a mark of `tiling`, its lines `line` tall: the [`ground_node`] rectangle and, over dots, the tile phase that centers the label
+/// A label's knockout on a mark of `tiling`: the [`ground_node`] rectangle and, over dots, the tile phase that centers the label
 /// ([`crate::pattern::Lattice::seat`]) with each touched dot covered whole inside the mark. A mark phased for an earlier label
 /// (`taken`) keeps its phase.
-pub fn knockout_nodes(fill: &str, (ink, line): (&Bounds, f64), mark: &Bounds, font_size: f64, tiling: Option<&Tiling>, taken: Option<(f64, f64)>) -> (Vec<Node>, Option<Rephase>) {
-    let rect = ground_rect(ink, line, mark, font_size);
+pub fn knockout_nodes(fill: &str, ink: &Bounds, mark: &Bounds, font_size: f64, tiling: Option<&Tiling>, taken: Option<(f64, f64)>) -> (Vec<Node>, Option<Rephase>) {
+    let rect = ground_rect(ink, mark, font_size);
+    let Some(tiling) = tiling else { return (vec![ground_fill(&without_slivers(rect, mark), fill)], None) };
     let mut nodes = vec![ground_fill(&rect, fill)];
-    let Some(tiling) = tiling else { return (nodes, None) };
     let (shift, dots) = tiling.lattice.seat(tiling.origin, &rect, mark, ink, taken);
     nodes.extend(dot_covers(&dots, mark, fill));
-    (nodes, Some(Rephase { mark: *mark, origin: tiling.origin, from: tiling.id.clone(), shift }))
+    (nodes, Some(Rephase { mark: *mark, from: tiling.id.clone(), shift }))
 }
 
 /// A `fill` cover over each of `dots`, whole, kept inside the outline of the `mark` they are drawn in.
@@ -432,22 +437,32 @@ pub fn ink_over(canvas: &str, ink: &str, ground: &str) -> Result<String, Diagnos
     Ok(if on_ground(ink)? > on_ground(canvas)? { ink } else { canvas }.to_string())
 }
 
-/// A floating legend wins over a value label it covers. On a vertical bar the label drops down its column to just under
-/// the legend, and on a horizontal one, whose row the legend cannot be cleared along, it goes; either is left out where
-/// it cannot clear the legend above `floor` or where no ink it can take reads against what lies under it. The legend never
-/// moves. `nodes` are the chart's drawn nodes, the labels among them in the legend's own coordinates, and `under` the
-/// marks they are read against, standing `frame` off the labels' own origin.
-pub fn clear_of_floating_legend(nodes: &mut [Node], legend: Bounds, horizontal: bool, floor: f64, canvas: &str, (under, frame): (&[DataMark], (f64, f64))) -> Result<(), Diagnostic> {
+/// A floating legend wins over a value label it covers and never moves. A vertical bar's label drops to just under it, a
+/// horizontal bar's goes; one that cannot clear it above `floor`, reads in no ink there, or whose pattern ground cannot drop
+/// with it inside the bar (on dots, by whole tiles) is left out with its ground. `nodes` are the chart's, the labels among
+/// them in the legend's coordinates; `under` the marks they read against, `frame` off the labels' origin, filled from `defs`.
+pub fn clear_of_floating_legend(nodes: &mut [Node], legend: Bounds, horizontal: bool, floor: f64, canvas: &str, (under, frame, defs): (&[DataMark], (f64, f64), &[Node])) -> Result<(), Diagnostic> {
     for node in nodes {
         match &mut node.shape {
             Shape::Group(children) | Shape::Link(children) => {
-                let labels = node.attrs.get("data-dbt-value-label").is_some();
-                for child in children.iter_mut() {
-                    if labels {
-                        clear_label(child, legend, horizontal, floor, canvas, (under, frame))?;
-                    } else {
-                        clear_of_floating_legend(std::slice::from_mut(child), legend, horizontal, floor, canvas, (under, frame))?;
+                if node.attrs.get("data-dbt-value-label").is_none() {
+                    clear_of_floating_legend(children, legend, horizontal, floor, canvas, (under, frame, defs))?;
+                    continue;
+                }
+                // Each label follows the grounds drawn just before it.
+                let (mut start, mut gone) = (0, Vec::new());
+                for at in 0..children.len() {
+                    if ground_of(&children[at]).is_some() {
+                        continue;
                     }
+                    let (grounds, label) = children[start..=at].split_at_mut(at - start);
+                    if !clear_label(&mut label[0], grounds, legend, horizontal, floor, canvas, (under, frame, defs))? {
+                        gone.extend(start..at);
+                    }
+                    start = at + 1;
+                }
+                for at in gone.into_iter().rev() {
+                    children.remove(at);
                 }
             }
             _ => {}
@@ -465,31 +480,98 @@ fn blank_text(node: &mut Node) {
     }
 }
 
-fn clear_label(node: &mut Node, legend: Bounds, horizontal: bool, floor: f64, canvas: &str, (under, frame): (&[DataMark], (f64, f64))) -> Result<(), Diagnostic> {
+/// A label's ground rectangle ([`ground_fill`]), through the link that may wrap it, as `(x, y, w, h)` to move.
+fn ground_of(node: &Node) -> Option<(f64, f64, f64, f64)> {
+    match &node.shape {
+        Shape::Link(children) if children.len() == 1 => ground_of(&children[0]),
+        Shape::Rect { x, y, w, h, .. } if node.attrs.get("pointer-events") == Some("none") => Some((*x, *y, *w, *h)),
+        _ => None,
+    }
+}
+
+fn drop_ground(node: &mut Node, drop: f64) {
+    match &mut node.shape {
+        Shape::Link(children) => children.iter_mut().for_each(|child| drop_ground(child, drop)),
+        Shape::Rect { y, .. } => *y += drop,
+        _ => {}
+    }
+}
+
+/// The bar a ground at `(x, y, w, h)` stands in and its fill, the ground standing `frame` off the marks' origin.
+fn bar_under<'a>(under: &'a [DataMark], (x, y, w, h): (f64, f64, f64, f64), frame: (f64, f64)) -> Option<(Ink, &'a str)> {
+    let (cx, cy) = (x + w / 2.0 - frame.0, y + h / 2.0 - frame.1);
+    let bar = |mark: &'a DataMark| match mark {
+        DataMark::Box(b) => Some((*b, "")),
+        DataMark::Tinted(inner, fill, _) => match inner.as_ref() {
+            DataMark::Box(b) => Some((*b, fill.as_str())),
+            _ => None,
+        },
+        _ => None,
+    };
+    under.iter().rev().filter_map(bar).find(|(b, _)| b.x1 <= cx && cx <= b.x2 && b.y1 <= cy && cy <= b.y2)
+}
+
+/// The height a tile `fill` names among `defs` repeats by, where it repeats straight down.
+fn tile_height(defs: &[Node], fill: &str) -> Option<f64> {
+    let id = fill.strip_prefix("url(#")?.strip_suffix(')')?;
+    defs.iter().find_map(|node| match node.shape {
+        Shape::Pattern { h, transform: None | Some(Transform::Translate { .. }), .. } if node.attrs.get("id") == Some(id) => Some(h),
+        _ => tile_height(node.children(), fill),
+    })
+}
+
+/// Clears one label of the legend, moving `grounds` (the label's knockout) with it; false where the label is left out, its
+/// grounds with it.
+fn clear_label(node: &mut Node, grounds: &mut [Node], legend: Bounds, horizontal: bool, floor: f64, canvas: &str, (under, frame, defs): (&[DataMark], (f64, f64), &[Node])) -> Result<bool, Diagnostic> {
     if let Shape::Link(children) = &mut node.shape {
-        return children.iter_mut().try_for_each(|child| clear_label(child, legend, horizontal, floor, canvas, (under, frame)));
+        let mut kept = true;
+        for child in children.iter_mut() {
+            kept &= clear_label(child, grounds, legend, horizontal, floor, canvas, (under, frame, defs))?;
+        }
+        return Ok(kept);
     }
-    let Shape::Text { at, bounds: ink, runs } = &mut node.shape else { return Ok(()) };
+    let Shape::Text { at, bounds: ink, runs } = &mut node.shape else { return Ok(true) };
     if runs.is_empty() || ink.x1 >= legend.x2 || ink.x2 <= legend.x1 || ink.y1 >= legend.y2 || ink.y2 <= legend.y1 {
-        return Ok(());
+        return Ok(true);
     }
-    let drop = legend.y2 + LABEL_FIT_PADDING - ink.y1;
+    let mut drop = legend.y2 + LABEL_FIT_PADDING - ink.y1;
+    // The ground's own bar, and the drop that keeps its dot covers on dots: the tile repeats by its height.
+    let bar = grounds.first().and_then(ground_of).and_then(|ground| bar_under(under, ground, frame));
+    if grounds.len() > 1 {
+        match bar.and_then(|(_, fill)| tile_height(defs, fill)) {
+            Some(tile) => drop = (drop / tile).ceil() * tile,
+            None => drop = f64::INFINITY,
+        }
+    }
     if horizontal || ink.y2 + drop > floor {
         blank_text(node);
-        return Ok(());
+        return Ok(false);
     }
     at.1 += drop;
     *ink = Bounds { x1: ink.x1, y1: ink.y1 + drop, x2: ink.x2, y2: ink.y2 + drop };
+    if !grounds.is_empty() {
+        // A cover clipped at the bar's top stood on a dot cut by the bar's edge, which is whole once dropped.
+        let top = bar.map(|(b, _)| b.y1 + frame.1 + STACK_EDGE_W / 2.0);
+        let follows = bar.zip(top).is_some_and(|((b, _), top)| {
+            grounds.iter().filter_map(ground_of).all(|(_, y, _, h)| y + h + drop <= b.y2 + frame.1 && (grounds.len() == 1 || y > top + 1e-6))
+        });
+        if !follows {
+            blank_text(node);
+            return Ok(false);
+        }
+        grounds.iter_mut().for_each(|ground| drop_ground(ground, drop));
+        return Ok(true);
+    }
     let center = ((ink.x1 + ink.x2) / 2.0 - frame.0, (ink.y1 + ink.y2) / 2.0 - frame.1);
     let current = node.attrs.get("fill").expect("a value label carries its fill").to_string();
     let fill = knockout_ink(canvas, &current, under, center)?;
     let ground = ground_at(canvas, under, center)?;
     if dbt_charts_color::wcag_contrast(&fill, &ground).map_err(diag::err_internal)? < LEGIBLE_CONTRAST {
         blank_text(node);
-    } else {
-        node.attrs = std::mem::take(&mut node.attrs).without(&["fill"]).set("fill", &fill);
+        return Ok(false);
     }
-    Ok(())
+    node.attrs = std::mem::take(&mut node.attrs).without(&["fill"]).set("fill", &fill);
+    Ok(true)
 }
 
 /// The least contrast a label that moved onto a new ground keeps with it, or it is left out.
@@ -560,17 +642,7 @@ pub fn label_center(band_x: f64, step: f64, slot: usize, split: bool, anchor: f6
     sub_band_start(band_x, step, slot, split) + anchor
 }
 
-/// A label of several lines on one bar: the ink of all its lines, one line's ink height, and whether this line draws their
-/// one knockout.
-#[derive(Clone, Copy, Debug)]
-pub struct Block {
-    pub ink: Bounds,
-    pub line: f64,
-    pub opens: bool,
-}
-
 /// One label on its bar: where it centers, the bar's drawn width, the label bind decided and the bar's description.
-#[derive(Clone, Copy)]
 pub struct Site<'a> {
     pub center: f64,
     /// The drawn width of the bar the label names.
@@ -594,8 +666,6 @@ pub struct Site<'a> {
     pub tiling: Option<&'a Tiling>,
     /// The bar's series as a left-out warning names it (`line_labels::series_names`).
     pub series: Option<&'a str>,
-    /// The label is one line of a label of several on its bar: they stand on one knockout, which the first line draws.
-    pub block: Option<Block>,
 }
 
 /// One value label placed on its plot: its site, where its mark sits and which side of its anchor it runs, its
@@ -1128,12 +1198,9 @@ pub fn value_labels(labels: &BarLabels, horizontal: bool, sites: &[Site], at: &d
         if let Some((ink, rect)) = held {
             let ground = pattern_ground(on, neutral_outside, canvas)?.1;
             let taken = rephased.iter().find(|done| done.mark == rect).map(|done| done.shift);
-            let (ink, line) = site.block.map_or((ink, ink.y2 - ink.y1), |block| (block.ink, block.line));
-            if site.block.is_none_or(|block| block.opens) {
-                let (grounds, rephase) = knockout_nodes(&ground, (&ink, line), &rect, labels.size, site.tiling, taken);
-                nodes.extend(grounds.into_iter().map(|ground| linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground)));
-                rephased.extend(rephase.filter(|_| taken.is_none()));
-            }
+            let (grounds, rephase) = knockout_nodes(&ground, &ink, &rect, labels.size, site.tiling, taken);
+            nodes.extend(grounds.into_iter().map(|ground| linked_receded(site.href, link_open, site.recede, &["fill", "stroke"], ground)));
+            rephased.extend(rephase.filter(|_| taken.is_none()));
         }
         if labels.dy.is_none() && spot.baseline == "middle" {
             spot.y += optical;
@@ -1174,6 +1241,7 @@ pub fn weight_value(weight: &FontWeightValue) -> Result<Value, Diagnostic> {
 #[cfg(test)]
 mod knockout_tests {
     use super::knockout_ink;
+    use scene::Bounds;
     use crate::plot::annotation::DataMark;
 
     /// Over a dark mark the canvas reads better than the ink; off every mark the ink does.
@@ -1182,6 +1250,18 @@ mod knockout_tests {
         let dark = [DataMark::Tinted(Box::new(DataMark::rect(0.0, 0.0, 10.0, 10.0)), "#10204a".into(), 1.0)];
         assert_eq!(knockout_ink("#ffffff", "#222222", &dark, (5.0, 5.0)).unwrap(), "#ffffff");
         assert_eq!(knockout_ink("#ffffff", "#222222", &dark, (50.0, 5.0)).unwrap(), "#222222");
+    }
+
+    /// On a hatch, a ground leaves either no pattern or at least the label's padding of it to each edge of its mark: a
+    /// narrower gap is a sliver, which the ground takes.
+    #[test]
+    fn a_ground_leaves_no_sliver_of_pattern_to_its_marks_edge() {
+        let half = super::STACK_EDGE_W / 2.0;
+        let ground = |ink: &Bounds, mark: &Bounds| super::knockout_nodes("#fff", ink, mark, 11.0, None, None).0[0].bounds().unwrap();
+        let mark = Bounds { x1: 0.0, y1: 0.0, x2: 100.0, y2: 17.0 };
+        let one = ground(&Bounds { x1: 40.0, y1: 4.0, x2: 60.0, y2: 13.0 }, &mark);
+        assert_eq!((one.y1, one.y2), (half, 17.0 - half), "{one:?}");
+        assert!(one.x1 - half >= super::LABEL_FIT_PADDING && 100.0 - half - one.x2 >= super::LABEL_FIT_PADDING, "{one:?}");
     }
 }
 
@@ -1206,7 +1286,7 @@ mod clear_of_floating_legend_tests {
     }
 
     fn run(nodes: &mut [Node], horizontal: bool, floor: f64) {
-        clear_of_floating_legend(nodes, LEGEND, horizontal, floor, CANVAS, (&[], (0.0, 0.0))).unwrap();
+        clear_of_floating_legend(nodes, LEGEND, horizontal, floor, CANVAS, (&[], (0.0, 0.0), &[])).unwrap();
     }
 
     #[test]
@@ -1290,7 +1370,7 @@ mod pattern_knockout_tests {
             for step in 0..424 {
                 let (x, y) = if step < 24 { (250.0 + f64::from(step) * 0.37, 28.765 + f64::from(step % 5) * 0.21) } else { (250.0 + f64::from(step % 40) * 0.13, 28.665 + f64::from(step / 40) * 0.1) };
                 let ink = Bounds { x1: x - 6.5, y1: y - 4.0, x2: x + 6.5, y2: y + 4.0 };
-                let (nodes, rephase) = knockout_nodes("#fff", (&ink, ink.y2 - ink.y1), &mark, 11.0, Some(&tiling), None);
+                let (nodes, rephase) = knockout_nodes("#fff", &ink, &mark, 11.0, Some(&tiling), None);
                 let shift = rephase.expect("a tile of dots rephases its mark").shift;
                 assert_eq!((shift.0.fract(), shift.1.fract()), (0.0, 0.0), "{name}: the tile moves by whole pixels, so its dots draw as the bar's other dots do");
                 let rect = nodes[0].bounds().unwrap();

@@ -106,6 +106,23 @@ pub enum Held {
     Board(Ids),
 }
 
+/// How far an item's ink may run past each side edge: half the gap to the item on that side, `None` where nothing is.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Room {
+    pub left: Option<f64>,
+    pub right: Option<f64>,
+    /// Whether a lone area stands nearest on that side, which may want the same gap for its own values.
+    pub lone_left: bool,
+    pub lone_right: bool,
+}
+
+fn holds_lone_area(content: &Content) -> bool {
+    match content {
+        Content::Chart(facts) => facts.lone_area,
+        Content::Board(node) => node.items.iter().any(|item| holds_lone_area(&item.content)),
+    }
+}
+
 /// One drawn chart's box, in its board's layout area (`Boxed`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Placed {
@@ -125,6 +142,8 @@ pub struct Placed {
     pub grown: bool,
     /// Whether a `cols` row holds it, which aligns it to its row.
     pub in_cols: bool,
+    /// How far its ink may run past its left and right edges.
+    pub room: Room,
     /// Whether a `grid` layout holds it (`tree::Chart::in_grid`).
     pub in_grid: bool,
     /// Where sizing's frame puts it above its drawn place (`height::Boxed::sized_dy`).
@@ -243,7 +262,7 @@ pub fn lay_out(board: &Board, drawn: &DrawnSet, facts: &mut impl Facts) -> Resul
     let mut natural = |chart: &Chart, at: f64, tier: f64| facts.natural(chart, at, tier);
     let measured = measure(&root, available, card_gap, &mut natural)?;
     let laid = boxes(&root, &measured, measured.height, card_gap);
-    let mut root = collect(&root, &ItemId::root(), &ids, &laid.items, card_gap, false);
+    let mut root = collect(&root, &ItemId::root(), &ids, &laid.items, card_gap, false, Room::default());
     align_plots(&mut root, facts)?;
     Ok(Laid { width, height: measured.height, root, prose, diagnostics: laid.diagnostics })
 }
@@ -279,10 +298,20 @@ fn fill_nested_bands(board: &mut Node, ids: &Ids, available: f64, card_gap: f64,
 
 /// The laid board of `node`, whose items are pitched by `gap + card_gap`. A tab pane is drawn with the board's card gap, as it is sized
 /// (`render_tabs_layout` hands the active pane `card_gap`), and so is everything inside it.
-fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_gap: f64, nested: bool) -> LaidBoard {
+/// `room` is half the gap beside the enclosing board, which an item with nothing beside it takes.
+fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_gap: f64, nested: bool, room: Room) -> LaidBoard {
     let mut items = Vec::new();
     for ((item, (id, held)), boxed) in node.items.iter().zip(&ids.items).zip(boxes) {
         let Some(boxed) = boxed else { continue };
+        // Half the gap to the nearest item on each side of this one, else what the board itself has.
+        let edge = boxed.x + boxed.width;
+        let level = || boxes.iter().flatten().filter(|other| other.y < boxed.y + boxed.height && boxed.y < other.y + other.height);
+        let right = level().filter(|other| other.x >= edge - 0.5).map(|other| (other.x - edge).max(0.0) / 2.0).reduce(f64::min);
+        let left = level().filter(|other| other.x + other.width <= boxed.x + 0.5).map(|other| (boxed.x - other.x - other.width).max(0.0) / 2.0).reduce(f64::min);
+        let lone_at = |half: Option<f64>, gap: fn(&Boxed, &Boxed) -> f64| half.map(|half| node.items.iter().zip(boxes).any(|(other, beside)| beside.as_ref().is_some_and(|other_box| other_box.y < boxed.y + boxed.height && boxed.y < other_box.y + other_box.height && (gap(boxed, other_box) - 2.0 * half).abs() < 0.5) && holds_lone_area(&other.content)));
+        let lone_left = lone_at(left, |me, other| me.x - other.x - other.width).unwrap_or(room.lone_left);
+        let lone_right = lone_at(right, |me, other| other.x - me.x - me.width).unwrap_or(room.lone_right);
+        let room = Room { left: left.or(room.left), right: right.or(room.right), lone_left, lone_right };
         match (&item.content, held, &boxed.board) {
             (Content::Chart(facts), Held::Chart(chart), _) => items.push(LaidItem::Chart(Placed {
                 item: id.clone(),
@@ -297,6 +326,7 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                 grown: boxed.grown,
                 in_cols: facts.in_cols,
                 in_grid: facts.in_grid,
+                room,
                 sized_dy: boxed.sized_dy,
                 align: Align::default(),
             })),
@@ -309,7 +339,7 @@ fn collect(node: &Node, at: &ItemId, ids: &Ids, boxes: &[Option<Boxed>], card_ga
                     height: boxed.height,
                     shift: boxed.shift,
                     sized_dy: boxed.sized_dy,
-                    layout: collect(inner_node, id, inner_ids, inner_boxes, card_gap, true),
+                    layout: collect(inner_node, id, inner_ids, inner_boxes, card_gap, true, room),
                 }))
             }
             // A collapsed details board is placed with nothing inside it: only its bar is drawn.

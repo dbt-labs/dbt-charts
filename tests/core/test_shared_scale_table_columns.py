@@ -50,16 +50,16 @@ class TestSharedScaleAnchorsRender:
         data = [
             {"revenue": 3_500_000.0},
             {"revenue": 4_200_000.0},
-            {"revenue": 1_234_000_000.0},
+            {"revenue": 12_340_000_000.0},
         ]
         svg = render_chart_svg(
             {"type": "table", "style": {"symbol_mode": "anchors"}}, data, width=400
         )
 
-        # No shared "m" scale: an unformatted column whose rows would print
-        # mixed units falls back to exact digits.
+        # No shared "m" scale: a row of five digits in it writes the column out
+        # in exact digits.
         assert ">m</tspan>" not in svg
-        assert ">1,234,000,000<" in svg
+        assert ">12,340,000,000<" in svg
 
     def test_symbol_mode_all_keeps_suffix_on_every_row_even_in_anchor_mode(
         self,

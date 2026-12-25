@@ -418,7 +418,7 @@
                             Geometry::Line(p) => Geometry::Line(p.clone()),
                             Geometry::Band(r) => Geometry::Band(r.clone()),
                         },
-                        prefer_x: None,
+                        one_ink: true, prefer_x: None,
                     })
                     .collect();
                 let mut field = Field {

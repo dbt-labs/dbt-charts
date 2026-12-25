@@ -2335,7 +2335,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                         &self.slots.draws,
                         slot.placed,
                         card_padding,
-                        placed.in_cols,
+                        (placed.in_cols, placed.room),
                         slot.tier()?,
                         marker.as_ref(),
                         placed.align.clone(),
@@ -2498,7 +2498,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                 .set("data-authored-kind", "chart"),
             None => attrs,
         };
-        // `data-chart-notes`: the authored notes, for the runtime and AI search, never painted; an empty note writes none.
+        // `data-chart-notes`: the authored notes, for the runtime's info button and AI search, never painted; an empty note writes none.
         let attrs = match slot
             .chart
             .base()
@@ -3212,9 +3212,9 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
             translated(layout, px(inset_left), px(inset_top + band))
         };
         group.extend(below_variables(below, folds));
-        // The x-ray's scale may run past this nested board's edge, so a board drawing one is not clipped.
-        let xray = scene::walk(&group).any(|(node, _)| node.role == Role::Xray);
-        if !xray {
+        // A chart's x-ray scale, or a value beside a lone area, may run past this nested board's edge: a board holding one is not clipped.
+        let overflows = scene::walk(&group).any(|(node, _)| node.role == Role::Xray || node.attrs.get("overflow") == Some("visible"));
+        if !overflows {
             group = layout::board::card::round_clipped(
                 group,
                 (board_width, board_height),
@@ -3229,7 +3229,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         let children = translated(group, px(margin.left), px(margin.top));
         let svg = Node::new(
             Role::Chrome,
-            Attrs::new().set_if(live, "data-dbt-flow-box", "").set_if(xray, "overflow", "visible"),
+            Attrs::new().set_if(live, "data-dbt-flow-box", "").set_if(overflows, "overflow", "visible"),
             Shape::Svg {
                 extent: Extent {
                     width: placed.width,

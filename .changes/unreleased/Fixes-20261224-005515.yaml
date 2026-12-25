@@ -1,0 +1,3 @@
+kind: Fixes
+body: Theme and board font weights now apply to table cells, heatmap numbers, map and shape legend labels, filter values, footer, and timestamp.
+time: 2026-12-24T00:55:15.111672-08:00

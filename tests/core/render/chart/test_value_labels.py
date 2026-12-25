@@ -341,9 +341,15 @@ class TestLineLabelRun:
         run, ticks = _run_label_texts([0.12, 0.2, 0.31, 0.4], axis_format="percent")
         assert run == ["12", "20", "31", "40"], (run, ticks)
 
-    def test_a_percent_run_with_a_label_below_a_tenth_keeps_its_percent(self) -> None:
-        run, _ = _run_label_texts([0.12, 0.2, 0.31, 0.0004], axis_format="percent")
-        assert run[0].endswith("%") and run[1].endswith("%"), run
+    def test_a_percent_stray_prints_as_a_bound_beside_the_axis_unit(self) -> None:
+        run, rest = _run_label_texts(
+            [0.12, 0.0004, 0.2, 0.31],
+            axis_format="percent",
+            mark="bar",
+            chart_type="bar",
+        )
+        assert sorted(run[:3]) == ["12", "20", "31"], run
+        assert "<1" in [*run, *rest], (run, rest)
 
     def test_a_percent_run_under_an_authored_label_format_is_left_alone(self) -> None:
         run, _ = _run_label_texts(
@@ -356,31 +362,19 @@ class TestLineLabelRun:
 
 class TestTrailingZeroRule:
     """Value labels print a trailing zero only when the run's other labels need it and it is a digit of the raw
-    number."""
+    number; a percentage is exact, so every digit is one."""
 
     def test_a_percent_run_of_whole_values_drops_the_place(self) -> None:
         run, ticks = _run_label_texts([0.25, 0.4, 0.62], axis_format="percent")
         assert run == ["25", "40", "62"], (run, ticks)
 
-    def test_ordinary_labels_keep_the_runs_decimals_but_never_pad_past_the_data(
-        self,
-    ) -> None:
-        run, _ = _run_label_texts([0.398, 0.4, 0.401], axis_format="percent")
-        assert run == ["39.8", "40", "40.1"], run
-
-    def test_a_run_keeping_its_percent_still_pads_ordinary_labels(self) -> None:
-        run, ticks = _run_label_texts(
-            [0.398, 0.4, 0.401, 0.0004], axis_format="percent"
-        )
-        assert "40.0%" in [*run, *ticks], (run, ticks)
-
-    def test_a_label_outside_the_ordinary_group_trims(self) -> None:
+    def test_every_percent_label_pads_to_the_sets_places(self) -> None:
         run, _ = _run_label_texts(
             [0.398, 0.4, 0.401, 0.05],
             axis_format="percent",
             labels={"position": "top"},
         )
-        assert run == ["39.8", "40", "40.1", "5"], run
+        assert run == ["39.8", "40.0", "40.1", "5.0"], run
 
     def test_a_bare_si_run_keeps_the_places_its_labels_share(self) -> None:
         run, _ = _run_label_texts([3_980_000, 4_000_000, 4_120_000, 41_200_000])

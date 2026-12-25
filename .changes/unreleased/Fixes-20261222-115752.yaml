@@ -1,0 +1,3 @@
+kind: Fixes
+body: A vertical value axis writes its once-only unit on the topmost label, also when every value is negative or the axis is reversed, and `currency_whole` now writes its symbol once like `currency`. Where the prefix is written once, the minus sign stays on its number (`$−6,000`) and the prefix stands left of the widest number in the column, as in a table.
+time: 2026-12-22T11:57:52.201764-08:00

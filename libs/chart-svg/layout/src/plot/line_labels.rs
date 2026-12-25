@@ -14,9 +14,11 @@ use board_model::primitives::LinkOpen;
 use crate::chrome::font::{weight_css, ShapedWidth};
 use crate::contract::{linked, value_label_group};
 use crate::geom::Size;
+use crate::plot::annotation::DataMark;
+use crate::plot::seat::Seats;
 use crate::plot::bar_labels::{label_node, weight_value, LabelFace, LabelSpot};
 use crate::plot::placement::{
-    grid_rows, label_budget, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, repeats_axis_in, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
+    segment_box_distance, grid_rows, label_budget, obstacles, pair_sides, pair_spot, place_slid, priority_order, slid_spot, repeats_axis, repeats_axis_in, level_ends, gutter_spot, top_of_each_cluster, Gutter, Obstacle, warn_value_labels_no_markers, CaptionSpot, Field, LabelReq, Priority,
 };
 use crate::text_ink::{numeral_shift, text_ink};
 use crate::vega_bounds::Bounds;
@@ -76,6 +78,14 @@ struct Site {
     patch: Option<(Option<String>, Option<String>)>,
     /// The spot of a label on a plateau's band, where it differs from the plot's.
     spot: Option<CaptionSpot>,
+    /// An area's start value whose seat over its point collides: it stands in the start column instead.
+    aside: bool,
+}
+
+/// What an unstacked area's start values are read against: every series' edge, and each patterned fill with its series.
+pub struct Ground {
+    pub edges: Vec<DataMark>,
+    pub patterned: Vec<(usize, DataMark)>,
 }
 
 /// Whose placement law a plot's labels follow.
@@ -98,6 +108,23 @@ pub struct Marks<'a> {
     pub labeled_only: bool,
     pub radius: &'a dyn Fn(&bound::Datum) -> f64,
     pub names: Vec<Option<String>>,
+    /// `bound::Plane::one_ink`: every series shares one ink, so close line end values thin ([`Late::level_ends`]).
+    pub one_ink: bool,
+    /// Each series' ink, given where a line chart of several inks prints neutral labels: a crowded value puts every label in them.
+    pub inks: Option<Vec<String>>,
+    /// A lone area's first and last values (`bound::AreaStyle::flank_dot`).
+    pub flanks: bool,
+}
+
+/// The gap within which another line is about as close to a value as the value's own.
+pub(crate) const NEAR_TIE: f64 = 8.0;
+
+/// A datum's pixel on its line, and whether the line draws through it.
+type Traced = ((f64, f64), bool);
+
+/// Whether some line but `own` of `lines` lies within [`NEAR_TIE`] of `ink`.
+fn crowded(lines: &[Vec<Traced>], own: usize, ink: &Bounds) -> bool {
+    lines.iter().enumerate().any(|(series, line)| series != own && line.windows(2).any(|w| w[0].1 && w[1].1 && segment_box_distance(w[0].0, w[1].0, ink) <= NEAR_TIE))
 }
 
 /// Each of `series`' name as a left-out warning gives it: none for a plot's only series.
@@ -114,6 +141,8 @@ pub struct Placed {
     pub nodes: Vec<Node>,
     /// The anchors of the anchor-only dots whose label is neither drawn nor told: they draw nothing.
     pub gone: Vec<(f64, f64)>,
+    /// A value stands past the card's edge, so its svg must not clip.
+    pub spilled: bool,
 }
 
 /// The labels of a plot, waiting for the y axis they keep off.
@@ -121,12 +150,15 @@ pub struct Late {
     sites: Vec<Site>,
     spot: CaptionSpot,
     auto: bool,
+    one_ink: bool,
     /// The author asked for the labels: one left out is told.
     asked: bool,
     /// The labels name their points (`LineLabels::names`).
     named: bool,
     /// Each series' name in that warning.
     names: Vec<Option<String>>,
+    /// [`Marks::inks`] with each series' line in pixels.
+    traced: Option<(Vec<String>, Vec<Vec<Traced>>)>,
     /// The facet panel the labels sit in: each panel's left-out labels are told apart, then summed for the chart.
     panel: usize,
     right: bool,
@@ -156,12 +188,19 @@ pub struct Late {
     /// The canvas of an area's fill the labels lie over: with no authored color the ink or the canvas, whichever reads
     /// better against the fills under the label.
     over: Option<String>,
+    /// The labels are an unstacked area's.
+    over_area: bool,
     /// How many of the painter's marks stand before the labels, which they are placed against; `None` places them over all.
     after: Option<usize>,
     /// The points of the turns the label budget leaves out: an anchor-only dot is drawn for its label, so they take none.
     unbudgeted: Vec<(f64, f64)>,
     /// How far past the plot's right edge a value read first in a right axis' gutter may reach: the card's free space.
     spill: f64,
+    /// The card's free space left of the plot.
+    spill_left: f64,
+    /// The free room past the card's left and right edges, which a lone area's end values alone may run into.
+    reach: (f64, f64),
+    flanks: bool,
 }
 
 /// The plot width each label past a series' first two takes in its budget at rest (`label_budget`).
@@ -217,7 +256,7 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
             _ => 0.0,
         };
         let anchor = at(datum)?;
-        sites.push(Site { at: sites.len(), datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None });
+        sites.push(Site { at: sites.len(), datum: site.datum, anchor, width, shift, text, aria: datum.tooltip.text(), value: datum.y1, href: datum.href.clone(), series: datum.series, radius: (marks.radius)(datum), first: Some(anchor.0) == first_x, last: false, patch: None, spot: None, aside: false });
     }
     let mut last_x: std::collections::HashMap<usize, f64> = std::collections::HashMap::new();
     for site in &sites {
@@ -228,10 +267,24 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         site.last = last_x[&site.series] == site.anchor.0;
     }
     let weight = weight_css(labels.weight.as_ref().map(weight_value).transpose()?.as_ref());
+    let traced = match marks.inks {
+        Some(inks) => {
+            let mut lines = vec![Vec::new(); inks.len()];
+            for datum in datums {
+                lines[datum.series].push((at(datum)?, datum.defined));
+            }
+            // As drawn: in x order, and broken where a datum is undefined.
+            lines.iter_mut().for_each(|line: &mut Vec<Traced>| line.sort_by(|a, b| a.0 .0.total_cmp(&b.0 .0)));
+            Some((inks, lines))
+        }
+        None => None,
+    };
     Ok(Late {
+        traced,
         sites,
         spot,
         auto: labels.auto,
+        one_ink: marks.one_ink,
         asked: labels.asked,
         named: labels.names,
         names: marks.names,
@@ -255,9 +308,13 @@ pub fn plan(context: &Context, labels: &LineLabels, panel: usize, datums: &[boun
         several_starts: starting.len() > 1,
         fills,
         over: None,
+        over_area: false,
         after: None,
         unbudgeted,
         spill: 0.0,
+        spill_left: 0.0,
+        reach: (0.0, 0.0),
+        flanks: marks.flanks,
     })
 }
 
@@ -298,9 +355,24 @@ impl Late {
         Ok(self)
     }
 
-    /// How far past the plot's right edge the card leaves free: a value read first in a right axis' gutter may reach that far.
-    pub fn spilling(self, spill: f64) -> Late {
-        Late { spill, ..self }
+    /// An unstacked area's labels over `ground`: a start value whose seat crosses an edge or another label, or lies on another
+    /// series' pattern (where neither ink reads), stands outside the plot.
+    pub fn of_area(mut self, ground: Option<&Ground>) -> Late {
+        let Some(ground) = ground else { return self };
+        let seats: Vec<Bounds> = self.sites.iter().map(|site| self.ink(site.anchor, site.width, &site.spot.unwrap_or(self.spot))).collect();
+        let starts = self.auto && matches!(self.law, Law::Line { .. });
+        for (at, site) in self.sites.iter_mut().enumerate().filter(|(_, site)| starts && site.first) {
+            let mut others = Seats::of(&ground.edges, &[]);
+            seats.iter().enumerate().filter(|(other, _)| *other != at).for_each(|(_, seat)| others.hold(*seat));
+            let on_pattern = ground.patterned.iter().any(|(series, fill)| *series != site.series && fill.touches(&seats[at]));
+            site.aside = on_pattern || !others.clear(&seats[at], site.anchor, None);
+        }
+        Late { over_area: true, ..self }
+    }
+
+    /// The card's free space left and right of the plot: how far a side value, or one read first in a right axis' gutter, may reach.
+    pub fn spilling(self, (spill_left, spill): (f64, f64), reach: (f64, f64)) -> Late {
+        Late { spill_left, spill, reach, ..self }
     }
 
     /// The labels read over the fills of an area on `canvas`.
@@ -308,15 +380,40 @@ impl Late {
         Late { over: canvas.map(str::to_string), ..self }
     }
 
-    /// The spot a site prefers: several start labels read best outside the plot beside a right axis; the fit indents the
-    /// plot to hold them.
+    /// Several one-ink lines' end values, and those of them that print (`level_ends`).
+    fn level_ends(&self) -> Option<(Vec<usize>, Vec<usize>)> {
+        if !(self.auto && self.one_ink && matches!(self.law, Law::Line { .. })) {
+            return None;
+        }
+        let edge = self.sites.iter().filter(|site| site.last).fold(f64::NEG_INFINITY, |x, site| x.max(site.anchor.0));
+        // Where the rail prints the ends, each line's one labeled point is its first and its last: a start, not an end.
+        let ends: Vec<&Site> = self.sites.iter().filter(|site| site.last && !site.first && site.anchor.0 >= edge - 1.0).collect();
+        if ends.len() < 2 {
+            return None;
+        }
+        let heights: Vec<f64> = ends.iter().map(|site| site.anchor.1).collect();
+        let shown = level_ends(&heights, self.font_size).into_iter().map(|at| ends[at].at).collect();
+        Some((ends.iter().map(|site| site.at).collect(), shown))
+    }
+
+    /// Start labels outside the plot: an area's colliding ones ([`Late::of_area`]) and several lines' beside a right axis.
+    fn starts_outside(&self, site: &Site) -> bool {
+        self.auto && site.first && matches!(self.law, Law::Line { .. }) && ((self.over_area && site.aside) || (self.right && self.several_starts))
+    }
+
+    /// The spot a site prefers: a start label outside the plot stands level with its point and [`START_LABEL_GAP`] left of it, an
+    /// area's left of the plot's edge, as its end labels stand right of the other; the fit indents the plot to hold it.
     fn preferred(&self, site: &Site) -> CaptionSpot {
+        // Beside a right axis a level value takes the axis' gutter instead (`place`), which costs the plot no width.
+        if !self.right && self.level_ends().is_some_and(|(_, shown)| shown.contains(&site.at)) {
+            return CaptionSpot { edge: None, align: "left", baseline: "middle", dx: site.radius + 4.0, dy: 0.0 };
+        }
         if let Some(spot) = site.spot {
             return spot;
         }
-        // The label channel of the axis a line's first points start beside: a scatter's points have none.
-        if self.auto && matches!(self.law, Law::Line { .. }) && self.right && self.several_starts && site.first {
-            CaptionSpot { edge: None, align: "right", baseline: "middle", dx: -START_LABEL_GAP, dy: 0.0 }
+        if self.starts_outside(site) {
+            let edge = if self.over_area { site.anchor.0 } else { 0.0 };
+            CaptionSpot { edge: None, align: "right", baseline: "middle", dx: -edge - START_LABEL_GAP, dy: 0.0 }
         } else {
             self.spot
         }
@@ -324,7 +421,9 @@ impl Late {
 
     /// The ink of each label at its preferred spot, before the plot's own ink moves it: what the fit unions in.
     pub fn inks(&self) -> Vec<Bounds> {
-        self.sites.iter().map(|site| self.ink(site.anchor, site.width, &self.preferred(site))).collect()
+        // A lone area's end values spill into the card's own space; they never move the plot.
+        let sites = if self.flanks { &[][..] } else { &self.sites[..] };
+        sites.iter().map(|site| self.ink(site.anchor, site.width, &self.preferred(site))).collect()
     }
 
     /// What a series name keeps off beside its last value. A last value whose usual spot a gridline drawn at text contrast
@@ -356,12 +455,15 @@ impl Late {
         let edge_x = if self.right { plot_w } else { 0.0 };
         let line = matches!(self.law, Law::Line { .. });
         let mut kept: Vec<&Site> = self.sites.iter().collect();
+        let mut thinned: Vec<&Site> = Vec::new();
         // Points that read as one take one label, on the series painted on top.
         if self.auto && line {
             let points: Vec<(f64, f64)> = kept.iter().map(|site| site.anchor).collect();
             let ranks: Vec<usize> = kept.iter().map(|site| site.series).collect();
             let keep = top_of_each_cluster(&points, &ranks);
-            kept = kept.into_iter().zip(keep).filter(|(_, keep)| *keep).map(|(site, _)| site).collect();
+            let level = self.level_ends();
+            thinned = self.sites.iter().filter(|site| level.as_ref().is_some_and(|(ends, shown)| ends.contains(&site.at) && !shown.contains(&site.at))).collect();
+            kept = kept.into_iter().zip(keep).filter(|(site, keep)| match &level { Some((ends, shown)) if ends.contains(&site.at) => shown.contains(&site.at), _ => *keep }).map(|(site, _)| site).collect();
         }
         // A scatter's labels are placed left to right, whatever order its rows came in. Names of points on one exact spot tell neither
         // from the other, so none is drawn; a value they share at an authored position prints once.
@@ -380,11 +482,23 @@ impl Late {
         }
         // An end point beside the value axis may read in that axis' label gutter when the plot has no room for it.
         let channel = axis_channel(axis).filter(|_| self.auto && line);
+        // The gridlines' levels, drawn or only ticked.
+        let levels: Vec<f64> = grid_rows(plot).into_iter().chain(ticks.iter().map(|(y1, y2, _)| (y1 + y2) / 2.0)).collect();
+        let ceiling = |site: &Site| levels.iter().copied().filter(|y| *y < site.anchor.1).fold(f64::NEG_INFINITY, f64::max);
         let gutter_at = |site: &Site| {
+            if self.flanks && site.first {
+                let spot = CaptionSpot { edge: None, align: "right", baseline: "middle", dx: -START_LABEL_GAP, dy: 0.0 };
+                return Some(Gutter { spot, x: (-self.spill_left - self.reach.0, site.anchor.0), first: true, only: true, ceiling: ceiling(site) });
+            }
+            if self.flanks && site.last {
+                let dx = channel.map_or(0.0, |(lx, ..)| lx - site.anchor.0);
+                let spot = CaptionSpot { edge: None, align: "left", baseline: "middle", dx, dy: 0.0 };
+                return Some(Gutter { spot, x: (site.anchor.0, plot_w + self.spill + self.reach.1), first: true, only: true, ceiling: ceiling(site) });
+            }
             // With no value axis beside the plot, a last value still reads first right of its dot, in the card's free space.
             let Some((lx, align, widest)) = channel else {
                 let free = self.auto && line && site.last && axis.is_empty();
-                return free.then_some(Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 0.0, dy: 0.0 }, x: (site.anchor.0, plot_w + self.spill), first: true });
+                return free.then_some(Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 0.0, dy: 0.0 }, x: (site.anchor.0, plot_w + self.spill), first: true, only: false, ceiling: f64::NEG_INFINITY });
             };
             let beside = if self.right { site.last && plot_w - site.anchor.0 <= AXIS_GUTTER_REACH } else { site.first && self.several_starts && site.anchor.0 <= AXIS_GUTTER_REACH };
             // A value is set smaller than the ticks, so it starts flush at the gutter's plot side.
@@ -396,7 +510,7 @@ impl Late {
             let first = self.right && ticks.iter().all(|(y1, y2, _)| level.y2 <= *y1 || level.y1 >= *y2);
             // A value that reads first there may spill past the ticks into the card's free space.
             let x = if first { (x.0, x.1.max(plot_w + self.spill)) } else { x };
-            beside.then_some(Gutter { spot, x, first })
+            beside.then_some(Gutter { spot, x, first, only: false, ceiling: f64::NEG_INFINITY })
         };
         // A label on the y axis, or one beside it that fits its gutter, reading the text of the drawn tick level with its
         // point only repeats the axis: it is dropped and the tick, in the axis ink, stands for it (RJ 2026-12-21: on a collision the axis label
@@ -439,16 +553,16 @@ impl Late {
             self.sites.iter().map(|site| site.anchor).filter(|at| !drawn.contains(at) && !told_at.contains(at)).chain(self.unbudgeted.iter().copied()).collect()
         };
         if kept.is_empty() && nameless.is_empty() && blank.is_empty() {
-            return Ok(Placed { nodes: Vec::new(), gone: dots_of(&[]) });
+            return Ok(Placed { nodes: Vec::new(), gone: dots_of(&[]), spilled: false });
         }
         let mut owners: Vec<usize> = Vec::new();
         let mut paths: Vec<Vec<(f64, f64)>> = Vec::new();
+        let grid = grid_rows(plot);
         // A scatter's nearest pairs split to either side of their marks, where the grid rows leave room.
         let sides = match self.law {
             Law::Points { .. } if self.auto => pair_sides(&kept.iter().map(|site| site.anchor).collect::<Vec<_>>()),
             _ => vec![None; kept.len()],
         };
-        let grid = grid_rows(plot);
         let reqs: Vec<LabelReq> = kept
             .iter()
             .enumerate()
@@ -465,8 +579,12 @@ impl Late {
                     owners.len() - 1
                 });
                 paths[owner].push(site.anchor);
-                let outside = self.auto && line && self.right && self.several_starts && site.first;
-                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: self.auto || !line, authored: !self.auto, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter_at(site) } else { None }, shift: site.shift }
+                let outside = self.starts_outside(site);
+                let level = self.level_ends().is_some_and(|(_, shown)| shown.contains(&site.at));
+                let gutter = gutter_at(site);
+                // It never moves, so its column is its preferred spot.
+                let preferred = gutter.filter(|_| level).map_or(preferred, |gutter| gutter_spot(&gutter, site.radius));
+                LabelReq { anchor: site.anchor, width: site.width, preferred, movable: !level && (self.auto || !line), authored: !self.auto, name: self.named, owner, group: if line { owner } else { 0 }, own_radius: site.radius, outside, gutter: if self.auto { gutter } else { None }, shift: site.shift }
             })
             .collect();
         // A point that draws no name is still one a name could be read as belonging to.
@@ -479,15 +597,19 @@ impl Late {
         let placed = place_slid(&reqs, &priority, self.font_size, &mut field);
         let spots: Vec<Option<CaptionSpot>> = placed.iter().map(|p| p.map(slid_spot)).collect();
         let face = LabelFace { family: &self.family, features: &self.features, size: self.font_size, weight: &self.weight, slant: self.slant };
+        // One value about as near another line as its own puts every value in its series' ink.
+        let told_apart = self.traced.as_ref().filter(|(_, lines)| self.color.is_none() && kept.iter().zip(&reqs).zip(&spots).any(|((site, req), spot)| spot.is_some_and(|spot| crowded(lines, site.series, &self.ink(req.anchor, req.width, &spot))))).map(|(inks, _)| inks);
         let mut nodes = Vec::new();
+        let mut spilled = false;
         let drawn: Vec<(f64, f64)> = kept.iter().zip(&spots).filter(|(_, spot)| spot.is_some()).map(|(site, _)| site.anchor).collect();
         let seats = kept.iter().zip(&spots).filter_map(|(site, spot)| Some((*site, (*spot)?)));
         for (site, spot) in seats.chain(blank.iter().map(|site| (*site, self.preferred(site)))) {
             let ink = self.ink(site.anchor, site.width, &spot);
+            spilled |= self.flanks && (ink.x1 < -self.spill_left || ink.x2 > plot_w + self.spill);
             let drop = if spot.baseline == "middle" { self.optical } else { 0.0 };
             let at = LabelSpot { x: site.anchor.0 + spot.dx, y: site.anchor.1 + spot.dy + drop, baseline: spot.baseline, anchor: match spot.align { "left" => "start", "right" => "end", _ => "middle" } };
-            // No authored color: the label takes its series' ink beside several, the neutral ink alone.
-            let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().map(|fills| fills[site.series].as_str())).unwrap_or(&self.neutral);
+            // No authored color: the label takes its series' ink where the theme asks or a value is crowded, else the neutral ink.
+            let inherited = self.color.as_deref().or_else(|| self.fills.as_ref().or(told_apart).map(|inks| inks[site.series].as_str())).unwrap_or(&self.neutral);
             let painted = LabelFace { weight: site.patch.as_ref().and_then(|(_, weight)| weight.as_deref()).unwrap_or(face.weight), ..face };
             // A rule's label color is the ink outright; one that sets none leaves the contrast pick over the area's fills alone.
             let picked = match (&self.over, &self.color) {
@@ -501,7 +623,7 @@ impl Late {
         nodes.sort_by_key(|(at, _)| *at);
         let mut left_out: Vec<bind::value_labels::LeftOut> = Vec::new();
         let seated = kept.iter().zip(&reqs).zip(&spots).filter(|((_, req), _)| req.movable).map(|((site, _), spot)| (site, spot.is_some()));
-        for (site, drawn) in seated.chain(nameless.iter().map(|site| (site, false))) {
+        for (site, drawn) in seated.chain(nameless.iter().chain(&thinned).map(|site| (site, false))) {
             let name = &self.names[site.series];
             let at = left_out.iter().position(|(held, ..)| held == name).unwrap_or_else(|| {
                 left_out.push((name.clone(), 0, 0));
@@ -521,7 +643,7 @@ impl Late {
             Law::Line { .. } => "layer_4_marks",
             Law::Points { group } => group,
         };
-        Ok(Placed { nodes: vec![value_label_group(group, nodes.into_iter().map(|(_, label)| label).collect()).map_err(diag::err_internal)?], gone: dots_of(&drawn) })
+        Ok(Placed { nodes: vec![value_label_group(group, nodes.into_iter().map(|(_, label)| label).collect()).map_err(diag::err_internal)?], gone: dots_of(&drawn), spilled })
     }
 }
 
@@ -530,11 +652,12 @@ mod tests {
     use super::*;
 
     fn late(anchors: &[(f64, f64)], auto: bool) -> Late {
-        let sites = anchors.iter().enumerate().map(|(at, &anchor)| Site { at, datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None }).collect();
+        let sites = anchors.iter().enumerate().map(|(at, &anchor)| Site { at, datum: 0, anchor, width: 20.0, shift: 0.0, text: Some("1".into()), aria: String::new(), value: 1.0, href: None, series: 0, radius: 0.0, first: false, last: false, patch: None, spot: None, aside: false }).collect();
         Late {
             sites,
             spot: CaptionSpot::top(),
             auto,
+            one_ink: false,
             asked: true,
             named: false,
             names: vec![None],
@@ -557,10 +680,15 @@ mod tests {
             chart_id: "c".into(),
             several_starts: false,
             fills: None,
+            traced: None,
             over: None,
+            over_area: false,
             after: None,
             unbudgeted: Vec::new(),
             spill: 0.0,
+            spill_left: 0.0,
+            reach: (0.0, 0.0),
+            flanks: false,
         }
     }
 

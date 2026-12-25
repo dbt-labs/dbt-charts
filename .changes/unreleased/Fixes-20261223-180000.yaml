@@ -1,0 +1,3 @@
+kind: Fixes
+body: A hover card with two or more money rows in the same unit lines up their currency symbols in one column, each minus sign staying with its number.
+time: 2026-12-23T18:00:00.000000-08:00

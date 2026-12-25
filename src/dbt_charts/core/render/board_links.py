@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from posixpath import normpath
 
+from dbt_charts import _engine
 from dbt_charts.core.project import BOARD_CANDIDATE_SUFFIXES
 
 # Markdown link pattern: [text](url), excluding image syntax ![alt](src)
@@ -71,11 +72,17 @@ class LinkContext:
             (serve-at-root or ``dct render`` with ``public_url``), the
             resolved link is ``{origin}/{slug}`` — ``origin`` is the sole
             absolute prefix.
+        thumbnail_origin: The public origin (e.g. ``"https://dbtcharts.com"``)
+            of a host that serves a picture of each board at
+            ``{board url}/t/latest.svg``. A board card then loads that picture,
+            and a full URL of any board on this origin is a card too. Empty for a
+            host that serves none: a card draws a static picture.
     """
 
     root: str = ""
     current_board_slug: str = ""
     origin: str = ""
+    thumbnail_origin: str = ""
 
     def __post_init__(self) -> None:
         from dbt_charts.core.diagnostics import ERR_INPUT_INVALID
@@ -91,11 +98,15 @@ class LinkContext:
                 ERR_INPUT_INVALID,
                 message=f"root must not end with '/'; got {self.root!r}",
             )
-        if self.origin.endswith("/"):
-            raise RenderError.from_code(
-                ERR_INPUT_INVALID,
-                message=f"origin must not end with '/'; got {self.origin!r}",
-            )
+        for name, origin in (
+            ("origin", self.origin),
+            ("thumbnail_origin", self.thumbnail_origin),
+        ):
+            if origin.endswith("/"):
+                raise RenderError.from_code(
+                    ERR_INPUT_INVALID,
+                    message=f"{name} must not end with '/'; got {origin!r}",
+                )
 
 
 def _resolve_slug(path: str, current_board_slug: str) -> str:
@@ -162,11 +173,12 @@ def board_link_slug(href: str, current_board_slug: str) -> str:
 def markdown_link_slugs(markdown: str, current_board_slug: str) -> list[str]:
     """Board slugs the links in *markdown* point at, in document order.
 
-    Reads markdown ``[text](url)`` and raw ``<a href="/path">`` links, so a
-    link that renders as board navigation is exactly a link that shows up
-    here.
+    Reads markdown ``[text](url)`` links, board cards (``![alt](/board)``) and raw
+    ``<a href="/path">`` links, so a link that renders as board navigation is
+    exactly a link that shows up here.
     """
     hrefs = [match.group(2) for match in _MD_LINK_RE.finditer(markdown)]
+    hrefs += _engine.markdown_board_cards(markdown)
     hrefs += [match.group(2) for match in _RAW_ANCHOR_RE.finditer(markdown)]
     slugs = [
         board_link_slug(href, current_board_slug)

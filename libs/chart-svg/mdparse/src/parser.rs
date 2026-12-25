@@ -322,6 +322,7 @@ impl MarkdownParser {
                     title,
                     width,
                     height,
+                    card: None,
                 })),
                 1,
             );

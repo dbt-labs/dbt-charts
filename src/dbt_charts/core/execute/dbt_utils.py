@@ -29,7 +29,11 @@ from dbt_charts.core.sources.models import (
 )
 
 if TYPE_CHECKING:
-    from dbt_charts.core.dbt_manifest import RawTableFormats, RefIndex
+    from dbt_charts.core.dbt_manifest import (
+        RawTableFormats,
+        RefIndex,
+        TableDescriptions,
+    )
     from dbt_charts.core.project import Project
     from dbt_charts.core.sources.models import ResolvedSourceConfig
 
@@ -189,6 +193,11 @@ class DbtRefResolver:
         """
         index = self._snapshot(target_path)[2]
         return index.formats if index is not None else {}
+
+    def column_descriptions(self, target_path: str | None) -> TableDescriptions:
+        """Plain column descriptions by dbt node; empty without a manifest."""
+        index = self._snapshot(target_path)[2]
+        return index.descriptions if index is not None else {}
 
     def manifest_version(self, target_path: str | None) -> str:
         """The ``file_version`` of the manifest ``resolve`` would use now, ``""``

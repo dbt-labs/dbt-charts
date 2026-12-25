@@ -296,7 +296,7 @@ pub fn rail_value_text(context: &Context, value: f64, ax_y: &crate::chrome::axis
     }
     let trimmed = ax_y.labels.format.as_ref().and_then(bind::formats::ResolvedFormat::trimmed_house_percent);
     let format = trimmed.as_ref().or(ax_y.labels.format.as_ref());
-    crate::chrome::axis_ladder::format_y_label(context, value, ax_y.ruler.as_ref(), ax_y.tick_label.as_ref(), format, 0, 1)
+    crate::chrome::axis_ladder::format_y_label(context, value, ax_y.ruler.as_ref(), ax_y.tick_label.as_ref(), format, &[value])
 }
 
 pub const RAIL_LABEL_GAP: f64 = 4.0;

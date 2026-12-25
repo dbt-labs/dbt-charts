@@ -73,6 +73,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "libm",
+ "mdparse",
  "minijinja",
  "model-core",
  "pyrepr",

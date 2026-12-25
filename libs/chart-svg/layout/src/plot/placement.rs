@@ -97,6 +97,8 @@ const DIAGONAL: f64 = 4.0;
 pub const DIAGONALS: [(&str, &str, f64, f64); 4] = [("left", "bottom", DIAGONAL, -DIAGONAL), ("right", "bottom", -DIAGONAL, -DIAGONAL), ("left", "top", DIAGONAL, DIAGONAL), ("right", "top", -DIAGONAL, DIAGONAL)];
 /// The radius a label's default offset already clears; a larger marker pushes it out.
 const OWN_REF_RADIUS: f64 = 3.0;
+/// How much further off its point a name beside it stands than a value does: a word needs the air a numeral does not.
+const NAME_SIDE_STEP: f64 = 1.5;
 /// A label with no clear spot slides sideways along its row in steps this wide before it drops.
 const SLIDE_STEP: f64 = 2.0;
 /// How far a slid label's ink may end from its point's x and still read as that point's.
@@ -220,19 +222,23 @@ pub fn segment_box_distance(p: (f64, f64), q: (f64, f64), b: &Bounds) -> f64 {
 pub type Frame<'a> = (&'a [Node], (f64, f64));
 
 /// What a value label keeps off, read from the laid-out nodes: the marks among `plot`, and in
-/// `plot` and every `beside` frame the gridlines (`Role::Grid` lines), reference and annotation rules
+/// `plot` and every `beside` frame the gridlines (`Role::Grid` lines, and the x-ray's `Role::Xray` lines), reference and annotation rules
 /// (`Role::Rule` and drawn `Role::Annotation` lines), axis lines and tick marks, and measured axis, label and annotation text. A line
 /// is inflated by its stroke width.
 /// A gridline at `HEAVY_GRID_CONTRAST` or more against `canvas` is heavy.
 pub fn obstacles(plot: &[Node], beside: &[Frame], canvas: &str) -> Result<Vec<Obstacle>, Diagnostic> {
     let mut out: Vec<Obstacle> = DataMark::plot_marks(plot).iter().flat_map(Obstacle::of_mark).collect();
     for (nodes, (dx, dy)) in std::iter::once((plot, (0.0, 0.0))).chain(beside.iter().copied()) {
-        for d in scene::drawn(nodes, |role| matches!(role, Role::Grid | Role::Rule | Role::Annotation | Role::Axis | Role::Label)) {
+        for d in scene::drawn(nodes, |role| matches!(role, Role::Grid | Role::Xray | Role::Rule | Role::Annotation | Role::Axis | Role::Label)) {
             // 1 is SVG's initial `stroke-width`: a line that sets none draws that wide.
             let (b, half) = (&d.bounds, d.paint_num("stroke-width").unwrap_or(1.0) * d.map.a.hypot(d.map.b) / 2.0);
             let shifted = |pad: f64| Bounds::new(b.x1 - pad + dx, b.y1 - pad + dy, b.x2 + pad + dx, b.y2 + pad + dy);
+            // A scatter point's drops draw only under the pointer, so names ignore them; the card-hover gridlines still count.
+            if d.paint("visibility") == Some("hidden") && d.paint("class") != Some(crate::plot::xray::OVER) {
+                continue;
+            }
             match (&d.node.role, &d.node.shape) {
-                (Role::Grid, Shape::Line { .. }) => out.push(grid_obstacle(&d, shifted(half), canvas)?),
+                (Role::Grid | Role::Xray, Shape::Line { .. }) => out.push(grid_obstacle(&d, shifted(half), canvas)?),
                 (Role::Rule, Shape::Line { .. }) => out.push(Obstacle::rule(shifted(half))),
                 (Role::Axis, Shape::Line { .. }) => out.push(Obstacle::mark(shifted(half))),
                 // An annotation's hover target is an invisible wide line: only its drawn rule is in the way.
@@ -302,6 +308,21 @@ pub fn warn_value_labels_no_markers(chart_id: &str) {
     diagnostic::warn(Diagnostic::new(&codes::WARN_VALUE_LABELS_NO_MARKERS, [("chart_id", json!(chart_id))]));
 }
 
+/// Which end values print, each level with its own dot: of those at heights `ys`, all where no two stand within `apart`, else the
+/// highest, the lowest and the one nearest their middle that clears both.
+pub fn level_ends(ys: &[f64], apart: f64) -> Vec<usize> {
+    let mut by_height: Vec<usize> = (0..ys.len()).collect();
+    by_height.sort_by(|&a, &b| ys[a].total_cmp(&ys[b]));
+    let clear = |a: usize, b: usize| (ys[a] - ys[b]).abs() > apart;
+    if by_height.windows(2).all(|pair| clear(pair[0], pair[1])) {
+        return by_height;
+    }
+    let (high, low) = (by_height[0], by_height[by_height.len() - 1]);
+    let mid = (ys[high] + ys[low]) / 2.0;
+    let middle = by_height.iter().copied().filter(|&at| clear(at, high) && clear(at, low)).min_by(|&a, &b| (ys[a] - mid).abs().total_cmp(&(ys[b] - mid).abs()));
+    [Some(high), Some(low).filter(|&low| clear(low, high)), middle].into_iter().flatten().collect()
+}
+
 /// Which of `points` keep a label: of points that read as one, the top-painted.
 pub fn top_of_each_cluster(points: &[(f64, f64)], paint_rank: &[usize]) -> Vec<bool> {
     let mut by_rank: Vec<usize> = (0..points.len()).collect();
@@ -354,6 +375,10 @@ pub struct LabelReq {
     pub movable: bool,
     /// `preferred` is where the author put the label: a movable one stays there wherever it is clear, however close its neighbors.
     pub authored: bool,
+    /// The label is its point's name: it crosses no gridline, either way, where another of its spots is clear, never stands
+    /// above the plot or below it, never stands wholly across a gridline from its point, and passes a side edge only where no
+    /// spot inside is clear.
+    pub name: bool,
     /// Which of the field's `paths` the datum belongs to.
     pub owner: usize,
     /// Labels of one group share a side of their marks where they can.
@@ -390,7 +415,7 @@ fn slide(r: &LabelReq, s: &CaptionSpot, size: f64, room: &Bounds) -> f64 {
 
 /// A gutter's spot for a label whose marker is `radius`: in a right axis' gutter the ordinary offset from its marker, which
 /// the gutter's edge may stand nearer than.
-fn gutter_spot(g: &Gutter, radius: f64) -> CaptionSpot {
+pub fn gutter_spot(g: &Gutter, radius: f64) -> CaptionSpot {
     if g.spot.align == "left" { CaptionSpot { dx: g.spot.dx.max(out_by(4.0, push_of(radius))), ..g.spot } } else { g.spot }
 }
 
@@ -403,6 +428,10 @@ pub struct Gutter {
     /// The value, level with its datum, touches no scale label: the gutter, where the value reads at its point's own
     /// height, is taken before any seat in the plot.
     pub first: bool,
+    /// The value takes this seat, or stands over its dot where that stays under `ceiling`, or is left out.
+    pub only: bool,
+    /// The nearest gridline level over the value's point, which no seat of it passes.
+    pub ceiling: f64,
 }
 
 /// What a chart's value labels are placed against.
@@ -631,6 +660,7 @@ fn tightened(r: &LabelReq, size: f64, c: CaptionSpot, field: &Field) -> (Caption
     let push = (r.own_radius - OWN_REF_RADIUS).max(0.0);
     let (across, up) = (c.align != "center", c.baseline != "middle");
     let base = if across && up { DIAGONAL } else { value_label_anchor("right").expect("a value-label position").2 } + push;
+    let base = name_spaced(r, CaptionSpot { dx: base, ..c }).dx;
     let ox = match c.align {
         "left" => base,
         "right" => -base,
@@ -645,10 +675,13 @@ fn tightened(r: &LabelReq, size: f64, c: CaptionSpot, field: &Field) -> (Caption
     let (rx, ry) = (out(c.dx, ox), out(c.dy, oy));
     let toward = |v: f64, o: f64, reach: f64, d: f64| if reach == 0.0 { v } else { o + o.signum() * d.min(reach) };
     let reach = rx.max(ry).floor() as usize;
+    let ruled = |b: &Bounds| r.name && field.obstacles.iter().any(|o| o.faint && gap(b, &o.b) < EPS);
+    let was_ruled = ruled(&at);
     let clear = |t: &CaptionSpot| {
         let b = drawn(r, t, size, &room);
         b.x1 >= room.x1 - EPS && b.y1 >= room.y1 - EPS && b.x2 <= room.x2 + EPS && b.y2 <= room.y2 + EPS
             && clear_of(&field.obstacles, r.anchor, &b)
+            && (was_ruled || !ruled(&b))
     };
     let s = (0..reach).map(|d| CaptionSpot { dx: toward(c.dx, ox, rx, d as f64), dy: toward(c.dy, oy, ry, d as f64), ..c }).find(clear).unwrap_or(c);
     (s, slide(r, &s, size, &room))
@@ -719,10 +752,26 @@ pub fn pushed(spot: CaptionSpot, radius: f64) -> CaptionSpot {
     CaptionSpot { dx: out_by(spot.dx, push), dy: out_by(spot.dy, push), ..spot }
 }
 
+/// `spot` of `r`, stepped further out where it stands a name beside its point.
+fn name_spaced(r: &LabelReq, spot: CaptionSpot) -> CaptionSpot {
+    let beside = r.name && !r.authored && spot.baseline == "middle";
+    CaptionSpot { dx: if beside { out_by(spot.dx, NAME_SIDE_STEP) } else { spot.dx }, ..spot }
+}
+
+/// Whether the whole of label box `b` stands past gridline `line` from the point at `at`, so the line runs between a name
+/// and its point. A point standing on the line itself has both sides.
+fn across(line: &Bounds, at: (f64, f64), b: &Bounds) -> bool {
+    let level = line.x2 - line.x1 > line.y2 - line.y1;
+    let (from, to, point, start, end) = if level { (line.y1, line.y2, at.1, b.y1, b.y2) } else { (line.x1, line.x2, at.0, b.x1, b.x2) };
+    let off = point - (from + to) / 2.0;
+    let clear = to - from;
+    (off > clear && end <= from) || (off < -clear && start >= to)
+}
+
 fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<Turn>, field: &Field) -> Option<(CaptionSpot, f64)> {
     let push = push_of(r.own_radius);
-    let spot = |align, baseline, dx: f64, dy: f64| pushed(CaptionSpot { edge: None, align, baseline, dx, dy }, r.own_radius);
-    let preferred = if r.authored { r.preferred } else { pushed(r.preferred, r.own_radius) };
+    let spot = |align, baseline, dx: f64, dy: f64| name_spaced(r, pushed(CaptionSpot { edge: None, align, baseline, dx, dy }, r.own_radius));
+    let preferred = if r.authored { r.preferred } else { name_spaced(r, pushed(r.preferred, r.own_radius)) };
     let anchors = ["top", "bottom", "right", "left"].map(|position| {
         let (align, baseline, dx, dy) = value_label_anchor(position).expect("a value-label position");
         spot(align, baseline, dx, dy)
@@ -734,6 +783,8 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
         .chain(stepped(preferred).into_iter().chain(anchors).map(|s| (1, s)))
         .chain(anchors.into_iter().flat_map(stepped).map(|s| (2, s)))
         .chain(diagonals.into_iter().map(|s| (3, s)))
+        // A name reads beside or above its point, or off a corner, before it reads under it.
+        .map(|(tier, s)| if r.name && s.align == "center" && s.dy > 0.0 { (4, s) } else { (tier, s) })
         // A turn's label never takes its blunt side.
         .filter(|(_, s)| match turn {
             Some(Turn::Peak) => s.dy <= 0.0,
@@ -749,8 +800,8 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
     let (sx, sy) = ((start.x1 + start.x2) / 2.0, (start.y1 + start.y2) / 2.0);
     let slack_of = |b: &Bounds| field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).map(|o| o.slack(b)).fold(size, f64::min);
     let rank = |spots: &[(u8, CaptionSpot)]| -> Option<CaptionSpot> {
-        // (spot, tier, slack, nearer a foreign series, over a fill, on a gridline, move distance)
-        let mut best: Option<(CaptionSpot, u8, f64, bool, bool, bool, f64)> = None;
+        // (spot, a name past a side edge, tier, slack, nearer a foreign series, over a fill, on a gridline, move distance)
+        let mut best: Option<(CaptionSpot, bool, u8, f64, bool, bool, bool, f64)> = None;
         for (k, (tier, s)) in spots.iter().enumerate() {
             let (mut s, mut b) = (*s, ink(s));
             // An extreme's marker push gives way to the room the fit reserved, but never sets the label over the marker.
@@ -765,13 +816,21 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
             if b.x1 < room.x1 - EPS || b.y1 < room.y1 - EPS || b.x2 > room.x2 + EPS || b.y2 > room.y2 + EPS {
                     continue;
             }
+            if r.name && !r.authored && !(0.0..=field.plot.1).contains(&((b.y1 + b.y2) / 2.0)) {
+                continue;
+            }
+            let past = r.name && !r.authored && (b.x1 < -EPS || b.x2 > field.plot.0 + EPS);
             let slack = slack_of(&b);
             let over_fill = field.obstacles.iter().any(|o| o.soft && gap(&b, &o.b) < EPS);
             // A vertical gridline barely touches the digits it passes through; a horizontal one runs along them.
             // A heavy gridline strikes through either way.
-            let on_grid = field.obstacles.iter().any(|o| o.faint && (o.heavy || o.b.x2 - o.b.x1 > 3.0) && gap(&b, &o.b) < EPS);
+            // A name is read as a word, which any gridline through it interrupts.
+            let on_grid = field.obstacles.iter().any(|o| o.faint && (r.name || o.heavy || o.b.x2 - o.b.x1 > 3.0) && gap(&b, &o.b) < EPS);
             let on_heavy = field.obstacles.iter().any(|o| o.heavy && gap(&b, &o.b) < EPS);
             if slack < -EPS {
+                continue;
+            }
+            if r.name && !r.authored && field.obstacles.iter().any(|o| o.faint && across(&o.b, r.anchor, &b)) {
                 continue;
             }
             let center = ((b.x1 + b.x2) / 2.0, (b.y1 + b.y2) / 2.0);
@@ -785,10 +844,13 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
             let own = path_distance(&field.paths[r.owner], center);
             let foreign = field.paths.iter().enumerate().filter(|(o, _)| *o != r.owner).map(|(_, p)| path_distance(p, center)).fold(f64::INFINITY, f64::min);
             let (nearer_foreign, moved) = (nearer_foreign(own, foreign), (center.0 - sx).hypot(center.1 - sy));
-            if k == 0 && *tier == 0 && (r.outside || (r.authored && !on_heavy) || (slack >= comfort && !nearer_foreign && !over_fill && !on_heavy)) {
+            if k == 0 && *tier == 0 && (r.outside || (r.authored && !on_heavy) || (slack >= comfort && !nearer_foreign && !over_fill && !on_heavy && !past && !(r.name && on_grid))) {
                 return Some(s);
             }
-            let better = |(_, bt, bs, bf, bo, bg, bd): (CaptionSpot, u8, f64, bool, bool, bool, f64)| {
+            let better = |(_, bp, bt, bs, bf, bo, bg, bd): (CaptionSpot, bool, u8, f64, bool, bool, bool, f64)| {
+                if past != bp {
+                    return !past;
+                }
                 if nearer_foreign != bf {
                     return !nearer_foreign;
                 }
@@ -808,7 +870,7 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
                 moved < bd - EPS
             };
             if best.is_none_or(better) {
-                best = Some((s, *tier, slack, nearer_foreign, over_fill, on_grid, moved));
+                best = Some((s, past, *tier, slack, nearer_foreign, over_fill, on_grid, moved));
             }
         }
         best.map(|(s, ..)| s)
@@ -863,9 +925,22 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
         let free = field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).all(|o| o.gap(&b) > 0.0);
         (b.x1 >= g.x.0 - EPS && b.x2 <= g.x.1 + EPS && free).then(|| (spot, slid(&spot)))
     };
-    if r.gutter.is_some_and(|g| g.first) {
-        if let Some(placed) = in_gutter() {
-            return Some(placed);
+    // The only other seat of a value held to its gutter: over its dot, as far past the card as the gutter reaches.
+    let above = |g: Gutter| {
+        let (align, baseline, dx, dy) = value_label_anchor("top").expect("a value-label position");
+        let top = spot(align, baseline, dx, dy);
+        let b = flat(r, &top, size);
+        let inside = if g.x.1 > r.anchor.0 + EPS { b.x2 <= g.x.1 + EPS } else { b.x1 >= g.x.0 - EPS };
+        let free = field.obstacles.iter().filter(|o| o.hard() && !own_marker(o, r.anchor)).all(|o| o.gap(&b) > 0.0);
+        (inside && free && b.y1 >= g.ceiling).then_some((top, 0.0))
+    };
+    if let Some(g) = r.gutter.filter(|g| g.first) {
+        let placed = in_gutter();
+        if g.only {
+            return placed.or_else(|| above(g));
+        }
+        if placed.is_some() {
+            return placed;
         }
     }
     if let Some(s) = on_its_side().or_else(|| rank(&spots)).or_else(|| if extreme { rank(&sideways(&spots)) } else { None }).or_else(|| if extreme || turn.is_some() { rank(&level()) } else { None }) {
@@ -878,6 +953,17 @@ fn place_one(r: &LabelReq, size: f64, comfort: f64, extreme: bool, turn: Option<
 mod tests {
     use super::*;
     use scene::Attrs;
+
+    /// End values print level with their dots: all where none touch, else the highest, the lowest and a middle one that clears.
+    #[test]
+    fn level_ends_keeps_the_highest_the_lowest_and_a_middle_that_clears() {
+        let kept = |ys: &[f64]| super::level_ends(ys, 10.0);
+        assert_eq!(kept(&[50.0, 10.0, 90.0]), [1, 0, 2], "all clear");
+        assert_eq!(kept(&[10.0, 15.0, 90.0]), [0, 2], "the lowest is kept");
+        assert_eq!(kept(&[10.0, 15.0, 70.0, 52.0, 90.0]), [0, 4, 3], "one middle, the nearest the middle");
+        assert_eq!(kept(&[10.0, 12.0, 14.0]), [0], "the lowest touches the highest");
+        assert_eq!(kept(&[10.0]), [0]);
+    }
 
 
     /// Full-span lines of `role` across a 200 x 200 plot: `vertical` are `(x, width)`, `horizontal` `(y, width)`.
@@ -919,6 +1005,20 @@ mod tests {
     }
 
     #[test]
+    fn an_x_ray_drop_hidden_at_rest_is_no_obstacle() {
+        let line = Node::line(Role::Xray, (80.0, 0.0), (80.0, 200.0), Attrs::new());
+        let drop = Node::group(Role::Xray, Attrs::new().set("class", crate::plot::xray::DROP).set("visibility", "hidden"), vec![line]);
+        assert!(obstacles(&[drop], &[], "#ffffff").unwrap().is_empty());
+    }
+
+    #[test]
+    fn x_ray_gridlines_shown_on_card_hover_are_obstacles() {
+        let scale = Node::group(Role::Xray, Attrs::new(), vec![Node::line(Role::Xray, (0.0, 80.0), (200.0, 80.0), Attrs::new())]);
+        let (lines, _) = crate::plot::xray::gridlines_apart(scale, true);
+        assert_eq!(obstacles(&[lines], &[], "#ffffff").unwrap().len(), 1);
+    }
+
+    #[test]
     fn a_tick_label_is_the_measured_axis_text_and_its_height() {
         let tick = Node::text(Role::Axis, (0.0, 0.0), Attrs::new(), "20%", scene::Bounds { x1: -30.0, y1: 95.0, x2: -6.0, y2: 106.0 });
         let other = Node::text(Role::Label, (0.0, 0.0), Attrs::new(), "x", scene::Bounds { x1: 0.0, y1: 0.0, x2: 1.0, y2: 1.0 });
@@ -939,7 +1039,7 @@ mod tests {
     }
 
     fn req(anchor: (f64, f64), owner: usize) -> LabelReq {
-        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, authored: false, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0 }
+        LabelReq { anchor, width: 20.0, preferred: top(), movable: true, authored: false, name: false, owner, group: owner, own_radius: 0.0, outside: false, gutter: None, shift: 0.0 }
     }
 
     fn field(obstacles: Vec<Obstacle>, paths: Vec<Vec<(f64, f64)>>) -> Field {
@@ -1181,7 +1281,76 @@ mod tests {
 
     /// The right axis' gutter beside a datum at `(195, 100)`, `room` wide from the plot side.
     fn gutter(room: f64) -> Gutter {
-        Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 10.0, dy: 0.0 }, x: (205.0, 205.0 + room), first: false }
+        Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 10.0, dy: 0.0 }, x: (205.0, 205.0 + room), first: false, only: false, ceiling: f64::NEG_INFINITY }
+    }
+
+    fn name_spot(grid: &[(f64, f64, f64, f64)]) -> CaptionSpot {
+        let right = CaptionSpot::of("right", (None, None), None).unwrap();
+        let r = LabelReq { preferred: right, name: true, ..req((100.0, 100.0), 0) };
+        let lines = grid.iter().map(|&(x1, y1, x2, y2)| Obstacle::grid(Bounds::new(x1, y1, x2, y2), false)).collect();
+        place_value_labels(&[r], &Priority::in_order(1), 11.0, &mut field(lines, vec![vec![(100.0, 100.0)]]))[0].expect("a spot")
+    }
+
+    #[test]
+    fn a_name_takes_a_spot_clear_of_gridlines_and_crosses_one_only_when_none_is_clear() {
+        let right = CaptionSpot::of("right", (None, None), None).unwrap();
+        let right = CaptionSpot { dx: right.dx + NAME_SIDE_STEP, ..right };
+        for line in [(0.0, 100.0, 400.0, 100.0), (115.0, 0.0, 115.0, 400.0)] {
+            let spot = name_spot(&[line]);
+            assert!(spot.dy < 0.0, "a free spot above the point is taken over one the gridline crosses");
+        }
+        let ruled: Vec<_> = (0..80).map(|i| (0.0, 5.0 * f64::from(i), 400.0, 5.0 * f64::from(i))).collect();
+        assert!(name_spot(&ruled) == right, "with every spot crossed, the preferred one stays");
+        assert!(name_spot(&[(0.0, 300.0, 400.0, 300.0)]) == right, "a name clear of gridlines does not move");
+    }
+
+    #[test]
+    fn a_name_beside_its_point_stands_further_off_than_a_value_does() {
+        let right = CaptionSpot::of("right", (None, None), None).unwrap();
+        let seat = |name: bool, walls: Vec<Obstacle>| {
+            let r = LabelReq { preferred: right, name, own_radius: 3.87, ..req((100.0, 100.0), 0) };
+            place_value_labels(&[r], &Priority::in_order(1), 11.0, &mut field(walls, vec![vec![(100.0, 100.0)]]))[0].expect("a spot")
+        };
+        let walled = || vec![Obstacle::mark(Bounds::new(106.0, 70.0, 140.0, 130.0))];
+        assert!((seat(true, Vec::new()).dx - 6.37).abs() < EPS, "2.5 px past the marker's edge");
+        assert!((seat(true, walled()).dx + 6.37).abs() < EPS, "and the same on its left");
+        assert!((seat(false, Vec::new()).dx - 4.87).abs() < EPS, "a value keeps its own seat");
+    }
+
+    /// A name preferring the seat above its point, as a chart whose other names stand above leans it.
+    fn leaning_up(grid: &[(f64, f64, f64, f64)]) -> CaptionSpot {
+        let r = LabelReq { preferred: top(), name: true, own_radius: 3.87, width: 40.0, ..req((100.0, 100.0), 0) };
+        let lines = grid.iter().map(|&(x1, y1, x2, y2)| Obstacle::grid(Bounds::new(x1, y1, x2, y2), false)).collect();
+        place_value_labels(&[r], &Priority::in_order(1), 11.0, &mut field(lines, vec![vec![(100.0, 100.0)]]))[0].expect("a spot")
+    }
+
+    #[test]
+    fn a_name_never_stands_across_a_gridline_from_its_point() {
+        // A gridline 10 px above the point, where a name above would have to clear it: the seat beside is free.
+        let spot = leaning_up(&[(0.0, 90.0, 200.0, 90.0)]);
+        assert!(spot.dx > 0.0 && spot.dy == 0.0, "beside the point, on its side of the line: {} {}", spot.dx, spot.dy);
+        // A line just above the point and one through it: what is clear is below the line, off to a side.
+        let spot = leaning_up(&[(0.0, 96.4, 200.0, 96.4), (100.0, 0.0, 100.0, 200.0)]);
+        assert!(spot.dy > 0.0 && spot.dx != 0.0, "below the line and off the upright one: {} {}", spot.dx, spot.dy);
+        // A point on the gridline itself may be named from either side.
+        assert!(leaning_up(&[(0.0, 100.0, 200.0, 100.0)]).dy < 0.0);
+    }
+
+    #[test]
+    fn a_name_passes_a_side_edge_only_with_nothing_clear_inside_and_never_the_top_or_bottom() {
+        let right = CaptionSpot::of("right", (None, None), None).unwrap();
+        let place = |anchor: (f64, f64), walls: Vec<Bounds>| {
+            let r = LabelReq { preferred: right, name: true, ..req(anchor, 0) };
+            let walls = walls.into_iter().map(Obstacle::mark).collect();
+            place_value_labels(&[r], &Priority::in_order(1), 11.0, &mut field(walls, vec![vec![anchor]]))[0]
+        };
+        // The plot is 200 wide: the preferred right seat of a point on its edge is past it.
+        assert_eq!(place((200.0, 100.0), Vec::new()).map(|s| s.align), Some("right"), "a clear seat inside wins");
+        assert_eq!(place((200.0, 100.0), vec![Bounds::new(0.0, 0.0, 196.0, 200.0)]).map(|s| s.align), Some("left"), "nothing inside is clear");
+        // Beside the point is taken both ways: what is left is above it, past the plot's top, or below.
+        let sides = |y: f64| vec![Bounds::new(60.0, y - 3.0, 96.0, y + 3.0), Bounds::new(104.0, y - 3.0, 140.0, y + 3.0)];
+        assert!(place((100.0, 2.0), sides(2.0)).is_some_and(|s| s.dy > 0.0), "never above the plot");
+        assert!(place((100.0, 198.0), sides(198.0)).is_some_and(|s| s.dy < 0.0), "never below it");
     }
 
     fn at_edge(g: Gutter) -> LabelReq {
@@ -1230,7 +1399,7 @@ mod tests {
     #[test]
     fn a_gutter_label_keeps_the_usual_offset_from_its_marker_when_the_gutter_stands_nearer() {
         // The gutter's plot side is 2 from the datum, nearer than the 4 a right label stands at; the wall ends at the datum.
-        let near = Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 2.0, dy: 0.0 }, x: (197.0, 257.0), first: false };
+        let near = Gutter { spot: CaptionSpot { edge: None, align: "left", baseline: "middle", dx: 2.0, dy: 0.0 }, x: (197.0, 257.0), first: false, only: false, ceiling: f64::NEG_INFINITY };
         let wall = Obstacle::mark(Bounds::new(140.0, 50.0, 195.0, 150.0));
         let placed = place(at_edge(near), &mut field(vec![wall], vec![vec![(195.0, 100.0)]])).expect("placed in the gutter");
         assert_eq!((placed.align, placed.dx), ("left", 4.0));

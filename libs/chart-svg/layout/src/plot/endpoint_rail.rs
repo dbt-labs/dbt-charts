@@ -12,6 +12,7 @@ use measure::shaped::FontBook;
 use scene::{Attrs, Node, Role};
 
 use crate::plot::constants::ENDPOINT_LABEL_LINE_HEIGHT_MULTIPLIER;
+use crate::plot::placement::level_ends;
 use crate::legend_view::{clear_control, LegendView};
 use crate::contract::MoreSeries;
 use crate::plot::rail::{place_rail_labels, plan_rail_labels, rail_label, rail_more_label, rail_pane_width, rail_reserved_lines, warn_rail_plan, Floor, RailFace, RailFold, RailLabel, RailPlan, RailPlacement};
@@ -96,7 +97,10 @@ impl<'a> Measured<'a> {
             .ends
             .iter()
             .zip(&names)
-            .map(|(end, name)| (name.to_string(), rail.shows_values.then(|| end.value.clone()), name.to_string()))
+            .map(|(end, name)| match rail.values_only {
+                true => (name.to_string(), None, end.alone.clone()),
+                false => (name.to_string(), rail.shows_values.then(|| end.value.clone()), name.to_string()),
+            })
             .collect();
         let mut plans = plan_rail_labels(&entries, width, (&face.family, face.size, &face.weight), book).map_err(diag::err_internal)?;
         // An early series with no seat at its point is named on the column by name alone, so the column holds that name too.
@@ -123,25 +127,35 @@ impl<'a> Measured<'a> {
     /// The rail's group at plot height `height` (translate it to the pane): each label at its cascaded position on the
     /// y scale `y`, whose cascade range `bounds` the cascade clamps into. `room_below` is how far below the plot a folded
     /// rail's "+N more" may reach inside the card. `joining` indexes the early series that take a label here too, each stacked
-    /// by its last value. Returns the group and whether the rail folded.
-    pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, joining: &[usize], book: &FontBook) -> Result<(Node, bool), Diagnostic> {
+    /// by its last value. Returns the group, whether the rail folded, and whether its
+    /// ends are crowded: two nearer than a text height, or a label moved more than half of one off its own.
+    pub fn group(&self, chart_id: &str, (y, tear): (&bound::ValueDomain, Option<crate::plot::tear::LineTear>), height: f64, bounds: (f64, f64), room_below: f64, joining: &[usize], book: &FontBook) -> Result<(Node, bool, bool), Diagnostic> {
         let scale = crate::plot::value_axis::unit_scale(y);
         let t = |v: f64| scale.transformed(v);
         let (y_lo, y_hi) = (y.bounds.extent.lo(), y.bounds.extent.hi());
         let span = (t(y_hi) - t(y_lo)).abs();
         let px_per_unit = (span > 0.0).then(|| (height / span).abs());
         let own = self.face.rail.ends.len();
-        let shown: Vec<usize> = (0..own).chain(joining.iter().map(|early| own + early)).collect();
+        let down = |value: f64| crate::plot::tear::down(tear.as_ref(), y, value, height);
+        let mut shown: Vec<usize> = (0..own).chain(joining.iter().map(|early| own + early)).collect();
+        // Values standing without names are told apart by their own dots, so they stay level with them.
+        if self.face.rail.values_only {
+            let heights: Vec<f64> = shown.iter().map(|&at| down(self.ends[at].anchor)).collect();
+            shown = level_ends(&heights, self.face.size).into_iter().map(|at| shown[at]).collect();
+        }
         let anchors: Vec<(String, f64)> = shown.iter().map(|&at| (self.names[at].to_string(), t(self.ends[at].anchor))).collect();
         let planned: HashMap<String, RailPlan> = shown.iter().filter_map(|&at| self.plans.get_key_value(self.names[at])).map(|(name, plan)| (name.clone(), plan.clone())).collect();
         let gap = self.face.size * ENDPOINT_LABEL_LINE_HEIGHT_MULTIPLIER;
-        let down = |value: f64| crate::plot::tear::down(tear.as_ref(), y, value, height);
         let high_on_top = down(y_hi) <= down(y_lo);
         // The rail places in the scale's transformed space, where a pixel gap is the same span at every height.
         let floor = Floor { value: t(if high_on_top { y_lo } else { y_hi }), room_px: room_below };
         let RailPlacement { placed, plans, forcing, fold } =
             place_rail_labels(chart_id, &anchors, &planned, gap, line_height(self.face.size), px_per_unit, (t(bounds.0), t(bounds.1)), high_on_top, floor).map_err(diag::err_internal)?;
         let placed: Vec<(String, f64)> = placed.into_iter().map(|(name, v)| (name, scale.untransformed(v))).collect();
+        let ends: Vec<(&str, f64)> = anchors.iter().map(|(name, v)| (name.as_str(), down(scale.untransformed(*v)))).collect();
+        let crowded = ends.iter().enumerate().any(|(at, (name, end))| {
+            ends[at + 1..].iter().any(|(_, other)| (other - end).abs() < self.face.size) || placed.iter().any(|(n, v)| n == name && (down(*v) - end).abs() > 0.5 * self.face.size)
+        });
         let fold = fold.map(|fold| RailFold { at: scale.untransformed(fold.at), ..fold });
         let keys: Vec<String> = shown.iter().map(|&at| self.names[at].to_string()).collect();
         warn_rail_plan(chart_id, if self.face.rail.field.is_some() { "color" } else { "y" }, &keys, |key| key.to_string(), &plans, &forcing);
@@ -175,6 +189,6 @@ impl<'a> Measured<'a> {
         let axis = measure::fonts::css_weight_axis(&self.face.weight).map_err(diag::err_internal)?;
         let family = &self.face.family;
         nodes.extend(clear_control(view.as_ref(), Some(&self.clear_ink), 0.0, &extents, (0.0, height), self.pane_w, font, |text, size| book.run(text, &measure::shaped::Font { family, size, weight: axis, italic: false, features: &[] }).map(|run| run.advance)).map_err(diag::err_internal)?);
-        Ok((Node::group(Role::Chrome, Attrs::new(), nodes), fold.is_some()))
+        Ok((Node::group(Role::Chrome, Attrs::new(), nodes), fold.is_some(), crowded))
     }
 }

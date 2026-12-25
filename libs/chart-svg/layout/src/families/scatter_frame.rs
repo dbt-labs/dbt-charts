@@ -22,7 +22,7 @@ use crate::families::Decisions;
 use crate::family::{Constraints, Height, Layout};
 use crate::geom::Rect;
 use crate::plot::cartesian::{canvas_hex, plot_height};
-use crate::plot::placement::{grid_obstacle, obstacles, place_value_labels, CaptionSpot, Field, LabelReq, Obstacle, Priority};
+use crate::plot::placement::{obstacles, place_value_labels, CaptionSpot, Field, LabelReq, Obstacle, Priority};
 use crate::plot::tear::snap;
 use crate::vega_bounds::Bounds;
 
@@ -305,7 +305,7 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
         for (at, w) in [yl, yh].iter().zip(y_ws) {
             ends.push(scene::Bounds { x1: y_label_x - w, y1: at + y_label_dy - y.labels.size, x2: y_label_x, y2: at + y_label_dy + y.labels.size / 4.0 });
         }
-        crate::plot::xray::Frame { x_line: fy, y_line: fx, x_label_y, y_label_x, y_label_dy, ends }
+        crate::plot::xray::Frame { x_line: fy, y_line: fx, tick: FRAME_TICK, x_label_y, y_label_x, y_label_dy, ends }
     });
     let glyphs = layer.panels[0]
         .iter()
@@ -314,12 +314,17 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             let bind::bound::Pos::Num(xv) = datum.x else { return Err(diag::err_internal(format!("chart {} has a point with no number x under its range frame", card.id))) };
             let drawn = &plane.series()[datum.series];
             let role = Role::Mark { layer: 0, series: multi.then(|| drawn.display.clone()), datum: Some(index) };
-            let aria = aria_attrs(Some(&datum.tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?;
+            let mut aria = aria_attrs(Some(&datum.tooltip.text()), ItemRole::Point).map_err(diag::err_internal)?;
+            // The page cards only what the x-ray's frame lines cannot seat.
+            if let Some(point) = spec.points.get(index) {
+                aria = if point.unsaid.is_empty() { aria.quick("data-dbt-printed", "") } else { aria.set("data-dbt-unsaid", point.unsaid.as_str()) };
+            }
             let (ring, mark) = point_nodes(glyph_of(datum.series), &drawn.paint.css(), &canvas, halo, (px(xv), py(datum.y1)), role, aria);
             Ok((ring, linked(datum.href.as_ref(), point.link_open, mark)))
         })
         .collect::<Result<Vec<_>, Diagnostic>>()?;
     let mut scale_over = None;
+    let mut scale_labels = Vec::new();
     if let (Some(xray), Some(frame)) = (&styles.xray, &xray_frame) {
         // A tick on a data end adds no gridline to the count: the frame's line and label already stand there.
         let thin = |ticks: &[(f64, String)], (lo, hi): (f64, f64)| {
@@ -339,9 +344,10 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             .chain(y_title)
             .map(|b| scene::Bounds { x1: b.x1 - GRID_HALO, y1: b.y1 - GRID_HALO, x2: b.x2 + GRID_HALO, y2: b.y2 + GRID_HALO })
             .collect();
-        let (under, over) = crate::plot::xray::frame_scale(xray, (&x_ticks, &y_ticks), zeros, frame, (plot, &points), book)?;
+        let (under, over, labels) = crate::plot::xray::frame_scale(xray, (&x_ticks, &y_ticks), zeros, frame, (plot, &points), book)?;
         body.push(under);
         scale_over = Some(over);
+        scale_labels = labels;
     }
 
     // Points after the frame, so a point on the frame lies on it, its ring between.
@@ -368,18 +374,16 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             .zip(&names)
             .enumerate()
             .map(|(owner, (anchor, name))| {
-                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, authored: false, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0 })
+                Ok(LabelReq { anchor: *anchor, width: width(book, face, name)?, preferred: CaptionSpot::of("right", (None, None), None).map_err(diag::err_internal)?, movable: true, authored: false, name: true, owner, group: owner, own_radius: reach, outside: false, gutter: None, shift: 0.0 })
             })
             .collect::<Result<Vec<_>, Diagnostic>>()?;
         // The frame's lines, ticks, labels and gridlines drawn so far, in the plot's own coordinates, then the points.
         let mut kept = obstacles(&[], &[(body.as_slice(), (-plot_left, -plot_top))], &canvas)?;
-        // The x-ray's scale, drawn at rest under the points, is the frame's gridlines: a name keeps off them where it can.
-        for line in scene::drawn(&body, |role| *role == Role::Xray).into_iter().filter(|drawn| matches!(drawn.node.shape, scene::Shape::Line { .. })) {
-            let b = &line.bounds;
-            let half = line.paint_num("stroke-width").unwrap_or(1.0) / 2.0;
-            kept.push(grid_obstacle(&line, Bounds::new(b.x1 - half - plot_left, b.y1 - half - plot_top, b.x2 + half - plot_left, b.y2 + half - plot_top), &canvas)?);
-        }
         kept.extend(anchors.iter().map(|(ax, ay)| Obstacle::mark(Bounds::new(ax - reach, ay - reach, ax + reach, ay + reach))));
+        // A y title on the plot's top edge stands above the data: its whole row is past the top for a name.
+        if let Some(title) = y_title.filter(|title| title.y1 - GRID_HALO <= plot_top) {
+            kept.push(Obstacle::mark(Bounds::new(-plot_left, title.y1 - plot_top, pw, title.y2 - plot_top)));
+        }
         let mut field = Field { plot: (pw, ph), obstacles: kept, paths: anchors.iter().map(|anchor| vec![*anchor]).collect() };
         let spots = place_value_labels(&reqs, &Priority::in_order(reqs.len()), face.size, &mut field);
         let mut named = Vec::new();
@@ -392,6 +396,20 @@ pub(crate) fn lay_out(card: &PlotCard, plane: &Plane, spec: &RangeFrame, c: &Con
             named.push(node);
         }
         body.push(crate::contract::value_label_group("marks_names", named).map_err(diag::err_internal)?);
+    }
+
+    // The x-ray's drops from each point to the frame, which the page shows for the point under the pointer. A static render
+    // has no pointer and draws none.
+    if let (Some(xray), Some(frame)) = (styles.xray.as_ref().filter(|xray| xray.on_hover), &xray_frame) {
+        let points = layer.panels[0]
+            .iter()
+            .zip(&spec.points)
+            .map(|(datum, point)| {
+                let bind::bound::Pos::Num(xv) = datum.x else { return Err(diag::err_internal(format!("chart {} has a point with no number x under its range frame", card.id))) };
+                Ok(crate::plot::xray::Drop { at: (px(xv), py(datum.y1)), reach: radius + halo, x: point.x.as_str(), y: point.y.as_str() })
+            })
+            .collect::<Result<Vec<_>, Diagnostic>>()?;
+        body.extend(crate::plot::xray::drops(xray, &points, frame, &scale_labels, &canvas, book)?);
     }
 
     let data_box = Rect { x: plot_left, y: plot_top, width: pw, height: ph };

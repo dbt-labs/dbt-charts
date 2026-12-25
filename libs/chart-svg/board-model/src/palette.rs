@@ -798,6 +798,16 @@ pub struct ThemeColors<'a> {
     pub category: Option<&'a [String]>,
 }
 
+/// Whether every stop of `sp` is the theme's ink (`ink-12`).
+fn one_ink(sp: &Spine) -> bool {
+    sp.colors.as_deref().is_some_and(|stops| !stops.is_empty() && stops.iter().all(|stop| stop == "ink"))
+}
+
+/// Whether `token` asks a one-ink palette for a hue it has no alias for, so that it draws as the ink.
+pub fn follows_ink(token: &str, t: &ThemeColors) -> bool {
+    token.split_once('.').is_some_and(|(role, alias)| bound(role, token, t).is_ok_and(|(_, _, sp)| one_ink(sp) && !sp.aliases.contains_key(alias)))
+}
+
 fn bound(
     role: &str,
     token: &str,
@@ -896,6 +906,10 @@ fn dispatch(
     }
     if let Some((role, alias)) = token.split_once('.') {
         let (name, v, sp) = bound(role, token, t)?;
+        // A one-ink palette has no hues: a hue asked of it, variant and all, is the ink, as its every stop is.
+        if !sp.aliases.contains_key(alias) && one_ink(sp) {
+            return Ok((resolve("ink", t, visited)?.0, sp.family));
+        }
         if !sp.aliases.contains_key(alias) {
             let variants = if alias.contains('.') {
                 format!(

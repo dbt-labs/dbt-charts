@@ -24,7 +24,7 @@ pub use lanes::{
     check_percent_range, format_kpi_parts, py_lstrip, py_rstrip, suffix_at_register, ColumnScale, FormatParts, KpiParts,
     PartsOptions, ScaledColumn,
 };
-pub use paint::{split_si_suffix, DigitRun};
+pub use paint::{sign_on_digits, split_si_suffix, DigitRun};
 
 use diagnostic::{diag, Diagnostic};
 use indexmap::IndexMap;
@@ -344,11 +344,15 @@ pub struct ResolvedFormat {
     /// Set by the sub-unit vote on a money set with only a stray value under 1: a value label prints it as a bound
     /// ([`Self::floored`]). Never authored.
     pub floors_under_one: bool,
+    /// Set by resolve on the formats of a measure read from a `DECIMAL` column: the decimal places it records
+    /// (`rows::recorded_places`). Value labels, hovers and table cells keep them as digits of the number. Never authored.
+    pub written: u32,
 }
 
 /// A run of value labels printing bare digits in `10^exponent` units (`-2` for percent), no symbol and no letter. The
 /// run's ordinary labels (those with `ordinary_digits` integer digits) print at `pad` places, zeros included where they
-/// are digits of the raw number (`real_places`); any other label trims its zeros, up to the `decimals` ceiling.
+/// are digits of the raw number (`real_places`); any other label trims its zeros, up to the `decimals` ceiling. Every
+/// percent label prints `pad` places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BareRun {
     pub exponent: i32,
@@ -365,6 +369,14 @@ pub enum FormatLook {
 }
 
 impl ResolvedFormat {
+    /// The format printing a `DECIMAL` column's recorded places, where it is a house number or no format at all: a
+    /// percent and an author's own format keep their own.
+    pub fn recorded(&self, written: u32) -> ResolvedFormat {
+        let unformatted = self.raw.is_none() && self.spec.is_empty();
+        let written = if (self.is_house() || unformatted) && !self.spec.ends_with('%') { written } else { 0 };
+        ResolvedFormat { written, ..self.clone() }
+    }
+
     /// `raw` names a predefined number format (house rules apply).
     pub fn is_house(&self) -> bool {
         self.raw.as_deref().is_some_and(d3rs::format_spec::is_number_name)
@@ -381,6 +393,11 @@ impl ResolvedFormat {
     /// A predefined SI money name (`currency`, `currency_compact`).
     fn is_house_money(&self) -> bool {
         self.raw.as_deref().and_then(d3rs::format::predefined_spec).is_some_and(|house| house.d3.starts_with("$.") && house.d3.ends_with('s'))
+    }
+
+    /// A predefined fixed-decimal money name (`currency_whole`, `currency_full`).
+    pub fn is_house_fixed_money(&self) -> bool {
+        self.is_house() && d3rs::format::parse_parts(&self.spec).is_ok_and(|parts| parts.symbol && parts.type_ == 'f')
     }
 
     /// `BakedAxis.is_house`: whether axis labels inheriting this format take house
@@ -518,6 +535,7 @@ pub fn resolve_format_parts(input: &AuthoredFormat, formats: Formats<'_>) -> Res
         keeps_integers: false,
         places_shared: None,
         floors_under_one: false,
+        written: 0,
     })
 }
 
@@ -720,6 +738,7 @@ fn merge_tiers(
         keeps_integers: false,
         places_shared: None,
         floors_under_one: false,
+        written: 0,
     })
 }
 

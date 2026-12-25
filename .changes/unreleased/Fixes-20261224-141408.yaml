@@ -1,0 +1,3 @@
+kind: Fixes
+body: Small-multiple line and area charts with value labels no longer crash when one panel holds fewer points than another.
+time: 2026-12-24T14:14:08.100704-08:00

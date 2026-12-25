@@ -47,7 +47,7 @@
 
 mod clock;
 mod dropped;
-mod intervals;
+pub(crate) mod intervals;
 mod on_ticks;
 mod strip;
 
@@ -278,6 +278,17 @@ struct Grained {
     cadence: Cadence,
     /// The labels are Vega's own text on every tick (`labels.time_unit: none` or a time part).
     raw: bool,
+}
+
+impl TimeAxis<'_> {
+    fn interval_frame<'f>(&'f self, size: &'f dyn Fn(&str) -> Result<f64, Diagnostic>) -> intervals::Frame<'f> {
+        intervals::Frame { extent: self.extent, words: self.labels.words(), size }
+    }
+
+    /// A label's width in the face the axis judges its crowding in.
+    fn decided_width(&self, text: &str) -> Result<f64, Diagnostic> {
+        time_cadence::decision_width(self.book, text, &self.labels.font)
+    }
 }
 
 impl<'a> TimeLabels<'a> {
@@ -1062,7 +1073,7 @@ impl<'a> TimeAxis<'a> {
             return Ok(None);
         }
         let Some(intervals::Intervals { ticks, spans }) =
-            self.intervals(context, period, fiscal_start, edge_width, false)?
+            intervals::intervals(&self.interval_frame(&|text| self.decided_width(text)), context, period, fiscal_start, edge_width, false)?
         else {
             return Ok(None);
         };
@@ -1082,6 +1093,7 @@ impl<'a> TimeAxis<'a> {
         let mut labels: Vec<PlacedLabel> = Vec::new();
         for intervals::Span {
             rows: (row1, row2),
+            date: _,
             lo: slice_lo,
             hi: slice_hi,
         } in spans

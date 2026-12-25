@@ -1,0 +1,3 @@
+kind: Features
+body: A date color key over monthly or yearly data gives each month or year in the data an equal slice of the bar, ticked at its boundaries and labeled beside the color its cells carry; a month missing from the data has no slice. Any other upright date color key whose every month or year has a label ticks each period boundary and centers the label between its ticks, running on to the end of its last period as the date axes do.
+time: 2026-12-24T12:48:44.748658-08:00

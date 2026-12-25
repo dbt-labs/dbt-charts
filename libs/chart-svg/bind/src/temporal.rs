@@ -227,6 +227,19 @@ pub fn date_color_extent<R: std::borrow::Borrow<serde_json::Map<String, serde_js
     Ok((min, max, date_column_aware(types, rows, field)?))
 }
 
+/// The calendar period a date color's every value opens, with the distinct days it opens in order: `Year` or `YearMonth`, as
+/// [`detect_time_unit`] tells the grain, and only where each date is its own period's first day. Instants (an aware column) and
+/// any cell that is not a date text have no period.
+pub fn color_periods<R: std::borrow::Borrow<serde_json::Map<String, serde_json::Value>>>(context: &Context, rows: &[R], field: &str) -> Option<(TimeUnit, Vec<f64>)> {
+    let texts: Vec<String> = rows.iter().map(|row| row.borrow().get(field)?.as_str().map(str::to_string)).collect::<Option<_>>()?;
+    let dates = crate::time_axis::Dates::read(context, &texts);
+    let grain = detect_time_unit(&dates).filter(|grain| matches!(grain, TimeUnit::Year | TimeUnit::YearMonth))?;
+    let mut civils: Vec<(i32, u8, u8)> = dates.date.iter().copied().collect::<Option<_>>()?;
+    civils.sort_unstable();
+    civils.dedup();
+    civils.iter().all(|&date| floor_to_bucket_start(date, grain, 1) == date).then(|| (grain, civils.iter().map(|&(y, m, d)| days_from_civil(y, m, d) as f64).collect()))
+}
+
 /// A date as a hover card writes it: `%b %d, %Y` in Vega-Lite's description, `%b %-d, %Y` in the card an affixed tooltip
 /// format writes (`padded` picks). An `aware` column reads the date on the board zone's wall clock; a `NaN` day prints as d3 formats an invalid one.
 /// (`geo/point_map.rs::affixed_date_label` is the affixed spelling.)
@@ -1521,9 +1534,32 @@ pub fn format_label(context: &crate::context::Context,
     })
 }
 
+/// A date label's two rows on one line, the context row first when `context_first` ("2005 Jan") else after the label
+/// ("Jan 2005", "1 Mar'05"); a label with no context row is returned as it is.
+pub fn one_line((row1, row2): (String, String), context_first: bool) -> String {
+    match (row2.is_empty(), context_first) {
+        (true, _) => row1,
+        (false, true) => format!("{row2} {row1}"),
+        (false, false) => format!("{row1} {row2}"),
+    }
+}
+
 #[cfg(test)]
 mod bucket_tests {
     use super::*;
+
+    /// A date color opens periods only where every value is its period's first day: the mid-year board and a day that is not
+    /// the first of its month have none.
+    #[test]
+    fn a_date_color_has_periods_only_where_every_value_opens_one() {
+        let context = &Context::default();
+        let rows = |dates: &[&str]| -> Vec<serde_json::Map<String, serde_json::Value>> { dates.iter().map(|date| serde_json::json!({"d": date}).as_object().unwrap().clone()).collect() };
+        let days = |dates: &[(i32, u8, u8)]| dates.iter().map(|&(y, m, d)| days_from_civil(y, m, d) as f64).collect::<Vec<_>>();
+        assert_eq!(color_periods(context, &rows(&["2005-04-01", "2005-05-01", "2005-07-01"]), "d"), Some((TimeUnit::YearMonth, days(&[(2005, 4, 1), (2005, 5, 1), (2005, 7, 1)]))));
+        assert_eq!(color_periods(context, &rows(&["2003-01-01", "2004-01-01", "2005-01-01"]), "d").map(|found| found.0), Some(TimeUnit::Year));
+        assert_eq!(color_periods(context, &rows(&["2003-06-15", "2004-06-15", "2005-06-15"]), "d"), None);
+        assert_eq!(color_periods(context, &rows(&["2005-04-01", "2005-05-15", "2005-07-01"]), "d"), None);
+    }
 
     /// `is_date_like_string` is `DATE_LIKE_PATTERNS`: the bucket shapes plus the ISO date,
     /// US date and naive timestamp, but not a slash-ordered year-first date.

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from dbt_charts.core.column_lineage import lineage_column_formats
+from dbt_charts.core.column_lineage import (
+    lineage_column_descriptions,
+    lineage_column_formats,
+)
 from dbt_charts.core.diagnostics.execution import ExecutionError
 
 BASE = {
@@ -326,3 +329,95 @@ def test_a_bare_name_is_not_the_model_because_a_ref_appears_elsewhere() -> None:
     from orders b join {{ ref('orders') }} r on b.order_id = r.order_id
     """
     assert _formats(sql) == {"ref_amount": "currency"}
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("amount", "Order amount"),
+        ("(amount)", "Order amount"),
+        ("cast(amount as double)", None),
+        ("sum(amount)", None),
+        ("amount + amount", None),
+        ("max(amount) over ()", None),
+        ("coalesce(amount, amount)", None),
+    ],
+)
+def test_descriptions_follow_only_identity_columns(
+    expression: str, expected: str | None
+) -> None:
+    found = lineage_column_descriptions(
+        f"select {expression} as out from {{{{ ref('orders') }}}}",
+        dialect=None,
+        setup_sql=None,
+        base_descriptions={"orders": {"amount": "Order amount"}},
+    )
+    assert found == ({"out": expected} if expected else {})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "select amount as out from {{ ref('orders') }} union all select amount from {{ ref('orders') }}",
+        "select amount as out from {{ ref('orders') }} a join {{ ref('orders') }} b on a.id=b.id",
+        "select * from {{ ref('orders') }}",
+        "with o as (select amount as v, tax as v from {{ ref('orders') }}) select v as out from o",
+    ],
+)
+def test_descriptions_do_not_guess_ambiguous_outputs(sql: str) -> None:
+    assert (
+        lineage_column_descriptions(
+            sql,
+            dialect=None,
+            setup_sql=None,
+            base_descriptions={"orders": {"amount": "Order amount", "tax": "Tax"}},
+        )
+        == {}
+    )
+
+
+def test_descriptions_follow_ctes_sources_and_setup_views() -> None:
+    assert lineage_column_descriptions(
+        "with o as (select a from v) select a as Total from o",
+        dialect=None,
+        setup_sql="create temp view v as select amount as a from {{ source('raw', 'events') }}",
+        base_descriptions={"raw.events": {"amount": "Amount <gross>\n**literal**"}},
+    ) == {"Total": "Amount <gross>\n**literal**"}
+
+
+def test_descriptions_do_not_resolve_setup_snapshots_through_redefined_views() -> None:
+    setup = """
+        create temp table v as select amount * 100 as amount from {{ ref('orders') }};
+        create temp table snapshot as select amount from v;
+        create or replace temp table v as select amount from {{ ref('orders') }};
+    """
+    assert (
+        lineage_column_descriptions(
+            "select amount from snapshot",
+            None,
+            setup,
+            {"orders": {"amount": "Order amount"}},
+        )
+        == {}
+    )
+
+
+@pytest.mark.parametrize(
+    "base",
+    [
+        {"orders": {"amount": "Lowercase", "Amount": "Uppercase"}},
+        {"orders": {"amount": "Lowercase"}, "Orders": {"amount": "Uppercase"}},
+    ],
+)
+def test_descriptions_do_not_guess_case_folded_manifest_collisions(
+    base: dict[str, dict[str, str]],
+) -> None:
+    assert (
+        lineage_column_descriptions(
+            "select \"amount\" from {{ ref('orders') }}",
+            None,
+            None,
+            base,
+        )
+        == {}
+    )

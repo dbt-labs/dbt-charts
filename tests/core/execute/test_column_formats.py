@@ -8,15 +8,20 @@ from typing import Any, Literal
 from unittest.mock import MagicMock
 
 import duckdb
+import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import plan_for_board
 from dbt_charts.core.engine.host_facts import parse_host_facts
-from dbt_charts.core.execute.column_formats import dbt_column_formats
+from dbt_charts.core.execute.column_formats import (
+    dbt_column_descriptions,
+    dbt_column_formats,
+)
 from dbt_charts.core.execute.env import build_exec_env
 from dbt_charts.core.execute.lookup import Ledger
 from dbt_charts.core.execute.plan import ExecContext, make_context, utc_now
 from dbt_charts.core.execute.plan_reader import env_sources
+from dbt_charts.core.execute.query_results import execute
 from dbt_charts.core.project import InMemoryBoard
 from dbt_charts.core.render import render
 from dbt_charts.core.render.render_result import RenderResult
@@ -424,3 +429,86 @@ def test_the_engine_kind_names_are_known_and_a_grain_name_only_once_redefined(
     redefined = names('style:\n  formats:\n    date_month: "%b %Y"')
     assert "date_month" in redefined
     assert "date_week" not in redefined
+
+
+def test_descriptions_derive_by_plan_key_with_returned_column_case(
+    tmp_path: Path,
+) -> None:
+    _prepare(tmp_path, {})
+    planned = _planned(
+        tmp_path,
+        _BOARD.replace("sum(amount) as revenue", "amount as Revenue")
+        % {"chart": _TABLE, "formats": ""},
+    )
+    results = MagicMock()
+    results.base_column_descriptions.return_value = {
+        "orders": {"amount": "Gross amount"}
+    }
+    results.execute_query.return_value = [{"month": "2026-01-01", "revenue": 1}]
+    results.plan = planned.plan
+    results.facts = parse_host_facts(planned.compiled.host_facts_json())
+    assert dbt_column_descriptions(results, {}) == {"q": {"revenue": "Gross amount"}}
+
+
+def test_collected_results_read_descriptions_from_the_query_source(
+    tmp_path: Path,
+) -> None:
+    _prepare(tmp_path, {})
+    manifest_path = tmp_path / "target" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["nodes"]["model.p.orders"]["columns"]["amount"]["description"] = (
+        "Order amount"
+    )
+    manifest_path.write_text(json.dumps(manifest))
+    text = _BOARD.replace("sum(amount) as revenue", "amount as Revenue").replace(
+        "group by 1", ""
+    ) % {"chart": _TABLE, "formats": ""}
+    ctx = make_context(
+        _planned(tmp_path, text), build_exec_env(FilesystemProject(tmp_path))
+    )
+    results = execute(ctx, ["q"], {})
+    assert dbt_column_descriptions(results, {}) == {"q": {"Revenue": "Order amount"}}
+
+
+@pytest.mark.parametrize(
+    ("expression", "override", "expected"),
+    [
+        ("amount", "", "Gross &lt;amount&gt; **literal**"),
+        (
+            "amount",
+            "          description: Authored description\n",
+            "Authored description",
+        ),
+        ("amount", "          description: ''\n", None),
+        ("cast(amount as double)", "", None),
+        ("sum(amount) over ()", "", None),
+    ],
+)
+def test_dbt_descriptions_reach_table_headers_with_explicit_overrides(
+    tmp_path: Path, expression: str, override: str, expected: str | None
+) -> None:
+    _prepare(tmp_path, {})
+    manifest_path = tmp_path / "target" / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["nodes"]["model.p.orders"]["columns"]["amount"]["description"] = (
+        "Gross <amount> **literal**"
+    )
+    manifest_path.write_text(json.dumps(manifest))
+    text = _BOARD.replace("sum(amount) as revenue", f"{expression} as revenue").replace(
+        "group by 1", ""
+    ) % {
+        "chart": _TABLE
+        + (
+            "    style:\n      columns:\n        revenue:\n" + override
+            if override
+            else ""
+        ),
+        "formats": "",
+    }
+    result = Run(text, env=build_exec_env(FilesystemProject(tmp_path))).render()
+    assert result.output is not None, (result.board_error, result.chart_errors)
+    assert result.chart_errors == []
+    if expected is None:
+        assert "data-dbt-column-description=" not in result.output
+    else:
+        assert f'data-dbt-column-description="{expected}"' in result.output

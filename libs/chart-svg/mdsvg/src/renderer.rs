@@ -32,7 +32,7 @@ use crate::images::{data_uri_image_size, is_data_uri, ImageSize};
 use mdparse::parser::{parse as parse_markdown, PY_INT_MAX_STR_DIGITS};
 use crate::style::Style;
 use mdparse::types::{
-    AnyBlock, Blockquote, CodeBlock, Document, Heading, ImageBlock, ListItem, OrderedList,
+    AnyBlock, Blockquote, Card, CodeBlock, Document, Heading, ImageBlock, ListItem, OrderedList,
     Paragraph, RawHtmlBlock, Span, SpanType, Start, Table, TableCell, TableRow, UnorderedList,
 };
 use crate::utils::collapse_spaces;
@@ -542,6 +542,32 @@ impl RenderContext {
     }
 }
 
+/// The width of a [`Card`]'s picture where the author sets none: two fit side by side in a page of prose.
+const CARD_WIDTH: f64 = 224.0;
+/// A card's picture is this many times wider than tall; a taller board shows its top.
+const CARD_ASPECT_RATIO: f64 = 1.6;
+/// Between a card's picture and its title.
+const CARD_TITLE_GAP: f64 = 4.0;
+/// Right of a card that shares a line of text, before the space that follows it, so a run of cards wraps as a gallery.
+const CARD_GUTTER: f64 = 12.0;
+/// Below such a card, before the line's own descent.
+const CARD_ROW_GUTTER: f64 = 6.0;
+
+/// A [`Card`] laid out: its picture's box, and its title wrapped to the picture's width.
+#[derive(Debug, Clone)]
+pub struct CardBox {
+    card: Card,
+    width: f64,
+    picture_height: f64,
+    title: Vec<Line>,
+}
+
+impl CardBox {
+    fn height(&self) -> f64 {
+        self.picture_height + CARD_TITLE_GAP + py_fsum(&self.title.iter().map(|line| line.height).collect::<Vec<_>>())
+    }
+}
+
 /// An inline image's resolved on-page box.
 #[derive(Debug, Clone)]
 pub struct InlineImage {
@@ -552,6 +578,8 @@ pub struct InlineImage {
     /// A `data:` image's decoded width stays an integer until scaling makes it a float, and
     /// CPython's `sum()` adds an int without compensation.
     pub width_is_int: bool,
+    /// Set for a card, whose box is `width` by `height` with its gutter.
+    pub card: Option<CardBox>,
 }
 
 impl InlineImage {
@@ -984,6 +1012,7 @@ impl<'a> SVGRenderer<'a> {
                     .unwrap_or(0);
                 Ok(longest as f64 * char_width + 2.0 * self.code_block_padding().0)
             }
+            AnyBlock::ImageBlock(ImageBlock { card: Some(card), alt, width, height, .. }) => Ok(self.card_box(card, alt, *width, *height, 0.0)?.width),
             AnyBlock::ImageBlock(img) => Ok(img.width.or(style.image_width).unwrap_or(0.0)),
             AnyBlock::HorizontalRule(_) | AnyBlock::RawHtmlBlock(_) => Ok(0.0),
         }
@@ -1558,6 +1587,10 @@ impl<'a> SVGRenderer<'a> {
         img: &ImageBlock,
         ctx: &RenderContext,
     ) -> Result<(Vec<Element>, f64), String> {
+        if let Some(card) = &img.card {
+            let laid = self.card_box(card, &img.alt, img.width, img.height, ctx.width)?;
+            return Ok((vec![self.paint_card(ctx.x, ctx.y, &laid)?], laid.height()));
+        }
         let actual_size = self.get_image_size(&img.url)?;
         let img_width = match (img.width, self.style.image_width) {
             (Some(w), _) | (None, Some(w)) => ctx.width.min(w),
@@ -1574,6 +1607,52 @@ impl<'a> SVGRenderer<'a> {
             self.image_elements(ctx.x, ctx.y, img_width, img_height, &img.url, &img.alt),
             img_height,
         ))
+    }
+
+    /// A card in `available` width (0 for no limit): the authored picture box, else [`CARD_WIDTH`] at
+    /// [`CARD_ASPECT_RATIO`], never wider than `available`.
+    fn card_box(&self, card: &Card, title: &str, width: Option<f64>, height: Option<f64>, available: f64) -> Result<CardBox, String> {
+        let size = self.style.base_font_size;
+        let asked = width.or(height.map(|height| height * CARD_ASPECT_RATIO)).unwrap_or(CARD_WIDTH);
+        let width = if available > 0.0 { asked.min(available) } else { asked };
+        // The whole card is one link, so its title only looks like one.
+        let words = TextRun { is_link: true, ..TextRun::plain(title) };
+        let line_height = self.style.line_height;
+        Ok(CardBox {
+            card: card.clone(),
+            width,
+            picture_height: height.unwrap_or(width / CARD_ASPECT_RATIO),
+            title: self.layout_lines(&[words], width, size, self.baseline_offset(size, line_height), size * line_height, Some("normal"), false)?,
+        })
+    }
+
+    /// One `<a>` around the static picture, the board's own over it when there is one to load, a hairline
+    /// frame and the title. The static picture stays beneath, so a thumbnail that does not load (an
+    /// export, a board the viewer may not open) leaves it showing.
+    fn paint_card(&self, x: f64, y: f64, laid: &CardBox) -> Result<Element, String> {
+        let (width, height) = (laid.width, laid.picture_height);
+        let rect = |x: f64, y: f64, width: f64, height: f64, paint: Vec<(&'static str, AttrValue)>| {
+            el("rect", [vec![("x", g(x)), ("y", g(y)), ("width", g(width)), ("height", g(height))], paint].concat(), vec![])
+        };
+        let ink = &self.style.table_border_color;
+        let mut elements = vec![rect(x, y, width, height, vec![("fill", t(self.style.code_background.clone()))])];
+        let bar = width / 16.0;
+        for (index, share) in [0.25, 0.4, 0.3, 0.5, 0.35].iter().enumerate() {
+            let bar_height = height * share;
+            elements.push(rect(x + width / 2.0 + (index as f64 * 2.0 - 4.5) * bar, y + height * 0.75 - bar_height, bar, bar_height, vec![("fill", t(ink.clone()))]));
+        }
+        if let Some(thumbnail) = &laid.card.thumbnail {
+            elements.push(el(
+                "image",
+                vec![("x", g(x)), ("y", g(y)), ("width", g(width)), ("height", g(height)), ("href", t(collapse_spaces(thumbnail))), ("preserveAspectRatio", t("xMidYMin slice"))],
+                vec![],
+            ));
+        }
+        elements.push(rect(x, y, width, height, vec![("fill", t("none")), ("stroke", t(ink.clone()))]));
+        let size = self.style.base_font_size;
+        let text_attrs = vec![("font-size", g(size)), ("class", t(self.scoped_class("text")))];
+        self.emit_lines(&mut elements, &laid.title, x, "start", y + height + CARD_TITLE_GAP, size, Some("normal"), false, &text_attrs)?;
+        Ok(el("a", vec![("href", t(collapse_spaces(&safe_href(&laid.card.href))))], elements.into_iter().map(Child::Element).collect()))
     }
 
     /// One `<image>`, plus a `<title>` for a
@@ -2717,6 +2796,11 @@ impl<'a> SVGRenderer<'a> {
         for (run, width) in runs.iter().zip(&widths) {
             if let Some(image) = &run.image {
                 flush(&mut segment, segment_x, elements);
+                if let Some(card) = &image.card {
+                    elements.push(self.paint_card(run_x, baseline - image.height, card)?);
+                    run_x += width;
+                    continue;
+                }
                 elements.extend(self.image_elements(
                     run_x,
                     baseline - image.height,
@@ -2946,6 +3030,18 @@ impl<'a> SVGRenderer<'a> {
     /// than a positive `available_width` scales down to it, aspect preserved.
     fn inline_image(&self, span: &Span, available_width: f64) -> Result<InlineImage, String> {
         let url = span.url.as_deref().held("Span::new requires an image url");
+        if let Some(card) = &span.card {
+            let laid = self.card_box(card, &span.text, span.width, span.height, available_width)?;
+            let width = laid.width + CARD_GUTTER;
+            return Ok(InlineImage {
+                url: url.to_string(),
+                alt: span.text.clone(),
+                width: if available_width > 0.0 { width.min(available_width) } else { width },
+                height: laid.height() + CARD_ROW_GUTTER,
+                width_is_int: false,
+                card: Some(laid),
+            });
+        }
         let actual_size = self.get_image_size(url)?;
         let mut width_is_int = false;
         let mut img_width = match (span.width, span.height, actual_size, self.style.image_width) {
@@ -2977,6 +3073,7 @@ impl<'a> SVGRenderer<'a> {
             width: img_width,
             height: img_height,
             width_is_int,
+            card: None,
         })
     }
 
@@ -3120,7 +3217,11 @@ impl<'a> SVGRenderer<'a> {
         }
 
         let pieces = self.run_pieces(runs, max_width, font_size, font_weight, is_heading)?;
-        let wrapped = wrap_measured_pieces(&pieces, max_width, self.style.avoid_runts);
+        // A card alone on the last row of a gallery is no runt: moving another down to it would leave the gap in an earlier row.
+        let ends_in_card = pieces.last().is_some_and(|piece| {
+            at(runs, piece.meta.held("a wrap piece from run_pieces carries its run index")).image.as_ref().is_some_and(|image| image.card.is_some())
+        });
+        let wrapped = wrap_measured_pieces(&pieces, max_width, self.style.avoid_runts && !ends_in_card);
 
         let mut lines: Vec<Vec<TextRun>> = Vec::new();
         for line in wrapped {

@@ -1346,8 +1346,8 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook)
     }
 
     let labels = &slice.labels;
-    for placed in &plan.labels {
-        let bound = &pie_.slices[placed.slice];
+    // Where a label stands: its anchor, its anchoring, its ink and its box.
+    let stands = |placed: &Placed| -> Result<(f64, f64, &'static str, String, Ink), Diagnostic> {
         let (top, right) = (placed.mid.cos() >= 0.0, placed.mid.sin() >= 0.0);
         let lines = placed.lines.len() as f64;
         let (x, y, anchor, ink) = match placed.inside {
@@ -1362,6 +1362,14 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook)
                 placed.ink.clone(),
             ),
         };
+        let (x1, x2) = match anchor {
+            "middle" => (x - placed.max_w / 2.0, x + placed.max_w / 2.0),
+            "start" => (x, x + placed.max_w),
+            _ => (x - placed.max_w, x),
+        };
+        Ok((x, y, anchor, ink, Ink { x1, y1: y, x2, y2: y + placed.block }))
+    };
+    let text = |placed: &Placed, (x, y, anchor, ink): (f64, f64, &str, String), owned: Attrs| -> Result<Node, Diagnostic> {
         let tspans = placed
             .lines
             .iter()
@@ -1377,10 +1385,43 @@ fn wheel_nodes(card: &PieCard, plan: &Plan, (w, h): (f64, f64), book: &FontBook)
             .collect();
         let weight = placed.weight.clone().map_or_else(|| faces.label.weight.clone(), Weight::Css);
         let face = PieFace { color: ink, weight, ..faces.label.clone() };
-        let attrs = face.attrs(anchor).extend(aria_attrs(Some(&bound.aria), ItemRole::TextMark).map_err(internal)?).extend(crate::contract::owner_attrs(Some(&bound.aria)));
-        let at = (x, y + baseline_shift("top", faces.label.size));
-        let text = crate::text::node(book, Role::Label, at, attrs, tspans).map_err(internal)?;
-        nodes.push(mark_group("text", "layer_3_marks", vec![linked_receded(bound.href.as_ref(), pie_.link_open, recede_of(bound), &["fill"], text)]).map_err(internal)?);
+        crate::text::node(book, Role::Label, (x, y + baseline_shift("top", faces.label.size)), face.attrs(anchor).extend(owned), tspans).map_err(internal)
+    };
+    let mut resting = Vec::with_capacity(plan.labels.len());
+    for placed in &plan.labels {
+        let bound = &pie_.slices[placed.slice];
+        let (x, y, anchor, ink, at) = stands(placed)?;
+        resting.push(at);
+        let owned = aria_attrs(Some(&bound.aria), ItemRole::TextMark).map_err(internal)?.extend(crate::contract::owner_attrs(Some(&bound.aria)));
+        let node = text(placed, (x, y, anchor, ink), owned)?;
+        nodes.push(mark_group("text", "layer_3_marks", vec![linked_receded(bound.href.as_ref(), pie_.link_open, recede_of(bound), &["fill"], node)]).map_err(internal)?);
+    }
+    // A label that gains its value on hover draws that form hidden where it stands, if it seats there: on its wedge where it
+    // drew there, else inside the card and clear of every other label. One that cannot seat draws nothing, and names what the
+    // label leaves unsaid for the box to hold.
+    for (index, placed) in plan.labels.iter().enumerate() {
+        let bound = &pie_.slices[placed.slice];
+        let Some((hovered, unsaid)) = bound.label.as_ref().and_then(|label| label.hovered.clone()) else { continue };
+        let mut max_w = 0.0_f64;
+        for line in &hovered {
+            max_w = max_w.max(faces.label.width(book, line)?);
+        }
+        let block = labels.font.size + (hovered.len() as f64 - 1.0) * labels.line_height;
+        let mut twin = Placed { lines: hovered, max_w, block, ..placed.clone() };
+        // The first row is the value, which a seated twin says itself.
+        let attrs = |seated: bool| Attrs::new().set("class", crate::plot::xray::WEDGE).set("data-dbt-on", bound.aria.as_str()).set("data-dbt-unsaid", unsaid[usize::from(seated)..].join("; ")).set("visibility", "hidden");
+        if placed.inside.is_some() {
+            twin.inside = fit_inside(&twin, radius);
+            if twin.inside.is_none() {
+                nodes.push(Node::group(Role::Xray, attrs(false), Vec::new()));
+                continue;
+            }
+        }
+        let (x, y, anchor, ink, at) = stands(&twin)?;
+        let clear = |other: &Ink| at.x2 <= other.x1 || other.x2 <= at.x1 || at.y2 <= other.y1 || other.y2 <= at.y1;
+        let seats = twin.inside.is_some() || (at.x1 >= 0.0 && at.x2 <= w && at.y1 >= 0.0 && at.y2 <= h && resting.iter().enumerate().all(|(other, ink)| other == index || clear(ink)));
+        let drawn = if seats { vec![text(&twin, (x, y, anchor, ink), Attrs::new())?] } else { Vec::new() };
+        nodes.push(Node::group(Role::Xray, attrs(seats), drawn));
     }
     if let Some(defs) = paints.plan.finish(true)? {
         nodes.insert(1, defs);

@@ -1,0 +1,3 @@
+kind: Fixes
+body: A chart's value labels and table columns share the SI letter most of their values use, or write out exact digits when one would need five digits in it.
+time: 2026-12-24T13:40:18.688442-08:00

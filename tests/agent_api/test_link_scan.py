@@ -144,6 +144,18 @@ class TestRewriteLinks:
             "charts:\n  a:\n    link: growth/rev\n"
         )
 
+    def test_rewrites_a_board_card_in_text(
+        self,
+        tmp_path: Path,
+        in_memory_project: Callable[[Path, dict[str, str]], Project],
+    ) -> None:
+        board = "text: |\n  ![Rev](/{slug}?x=1) ![Rev](/{slug}){{width=160}}\n"
+        project = in_memory_project(
+            tmp_path, {"charts/exec.yml": board.format(slug="finance/rev")}
+        )
+        rewrite_links(project, "finance/rev", "growth/rev")
+        assert project.read_text("charts/exec.yml") == board.format(slug="growth/rev")
+
     @pytest.mark.parametrize(
         "board",
         [

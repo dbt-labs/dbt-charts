@@ -106,7 +106,7 @@ A source with `metricflow:` carries a semantic bundle: its queries use `AGG()` f
 Also exist:
 - `tooltip`: Query columns to add to the hover card, after the chart's own rows
 - `id`: Identifier for this chart
-- `notes`: Human-readable notes used by AI search
+- `notes`: Plain prose readers open from the chart's info button; search and AI tools read it too
 - `alt`: What a screen reader says for this chart, in place of the description generated from its data: write the finding a sighted reader takes from it, not what it looks like
 - `link`: Click-through link for drill-down, or just its URL
 - `visible`: Whether the chart is drawn where the layout places it: a bool, a variable name, a Jinja expression, or a `{query, column}` probe
@@ -119,6 +119,8 @@ Also exist:
 - `type`: One of: bar, funnel, histogram
 
 Name the SQL column as it should read (`AS weight_lbs` reads "Weight (lb)", in the axis unit) or rename it with `field_labels`. Bar, line and area draw an axis title only from `x_label` or `y_label`; `style.axis_y.title.visible`: `false` hides a drawn one.
+
+Text true of the whole chart (a metric's definition) goes in `subtitle`, a board `text:` block, or a collapsible `details:` section. `tooltip` columns are for values that differ per mark.
 
 Name no channel on a chart whose query no other chart uses: the columns bind in order, dimensions first, measure last: `bar`, `funnel`, `line`, `area`: `x, y` or `x, color, y`; `scatter`: `x, y` or `color, x, y`; `heatmap`: `x, y, color`; `pie`, `donut`: `theta` or `color, theta`; `kpi`: `value`; `histogram`: `x`. A query other charts share stays top-level and its charts name `x`, `y` or `color`; never split a shared query so a chart can skip them.
 
@@ -253,6 +255,15 @@ rows:
 ```
 
 A `rows` or `cols` entry may be an inline board with its own `title`, `variables`, `queries`, `charts` and `style`. A text row that starts a section puts its title on `title:`, not in a `##` opening its `text:`. Every name in `rows` or `cols` is a key under `charts:`, spelled the same. Read `board-layout` to lay out a board. Also exists: `grid:`, only when the user asks for a grid.
+
+## Links, images and board cards
+
+`text:` is markdown. For a landing page, link boards by path, not file:
+
+- `[Spend](/finance/spend?region=West)` links a board; another project's board takes its full URL.
+- `![Spend](/finance/spend)` draws a card: that board's thumbnail and title, linked. In dbt Charts Platform, the full URL of a board in another project is a card too. Cards in one paragraph wrap as a gallery, and one fits in a table cell; size it with `{width=144}`.
+- `![Logo](img/logo.png){width=120}` is an image.
+- For a page of boards, find the boards first, then write one link or card for each, grouped under headings. Copy each path exactly.
 
 ## Formats
 

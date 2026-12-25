@@ -164,3 +164,17 @@ def test_an_unreadable_board_text_image_is_the_engines_marker_and_a_reported_err
     rendered = render(run.ctx, run.ledger, format="svg")
     assert rendered.board_error is None, rendered.board_error
     assert [e.code for e in rendered.chart_errors] == ["ERR-IMAGE-REF-UNRESOLVED"]
+
+
+def test_a_board_card_reads_no_file_and_is_no_image_error() -> None:
+    svg, reads = _draw_with_files(
+        {
+            "sales.yml": (
+                "text: '![Spend](/finance/spend) ![l](logo.svg) "
+                "{% for s in [1, 2] %}![Q{{ s }}](q{{ s }}) {% endfor %}'\n"
+            ),
+            "logo.svg": _LOGO,
+        }
+    )
+    assert reads == {"logo.svg"}
+    assert '<a href="/finance/spend">' in svg and '<a href="q2">' in svg

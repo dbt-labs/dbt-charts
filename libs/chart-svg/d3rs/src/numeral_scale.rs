@@ -18,6 +18,10 @@ pub const COMPACTION_DIGIT_THRESHOLD: u32 = 6;
 /// anchor once.
 pub const MODE_TRIGGER_DIGITS: u32 = 4;
 
+/// A set of values stops sharing one letter when a member would print this many integer digits in it (`14,700k`); every
+/// member then writes out its exact grouped digits. A ruler's trigger is [`MODE_TRIGGER_DIGITS`].
+pub const SET_DIGIT_LIMIT: u32 = 5;
+
 /// `SuffixMode` — which of the two compacting modes a shared scale uses.
 /// `ResolvedColumnSharedScale.mode`'s own two string values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,30 +144,44 @@ fn majority_tier(values: &[f64], tier: fn(f64) -> Option<i32>) -> Option<i32> {
     tied.into_iter().flatten().max()
 }
 
-/// `shared_scale_for_column`: the one magnitude a table column's non-zero values share (their
-/// [`majority_tier`]), or `None` when the column does not compact. A column also has none when its extreme value
-/// is short of the compaction digits or has outgrown its tier (a repeating suffix).
+/// `majority_letter`: the magnitude most of a set's nonzero values fall in, a long member or not. A support-table strip
+/// row shares it whatever its members' lengths: its cells are the tightest budget in the system (RJ 2026-07-30: "The strip
+/// keeps compacting and accepts the long outlier").
+pub fn majority_letter(values: &[f64]) -> Option<i32> {
+    majority_tier(values, natural_tier)
+}
+
+/// `shared_letter`: the [`majority_letter`] of a set, or `None` when there is none or a member would print
+/// [`SET_DIGIT_LIMIT`] digits in it (the set writes out its exact digits).
+pub fn shared_letter(values: &[f64]) -> Option<i32> {
+    majority_letter(values).filter(|&tier| fits_letter(values, tier))
+}
+
+/// Whether every one of `values` prints fewer than [`SET_DIGIT_LIMIT`] integer digits in `10^tier` units, rounded as it
+/// prints (9,999.6k is `10,000k`).
+fn fits_letter(values: &[f64], tier: i32) -> bool {
+    values.iter().all(|value| integer_digit_count((value / 10f64.powi(tier)).round()) < SET_DIGIT_LIMIT)
+}
+
+/// `shared_scale_for_column`: the one magnitude a table column's values share ([`shared_letter`]), or `None` when the
+/// column does not compact: none is shared, or its extreme value is short of the compaction digits. A column anchors its
+/// letter, whatever digits it prints; repeating it is a ruler's mode.
 pub fn shared_scale_for_column(values: &[f64]) -> Option<SharedScale> {
-    let majority_tier = majority_tier(values, natural_tier)?;
+    let exponent = shared_letter(values)?;
     let extreme = values.iter().fold(0.0_f64, |acc, &value| acc.max(value.abs()));
     if integer_digit_count(extreme) < COMPACTION_DIGIT_THRESHOLD {
         return None;
     }
-    match mode_for_scaled_extreme(extreme / 10f64.powi(majority_tier)) {
-        SuffixMode::Repeat => None,
-        mode => Some(SharedScale { exponent: majority_tier, mode }),
-    }
+    Some(SharedScale { exponent, mode: SuffixMode::Anchor })
 }
 
 /// `forced_shared_scale`: the scale a column takes when a sibling prints SI and its own vote declined: the
-/// unit of its largest value. `None` when that value is below thousands or has outgrown the unit.
+/// unit of its largest value. `None` when that value is below thousands or a member would print [`SET_DIGIT_LIMIT`]
+/// digits in the unit.
 pub fn forced_shared_scale(values: &[f64]) -> Option<SharedScale> {
     let extreme = values.iter().fold(0.0_f64, |acc, &value| acc.max(value.abs()));
-    let exponent = natural_tier(extreme)?;
-    match mode_for_scaled_extreme(extreme / 10f64.powi(exponent)) {
-        SuffixMode::Repeat => None,
-        mode => Some(SharedScale { exponent, mode }),
-    }
+    let exponent = natural_tier(extreme).filter(|&tier| fits_letter(values, tier))?;
+    Some(SharedScale { exponent, mode: SuffixMode::Anchor })
 }
 
 /// The `ruler_digit_format` and `non_compacting_tick_format`
@@ -226,29 +244,35 @@ pub fn non_compacting_tick_format(
     ))
 }
 
-/// Which end of `drawn` a ruler anchors on. An unbaked top edge is fitted by Vega, so a positive
-/// rung may not be drawn: the ruler anchors on the magnitude extreme, the earliest on a tie.
-pub fn ruler_anchor_at_start(drawn: &[f64], top_baked: bool) -> bool {
-    if top_baked {
-        return ladder_anchor_at_start(drawn);
-    }
-    drawn.split_first().is_some_and(|(first, rest)| rest.iter().all(|v| v.abs() <= first.abs()))
+/// Which rung wears a unit written once; zero never takes one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    /// The topmost label of a vertical axis.
+    Highest,
+    /// The topmost label of a reversed vertical axis.
+    Lowest,
+    /// A row (an authored `repeat: anchor`): the largest positive rung, else the most negative.
+    Row,
 }
 
-/// `ladder_anchor_at_start`: whether an anchored unit sits on the
-/// first tick rather than the last. Sign-aware: the largest positive tick, else
-/// the most negative, so a zero-crossing ladder never anchors on its negative
-/// end or the 0 cap. `tick_values` are the ticks Vega draws; with none, Vega's
-/// last tick.
-pub fn ladder_anchor_at_start(tick_values: &[f64]) -> bool {
-    if tick_values.is_empty() {
-        return false;
+impl Anchor {
+    pub fn of(vertical: bool, reversed: bool) -> Self {
+        match (vertical, reversed) {
+            (true, false) => Self::Highest,
+            (true, true) => Self::Lowest,
+            (false, _) => Self::Row,
+        }
     }
-    let positives = tick_values.iter().copied().filter(|&v| v > 0.0);
-    let anchor = positives
-        .reduce(f64::max)
-        .unwrap_or_else(|| tick_values.iter().copied().fold(f64::INFINITY, f64::min));
-    tick_values.iter().position(|&v| v == anchor) == Some(0)
+
+    pub fn rung(self, drawn: &[f64]) -> Option<f64> {
+        let nonzero = drawn.iter().copied().filter(|&v| v != 0.0);
+        match self {
+            Self::Highest => nonzero.reduce(f64::max),
+            Self::Lowest => nonzero.reduce(f64::min),
+            Self::Row => nonzero.reduce(|best, v| if (v > 0.0 && v > best) || (best < 0.0 && v < best) { v } else { best }),
+        }
+    }
 }
 
 /// `tick_min_step_for_format`: the smallest step a fixed-decimal d3 spec can
@@ -290,6 +314,8 @@ pub struct LabelInputs<'a> {
     pub label_expr_authored: bool,
     /// The ticks stack into a column (everything but a horizontal bar's measure axis).
     pub column_forming: bool,
+    /// The value axis runs from its high end, so its topmost rung is its lowest.
+    pub reversed: bool,
     /// The labels end up anchored at the axis's start.
     pub start_anchored: bool,
     /// The label font has tabular figures.
@@ -357,8 +383,8 @@ pub struct TickLabelChoice {
     pub digit_spec: String,
     /// `None` for the scientific register, which has no decimal position.
     pub precision: Option<usize>,
-    /// The affix sits on one end's tick: the first when `Some(true)`.
-    pub anchor_at_start: Option<bool>,
+    /// Where the affix is written once; `None` when every rung wears it.
+    pub anchor: Option<Anchor>,
     /// Mixed decimals are padded to align, when the rungs carry more than one depth.
     pub pad_decimals: bool,
 }
@@ -379,12 +405,12 @@ pub fn decide_tick_label(inputs: &LabelInputs, ticks: &[f64], drawn_ticks: &[f64
         None => inputs.column_forming,
         Some(repeat) => repeat == "anchor",
     };
-    let anchor_at_start = ((!prefix.is_empty() || inputs.format_affixed) && anchored).then(|| ladder_anchor_at_start(drawn_ticks));
+    let anchor = ((!prefix.is_empty() || inputs.format_affixed) && anchored).then(|| Anchor::of(inputs.column_forming, inputs.reversed));
     Ok(Some(TickLabelChoice {
         prefix,
         digit_spec,
         precision,
-        anchor_at_start,
+        anchor,
         pad_decimals: precision.is_some() && inputs.column_forming && !inputs.start_anchored && inputs.tabular,
     }))
 }
@@ -457,8 +483,9 @@ pub struct SetPlaces {
     /// The integer digits most of the set's labels have.
     pub ordinary_digits: u32,
     /// The decimals left once every trailing place is dropped that loses no information: every ordinary label's raw value
-    /// is exact without it (`2.0m 1.4m`, not `2.00m 1.40m`; `40.0%` for 40.04, never a trim that rounds). An ordinary
-    /// label keeps the rest, zeros included where they are digits of the raw number (`39.8 40 40.1`, `5.10k`).
+    /// is exact without it (`2.0m 1.4m`, not `2.00m 1.40m`; `40.0%` for 40.04, never a trim that rounds); every percent
+    /// label's, for a percent set. A label keeps the rest, zeros included where they are digits of its own number
+    /// (`39.8 40 40.1`, `5.10k`), and every percent label all of them (`39.8% 40.0%`).
     pub pad: u32,
 }
 
@@ -475,7 +502,7 @@ pub fn set_places(values: &[f64], exponent: i32, ceiling: Ceiling, in_tier_only:
         }
         Ceiling::Fixed { figures, cap } => {
             let ordinary = most_common(values.iter().filter(|value| value.abs() >= 1.0).map(|value| integer_digit_count(*value)))?;
-            let carried = values.iter().map(|value| carried_decimals(*value)).max().unwrap_or(0);
+            let carried = values.iter().map(|value| needed_places(*value)).max().unwrap_or(0);
             let needed = (figures as u32).saturating_sub(ordinary).min(carried);
             cap.map_or(needed, |cap| needed.min(cap))
         }
@@ -502,8 +529,17 @@ pub fn set_places(values: &[f64], exponent: i32, ceiling: Ceiling, in_tier_only:
         .map(|value| if exponent < 0 { value.abs() * 10f64.powi(-exponent) } else { value.abs() / 10f64.powi(exponent) })
         .collect();
     let ordinary_digits = most_common(scaled.iter().filter(|value| **value >= 1.0).map(|value| integer_digit_count(*value))).unwrap_or(0);
-    let pad = scaled.iter().filter(|value| **value >= 1.0 && integer_digit_count(**value) == ordinary_digits).map(|value| lossless_places(*value, decimals)).max().unwrap_or(0);
+    // A percentage is an exact ratio, so every value of a percent set votes its places; any other set's ordinary labels do.
+    let votes = |value: f64| matches!(ceiling, Ceiling::Percent(_)) || (value >= 1.0 && integer_digit_count(value) == ordinary_digits);
+    let pad = scaled.iter().filter(|value| votes(**value)).map(|value| lossless_places(*value, decimals)).max().unwrap_or(0);
     Some(SetPlaces { decimals, ordinary_digits, pad })
+}
+
+/// The places a percent set shares ([`set_places`]), its strays taking no part ([`voters`]): every surface's one vote,
+/// with or without the sign on its labels.
+pub fn percent_places(values: &[f64], precision: Option<usize>) -> Option<SetPlaces> {
+    let shared = |set: &[f64]| set_places(set, -2, Ceiling::Percent(precision), false);
+    shared(&voters(values, -2, |rest| shared(rest).map_or(0, |set| set.pad)))
 }
 
 /// The magnitude a scale's rung `value` prints in with its own letter (none under a thousand), and the places the
@@ -513,8 +549,17 @@ pub fn rung_places(rungs: &[f64], value: f64) -> Option<(i32, u32)> {
     Some((tier, set_places(rungs, tier, Ceiling::Step, false)?.decimals))
 }
 
-/// The places a run of value labels shares when each label carries its own SI letter, or none under a thousand (the
-/// run does not join its value axis, or the chart has none): the decimals and ordinary integer digits of the magnitude most labels fall in.
+/// Whether a run's members share its letter (value labels) or each print in its own (a range frame's ends, which stand
+/// in for the axis's ruler).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Letters {
+    Shared,
+    Own,
+}
+
+/// The letter and places a run of value labels shares when it does not join its value axis (or the chart has none): the
+/// magnitude most labels fall in, none under a thousand, and the decimals and ordinary integer digits there. Every
+/// member prints in that letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SuffixedRun {
     pub tier: i32,
@@ -522,14 +567,18 @@ pub struct SuffixedRun {
     pub ordinary_digits: u32,
     pub pad: u32,
     pub sig_figs: usize,
+    /// The decimal places the measure records, which a label keeps as it would a digit of its number ([`real_places`]).
+    pub written: u32,
+    pub letters: Letters,
 }
 
-/// `suffixed_run`: the shared places of a run whose labels each carry their own letter, at `sig_figs` significant
-/// figures, in their [`majority_tier`]. `None` when a nonzero label is below 1 or the run has no majority tier.
-pub fn suffixed_run(values: &[f64], sig_figs: usize) -> Option<SuffixedRun> {
+/// `suffixed_run`: the letter a run's labels share, their [`majority_tier`], and its places at `sig_figs` significant
+/// figures. A member that would print [`SET_DIGIT_LIMIT`] digits in that letter writes the run out: its letter is
+/// none. `None` when a nonzero label is below 1 or the run has no majority tier.
+pub fn suffixed_run(values: &[f64], sig_figs: usize, letters: Letters) -> Option<SuffixedRun> {
     let mut figures = sig_figs;
     loop {
-        let run = suffixed_run_at(values, figures)?;
+        let run = suffixed_run_at(values, figures, letters)?;
         if figures >= sig_figs + MAX_CLOSE_FIGURES || !run.all_print_alike(values) {
             return Some(run);
         }
@@ -540,13 +589,25 @@ pub fn suffixed_run(values: &[f64], sig_figs: usize) -> Option<SuffixedRun> {
 /// The figures a set may add, one at a time, to tell close values apart.
 const MAX_CLOSE_FIGURES: usize = 3;
 
-fn suffixed_run_at(values: &[f64], sig_figs: usize) -> Option<SuffixedRun> {
+fn suffixed_run_at(values: &[f64], sig_figs: usize, letters: Letters) -> Option<SuffixedRun> {
     if values.iter().any(|value| *value != 0.0 && value.abs() < 1.0) {
         return None;
     }
-    let tier = majority_tier(values, run_tier)?;
-    let SetPlaces { decimals, ordinary_digits, pad } = set_places(values, tier, Ceiling::Figures(Some(sig_figs)), true)?;
-    Some(SuffixedRun { tier, decimals, ordinary_digits, pad, sig_figs })
+    let at = |tier: i32, written_out: bool| -> Option<SuffixedRun> {
+        let places = set_places(values, tier, Ceiling::Figures(Some(sig_figs)), true);
+        // A run written out may have no member under a thousand to vote its places.
+        let SetPlaces { decimals, ordinary_digits, pad } = if written_out { places.unwrap_or(SetPlaces { decimals: 0, ordinary_digits: 0, pad: 0 }) } else { places? };
+        Some(SuffixedRun { tier, decimals, ordinary_digits, pad, sig_figs, written: 0, letters })
+    };
+    let run = at(majority_tier(values, run_tier)?, false)?;
+    if letters == Letters::Own || run.tier == 0 {
+        return Some(run);
+    }
+    // A bound saves one value, never half the set: a set that would print half its nonzero members as bounds, or a
+    // member too long for the letter, writes out.
+    let nonzero = values.iter().filter(|value| **value != 0.0).count();
+    let bounds = values.iter().filter(|value| run.bound_step(**value).is_some()).count();
+    if bounds * 2 >= nonzero || !fits_letter(values, run.tier) { at(0, true) } else { Some(run) }
 }
 
 impl SuffixedRun {
@@ -555,9 +616,11 @@ impl SuffixedRun {
     /// two `185m`, leaves the set as it is.
     fn all_print_alike(&self, values: &[f64]) -> bool {
         let printed = |value: f64| -> Option<(i64, i64)> {
-            let (precision, _) = self.precision(value)?;
             let scaled = value / 10f64.powi(self.tier);
-            let places = precision as i32 - integer_digit_count(scaled.abs()) as i32;
+            let places = match self.precision(value) {
+                Some((precision, _)) => precision as i32 - integer_digit_count(scaled.abs()) as i32,
+                None => self.in_tier_places(value)? as i32,
+            };
             Some(((scaled * 10f64.powi(places)).round() as i64, i64::from(places)))
         };
         let keys: Vec<(i64, i64)> = values.iter().filter_map(|&value| printed(value)).collect();
@@ -580,7 +643,7 @@ impl SuffixedRun {
             return None;
         }
         if digits == self.ordinary_digits as usize {
-            return Some((digits + real_places(value, self.tier, self.pad) as usize, false));
+            return Some((digits + real_places(value, self.tier, self.pad, self.written) as usize, false));
         }
         // A label never rounds its integer part: it keeps at least its integer digits, and a compact stray shortened to the
         // run's places keeps its own figures instead where the shortening would change them (`7.6k`, never `8k`; `8.04k` is
@@ -588,12 +651,37 @@ impl SuffixedRun {
         let shortened = (scaled * 10f64.powi(self.decimals as i32)).round() / 10f64.powi(self.decimals as i32);
         Some(if self.sig_figs.saturating_sub(digits) <= self.decimals as usize {
             let figures = whole_figures(value, self.sig_figs);
-            (figures.min(digits + real_places(value, self.tier, (figures - digits) as u32) as usize), false)
+            (figures.min(digits + real_places(value, self.tier, (figures - digits) as u32, self.written) as usize), false)
         } else if self.tier > 0 && shortened.trunc() != scaled.trunc() {
             (whole_figures(value, self.sig_figs), true)
+        } else if self.written > 0 {
+            (digits + real_places(value, self.tier, self.decimals, self.written) as usize, false)
         } else {
             (digits + self.decimals as usize, true)
         })
+    }
+
+    /// The places a member `value` outside the run's magnitude prints in the run's letter (where [`Self::precision`] is
+    /// `None`): a larger one keeps every integer digit in it (`1,205k` beside `973k`), a smaller one prints the places the
+    /// run shows, and reads as their bound where they show none of it (`<0.1m`). `None` under 1: a stray, or a fraction of
+    /// a run with no letter, prints by its own law.
+    pub fn in_tier_places(&self, value: f64) -> Option<u32> {
+        if self.letters == Letters::Own || value.abs() < 1.0 || self.precision(value).is_some() {
+            return None;
+        }
+        let scaled = value.abs() / 10f64.powi(self.tier);
+        if scaled < 1.0 {
+            return Some(self.pad);
+        }
+        let figures = (self.sig_figs as i32 - integer_digit_count(scaled) as i32).max(0) as u32;
+        Some(real_places(value, self.tier, figures, self.written))
+    }
+
+    /// The step whose bound a member `value` of the run prints as, in the run's letter: a smaller member under the
+    /// smallest step the run shows (`<0.1m` for 47,300 beside `1.2m 3.4m 2.8m`), never rounded up to it.
+    pub fn bound_step(&self, value: f64) -> Option<f64> {
+        let places = self.in_tier_places(value)?;
+        stray_step(value, self.tier, places)
     }
 
     /// The decimals `value` prints at `precision` without its letter, `None` where the letter saves digits: figures that
@@ -604,15 +692,17 @@ impl SuffixedRun {
     }
 }
 
-/// The decimal places `value` carries as written (`20.5`: 1, `5100`: 0).
-fn carried_decimals(value: f64) -> u32 {
-    value.abs().to_string().split_once('.').map_or(0, |(_, places)| places.len() as u32)
+/// The decimals `value` needs to print exactly, arithmetic noise aside (`20.5`: 1, `5100`: 0, `14.000000000000002`: 0).
+/// A float records no more than these. d3 prints at most 20 places.
+fn needed_places(value: f64) -> u32 {
+    lossless_places(value, 20)
 }
 
 /// The most of a run's `places` a label of `value` prints in `10^exponent` units: a padded zero only where it is a digit
-/// of the raw number (`5.10k`, `2.0m`), never past its own decimals (`10` beside `20.5`, not `10.0`).
-pub fn real_places(value: f64, exponent: i32, places: u32) -> u32 {
-    places.min((exponent + carried_decimals(value) as i32).max(0) as u32)
+/// of the value's own number (`5.10k`, `2.0m`), never past the decimals it needs (`10` beside `20.5`, not `10.0`).
+pub fn real_places(value: f64, exponent: i32, places: u32, written: u32) -> u32 {
+    let carried = if value == 0.0 { needed_places(value) } else { needed_places(value).max(written) };
+    places.min((exponent + carried as i32).max(0) as u32)
 }
 
 /// The fewest of `places` at which `value` prints exactly, within arithmetic noise (`14.000000000000002` is 14): the
@@ -744,9 +834,9 @@ mod run_tests {
         for values in [[5100.0, 4920.0, 12.0, 25.0], [2_000_000.0, 1_400_000.0, -500_000.0, -900_000.0]] {
             let mut reversed = values;
             reversed.reverse();
-            assert_eq!(suffixed_run(&values, 3), suffixed_run(&reversed, 3), "{values:?}");
+            assert_eq!(suffixed_run(&values, 3, Letters::Shared), suffixed_run(&reversed, 3, Letters::Shared), "{values:?}");
         }
-        assert_eq!(suffixed_run(&[-500_000.0, -900_000.0, 2_000_000.0, 1_400_000.0], 3).map(|run| run.tier), Some(6), "the higher tier wins a tie");
+        assert_eq!(suffixed_run(&[-500_000.0, -900_000.0, 2_000_000.0, 1_400_000.0], 3, Letters::Shared).map(|run| run.tier), Some(6), "the higher tier wins a tie");
     }
 
     const DAILY30: [f64; 29] = [
@@ -756,8 +846,8 @@ mod run_tests {
 
     #[test]
     fn a_suffixed_run_shares_the_places_of_its_majority_tier_and_caps_the_larger_labels_at_their_own_figures() {
-        let run = suffixed_run(&DAILY30, 3).unwrap();
-        assert_eq!(run, SuffixedRun { tier: 3, decimals: 2, ordinary_digits: 1, pad: 2, sig_figs: 3 });
+        let run = suffixed_run(&DAILY30, 3, Letters::Shared).unwrap();
+        assert_eq!(run, SuffixedRun { tier: 3, decimals: 2, ordinary_digits: 1, pad: 2, sig_figs: 3, written: 0, letters: Letters::Shared });
         assert_eq!(run.precision(5100.0), Some((3, false)));
         assert_eq!(run.precision(4920.0), Some((3, false)));
         assert_eq!(run.precision(11010.0), Some((3, false)));
@@ -766,14 +856,14 @@ mod run_tests {
 
     #[test]
     fn a_suffixed_run_at_two_figures_never_rounds_a_labels_integer_part() {
-        let run = suffixed_run(&[132_400.0, 61_800.0, 46_700.0, 2_070.0], 2).unwrap();
+        let run = suffixed_run(&[132_400.0, 61_800.0, 46_700.0, 2_070.0], 2, Letters::Shared).unwrap();
         assert_eq!([132_400.0, 61_800.0, 2_070.0].map(|value| run.precision(value)), [Some((3, false)), Some((2, false)), Some((1, true))]);
     }
 
     #[test]
     fn a_suffixed_run_shortens_a_stray_label_to_the_runs_places_and_trims_it() {
-        let run = suffixed_run(&[412_000.0, 380_000.0, 455_000.0, 8040.0], 3).unwrap();
-        assert_eq!(run, SuffixedRun { tier: 3, decimals: 0, ordinary_digits: 3, pad: 0, sig_figs: 3 });
+        let run = suffixed_run(&[412_000.0, 380_000.0, 455_000.0, 8040.0], 3, Letters::Shared).unwrap();
+        assert_eq!(run, SuffixedRun { tier: 3, decimals: 0, ordinary_digits: 3, pad: 0, sig_figs: 3, written: 0, letters: Letters::Shared });
         assert_eq!(run.precision(8040.0), Some((1, true)));
         assert_eq!(run.precision(412_000.0), Some((3, false)));
     }
@@ -781,21 +871,21 @@ mod run_tests {
     #[test]
     fn a_suffixed_run_leaves_other_tiers_and_sub_one_labels_alone() {
         let mixed = [412_000.0, 398_000.0, 405_000.0, 1_100_000.0, 1_210_000.0];
-        assert_eq!(suffixed_run(&mixed, 3).unwrap().precision(1_210_000.0), None);
-        assert_eq!(suffixed_run(&[412_000.0, 0.5, 380_000.0], 3), None);
-        assert_eq!(suffixed_run(&[12.0, 25.0, 412_000.0], 3).unwrap().precision(412_000.0), None, "a lettered stray beside an unlettered run");
+        assert_eq!(suffixed_run(&mixed, 3, Letters::Own).unwrap().precision(1_210_000.0), None);
+        assert_eq!(suffixed_run(&[412_000.0, 0.5, 380_000.0], 3, Letters::Shared), None);
+        assert_eq!(suffixed_run(&[12.0, 25.0, 412_000.0], 3, Letters::Shared).unwrap().precision(412_000.0), None, "a lettered stray beside an unlettered run");
         let carried = [412_000.0, 380_000.0, 999_600.0];
-        assert_eq!(suffixed_run(&carried, 3).unwrap().precision(999_600.0), None, "rounds up into millions, outside the run");
+        assert_eq!(suffixed_run(&carried, 3, Letters::Shared).unwrap().precision(999_600.0), None, "rounds up into millions, outside the run");
     }
 
     #[test]
     fn a_run_under_a_thousand_shares_places_by_the_same_rule_and_never_rounds_an_integer() {
-        let run = suffixed_run(&[7.2, 13.1], 2).unwrap();
-        assert_eq!(run, SuffixedRun { tier: 0, decimals: 0, ordinary_digits: 2, pad: 0, sig_figs: 2 });
+        let run = suffixed_run(&[7.2, 13.1], 2, Letters::Shared).unwrap();
+        assert_eq!(run, SuffixedRun { tier: 0, decimals: 0, ordinary_digits: 2, pad: 0, sig_figs: 2, written: 0, letters: Letters::Shared });
         assert_eq!([7.2, 13.1].map(|value| run.precision(value)), [Some((1, true)), Some((2, false))], "7 and 13");
-        let run = suffixed_run(&[132.4, 61.8, 46.7], 2).unwrap();
+        let run = suffixed_run(&[132.4, 61.8, 46.7], 2, Letters::Shared).unwrap();
         assert_eq!(run.precision(132.4), Some((3, false)), "132, never 130");
-        assert_eq!(suffixed_run(&[800.0, 900.0, 1234.0], 2).unwrap().precision(1234.0), None, "1,234 keeps its letter (1.2k), never 1,200");
+        assert_eq!(suffixed_run(&[800.0, 900.0, 1234.0], 2, Letters::Shared).unwrap().precision(1234.0), None, "1,234 keeps its letter (1.2k), never 1,200");
     }
 
     #[test]
@@ -810,13 +900,13 @@ mod run_tests {
 
     #[test]
     fn a_runs_padded_zero_prints_only_where_it_is_a_digit_of_the_raw_number() {
-        let run = suffixed_run(&[10.0, 20.5], 3).unwrap();
+        let run = suffixed_run(&[10.0, 20.5], 3, Letters::Shared).unwrap();
         assert_eq!([10.0, 20.5].map(|value| run.precision(value)), [Some((2, false)), Some((3, false))], "10 and 20.5, never 10.0");
-        let run = suffixed_run(&[4920.0, 5100.0, 11_010.0], 3).unwrap();
+        let run = suffixed_run(&[4920.0, 5100.0, 11_010.0], 3, Letters::Shared).unwrap();
         assert_eq!([4920.0, 5100.0, 11_010.0].map(|value| run.precision(value)), [Some((3, false)); 3], "4.92k 5.10k 11.0k: the zeros are its hundreds and tens");
-        let run = suffixed_run(&[2_000_000.0, 1_400_000.0], 3).unwrap();
+        let run = suffixed_run(&[2_000_000.0, 1_400_000.0], 3, Letters::Shared).unwrap();
         assert_eq!(run.precision(2_000_000.0), Some((2, false)), "2.0m beside 1.4m");
-        let run = suffixed_run(&[39.8, 40.0, 40.1], 3).unwrap();
+        let run = suffixed_run(&[39.8, 40.0, 40.1], 3, Letters::Shared).unwrap();
         assert_eq!([39.8, 40.0, 40.1].map(|value| run.precision(value)), [Some((3, false)), Some((2, false)), Some((3, false))], "39.8 40 40.1");
     }
 
@@ -866,6 +956,16 @@ mod tests {
 
     const LADDER_1_75M: [f64; 4] = [0.0, 500_000.0, 1_000_000.0, 1_500_000.0];
 
+    #[test]
+    fn a_vertical_anchor_is_the_topmost_nonzero_rung_and_a_row_keeps_its_largest() {
+        assert_eq!(Anchor::Highest.rung(&[-3.0, -2.0, -1.0]), Some(-1.0));
+        assert_eq!(Anchor::Highest.rung(&[-2.0, -1.0, 0.0]), Some(-1.0));
+        assert_eq!(Anchor::Lowest.rung(&[0.0, 1.0, 2.0]), Some(1.0));
+        assert_eq!(Anchor::Row.rung(&[-3.0, -2.0, -1.0]), Some(-3.0));
+        assert_eq!(Anchor::Row.rung(&[-1.0, 0.0, 2.0, 1.0]), Some(2.0));
+        assert_eq!(Anchor::Highest.rung(&[0.0]), None);
+    }
+
     fn inputs(column_forming: bool) -> LabelInputs<'static> {
         LabelInputs {
             si_format: Some(",.1s"),
@@ -876,6 +976,7 @@ mod tests {
             repeat: None,
             label_expr_authored: false,
             column_forming,
+            reversed: false,
             start_anchored: false,
             tabular: true,
         }
@@ -923,9 +1024,10 @@ mod column_scale_tests {
     }
 
     #[test]
-    fn a_tie_with_no_tier_or_an_outgrown_unit_shares_nothing() {
+    fn a_tie_with_no_tier_or_a_member_of_five_digits_shares_nothing() {
         assert!(shared_scale_for_column(&[1234.5, -99.6, 0.5, 1_000_000.0]).is_none(), "None ties the thousands");
-        assert!(shared_scale_for_column(&[2_659_000.0, 631_000.0, 800_000.0, 900_000.0, 700_000.0]).is_none(), "2,659 K has outgrown the thousands");
+        assert!(shared_scale_for_column(&[26_590_000.0, 631_000.0, 800_000.0, 900_000.0, 700_000.0]).is_none(), "26,590 K has outgrown the thousands");
+        assert_eq!(shared_scale_for_column(&[2_659_000.0, 631_000.0, 800_000.0, 900_000.0, 700_000.0]).map(|scale| (scale.exponent, scale.mode)), Some((3, SuffixMode::Anchor)), "2,659 K still shares them, anchored");
         assert!(shared_scale_for_column(&[0.0, 0.0]).is_none());
     }
 }

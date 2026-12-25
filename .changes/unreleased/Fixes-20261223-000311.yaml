@@ -1,0 +1,3 @@
+kind: Fixes
+body: In one-ink themes, series whose end labels crowd each other are named in a legend above the chart.
+time: 2026-12-23T00:03:11.39573-08:00

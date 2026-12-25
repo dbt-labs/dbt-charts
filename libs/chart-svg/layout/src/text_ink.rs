@@ -76,17 +76,54 @@ pub fn numeral_centered(text: &str, run: bind::formats::DigitRun, whole: f64, wi
     Ok(whole / 2.0 - prefix - digits / 2.0)
 }
 
+/// Where a label's number starts: its first digit, or the sign standing on it.
+pub fn number_start(text: &str) -> Option<usize> {
+    let at = text.find(|c: char| c.is_ascii_digit())?;
+    Some(match text[..at].chars().next_back() {
+        Some(sign @ ('-' | '\u{2212}' | '+')) => at - sign.len_utf8(),
+        _ => at,
+    })
+}
+
+/// The width a column's digits lane takes: its widest signed number, prefix left out. A prefix hangs left of the lane, in a
+/// table column and on a value axis alike.
+pub fn digit_lane(digits: impl IntoIterator<Item = f64>) -> f64 {
+    digits.into_iter().fold(0.0, f64::max)
+}
+
+/// What each label of a right-aligned column leaves before its digits so its prefix stands left of the [`digit_lane`], where
+/// it would stand on the widest number. Only a column that anchors its prefix pads: where every nonzero label wears one, or
+/// none does, all are 0. An accounting parenthesis alone is no prefix.
+pub fn prefix_gaps(texts: &[&str], width: impl Fn(&str) -> Result<f64, String>) -> Result<Vec<f64>, String> {
+    let split: Vec<Option<(bool, &str)>> = texts
+        .iter()
+        .map(|text| {
+            let at = number_start(text)?;
+            let prefixed = text[..at].chars().any(|c| !(c.is_whitespace() || c == '('));
+            Some((prefixed, &text[at..]))
+        })
+        .collect();
+    if !split.iter().flatten().any(|&(prefixed, digits)| !prefixed && digits.contains(|c: char| matches!(c, '1'..='9'))) {
+        return Ok(vec![0.0; texts.len()]);
+    }
+    let widths = split.iter().map(|part| part.map_or(Ok(0.0), |(_, digits)| width(digits))).collect::<Result<Vec<_>, _>>()?;
+    let lane = digit_lane(widths.iter().copied());
+    // Under half a pixel is one width: a reservation composes a magnitude word's space only that closely.
+    Ok(split.iter().zip(widths).map(|(part, own)| if part.is_some_and(|(prefixed, _)| prefixed) && lane - own >= 0.5 { lane - own } else { 0.0 }).collect())
+}
+
 /// How far each label of a left-aligned column moves right so the column stands on its decimal marks: the widest integer part
 /// less the label's own. A label's integer part runs to `locale`'s first decimal mark that follows a digit, or where it has none
-/// through its last digit; a label with no digit does not move. Read by the digits alone, whatever printed them; `width` measures in the painted face.
-pub fn decimal_shifts(texts: &[&str], locale: &d3rs::format::Locale, width: impl Fn(&str) -> Result<f64, String>) -> Result<Vec<f64>, String> {
+/// through its last digit; a label with no digit does not move. Read by the digits alone, whatever printed them; `width` measures in the painted face,
+/// and `gaps` is what each label's [`prefix_gaps`] already widen it by.
+pub fn decimal_shifts(texts: &[&str], gaps: &[f64], locale: &d3rs::format::Locale, width: impl Fn(&str) -> Result<f64, String>) -> Result<Vec<f64>, String> {
     let digit = |c: char| c.is_ascii_digit() || locale.numerals.as_ref().is_some_and(|numerals| numerals.iter().any(|n| n.chars().eq([c])));
     let mut heads = Vec::with_capacity(texts.len());
-    for text in texts {
+    for (text, gap) in texts.iter().zip(gaps) {
         let mark = text.match_indices(locale.decimal.as_str()).find(|&(at, _)| !locale.decimal.is_empty() && text[..at].chars().next_back().is_some_and(digit)).map(|(at, _)| at);
         let cut = mark.or_else(|| text.char_indices().rev().find(|&(_, c)| digit(c)).map(|(at, c)| at + c.len_utf8()));
         heads.push(match cut {
-            Some(cut) => Some(width(&text[..cut])?),
+            Some(cut) => Some(width(&text[..cut])? + gap),
             None => None,
         });
     }
@@ -145,7 +182,7 @@ mod numeral_tests {
 
 #[cfg(test)]
 mod decimal_tests {
-    use super::decimal_shifts;
+    use super::{decimal_shifts, prefix_gaps};
     use d3rs::format::Locale;
 
     /// Each character is 10 px wide, the decimal mark 4.
@@ -154,29 +191,41 @@ mod decimal_tests {
     }
 
     #[test]
+    fn only_an_anchored_prefix_is_padded_to_the_widest_digits() {
+        let width = |part: &str| Ok(part.chars().count() as f64);
+        // The minus stays on its digits and counts in the lane, as in a table; zero is no bare number.
+        assert_eq!(prefix_gaps(&["\u{2212}12,000", "$\u{2212}6,000"], width).unwrap(), vec![0.0, 1.0]);
+        assert_eq!(prefix_gaps(&["\u{2212}12,000", "US$ \u{2212}6"], width).unwrap(), vec![0.0, 5.0]);
+        assert_eq!(prefix_gaps(&["0", "$\u{2212}6,000"], width).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(prefix_gaps(&["$\u{2212}12,000", "$\u{2212}6,000"], width).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(prefix_gaps(&["12,000", "$\u{2212}6,000"], width).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(prefix_gaps(&["(12,000)", "(6)"], width).unwrap(), vec![0.0, 0.0]);
+    }
+
+    #[test]
     fn a_column_stands_on_its_decimal_marks() {
-        assert_eq!(decimal_shifts(&["0.0%", "50.0%", "181.8%"], &Locale::en_us(), width).unwrap(), vec![20.0, 10.0, 0.0]);
+        assert_eq!(decimal_shifts(&["0.0%", "50.0%", "181.8%"], &[0.0; 3], &Locale::en_us(), width).unwrap(), vec![20.0, 10.0, 0.0]);
     }
 
     #[test]
     fn a_label_with_no_decimal_mark_stands_on_its_last_digit() {
-        assert_eq!(decimal_shifts(&["0", "500", "1,500 km"], &Locale::en_us(), width).unwrap(), vec![34.0, 14.0, 0.0]);
+        assert_eq!(decimal_shifts(&["0", "500", "1,500 km"], &[0.0; 3], &Locale::en_us(), width).unwrap(), vec![34.0, 14.0, 0.0]);
     }
 
     #[test]
     fn a_label_with_no_digit_stays_and_a_lone_label_never_moves() {
-        assert_eq!(decimal_shifts(&["n/a", "1.5"], &Locale::en_us(), width).unwrap(), vec![0.0, 0.0]);
-        assert_eq!(decimal_shifts(&["$12.5"], &Locale::en_us(), width).unwrap(), vec![0.0]);
+        assert_eq!(decimal_shifts(&["n/a", "1.5"], &[0.0; 2], &Locale::en_us(), width).unwrap(), vec![0.0, 0.0]);
+        assert_eq!(decimal_shifts(&["$12.5"], &[0.0], &Locale::en_us(), width).unwrap(), vec![0.0]);
     }
 
     #[test]
     fn a_mark_in_an_affix_is_no_decimal_mark() {
-        assert_eq!(decimal_shifts(&["5 hrs.", "10.5 hrs.", "v.10"], &Locale::en_us(), width).unwrap(), vec![24.0, 14.0, 0.0]);
+        assert_eq!(decimal_shifts(&["5 hrs.", "10.5 hrs.", "v.10"], &[0.0; 3], &Locale::en_us(), width).unwrap(), vec![24.0, 14.0, 0.0]);
     }
 
     #[test]
     fn the_mark_is_the_locale_s() {
         let de = Locale { decimal: ",".into(), ..Locale::en_us() };
-        assert_eq!(decimal_shifts(&["1.500,5", "0,5"], &de, width).unwrap(), vec![0.0, 34.0]);
+        assert_eq!(decimal_shifts(&["1.500,5", "0,5"], &[0.0; 2], &de, width).unwrap(), vec![0.0, 34.0]);
     }
 }

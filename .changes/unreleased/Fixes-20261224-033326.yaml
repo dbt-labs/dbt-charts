@@ -1,0 +1,3 @@
+kind: Fixes
+body: Value labels, hovers and tables keep the decimal places a `DECIMAL` column records (`9.0` beside `8.5`).
+time: 2026-12-24T03:33:26.98992-08:00

@@ -89,6 +89,8 @@ pub struct RunResult {
     /// Each executed query's rows and declared column types. A query from an imported
     /// file has its own id, so same-named queries of two files never collide.
     pub datasets: IndexMap<QueryId, Dataset>,
+    /// Inherited plain-text column descriptions, by query and result column.
+    pub derived_descriptions: IndexMap<QueryId, IndexMap<String, String>>,
     /// The queries a row or byte limit cut short, with what the host's ledger knows of each: a chart reading one warns
     /// (`WARN-QUERY-RESULT-TRUNCATED`), and one no chart reads (a cache-ref upstream) warns for itself. Run input, not the
     /// dataset's own `truncation`, which only a table's pager reads.

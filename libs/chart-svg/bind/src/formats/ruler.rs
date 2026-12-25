@@ -5,11 +5,11 @@
 use serde::Deserialize;
 
 use super::locale::{self, NumberLocale};
-use super::{suffix_at_register, Notation, ResolvedFormat, SignPlacement};
+use super::{sign_on_digits, suffix_at_register, Notation, ResolvedFormat, SignPlacement};
 
 /// Ruler overlay on a continuous axis.
 ///
-/// The anchor tick (last when anchor_at_start=false, first when true) gets the
+/// The `anchor` tick gets the
 /// magnitude word at the ruler's register (`"K"` for exponent=3,
 /// `ResolvedRulerAxis.suffix_string`). All others get the
 /// reservation padding string.
@@ -19,7 +19,8 @@ pub struct RulerConfig {
     #[serde(default)]
     pub mode: String,
     pub digit_spec: String,
-    pub anchor_at_start: bool,
+    /// Which tick wears an anchored word and symbol.
+    pub anchor: d3rs::numeral_scale::Anchor,
     /// The measured pad a non-anchor tick reserves for the magnitude word; layout composes it
     /// (`compose_suffix_reservation`), bind never measures, so a bound ladder's rungs hold `""`.
     pub reservation: String,
@@ -46,14 +47,13 @@ pub struct RulerConfig {
 }
 
 impl RulerConfig {
-    /// The ruler `choice` labels the ladder `drawn` with, anchored at the end `drawn` and the baked
-    /// top decide (`ruler_anchor_at_start`). The reservation is measured, so layout fills it.
-    pub fn from_choice(choice: &d3rs::numeral_scale::RulerChoice, drawn: &[f64], top_baked: bool) -> Self {
+    /// The ruler `choice` labels the ladder `drawn` with. The reservation is measured, so layout fills it.
+    pub fn from_choice(choice: &d3rs::numeral_scale::RulerChoice, reversed: bool) -> Self {
         Self {
             exponent: choice.exponent,
             mode: choice.mode.as_str().to_string(),
             digit_spec: choice.digit_spec.clone(),
-            anchor_at_start: d3rs::numeral_scale::ruler_anchor_at_start(drawn, top_baked),
+            anchor: d3rs::numeral_scale::Anchor::of(choice.reserve, reversed),
             reservation: String::new(),
             prefix: if choice.currency { "$".to_string() } else { String::new() },
             prefix_repeats: choice.prefix_repeats,
@@ -74,32 +74,25 @@ impl RulerConfig {
 }
 
 impl RulerConfig {
-    /// The label of tick `idx` of `total` without its padding, the byte offset at which its digits end, and whether it
-    /// reserves the magnitude word's width there. A repeat ruler's every
+    /// The label of tick `value` in the ladder `drawn` without its padding, the byte offset at which its digits end, and
+    /// whether it reserves the magnitude word's width there. A repeat ruler's every
     /// non-zero tick wears the word; an anchor ruler's anchor does, and every other tick (the
     /// anchor too, at zero) pads for it, between its digits and any trailing currency or affix.
     pub fn paint(
         &self,
         locale: &NumberLocale,
         value: f64,
-        idx: usize,
-        total: usize,
+        drawn: &[f64],
         labels_format: Option<&ResolvedFormat>,
     ) -> Result<(String, usize, bool), String> {
         let divisor = 10f64.powi(self.exponent);
-        let is_anchor = if self.anchor_at_start {
-            idx == 0
-        } else {
-            idx + 1 == total
-        };
+        let is_anchor = self.anchor.rung(drawn) == Some(value);
         // The currency symbol is gated on `prefix_present`: `datum.value !== 0`
         // when `self.prefix_repeats`, else `datum.value !== 0 && datum.index
         // === anchor` — independent of `mode`/`suffix_present` (below), which
         // is what the OLD unconditional `is_anchor` gate here missed (#8803:
         // "Plain-digit currency axis prefix ignores column_forming on
-        // horizontal bar measure axis"). The "$" goes INTO the d3 spec, exactly
-        // as the expr writes it, so a negative anchor renders "−$1.5", never
-        // "$−1.5".
+        // horizontal bar measure axis").
         let carries_prefix = value != 0.0 && (self.prefix_repeats || is_anchor);
         // A currency the locale places after the digits goes around the magnitude
         // word ("12.4M €", not "12.4 €M"): `composed_currency`'s lead precedes the
@@ -115,7 +108,6 @@ impl RulerConfig {
         let authored_suffix = authored.map_or("", |slot| slot.suffix.as_str());
         let scaled = value / divisor;
         let numeral = if carries_prefix && (!lead.is_empty() || !authored_prefix.is_empty()) {
-            // The anchored prefix leads the sign (`painted_sign_placement`).
             let spec = if !self.prefix.is_empty() && !composed {
                 d3rs::format::with_symbol(&self.digit_spec, &self.prefix)
             } else {
@@ -125,11 +117,7 @@ impl RulerConfig {
                 spec,
                 prefix: format!("{authored_prefix}{lead}"),
                 notation: authored.and_then(|slot| slot.notation),
-                sign_placement: Some(if self.prefix_repeats {
-                    authored.map_or(SignPlacement::BeforePrefix, ResolvedFormat::placement)
-                } else {
-                    SignPlacement::AfterPrefix
-                }),
+                sign_placement: Some(authored.map_or(SignPlacement::BeforePrefix, ResolvedFormat::placement)),
                 ..ResolvedFormat::default()
             };
             slot.paint(locale, scaled)
@@ -142,6 +130,8 @@ impl RulerConfig {
             locale::d3_format(locale, &self.digit_spec, scaled)
                 .map_err(|e| format!("ruler digit_spec {:?}: {e}", self.digit_spec))?
         };
+        // A prefix written once stands ahead of the sign.
+        let numeral = if carries_prefix && !self.prefix_repeats { sign_on_digits(&numeral) } else { numeral };
         let trail = if carries_prefix { trail } else { String::new() };
         let tail = if carries_prefix { authored_suffix } else { "" };
         let word = suffix_at_register(locale, self.exponent, self.register()?)?;

@@ -24,6 +24,8 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import PureWindowsPath
 from posixpath import normpath
@@ -78,6 +80,14 @@ RawFormats = dict[
 """Column -> ``meta.format``, unvalidated: a bad value only fails where it is read."""
 
 RawTableFormats = dict[str, RawFormats]
+TableDescriptions = dict[str, dict[str, str]]
+
+
+def unambiguous_names(names: Iterable[str]) -> set[str]:
+    """Names whose case-insensitive spelling identifies exactly one input."""
+    names = list(names)
+    counts = Counter(name.lower() for name in names)
+    return {name for name in names if counts[name.lower()] == 1}
 
 
 @dataclass(frozen=True)
@@ -90,6 +100,7 @@ class RefIndex:
     available_sources: sorted "source.table" strings for unknown-source diagnostics.
     formats:           ref name or "source.table" → column → ``meta.format``; only
                        columns that carry one, so models without any are absent.
+    descriptions:      ref name or "source.table" → column → plain description.
     unresolved:        ref name or "source.table" → why a host that builds the
                        manifest could not place it (the manifest's optional
                        top-level ``unresolved`` mapping).
@@ -100,6 +111,7 @@ class RefIndex:
     available_refs: list[str]
     available_sources: list[str]
     formats: RawTableFormats
+    descriptions: TableDescriptions
     unresolved: dict[str, str]
 
     def why(self, name: str) -> str:
@@ -195,6 +207,7 @@ def ref_index(loaded: LoadedManifest) -> RefIndex:
     refs: dict[str, tuple[str, str]] = {}
     sources: dict[tuple[str, str], tuple[str, str]] = {}
     formats: RawTableFormats = {}
+    descriptions: TableDescriptions = {}
 
     for node in loaded.raw.get("nodes", {}).values():
         if node.get("resource_type") not in _REFABLE_RESOURCE_TYPES:
@@ -211,6 +224,7 @@ def ref_index(loaded: LoadedManifest) -> RefIndex:
         if name not in refs:
             refs[name] = (rel, schema)
             _add_formats(formats, name, node)
+            _add_descriptions(descriptions, name, node, loaded.relpath)
 
     for node in loaded.raw.get("sources", {}).values():
         source_name = node.get("source_name")
@@ -225,7 +239,16 @@ def ref_index(loaded: LoadedManifest) -> RefIndex:
         if (source_name, table_name) not in sources:
             sources[(source_name, table_name)] = (rel, schema)
             _add_formats(formats, f"{source_name}.{table_name}", node)
+            _add_descriptions(
+                descriptions, f"{source_name}.{table_name}", node, loaded.relpath
+            )
 
+    unique_nodes = unambiguous_names(
+        [*refs, *(f"{source}.{table}" for source, table in sources)]
+    )
+    descriptions = {
+        name: columns for name, columns in descriptions.items() if name in unique_nodes
+    }
     available_refs = sorted(refs)
     available_sources = sorted(f"{s}.{t}" for s, t in sources)
     return RefIndex(
@@ -234,6 +257,7 @@ def ref_index(loaded: LoadedManifest) -> RefIndex:
         available_refs=available_refs,
         available_sources=available_sources,
         formats=formats,
+        descriptions=descriptions,
         unresolved=loaded.raw.get(  # type-state: silent_fallback — dbt omits host-only reasons
             "unresolved", {}
         ),
@@ -241,6 +265,9 @@ def ref_index(loaded: LoadedManifest) -> RefIndex:
 
 
 class _ManifestColumn(TypedDict, total=False):
+    description: (
+        object  # type-state: object_annotation — manifest description before validation
+    )
     meta: dict[str, object]  # type-state: object_annotation — free-form dbt meta
 
 
@@ -269,6 +296,30 @@ def _add_formats(
             found[column] = meta["format"]
     if found:
         formats[key] = found
+
+
+def _add_descriptions(
+    descriptions: TableDescriptions, key: str, node: _ManifestNode, relpath: str
+) -> None:
+    columns = node.get("columns")
+    if columns is None:
+        return
+    unique_columns = unambiguous_names(columns)
+    found: dict[str, str] = {}
+    for column, spec in columns.items():
+        if "description" not in spec:
+            continue
+        description = spec["description"]
+        if not isinstance(description, str):
+            raise ExecutionError.from_code(
+                ERR_DBT_MANIFEST_UNREADABLE,
+                relpath=relpath,
+                detail=f"{key}.{column} description must be a string",
+            )
+        if description.strip() and column in unique_columns:
+            found[column] = description
+    if found:
+        descriptions[key] = found
 
 
 def load_manifest_at(project: Project, relpath: str) -> LoadedManifest:

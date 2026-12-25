@@ -256,7 +256,8 @@ pub fn format_mark_label(context: &Context, fmt: Option<&crate::formats::Resolve
             // letter is spelled at the authored notation, else the narrative
             // register; a literal d3 spec, or any non-SI
             // format, paints the raw d3 output.
-            if is_house && spec.ends_with('s') {
+            // A recorded column paints its own places through [`crate::formats::ResolvedFormat::paint`].
+            if is_house && spec.ends_with('s') && (slot.written == 0 || value.abs() >= 1000.0) {
                 if value.abs() < 1.0 {
                     let (digit, scientific) = d3rs::format::sub_unit_specs(spec)
                         .map_err(|e| format!("mark label format {spec:?}: {e}"))?;

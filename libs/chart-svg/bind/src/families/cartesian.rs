@@ -32,12 +32,13 @@ use crate::column_kind::{field_channel, ChannelType, Role};
 use crate::context::Context;
 use crate::formats::locale::{d3_format, NumberLocale};
 use crate::derived::{DerivedChart, Placed};
+use crate::formats::sign_on_digits;
 use crate::formats::ruler::RulerConfig;
 use crate::formats::{Notation, column_format, Alias, resolve_format_parts, AuthoredFormat, Formats, Kind, Repeat, ResolvedFormat, Tiers};
 use crate::legend::{authored_ends, hides_title, runs_vertical};
 use crate::legend_position::decide;
 use crate::legend_numerals::column_key_format;
-use crate::bound::{self, AxisLabeling, AxisStyles, Extent, GradientKey, GutterEstimate, Key, Ladder, Legend, LegendEntry, Pad, Paint, Series, Spelling, SeriesKey, Toggle, ValueAxis, ValueDomain, ValueScale, Zero};
+use crate::bound::{self, AxisLabeling, AxisStyles, Extent, GradientKey, GutterEstimate, Key, Ladder, Legend, LegendEntry, LayerPrinter, Pad, Paint, Series, Spelling, SeriesKey, Toggle, ValueAxis, ValueDomain, ValueScale, Zero};
 use crate::variables::LEGEND_VIEW_PREFIX;
 use crate::x_errors::{AxisGates, XFacts, YField};
 use crate::plot::caps::caps_bottom;
@@ -517,7 +518,7 @@ pub fn band_format(context: &Context, p: &Prelude<'_>) -> Result<Option<String>,
 
 /// The x-ray, where the theme turns it on: hidden until hovered on a page that ships the hover runtime, else at rest.
 pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtime: bool) -> Option<Box<bound::Xray>> {
-    let style = &charts.hover_emphasis.details;
+    let (style, hover) = (&charts.hover_emphasis.details, &charts.hover_emphasis);
     style.visible.then(|| Box::new(bound::Xray {
         grid: bound::Line { color: style.color.as_str().to_string(), width: style.grid.width, opacity: 1.0, dash: None },
         zero_width: style.grid.zero_width,
@@ -526,6 +527,7 @@ pub(crate) fn xray(charts: &board_model::style::charts::ChartsStyle, page_runtim
         inset: style.labels.inset,
         face: crate::style::axis_parts::face(&style.labels.font),
         on_hover: page_runtime,
+        drop: (hover.drop_line_color.as_str().to_string(), hover.drop_line_width, hover.drop_line_dash.clone()),
     }))
 }
 
@@ -642,7 +644,7 @@ fn tick_label_choice(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[
     let repeat = format.repeat.map(|repeat| repeat.to_string());
     let inputs = d3rs::numeral_scale::LabelInputs {
         si_format: (type_ == Some('s') && !labeling.literal_forced_right).then_some(format.spec.as_str()),
-        fixed_decimal_format: (format.is_house() && matches!(type_, Some('f' | '%')) && parts.as_ref().is_some_and(|parts| parts.precision.is_some_and(|p| p > 0)))
+        fixed_decimal_format: (format.is_house() && matches!(type_, Some('f' | '%')) && parts.as_ref().is_some_and(|parts| parts.symbol || parts.precision.is_some_and(|p| p > 0)))
             .then_some(format.spec.as_str()),
         format_is_house: format.is_house(),
         format_affixed: !format.prefix.is_empty() || !format.suffix.is_empty(),
@@ -650,6 +652,7 @@ fn tick_label_choice(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[
         repeat: repeat.as_deref(),
         label_expr_authored: labeling.label_expr,
         column_forming: labeling.column_forming,
+        reversed: labeling.reversed,
         start_anchored: labeling.start_anchored,
         tabular: labeling.tabular,
     };
@@ -670,7 +673,7 @@ fn tick_label_choice(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[
         return Ok(Some(Labeling::Ruler(ruler)));
     }
     let tick_label = d3rs::numeral_scale::decide_tick_label(&inputs, ticks, drawn).map_err(Diagnostic::refused)?;
-    if signs_before_prefix && tick_label.as_ref().is_some_and(|choice| choice.anchor_at_start.is_some()) {
+    if signs_before_prefix && tick_label.as_ref().is_some_and(|choice| choice.anchor.is_some()) {
         return Err(anchored_sign());
     }
     Ok(tick_label.map(Labeling::TickLabel))
@@ -716,7 +719,13 @@ pub fn value_axis(domain: ValueDomain, format: ResolvedFormat, labeling: AxisLab
             (None, Ladder::Log { .. }) => false,
             (None, _) => format.is_house_si(),
         };
-    Ok(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false })
+    let printer = match (ticks, &domain.ladder) {
+        (Some(whole), Ladder::Authored(_)) => bound::RungPrinter::Baked { drawn: domain::authored_drawn(&domain, &whole), whole },
+        (Some(whole), _) => bound::RungPrinter::Baked { drawn: whole.clone(), whole },
+        (None, Ladder::Log { .. }) => bound::RungPrinter::Log(Box::new(format.clone())),
+        (None, _) => bound::RungPrinter::Unbaked,
+    };
+    Ok(ValueAxis { domain, format, composed, estimate: None, labeling, ordinal: false, printer })
 }
 
 /// The format an annotation's `{{ value | format }}` prints in: the y axis' own, with the spec its baked ladder's step needs
@@ -754,27 +763,25 @@ pub fn takes_ruler(format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f6
 
 /// A fixed ladder's rung text (a column of labels when `column_forming`)
 /// (`build_resolved_axis`, painted by `format_y_label`): a ladder that compacts takes a magnitude
-/// ruler (`top_baked`: the domain's top end is baked), a house format whose ladder does not
+/// ruler, a house format whose ladder does not
 /// takes the precision its step needs (`decide_tick_label`) with its currency symbol on the anchor
 /// rung, any other format prints each rung as written, zero bare, and an anchored affix
 /// (`repeat: anchor`) wears the anchor rung alone. A ruler column returns before the mixed-depth
 /// check: the engine bakes a `decimal_pad_table` for it. A
 /// non-ruler column of mixed decimal depths bakes a pad table, which layout measures ([`Pad::precision`]).
-pub fn rung_text(context: &Context, format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f64], drawn: &[f64], top_baked: bool) -> Result<Vec<Spelling>, Diagnostic> {
-    rung_text_decided(context, format, labeling, (ticks, drawn), ticks, drawn, top_baked)
+pub fn rung_text(context: &Context, format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f64], drawn: &[f64]) -> Result<Vec<Spelling>, Diagnostic> {
+    rung_text_decided(context, format, labeling, (ticks, drawn), ticks, drawn)
 }
 
 /// [`rung_text`] of `ticks`, labeled as the ladder `decided_over` is (its ruler, or its tick label's precision).
-fn rung_text_decided(context: &Context, format: &ResolvedFormat, labeling: &AxisLabeling, decided_over: (&[f64], &[f64]), ticks: &[f64], drawn: &[f64], top_baked: bool) -> Result<Vec<Spelling>, Diagnostic> {
+fn rung_text_decided(context: &Context, format: &ResolvedFormat, labeling: &AxisLabeling, decided_over: (&[f64], &[f64]), ticks: &[f64], drawn: &[f64]) -> Result<Vec<Spelling>, Diagnostic> {
     let decided = tick_label_choice(format, labeling, decided_over.0, decided_over.1, true)?;
     // The engine bakes the pad table where the ladder's own digits (no affix) reach more than one depth.
     let pad_precision = match &decided {
         Some(Labeling::TickLabel(choice)) if choice.pad_decimals => crate::formats::locale::mixed_fraction_depths(&context.number_locale, &choice.digit_spec, ticks).map_err(diag::err_internal)?.then_some(choice.precision).flatten(),
         _ => None,
     };
-    // An unbaked top leaves the drawn rungs unknown, so the ruler anchors on the magnitude extreme of the whole ladder
-    // (`resolved_axis_style`: `drawn_ticks` is every tick when `domain_max` is unset).
-    let spellings = spell(context, format, decided, ticks, drawn, if top_baked { drawn } else { ticks }, top_baked, labeling)?;
+    let spellings = spell(context, format, decided, ticks, drawn, labeling)?;
     Ok(match pad_precision {
         Some(precision) => spellings
             .into_iter()
@@ -788,20 +795,19 @@ fn rung_text_decided(context: &Context, format: &ResolvedFormat, labeling: &Axis
 }
 
 /// `ticks` printed under the labeling `decided` chose, which the engine decides once over the axis' whole ladder.
-/// `drawn` is the ladder the ticks sit in (an anchored affix wears its end rung); `ruler_rungs` the ladder a ruler's register is read off.
+/// `drawn` is the ladder the ticks sit in (an anchored affix wears its anchor rung).
 #[allow(clippy::too_many_arguments)]
-fn spell(context: &Context, format: &ResolvedFormat, decided: Option<Labeling>, ticks: &[f64], drawn: &[f64], ruler_rungs: &[f64], top_baked: bool, labeling: &AxisLabeling) -> Result<Vec<Spelling>, Diagnostic> {
+fn spell(context: &Context, format: &ResolvedFormat, decided: Option<Labeling>, ticks: &[f64], drawn: &[f64], labeling: &AxisLabeling) -> Result<Vec<Spelling>, Diagnostic> {
     let locale = &context.number_locale;
     let choice = match decided {
-        None => return Ok(affix_text(format, locale, ticks, drawn, !labeling.label_expr)?.into_iter().map(Spelling::plain).collect()),
+        None => return Ok(affix_text(format, locale, ticks, drawn, !labeling.label_expr, (labeling.column_forming, labeling.reversed))?.into_iter().map(Spelling::plain).collect()),
         Some(Labeling::Ruler(choice)) => {
-            let ruler = RulerConfig::from_choice(&choice, ruler_rungs, top_baked);
+            let ruler = RulerConfig::from_choice(&choice, labeling.reversed);
             let word = crate::formats::suffix_at_register(&context.number_locale, ruler.exponent, ruler.register().map_err(diag::err_internal)?).map_err(diag::err_internal)?;
             let painted = ticks
                 .iter()
                 .map(|tick| {
-                    let at = drawn.iter().position(|d| d == tick).unwrap_or(drawn.len());
-                    ruler.paint(&context.number_locale, *tick, at, drawn.len(), Some(format)).map_err(diag::err_internal)
+                    ruler.paint(&context.number_locale, *tick, drawn, Some(format)).map_err(diag::err_internal)
                 })
                 .collect::<Result<Vec<_>, Diagnostic>>()?;
             // Only a column stands on a decimal mark; a horizontal ruler's numbers sit side by side.
@@ -821,34 +827,72 @@ fn spell(context: &Context, format: &ResolvedFormat, decided: Option<Labeling>, 
     spell_tick_label(context, format, &choice, ticks, drawn)
 }
 
-/// A layer's own axis labels its rungs with no ruler (`format_y_label` over the layer's `tick_label` alone): the tick label the
-/// format decides, else the affix as written.
-pub fn layer_rung_text(context: &Context, format: &ResolvedFormat, labeling: &AxisLabeling, ticks: &[f64]) -> Result<Vec<String>, Diagnostic> {
-    match tick_label_choice(format, labeling, ticks, ticks, false)? {
-        None => affix_text(format, &context.number_locale, ticks, ticks, false),
-        Some(Labeling::TickLabel(choice)) => Ok(spell_tick_label(context, format, &choice, ticks, ticks)?.into_iter().map(|spelling| spelling.text).collect()),
-        Some(Labeling::Ruler(_)) => Err(diag::err_internal("a ruler was decided with rulers off")),
+/// `ticks` printed as a layer's own axis prints them, labeled as its ladder `rungs` is: it takes no ruler, so it wears the tick
+/// label its format decides, else the affix as written ([`LayerPrinter::Base`]). No house tick label trims a layer's own format:
+/// every rung prints through it, a house SI zero wearing the affix too.
+pub fn layer_text(context: &Context, how: LayerPrinter, format: &ResolvedFormat, labeling: &AxisLabeling, rungs: &[f64], ticks: &[f64]) -> Result<Vec<String>, Diagnostic> {
+    let locale = &context.number_locale;
+    let edge = (labeling.column_forming, labeling.reversed);
+    match how {
+        LayerPrinter::Own if format.is_house_si() => ticks.iter().map(|tick| format.paint_house(locale, *tick)).collect(),
+        LayerPrinter::Own => affix_text(format, locale, ticks, ticks, false, edge),
+        LayerPrinter::BaseSpec => ticks.iter().map(|tick| d3_format(locale, &format.spec, *tick).map_err(diag::err_internal)).collect(),
+        LayerPrinter::Base => match tick_label_choice(format, labeling, rungs, rungs, false)? {
+            None => affix_text(format, locale, ticks, ticks, false, edge),
+            Some(Labeling::TickLabel(choice)) => Ok(spell_tick_label(context, format, &choice, ticks, ticks)?.into_iter().map(|spelling| spelling.text).collect()),
+            Some(Labeling::Ruler(_)) => Err(diag::err_internal("a ruler was decided with rulers off")),
+        },
     }
+}
+
+/// `values` as `axis` prints them beside its ladder `rungs`, the values being the labels drawn (so a once-only affix lands among them):
+/// the one speller of the hover scale and of the ends an axis description names.
+pub fn axis_text(context: &Context, axis: &ValueAxis, rungs: &[f64], values: &[f64]) -> Result<Vec<String>, Diagnostic> {
+    let ValueAxis { format, labeling, domain, .. } = axis;
+    let locale = &context.number_locale;
+    let over = |ladder: &[f64], drawn: &[f64]| Ok(rung_text_decided(context, format, labeling, (ladder, drawn), values, values)?.into_iter().map(|spelling| spelling.text).collect());
+    match (&domain.ladder, &axis.printer) {
+        (Ladder::Counted(_), _) => values.iter().map(|&value| format.paint_counted(locale, rungs, value, labeling)).collect(),
+        (_, bound::RungPrinter::Layer(how)) => layer_text(context, *how, format, labeling, rungs, values),
+        (_, bound::RungPrinter::Log(printed)) => values.iter().map(|&value| printed.paint_tick(locale, value)).collect(),
+        (Ladder::Authored(_), bound::RungPrinter::Baked { whole, drawn }) => over(whole, drawn),
+        (_, bound::RungPrinter::Baked { whole, drawn }) if rungs.len() < 2 => over(whole, drawn),
+        (_, bound::RungPrinter::Baked { .. }) => over(rungs, rungs),
+        (_, bound::RungPrinter::Unbaked) if format.is_house_si() || format.is_house_fixed_money() => over(rungs, rungs),
+        (_, bound::RungPrinter::Unbaked) => {
+            let format = format.at_set_places(labeling, rungs)?;
+            let worn = d3rs::numeral_scale::Anchor::of(labeling.column_forming, labeling.reversed).rung(values);
+            values.iter().map(|&value| format.paint_unbaked_rung(locale, value, Some(worn))).collect()
+        }
+    }
+}
+
+/// `ticks` as a mirror's own `format` relabels them beside the ladder `rungs`: one decision over a baked ladder's every rung (a
+/// preset such as `number` writes `2,000`, not the compact `2k` a rung painted alone gets), each rung alone over Vega's own ticks or where
+/// the format would take a ruler. A mirror forms no column of its own (every nonzero rung wears an affix) and reads no `labels.expr` of the
+/// primary's.
+pub fn relabel_text(context: &Context, domain: &ValueDomain, labeling: &AxisLabeling, format: &ResolvedFormat, rungs: &[f64], ticks: &[f64]) -> Result<Vec<String>, Diagnostic> {
+    let ghost = AxisLabeling { column_forming: false, label_expr: false, ..labeling.clone() };
+    if matches!(domain.ladder, Ladder::Fixed(_) | Ladder::Authored(_)) && !takes_ruler(format, &ghost, rungs)? {
+        return Ok(rung_text_decided(context, format, &ghost, (rungs, rungs), ticks, ticks)?.into_iter().map(|spelling| spelling.text).collect());
+    }
+    ticks.iter().map(|tick| format.paint_tick(&context.number_locale, *tick)).collect()
 }
 
 fn spell_tick_label(context: &Context, format: &ResolvedFormat, choice: &d3rs::numeral_scale::TickLabelChoice, ticks: &[f64], drawn: &[f64]) -> Result<Vec<Spelling>, Diagnostic> {
     let locale = &context.number_locale;
     let affixed = !format.prefix.is_empty() || !format.suffix.is_empty();
     let anchor_spec = if choice.prefix.is_empty() { choice.digit_spec.clone() } else { d3rs::format::with_symbol(&choice.digit_spec, &choice.prefix) };
-    let anchored = choice.anchor_at_start.is_some();
+    let anchored = choice.anchor.is_some();
+    let worn = choice.anchor.map(|anchor| anchor.rung(drawn));
     let texts = ticks
         .iter()
         .map(|tick| {
-            let on_anchor = *tick != 0.0
-                && match choice.anchor_at_start {
-                    Some(true) => Some(tick) == drawn.first(),
-                    Some(false) => Some(tick) == drawn.last(),
-                    None => true,
-                };
+            let on_anchor = *tick != 0.0 && worn.is_none_or(|rung| rung == Some(*tick));
             match (affixed, on_anchor) {
                 (true, true) => format.paint_anchored(locale, &anchor_spec, *tick, anchored),
                 (true, false) => format.bare_digits(locale, &choice.digit_spec, *tick),
-                (false, true) if !choice.prefix.is_empty() => d3_format(&context.number_locale, &anchor_spec, *tick).map_err(diag::err_internal),
+                (false, true) if !choice.prefix.is_empty() => d3_format(&context.number_locale, &anchor_spec, *tick).map(|text| if anchored { sign_on_digits(&text) } else { text }).map_err(diag::err_internal),
                 (false, _) => d3_format(&context.number_locale, &choice.digit_spec, *tick).map_err(diag::err_internal),
             }
         })
@@ -859,17 +903,17 @@ fn spell_tick_label(context: &Context, format: &ResolvedFormat, choice: &d3rs::n
 /// The rungs of a ladder no tick label decides (`affix_tick_label`): an anchored affix
 /// (`repeat: anchor`) wears the anchor rung alone, any other prints each rung as written (a house SI rung under 1 in its
 /// plain sibling where `sub_unit_guarded`).
-pub fn affix_text(format: &ResolvedFormat, locale: &NumberLocale, ticks: &[f64], drawn: &[f64], sub_unit_guarded: bool) -> Result<Vec<String>, Diagnostic> {
+pub fn affix_text(format: &ResolvedFormat, locale: &NumberLocale, ticks: &[f64], drawn: &[f64], sub_unit_guarded: bool, (vertical, reversed): (bool, bool)) -> Result<Vec<String>, Diagnostic> {
     if !anchors_affix(format) {
         // A ladderless house SI tick under 1 never reaches the milli register (`sub_unit_guarded_format`, baked with the
         // tick label, which an authored `labels.expr` forgoes: `sub_unit_guarded`); any other path keeps `paint_tick`.
         return ticks.iter().map(|tick| if sub_unit_guarded && *tick != 0.0 && tick.abs() < 1.0 && format.is_house_si() { format.paint_house(locale, *tick) } else { format.paint_tick(locale, *tick) }).collect();
     }
-    let anchor = if d3rs::numeral_scale::ladder_anchor_at_start(drawn) { drawn.first() } else { drawn.last() };
+    let anchor = d3rs::numeral_scale::Anchor::of(vertical, reversed).rung(drawn);
     ticks
         .iter()
         .map(|tick| {
-            if *tick != 0.0 && Some(tick) == anchor {
+            if anchor == Some(*tick) {
                 format.paint_anchored(locale, &format.spec, *tick, true)
             } else {
                 format.bare_digits(locale, &format.spec, *tick)
@@ -881,12 +925,12 @@ pub fn affix_text(format: &ResolvedFormat, locale: &NumberLocale, ticks: &[f64],
 /// A domain built over an infallible rung printer: the domain laws take one, so the printer's first
 /// refusal waits here and wins over the domain's result.
 fn printed(
-    print: impl Fn(&[f64], &[f64], bool) -> Result<Vec<Spelling>, Diagnostic>,
+    print: impl Fn(&[f64], &[f64]) -> Result<Vec<Spelling>, Diagnostic>,
     domain: impl FnOnce(domain::RungText) -> Result<Option<ValueDomain>, bound::Invalid>,
     what: &str,
 ) -> Result<ValueDomain, Diagnostic> {
     let refused = RefCell::new(None);
-    let text = |ticks: &[f64], drawn: &[f64], top_baked: bool| match print(ticks, drawn, top_baked) {
+    let text = |ticks: &[f64], drawn: &[f64]| match print(ticks, drawn) {
         Ok(texts) => texts,
         Err(diagnostic) => {
             refused.borrow_mut().get_or_insert(diagnostic);
@@ -911,7 +955,7 @@ pub fn linear_domain(
     labeling: &AxisLabeling,
     what: &str,
 ) -> Result<ValueDomain, Diagnostic> {
-    printed(|ticks, drawn, top_baked| rung_text(context, format, labeling, ticks, drawn, top_baked), |text| domain::scale_for(axis, Spread::Values(values), text), what)
+    printed(|ticks, drawn| rung_text(context, format, labeling, ticks, drawn), |text| domain::scale_for(axis, Spread::Values(values), text), what)
 }
 
 /// `axis` with a one-sided domain closed over the `values` drawn against it; an independent scale refuses it (one shared closed domain
@@ -969,7 +1013,7 @@ pub fn rail_text(context: &Context, axis: &ValueAxis, anchor: f64) -> Result<Str
         _ => vec![domain.bounds.extent.lo(), domain.bounds.extent.hi()],
     };
     let decided = tick_label_choice(&axis.format, &axis.labeling, &rungs, &rungs, true)?;
-    let [value] = &spell(context, &axis.format, decided, &[anchor], &[anchor], &rungs, false, &AxisLabeling { label_expr: true, column_forming: false, ..axis.labeling.clone() })?[..] else {
+    let [value] = &spell(context, &axis.format, decided, &[anchor], &[anchor], &AxisLabeling { label_expr: true, column_forming: false, ..axis.labeling.clone() })?[..] else {
         return Err(diag::err_internal("one rung prints as one text"));
     };
     // A magnitude ruler names its word on the value itself (`3M`), where an axis carries it on its anchor rung alone.
@@ -989,7 +1033,7 @@ pub fn share_format() -> ResolvedFormat {
 pub fn rail_end(index: usize, series: &Series, anchor: f64, value: String, canvas: Rgba, board_ink: Option<&str>) -> Result<bound::RailEnd, Diagnostic> {
     let paint = series.paint.rgba();
     let ink = color::label_ink(&hex(paint), &hex(canvas), board_ink).map_err(diag::err_internal)?;
-    Ok(bound::RailEnd { series: index, anchor, value, ink: color::parse_css_color(&ink).map_err(diag::err_internal)? })
+    Ok(bound::RailEnd { series: index, anchor, alone: value.clone(), value, ink: color::parse_css_color(&ink).map_err(diag::err_internal)? })
 }
 
 /// The measure axis of `stack`. `beyond` are the values besides its piles that the domain holds (a group's layers). A bar's `zero` or `center` pile's ladder tops out flush with its tallest pile
@@ -1027,7 +1071,7 @@ pub fn stacked_axis(context: &Context,
     // A layered normalize area keeps an authored tick count, where an unlayered one ticks by its plot's size.
     let counted = if layered { count(ladder)?.and_then(Count::authored) } else { None };
     let stacked = printed(
-        |ticks, drawn, top_baked| rung_text(context, &format, &labeling, ticks, drawn, top_baked),
+        |ticks, drawn| rung_text(context, &format, &labeling, ticks, drawn),
         |text| match (stack.mode(), area) {
             (StackMode::Normalize, true) => domain::scale_for(&axis, Spread::NormalizedArea { authored: ladder.domain().filter(|_| !rail), counted }, text),
             (StackMode::Normalize, false) => domain::scale_for(&axis, Spread::NormalizedBar, text),
@@ -1050,13 +1094,18 @@ pub fn stacked_axis(context: &Context,
         Some(pin) => ValueDomain { bounds: bound::Bounds { extent: Extent::new(pin.value, stacked.bounds.extent.hi()).map_err(bound::Invalid::within("a plotted chart"))?, ..stacked.bounds }, ..stacked },
         None => stacked,
     };
-    // A legend view's shown rows refit the pile's axis with no baked ladder (`legend_view::unbake`): layout picks over the settled
+    // A legend view's shown rows refit the pile's axis with no baked ladder: layout picks over the settled
     // domain.
     let stacked = match (unbaked, count(ladder)?) {
         (true, Some(count)) => ValueDomain { ladder: Ladder::BySize { min_step: d3rs::numeral_scale::tick_min_step_for_format(&format.spec), count: count.authored() }, ..stacked },
         _ => stacked,
     };
-    value_axis(stacked, format, labeling, true)
+    let mut axis = value_axis(stacked, format, labeling, true)?;
+    // A stack decides an authored ladder's labels over its every rung, those past the top included.
+    if let bound::RungPrinter::Baked { whole, drawn } = &mut axis.printer {
+        drawn.clone_from(whole);
+    }
+    Ok(axis)
 }
 
 /// The measure axis of a bar torn at `torn.break_value`: the domain ends exactly at the break, never niced past it, and
@@ -1071,7 +1120,7 @@ pub fn torn_axis(context: &Context, ladder: &AxisLadder<'_>, torn: &crate::torn_
     let axis = domain::Axis { domain: Some((low, torn.break_value)), values: Some(ticks), nice: Some(rail), ..linear_axis(ladder, Zero::Anchored, &format, mark, None)? };
     let domain = match stack {
         Some(stack) => printed(
-            |ticks, drawn, top_baked| rung_text(context, &format, &labeling, ticks, drawn, top_baked),
+            |ticks, drawn| rung_text(context, &format, &labeling, ticks, drawn),
             |text| domain::scale_for(&axis, Spread::Stacked { values: stack.drawn(), floor: stack.floor(), annotations: &[], panel_max: Some(stack.tallest()), flush_top: false }, text),
             "y domain",
         )?,
@@ -1105,7 +1154,7 @@ pub fn log_domain(
 ) -> Result<ValueDomain, Diagnostic> {
     let locale = &context.number_locale;
     printed(
-        |ticks, _, _| ticks.iter().map(|tick| format.paint_tick(locale, *tick).map(Spelling::plain)).collect(),
+        |ticks, _| ticks.iter().map(|tick| format.paint_tick(locale, *tick).map(Spelling::plain)).collect(),
         |text| {
             let shape = domain::LogShape { nice, rungs: rungs.as_deref(), pad };
             domain::log(base, count, values, authored, shape, text)
@@ -1188,8 +1237,7 @@ pub fn independent_measure_axis(context: &crate::context::Context, ladder: &Axis
 }
 
 /// [`measure_axis`] of a held legend view over its shown `values`: a ladder of fewer than two rungs has no ruler of its own to decide
-/// (`shared_scale_for_ladder`), so it keeps the one the `whole` chart's ladder baked (`AxisStyle::labeling` returns the baked labeling
-/// below two ticks).
+/// (`shared_scale_for_ladder`), so it keeps the one the `whole` chart's ladder baked.
 #[allow(clippy::too_many_arguments)]
 pub fn held_measure_axis(context: &Context, ladder: &AxisLadder<'_>, zero: Zero, (values, whole): (&[f64], &[f64]), format: ResolvedFormat, mark: domain::Mark, nice: Option<bool>, labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
     let axis = close_open_domain(ladder, linear_axis(ladder, zero, &format, mark, nice)?, whole)?;
@@ -1197,11 +1245,13 @@ pub fn held_measure_axis(context: &Context, ladder: &AxisLadder<'_>, zero: Zero,
         Ladder::Fixed(fixed) => fixed.rungs().iter().map(|rung| rung.value).collect::<Vec<_>>(),
         _ => Vec::new(),
     };
-    let text = |ticks: &[f64], drawn: &[f64], top_baked: bool| {
-        if ticks.len() < 2 && !baked.is_empty() { rung_text_decided(context, &format, &labeling, (&baked, &baked), ticks, drawn, top_baked) } else { rung_text(context, &format, &labeling, ticks, drawn, top_baked) }
+    let text = |ticks: &[f64], drawn: &[f64]| {
+        if ticks.len() < 2 && !baked.is_empty() { rung_text_decided(context, &format, &labeling, (&baked, &baked), ticks, drawn) } else { rung_text(context, &format, &labeling, ticks, drawn) }
     };
     let domain = printed(text, |text| domain::scale_for(&axis, Spread::Values(values), text), "y domain")?;
-    value_axis(domain, format, labeling, true)
+    let axis = value_axis(domain, format, labeling, true)?;
+    let short = matches!(&axis.printer, bound::RungPrinter::Baked { whole, .. } if whole.len() < 2);
+    Ok(if short && !baked.is_empty() { ValueAxis { printer: bound::RungPrinter::Baked { drawn: baked.clone(), whole: baked }, ..axis } } else { axis })
 }
 
 fn measured(context: &crate::context::Context, ladder: &AxisLadder<'_>, axis: domain::Axis, values: &[f64], format: ResolvedFormat, labeling: AxisLabeling) -> Result<ValueAxis, Diagnostic> {
@@ -1540,7 +1590,7 @@ mod tests {
             empty_base: false,
             mark: domain::Mark::Plotted,
         };
-        domain::scale_for(&axis, Spread::Values(values), &|ticks, _, _| vec![Spelling::default(); ticks.len()]).unwrap().unwrap()
+        domain::scale_for(&axis, Spread::Values(values), &|ticks, _| vec![Spelling::default(); ticks.len()]).unwrap().unwrap()
     }
 
     /// Only the baked top counts, never the nice ladder: headroom stops at 100% for a ratio axis whose

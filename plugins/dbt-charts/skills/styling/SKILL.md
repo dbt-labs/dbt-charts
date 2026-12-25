@@ -441,6 +441,7 @@ Also exist:
 `table style.columns.<column>`:
 - `visible` (bool): Whether this column renders
 - `label`: Header, default the prettified column name (`first_year` reads "First year")
+- `description`: Plain-text header explanation
 - `format` ({spec, prefix, suffix, notation, sign_placement, repeat}|name|text): How the number is written: a D3 spec or a preset name
 - `align` (left|center|right): Text alignment in cells (left, center, right)
 - `width` (int|text): Column width (integer pixels or CSS string like '10%')

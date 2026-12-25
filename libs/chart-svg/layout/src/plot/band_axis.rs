@@ -247,6 +247,9 @@ pub struct BandAxis {
     /// The bucket coordinate each label centers on, and the bands they run over, when the labels name periods.
     periods: Option<(Vec<f64>, usize)>,
     parity: Option<f64>,
+    /// A ladder tilt turned every label to an angle where each fits its band: the remedy for crowding, so parity leaves them all shown
+    /// unless the labels stand on divides, where a level thinned axis stands in (`heatmap.rs`).
+    tilt_fits: bool,
     align: Option<Align>,
 }
 
@@ -307,6 +310,7 @@ impl BandAxis {
             descent,
             periods: labels.periods.map(|periods| (periods.centers.to_vec(), periods.bands)),
             parity: labels.parity,
+            tilt_fits: matches!(labels.overlap, Overlap::Tilt(_)) && tilt.angle != 0.0 && !tilt.collides,
             align: labels.align,
         })
     }
@@ -428,7 +432,7 @@ impl BandAxis {
                 }
             })
             .collect();
-        let labels = match self.parity {
+        let labels = match self.parity.filter(|_| !self.tilt_fits || geometry.at_start) {
             Some(separation) => {
                 let named: Vec<usize> = (0..labels.len()).filter(|&i| !labels[i].text.is_empty()).collect();
                 let shown = parity_visible(&named.iter().map(|&i| labels[i].ink).collect::<Vec<_>>(), separation);
@@ -614,7 +618,7 @@ impl BandPlan<'_> {
                     let ink = if self.centered.is_some() { side_box(distance - advance / 2.0, false, y, *advance, height) } else { side_box(distance, ends || left != self.flip, y, *advance, height) };
                     (ink, vega_space((ink.x1, ink.x2), (distance, y), Baseline::Middle, self.axis.font_size, 1, 0.0))
                 };
-                PlacedRung { dx: 0.0,
+                PlacedRung { dx: 0.0, gap: 0.0,
                     value: index as f64,
                     text: text.clone(),
                     x: distance,
@@ -672,7 +676,7 @@ impl BandPlan<'_> {
             .labels
             .iter()
             .enumerate()
-            .map(|(index, label)| PlacedRung { dx: 0.0,
+            .map(|(index, label)| PlacedRung { dx: 0.0, gap: 0.0,
                 value: index as f64,
                 text: label.text.clone(),
                 x: label.x,
@@ -722,7 +726,7 @@ impl BandPlan<'_> {
             .enumerate()
             .map(|(index, label)| {
                 let shift = |b: Bounds| Bounds { x1: b.x1, y1: b.y1 + plot.height + clear, x2: b.x2, y2: b.y2 + plot.height + clear };
-                PlacedRung { dx: 0.0,
+                PlacedRung { dx: 0.0, gap: 0.0,
                     value: index as f64,
                     text: label.text.clone(),
                     x: label.x,

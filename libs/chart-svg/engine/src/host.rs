@@ -299,6 +299,8 @@ pub struct RunFacts {
     pub overridden: Vec<String>,
     pub dropped: Vec<String>,
     pub derived_formats: IndexMap<String, IndexMap<String, String>>,
+    /// Plain-text descriptions proven to pass through each query unchanged, by plan key and output column.
+    pub derived_descriptions: IndexMap<String, IndexMap<String, String>>,
     pub geo: IndexMap<String, bind::geo_source::GeoInput>,
     pub images: bind::run::Images,
     pub image_failures: BTreeMap<String, String>,
@@ -326,6 +328,7 @@ impl RunFacts {
             overridden: Vec::new(),
             dropped: Vec::new(),
             derived_formats: IndexMap::new(),
+            derived_descriptions: IndexMap::new(),
             geo: IndexMap::new(),
             images: BTreeMap::new(),
             image_failures: BTreeMap::new(),
@@ -418,6 +421,12 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, mut facts:
             })
             .collect::<Result<_, String>>()?,
         default_datasets: queries("default dataset", facts.default_datasets)?,
+        derived_descriptions: facts.derived_descriptions.into_iter().map(|(key, columns)| {
+            if !board.body.queries.contains_key(&key) {
+                return Err(format!("column descriptions {key}: the board has no query with that plan key"));
+            }
+            Ok((normalize::sql::query_id(&key, &compiled.structure.file).map_err(|e| format!("column descriptions {key}: {e:?}"))?, columns))
+        }).collect::<Result<_, String>>()?,
         linked_legends: facts.linked_legends,
         variables: facts.variables,
         presets: facts.presets,

@@ -311,6 +311,7 @@ pub fn panel<X: FacetXAxis>(fonts: &FontBook, y: &RowStyle, plan: PanelPlan<'_, 
         val_tick_marks: if shown && y.tick_len != 0.0 { centers.clone() } else { Vec::new() },
         ghost_labels: Vec::new(),
         val_label_ys: if shown { centers.iter().map(|cy| cy + shift).collect() } else { Vec::new() },
+        val_gaps: if shown { vec![0.0; centers.len()] } else { Vec::new() },
         val_ticks: if shown { centers.iter().zip(&bands).map(|(cy, band)| (cy + shift, composer_text(band))).collect() } else { Vec::new() },
         mirror_style: shown.then(|| y.face(caption)),
         axis,
@@ -324,7 +325,7 @@ fn y_axis(fonts: &FontBook, y: &RowStyle, at: &YAxisAt, (labels, centers, shift)
     let face = y.face(None);
     let mut ink = value_ticks(&y.ticks, centers.iter().copied(), at.tick_edge, at.outward, y.tick_len, &[]).map_err(diag::err_internal)?;
     for (cy, label) in centers.iter().zip(labels) {
-        ink.push(ghost_label(fonts, &face, at.anchor, (at.label_x, cy + shift), label).map_err(diag::err_internal)?);
+        ink.push(ghost_label(fonts, &face, at.anchor, (at.label_x, cy + shift), (label, 0.0)).map_err(diag::err_internal)?);
     }
     if let Some(title_edge) = at.title_edge {
         ink.extend(axis_title_rotated(fonts, &y.title, &y.title_style, title_edge, plot_h / 2.0, at.outward, None).map_err(diag::err_internal)?);

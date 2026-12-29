@@ -21,11 +21,12 @@ def _board_to_yaml_dict(
     board: Json,
     truncation_notes: list[str],
     declared: set[str],
+    declared_queries: set[str],
 ) -> Json:
     """The board YAML of one board of the document.
 
     A chart placed more than once is declared where it is first placed and only named
-    after: every board of a file shares one set of chart names.
+    after: every board of a file shares one set of chart names, and of query names.
 
     Row-cap truncations can't live inside the document (an extra query key
     would break the round-trip re-compile contract), so they're reported as
@@ -42,9 +43,13 @@ def _board_to_yaml_dict(
 
     for item in board["items"]:
         if item["type"] == "board":
-            layout_refs.append(
-                _board_to_yaml_dict(item["board"], truncation_notes, declared)
+            nested = _board_to_yaml_dict(
+                item["board"], truncation_notes, declared, declared_queries
             )
+            # The document carries no prose and nothing `visible:` hid, so a board of
+            # only those is empty here, and the compiler refuses an empty board.
+            if nested:
+                layout_refs.append(nested)
             continue
         chart_id = item["id"]
         if chart_id in declared:
@@ -64,7 +69,8 @@ def _board_to_yaml_dict(
         else:
             chart = item["chart"]
             charts[chart_id] = chart
-            if "query" in chart:
+            if "query" in chart and chart["query"] not in declared_queries:
+                declared_queries.add(chart["query"])
                 queries[chart["query"]] = {"type": "values", "rows": item["data"]}
                 if "rows_truncated" in item:
                     truncation_notes.append(
@@ -104,7 +110,7 @@ def board_yaml(document: str) -> str:
     comment header so the output is explicitly partial, never silently so."""
     tree = json.loads(document)
     truncation_notes: list[str] = []
-    yaml_dict = _board_to_yaml_dict(tree, truncation_notes, set())
+    yaml_dict = _board_to_yaml_dict(tree, truncation_notes, set(), set())
     declared: Json = tree.get(
         "variables", {}
     )  # type-state: silent_fallback — the document omits an empty variables block

@@ -56,6 +56,9 @@ class SQLiteDialect(SQLDialect):
         """
         return None
 
+    def month_expr(self, column: str) -> str:
+        return f"DATE({column}, 'start of month')"
+
     def date_expr(self, column: str) -> str:
         """DATE(x): CAST(x AS DATE) takes NUMERIC affinity on SQLite (no DATE
         type exists), truncating a date-like string to its leading integer run

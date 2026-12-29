@@ -138,6 +138,9 @@ class SQLServerDialect(SQLDialect):
             for error in error_chain(exc)
         )
 
+    def month_expr(self, column: str) -> str:
+        return f"DATEFROMPARTS(YEAR({column}), MONTH({column}), 1)"
+
     def quote(self, identifier: str) -> str:
         """Bracket-quote an identifier. T-SQL accepts double quotes only while
         QUOTED_IDENTIFIER is ON, which the connection does not control.

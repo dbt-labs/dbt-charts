@@ -1,32 +1,66 @@
-title: [[ (path.source ~ "/" ~ path.schema ~ "/" ~ path.table ~ " (detail)") | tojson ]]
-
 [% set vars = plan_key_variables(queries.columns.rows) %]
+[% set keys = vars | selectattr("is_key") | map(attribute="name") | list %]
+title: [[ path.table | tojson ]]
+width: 1200
+text: [[ ("[← " ~ path.table ~ "](/data/" ~ (path.source | urlencode) ~ "/" ~ (path.schema | urlencode) ~ "/" ~ (path.table | urlencode) ~ "/)") | tojson ]]
+
 [% if vars %]
 variables:
 [% for v in vars %]
   [[ v.name | tojson ]]:
     input: [[ v.input | tojson ]]
-    visible: true
+    visible: [[ (v.is_key or not keys) | tojson ]]
 [% endfor %]
 [% endif %]
 
+[% set from_where -%]
+FROM [[ sql_identifier(path.schema) ]].[[ sql_identifier(path.table) ]] WHERE 1=1
+[%- for v in vars %] AND {{ filter('[[ v.name ]]', [[ v.name ]]) }}[% endfor %]
+[%- endset %]
 queries:
+  matching:
+    type: sql
+    source: [[ path.source | tojson ]]
+    sql: >-
+      SELECT CASE WHEN COUNT(*) = 1 THEN 1 ELSE 0 END AS is_one,
+      CASE WHEN COUNT(*) <> 1 THEN 1 ELSE 0 END AS is_not_one,
+      CASE WHEN COUNT(*) > 1 THEN 1 ELSE 0 END AS is_many
+      [[ from_where ]]
+
   row:
     type: sql
     source: [[ path.source | tojson ]]
     sql: >-
-      SELECT * FROM [[ sql_identifier(path.schema) ]].[[ sql_identifier(path.table) ]]
-      WHERE 1=1
-      [% for v in vars %]AND {{ filter('[[ v.name ]]', [[ v.name ]]) }}
-      [% endfor %]LIMIT 2
+      SELECT * [[ from_where ]]
+      LIMIT 2
 
 charts:
-  row_detail:
-    title: [[ path.table | tojson ]]
+  record:
+    type: table
+    query: row
+    style:
+      transpose: true
+      hide_underscore_columns: false
+
+  # A transposed table refuses a second row, so zero or several rows are listed.
+  unmatched:
     type: table
     query: row
     style:
       hide_underscore_columns: false
 
 rows:
-  - row_detail
+  - visible:
+      query: matching
+      column: is_one
+    rows:
+      - record
+  - visible:
+      query: matching
+      column: is_many
+    text: More than one row matches. Showing the first two.
+  - visible:
+      query: matching
+      column: is_not_one
+    rows:
+      - unmatched

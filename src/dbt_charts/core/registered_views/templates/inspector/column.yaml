@@ -84,9 +84,9 @@ queries:
     type: sql
     source: [[ path.source | tojson ]]
     sql: >-
-      SELECT DATE_TRUNC('month', [[ sql_identifier(path.column) ]])::DATE AS month, COUNT(*) AS count
+      SELECT [[ month_bucket(path.column) ]] AS month, COUNT(*) AS count
       FROM [[ sql_identifier(path.schema) ]].[[ sql_identifier(path.table) ]]
-      WHERE [[ sql_identifier(path.column) ]] IS NOT NULL
+      WHERE [[ month_bucket(path.column) ]] IS NOT NULL
       GROUP BY 1
       ORDER BY 1
 [% else %]

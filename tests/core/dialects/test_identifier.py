@@ -66,6 +66,11 @@ class TestSqlIdentifierDialect:
         with pytest.raises(ValueError, match="not a valid SQL identifier"):
             sql_identifier("bad\x82name", "postgres")
 
+    @pytest.mark.parametrize("separator", ["\u2028", "\u2029"])
+    def test_unicode_line_separator_is_rejected(self, separator: str) -> None:
+        with pytest.raises(ValueError, match="not a valid SQL identifier"):
+            sql_identifier(f"bad{separator}name", "postgres")
+
     def test_jinja_delimiters_are_rejected(self) -> None:
         """Board SQL is re-rendered as Jinja downstream, so braces are rejected here."""
         for payload in ("{{ 7*7 }}", "{% raw %}", "a{b"):

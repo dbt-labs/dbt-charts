@@ -10,8 +10,14 @@ from sqlglot.dialects.dialect import Dialect, NormalizationStrategy
 
 # sqlglot quoting is not an escape boundary (BigQuery leaves a backslash
 # unescaped), so deny quote chars, backslash, brackets, and control chars
-# instead of escaping them. Braces are denied because board SQL is re-rendered as Jinja.
-_IDENTIFIER_FORBIDDEN_RE = re.compile(r"[\"'`\\\[\]{}\x00-\x1f\x7f-\x9f]")
+# instead of escaping them. Braces are denied because board SQL is re-rendered
+# as Jinja, and U+2028/U+2029 because YAML reads them as line breaks.
+_IDENTIFIER_FORBIDDEN_RE = re.compile(r"[\"'`\\\[\]{}\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def is_quotable_identifier(name: str) -> bool:
+    """Whether ``sql_identifier()`` accepts *name*."""
+    return bool(name) and not _IDENTIFIER_FORBIDDEN_RE.search(name)
 
 
 def sql_identifier(name: str, sqlglot_dialect: str | None) -> str:
@@ -32,7 +38,7 @@ def sql_identifier(name: str, sqlglot_dialect: str | None) -> str:
         ValueError: If `name` is empty or contains a quote, backslash,
             bracket, brace, or control character.
     """
-    if not name or _IDENTIFIER_FORBIDDEN_RE.search(name):
+    if not is_quotable_identifier(name):
         raise ValueError(
             f"{name!r} is not a valid SQL identifier: quote characters, "
             "backslashes, brackets, braces, and control characters are not "

@@ -126,6 +126,30 @@ TEMPORAL_TYPES: frozenset[str] = frozenset(
     }
 )
 
+# Types whose values are a calendar date, so they can be bucketed by month.
+CALENDAR_TYPES: frozenset[str] = frozenset(
+    {
+        "DATE",
+        "DATE32",  # ClickHouse
+        "DATETIME",
+        "DATETIME2",
+        "SMALLDATETIME",
+        "DATETIMEOFFSET",  # SQL Server
+        "DATETIME64",  # ClickHouse
+        "TIMESTAMP",
+        "TIMESTAMPTZ",
+        "TIMESTAMP_NTZ",
+        "TIMESTAMP_LTZ",
+        "TIMESTAMP_TZ",  # Snowflake variants
+        "TIMESTAMP_S",
+        "TIMESTAMP_MS",
+        "TIMESTAMP_NS",  # DuckDB precisions
+    }
+)
+
+# ClickHouse wraps a column's type in these without changing its values.
+_TYPE_WRAPPER_RE = re.compile(r"(?:NULLABLE|LOWCARDINALITY)\((.*)\)", re.IGNORECASE)
+
 COMPLEX_TYPES: frozenset[str] = frozenset(
     {
         "ARRAY",
@@ -163,6 +187,22 @@ def is_string(db_type: str) -> bool:
 def is_temporal(db_type: str) -> bool:
     """Return True if *db_type* is a date, time, or timestamp type."""
     return extract_base_type(db_type) in TEMPORAL_TYPES
+
+
+def unwrap_type(db_type: str) -> str:
+    """*db_type* without the wrappers that leave its values unchanged."""
+    unwrapped = db_type
+    while wrapped := _TYPE_WRAPPER_RE.fullmatch(unwrapped):
+        unwrapped = wrapped.group(1)
+    return unwrapped
+
+
+def is_calendar(db_type: str) -> bool:
+    """Return True if *db_type* is a date or timestamp type, not a time of day,
+    interval, range, or container of dates."""
+    if "[" in db_type:
+        return False
+    return extract_base_type(unwrap_type(db_type)) in CALENDAR_TYPES
 
 
 def is_complex(db_type: str) -> bool:

@@ -99,9 +99,12 @@ def _compile_registered_view(
     generated board's YAML text, which the engine compiles and renders.
     """
     from dbt_charts.core.board import BoardRenderResult
+    from dbt_charts.core.config import get_project_cache_root
     from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
     from dbt_charts.core.diagnostics.base import DbtChartsError
+    from dbt_charts.core.models.cache import resolve_cache_policy
     from dbt_charts.core.query.sql_guard import is_sqlglot_dialect, sqlglot_dialect
+    from dbt_charts.core.sources.models import source_cache_layer
 
     match = _BUILTIN_ROUTER.match(request_path)
     if match is None:
@@ -153,10 +156,20 @@ def _compile_registered_view(
             )
         return source_type
 
+    def rows_are_cached() -> bool:
+        if result_cache is None:
+            return False
+        return resolve_cache_policy(
+            get_project_cache_root(env.project),
+            source_cache_layer(
+                env.project.declared_sources.sources, source_param, request_path
+            ),
+        ).enabled
+
     # --- Step 2: render the template to board YAML ---
     try:
         rendered_yaml = render_registered_view_yaml(
-            match, query_results, resolve_dialect
+            match, query_results, resolve_dialect, rows_are_cached
         )
     except (TemplateLoadError, ExpansionError) as exc:
         return RenderError(

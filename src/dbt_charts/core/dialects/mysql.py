@@ -39,6 +39,12 @@ class MySQLDialect(SQLDialect):
         """
         return "%s"
 
+    def month_expr(self, column: str) -> str:
+        # Not DATE_FORMAT: its "%" collides with the driver's parameter style.
+        return (
+            f"DATE_SUB(CAST({column} AS DATE), INTERVAL DAYOFMONTH({column}) - 1 DAY)"
+        )
+
     def quote(self, identifier: str) -> str:
         """Backtick-quote an identifier. Double quotes only work under the
         non-default ANSI_QUOTES mode, so backticks are the portable form.

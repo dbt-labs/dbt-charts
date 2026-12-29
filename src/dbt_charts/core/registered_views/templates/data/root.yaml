@@ -1,4 +1,7 @@
 title: "Sources"
+# A one-column board with no width hugs the column, and a host that scales
+# boards to the page draws it at several times its size.
+width: 1200
 
 queries:
   sources:
@@ -7,7 +10,6 @@ queries:
 
 charts:
   source_list:
-    title: Sources
     type: table
     query: sources
     link: "/data/{{ name }}/"

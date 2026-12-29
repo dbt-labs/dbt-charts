@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable, Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,6 +28,8 @@ from dbt_charts.core.connections import (
     WarehousePermissionError,
     WarehouseProbeError,
     WarehouseUnreachableError,
+    _database_names,
+    agents_schema_docs_for_config,
     build_bigquery_client,
     bulk_schema_for_config,
     bulk_tables_for_config,
@@ -39,6 +41,12 @@ from dbt_charts.core.connections import (
     test_connection as probe_connection,
 )
 from dbt_charts.core.dialects import DuckDBDialect
+from dbt_charts.core.execute.backends import dbt_adapter_factory
+from dbt_charts.core.inspect.agents_schema import (
+    AgentsSchemaDocs,
+    TableDocs,
+    match_agents_schema_docs,
+)
 from dbt_charts.core.inspect.relations import Relation
 from dbt_charts.core.sources.models import (
     BigQuerySourceConfig,
@@ -47,6 +55,7 @@ from dbt_charts.core.sources.models import (
     DuckDBSourceConfig,
     PostgresSourceConfig,
     RedshiftSourceConfig,
+    ResolvedSourceConfig,
     SnowflakeSourceConfig,
 )
 
@@ -434,6 +443,37 @@ def test_probe_never_raises_on_a_driver_error(tmp_path: Path) -> None:
     assert success is False
 
 
+@pytest.mark.parametrize(
+    ("relation", "expected"),
+    [
+        (Relation(name="orders"), "`my-proj`.`analytics`.`orders`"),
+        (Relation(name="orders", schema="raw"), "`raw`.`orders`"),
+    ],
+)
+def test_a_bigquery_probe_resolves_a_bare_name_in_the_default_dataset(
+    monkeypatch: pytest.MonkeyPatch, relation: Relation, expected: str
+) -> None:
+    """Board queries run with the source's dataset as BigQuery's default."""
+    sent: list[str] = []
+
+    class _Adapter:
+        def quote(self, part: str) -> str:
+            return f"`{part}`"
+
+        def execute(self, sql: str, **_: object) -> None:
+            sent.append(sql)
+
+    module = "dbt_charts.core.execute.backends.dbt_adapter_factory"
+    monkeypatch.setattr(f"{module}.build_adapter", lambda _: _Adapter())
+    monkeypatch.setattr(f"{module}.open_connection", lambda *_: nullcontext())
+    source_config = BigQuerySourceConfig(
+        type="bigquery", project="my-proj", dataset="analytics"
+    )
+
+    assert probe_relation_readability(source_config, relation) == (True, "")
+    assert sent == [f"SELECT 1 FROM {expected} LIMIT 0"]
+
+
 def _pg_connect(cluster: PostgreSQLExecutor, dbname: str) -> psycopg.Connection:
     return psycopg.connect(
         host=cluster.host,
@@ -528,6 +568,275 @@ def test_bulk_schema_for_config_returns_the_schema_tree(tmp_path: Path) -> None:
     assert set(tree["sales"]) == {"orders"}
     assert list(tree["sales"]["orders"]) == ["id", "amount"]
     assert set(tree["marketing"]["campaigns"]) == {"id", "channel"}
+
+
+# ── agents_schema_docs_for_config: Agents Schema descriptions ────────────────
+
+
+def _duckdb_with_agents_schema(
+    tmp_path: Path,
+    *,
+    columns: bool = True,
+    extra_models: str = "",
+    file_name: str = "wh.duckdb",
+) -> DuckDBSourceConfig:
+    import duckdb
+
+    db_path = tmp_path / file_name
+    con = duckdb.connect(str(db_path))
+    try:
+        con.execute("CREATE SCHEMA sales")
+        con.execute("CREATE TABLE sales.orders (id INTEGER, amount DECIMAL(10,2))")
+        con.execute("CREATE SCHEMA AGENTS")
+        con.execute(
+            "CREATE TABLE AGENTS.DBT_MODEL (unique_id VARCHAR, name VARCHAR,"
+            " database_name VARCHAR, schema_name VARCHAR, description VARCHAR,"
+            " file_path VARCHAR)"
+        )
+        con.execute(
+            "INSERT INTO AGENTS.DBT_MODEL VALUES ('model.p.orders', 'ORDERS', '',"
+            " 'SALES', 'One row per order.', 'models/orders.sql')"
+        )
+        if extra_models:
+            con.execute(f"INSERT INTO AGENTS.DBT_MODEL VALUES {extra_models}")
+        if columns:
+            con.execute(
+                "CREATE TABLE AGENTS.DBT_COLUMN (model_id VARCHAR,"
+                " column_name VARCHAR, description VARCHAR)"
+            )
+            con.execute(
+                "INSERT INTO AGENTS.DBT_COLUMN VALUES"
+                " ('model.p.orders', 'AMOUNT', 'Net of refunds.'),"
+                " ('model.p.orders', 'id', '')"
+            )
+    finally:
+        con.close()
+    return DuckDBSourceConfig(type="duckdb", path=str(db_path))
+
+
+def _docs(source_config: DuckDBSourceConfig) -> AgentsSchemaDocs:
+    return agents_schema_docs_for_config(
+        source_config, bulk_schema_for_config(source_config)
+    )
+
+
+def test_agents_schema_docs_skip_names_that_differ_only_by_case() -> None:
+    """Rows match case-insensitively, so neither of two such names can be told
+    apart from the other."""
+    tree = {
+        "shop": {
+            "orders": {"id": "INT"},
+            "Orders": {"id": "INT"},
+            "items": {"sku": "TEXT", "SKU": "TEXT", "qty": "INT"},
+        }
+    }
+    model_rows = [
+        {
+            "unique_id": f"model.p.{name}",
+            "database_name": "",
+            "schema_name": "shop",
+            "model_name": name,
+            "description": name,
+            "file_path": "",
+        }
+        for name in ("orders", "items")
+    ]
+    column_rows = [
+        {"model_id": "model.p.items", "column_name": name, "description": name}
+        for name in ("sku", "qty")
+    ]
+
+    docs = match_agents_schema_docs(tree, set(), model_rows, column_rows)
+
+    assert docs == {("shop", "items"): TableDocs("items", "", {"qty": "qty"})}
+
+
+def test_agents_schema_docs_describe_the_scanned_tables_and_columns(
+    tmp_path: Path,
+) -> None:
+    assert _docs(_duckdb_with_agents_schema(tmp_path)) == {
+        ("sales", "orders"): TableDocs(
+            description="One row per order.",
+            file_path="models/orders.sql",
+            columns={"amount": "Net of refunds."},
+        )
+    }
+
+
+def test_agents_schema_docs_without_column_table_keep_table_descriptions(
+    tmp_path: Path,
+) -> None:
+    docs = _docs(_duckdb_with_agents_schema(tmp_path, columns=False))
+    assert docs[("sales", "orders")].description == "One row per order."
+    assert docs[("sales", "orders")].columns == {}
+
+
+@pytest.mark.xdist_group("postgres_cluster")
+@pytest.mark.timeout(120)
+def test_agents_schema_docs_match_a_row_naming_the_postgres_database(
+    pg_cluster: PostgreSQLExecutor,
+) -> None:
+    with _pg_connect(pg_cluster, pg_cluster.maintenance_dbname) as admin:
+        admin.execute("DROP DATABASE IF EXISTS agents_wh")
+        admin.execute("CREATE DATABASE agents_wh")
+    try:
+        with _pg_connect(pg_cluster, "agents_wh") as con:
+            con.execute("CREATE SCHEMA sales")
+            con.execute("CREATE TABLE sales.orders (id INTEGER)")
+            con.execute('CREATE SCHEMA "AGENTS"')
+            con.execute(
+                'CREATE TABLE "AGENTS"."DBT_MODEL" (unique_id TEXT, name TEXT,'
+                " database_name TEXT, schema_name TEXT, description TEXT,"
+                " file_path TEXT)"
+            )
+            con.execute(
+                """INSERT INTO "AGENTS"."DBT_MODEL" VALUES ('model.p.orders',"""
+                " 'orders', 'Agents_WH', 'sales', 'One row per order.', '')"
+            )
+        source_config = PostgresSourceConfig(
+            type="postgres",
+            host=pg_cluster.host,
+            port=pg_cluster.port,
+            dbname="agents_wh",
+            user=pg_cluster.user,
+            password=pg_cluster.password or secrets.token_urlsafe(8),
+        )
+        docs = agents_schema_docs_for_config(
+            source_config, bulk_schema_for_config(source_config)
+        )
+    finally:
+        with _pg_connect(pg_cluster, pg_cluster.maintenance_dbname) as admin:
+            admin.execute("DROP DATABASE agents_wh WITH (FORCE)")
+    assert docs[("sales", "orders")].description == "One row per order."
+
+
+@pytest.mark.parametrize(
+    ("file_name", "database"),
+    [("wh.duckdb", "wh"), ("wh.duckdb", "WH"), ("wh.prod.duckdb", "wh")],
+)
+def test_agents_schema_docs_match_a_row_naming_the_duckdb_file(
+    tmp_path: Path, file_name: str, database: str
+) -> None:
+    source_config = _duckdb_with_agents_schema(
+        tmp_path,
+        file_name=file_name,
+        extra_models=(
+            f"('model.q.items', 'items', '{database}', 'sales', 'Line items.', '')"
+        ),
+    )
+    tree = bulk_schema_for_config(source_config)
+    tree["sales"]["items"] = {"id": "INTEGER"}
+    docs = agents_schema_docs_for_config(source_config, tree)
+    assert docs[("sales", "items")].description == "Line items."
+
+
+@pytest.mark.parametrize(
+    ("source_config", "expected"),
+    [
+        pytest.param(
+            DbtTargetSourceConfig(type="duckdb"), {"memory"}, id="profile-no-path"
+        ),
+        pytest.param(
+            DuckDBSourceConfig(type="duckdb", path="md:my_db"),
+            {"my_db"},
+            id="motherduck",
+        ),
+        pytest.param(
+            DuckDBSourceConfig(type="duckdb", path="md:my_db?motherduck_token=a.b/c"),
+            {"my_db"},
+            id="motherduck-with-options",
+        ),
+        pytest.param(
+            DbtTargetSourceConfig(type="snowflake", database="ANALYTICS"),
+            {"analytics"},
+            id="snowflake",
+        ),
+        pytest.param(
+            DbtTargetSourceConfig(type="bigquery", project="My-Project"),
+            {"my-project"},
+            id="bigquery",
+        ),
+        pytest.param(
+            DbtTargetSourceConfig(type="databricks", catalog="Main"),
+            {"main"},
+            id="databricks",
+        ),
+    ],
+)
+def test_the_database_names_each_warehouse_opens(
+    source_config: ResolvedSourceConfig, expected: set[str]
+) -> None:
+    assert _database_names(source_config) == expected
+
+
+def test_agents_schema_docs_read_both_tables_over_one_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A host that checks the address before connecting can then cover both
+    reads; a second connect would resolve the name again, unchecked."""
+    source_config = _duckdb_with_agents_schema(tmp_path)
+    tree = bulk_schema_for_config(source_config)
+    opened: list[str] = []
+    real = dbt_adapter_factory.open_connection
+
+    @contextmanager
+    def counting(adapter: Any, name: str) -> Generator[None]:
+        opened.append(name)
+        with real(adapter, name):
+            yield
+
+    monkeypatch.setattr(dbt_adapter_factory, "open_connection", counting)
+
+    assert agents_schema_docs_for_config(source_config, tree)[
+        ("sales", "orders")
+    ].columns
+    assert len(opened) == 1
+
+
+def test_agents_schema_docs_ignore_a_model_from_another_database(
+    tmp_path: Path,
+) -> None:
+    source_config = _duckdb_with_agents_schema(
+        tmp_path,
+        extra_models="('model.q.orders', 'orders', 'other_db', 'sales', 'Not this.', '')",
+    )
+    docs = _docs(source_config)
+    assert docs[("sales", "orders")].description == "One row per order."
+
+
+def test_agents_schema_docs_attach_neither_of_two_matching_models(
+    tmp_path: Path,
+) -> None:
+    source_config = _duckdb_with_agents_schema(
+        tmp_path,
+        extra_models="('model.q.orders', 'orders', '', 'sales', 'Another.', '')",
+    )
+    assert _docs(source_config) == {}
+
+
+def test_agents_schema_docs_name_a_column_the_table_is_missing(
+    tmp_path: Path,
+) -> None:
+    source_config = _duckdb_with_agents_schema(tmp_path)
+    tree = bulk_schema_for_config(source_config)
+    del tree["AGENTS"]["DBT_MODEL"]["file_path"]
+    with pytest.raises(RuntimeError, match="DBT_MODEL has no column file_path"):
+        agents_schema_docs_for_config(source_config, tree)
+
+
+def test_agents_schema_docs_run_no_query_without_the_agents_tables(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _no_adapter(*args: object, **kwargs: object) -> None:
+        raise AssertionError("queried the warehouse")
+
+    monkeypatch.setattr(
+        "dbt_charts.core.execute.backends.dbt_adapter_factory.build_adapter",
+        _no_adapter,
+    )
+    source_config = DuckDBSourceConfig(type="duckdb", path=":memory:")
+    for tree in ({"sales": {"orders": {}}}, {"AGENTS": {"ROOT": {}}}):
+        assert agents_schema_docs_for_config(source_config, tree) == {}
 
 
 def test_bulk_schema_for_config_propagates_not_implemented(

@@ -615,8 +615,13 @@ class DbtSchemaSource:
 
 
 def _column_dtype(col: Any) -> str:
-    """Read a dbt-core Column's canonical ``dtype`` attribute."""
-    return str(col.dtype)
+    """A dbt-core Column's type. BigQuery keeps an array's element type in
+    ``dtype`` and marks the array only with ``mode``."""
+    dtype = str(col.dtype)
+    mode = getattr(col, "mode", None)  # type-state: silent_fallback — BigQuery only
+    if mode == "REPEATED":
+        return f"ARRAY<{dtype}>"
+    return dtype
 
 
 def _relation_kind(relation: Any) -> str:

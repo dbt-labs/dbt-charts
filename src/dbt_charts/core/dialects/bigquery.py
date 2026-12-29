@@ -73,6 +73,9 @@ class BigQueryDialect(SQLDialect):
             for error in error_chain(exc)
         )
 
+    def month_expr(self, column: str) -> str:
+        return f"DATE_TRUNC(CAST({column} AS DATE), MONTH)"
+
     def zoned_date_expr(self, column: str, time_zone: str) -> str:
         """Read the DATETIME as UTC, then take its date in `time_zone`."""
         return f"DATE(TIMESTAMP({column}, 'UTC'), '{time_zone}')"

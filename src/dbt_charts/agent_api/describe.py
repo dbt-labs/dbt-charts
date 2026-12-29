@@ -27,6 +27,7 @@ from dbt_charts.core.engine.document import (
     DocumentVariable,
     parse_document,
 )
+from dbt_charts.core.engine.host_facts import HostQuery
 from dbt_charts.core.errors import CompilationError
 from dbt_charts.core.inspect.relations import Relation
 from dbt_charts.core.project import PROJECT_CONFIG_NAME, Project, ProjectPath
@@ -704,6 +705,9 @@ def describe_project(
 
     config = project.config_document()
     declared = read_project_sources(project)
+    source_types: dict[str | None, str | None] = {
+        source.name: source.type for source in declared.sources
+    }
 
     boards: list[BoardOverview] = []
     incomplete: list[IncompleteBoard] = []
@@ -750,23 +754,24 @@ def describe_project(
                 ),
             )
         )
-        read = relations_read_by_facts(
-            {
-                q["name"]: q
-                for q in parse_host_facts(compiled.host_facts_json())[
-                    "queries"
-                ].values()
-            }
-        )
-        if read.undetermined:
+        queries_by_type: dict[str | None, dict[str, HostQuery]] = {}
+        for query in parse_host_facts(compiled.host_facts_json())["queries"].values():
+            source_type = source_types.get(query["source"])
+            queries_by_type.setdefault(source_type, {})[query["name"]] = query
+        reads = [
+            relations_read_by_facts(queries, source_type)
+            for source_type, queries in queries_by_type.items()
+        ]
+        undetermined = sorted(name for read in reads for name in read.undetermined)
+        if undetermined:
             incomplete.append(
                 IncompleteBoard(
                     board=board_path.relpath,
                     reason="cannot determine tables read by query "
-                    + ", ".join(read.undetermined),
+                    + ", ".join(undetermined),
                 )
             )
-        for relation in read.relations:
+        for relation in (r for read in reads for r in read.relations):
             readers.setdefault(_relation_label(relation), set()).add(board_path.relpath)
 
     return ProjectOverview(

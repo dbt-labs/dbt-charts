@@ -43,20 +43,22 @@ def _values() -> DataHostQuery:
 
 
 def test_a_plain_select_yields_its_table() -> None:
-    read = relations_read_by_facts({"q": _sql("SELECT id FROM analytics.orders")})
+    read = relations_read_by_facts({"q": _sql("SELECT id FROM analytics.orders")}, None)
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
     assert read.undetermined == ()
 
 
 def test_an_unqualified_table_yields_a_relation_with_no_schema() -> None:
-    read = relations_read_by_facts({"q": _sql("SELECT id FROM orders")})
+    read = relations_read_by_facts({"q": _sql("SELECT id FROM orders")}, None)
 
     assert read.relations == frozenset({Relation(schema=None, name="orders")})
 
 
 def test_a_three_part_name_keeps_its_database() -> None:
-    read = relations_read_by_facts({"q": _sql("SELECT 1 FROM prod.analytics.orders")})
+    read = relations_read_by_facts(
+        {"q": _sql("SELECT 1 FROM prod.analytics.orders")}, None
+    )
 
     assert read.relations == frozenset(
         {Relation(database="prod", schema="analytics", name="orders")}
@@ -71,7 +73,8 @@ def test_every_joined_relation_is_returned() -> None:
                 "JOIN analytics.customers c ON c.id = o.customer_id "
                 "LEFT JOIN raw.regions r ON r.id = c.region_id"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset(
@@ -94,7 +97,8 @@ def test_a_cte_name_is_never_returned_as_a_relation() -> None:
             "q": _sql(
                 "WITH recent AS (SELECT * FROM analytics.orders) SELECT * FROM recent"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -108,7 +112,8 @@ def test_nested_and_multiple_ctes_are_all_subtracted() -> None:
                 "b AS (SELECT * FROM a JOIN raw.users u ON TRUE) "
                 "SELECT * FROM b"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset(
@@ -128,7 +133,8 @@ def test_a_schema_qualified_table_sharing_a_cte_name_is_kept() -> None:
                 "WITH orders AS (SELECT * FROM raw.orders_landing) "
                 "SELECT * FROM orders UNION ALL SELECT * FROM analytics.orders"
             )
-        }
+        },
+        None,
     )
 
     assert Relation(schema="analytics", name="orders") in read.relations
@@ -138,7 +144,7 @@ def test_a_schema_qualified_table_sharing_a_cte_name_is_kept() -> None:
 def test_cte_matching_is_case_insensitive() -> None:
     """Unquoted SQL identifiers are case-insensitive; `Recent` and `recent` are one."""
     read = relations_read_by_facts(
-        {"q": _sql("WITH recent AS (SELECT * FROM raw.t) SELECT * FROM Recent")}
+        {"q": _sql("WITH recent AS (SELECT * FROM raw.t) SELECT * FROM Recent")}, None
     )
 
     assert read.relations == frozenset({Relation(schema="raw", name="t")})
@@ -146,7 +152,7 @@ def test_cte_matching_is_case_insensitive() -> None:
 
 def test_a_subquery_is_not_a_relation() -> None:
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM (SELECT id FROM analytics.orders) sub")}
+        {"q": _sql("SELECT * FROM (SELECT id FROM analytics.orders) sub")}, None
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -157,7 +163,8 @@ def test_the_same_relation_read_twice_is_returned_once() -> None:
         {
             "a": _sql("SELECT 1 FROM analytics.orders"),
             "b": _sql("SELECT 2 FROM analytics.orders"),
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -165,7 +172,7 @@ def test_the_same_relation_read_twice_is_returned_once() -> None:
 
 def test_a_values_query_contributes_nothing() -> None:
     """It touches no warehouse, so it has no relation to probe."""
-    read = relations_read_by_facts({"v": _values()})
+    read = relations_read_by_facts({"v": _values()}, None)
 
     assert read.relations == frozenset()
     assert read.undetermined == ()
@@ -173,14 +180,14 @@ def test_a_values_query_contributes_nothing() -> None:
 
 def test_a_schema_query_yields_its_literal_table() -> None:
     """A schema query names its relation in fields and forbids Jinja — no parsing needed."""
-    read = relations_read_by_facts({"s": _schema("analytics", "orders")})
+    read = relations_read_by_facts({"s": _schema("analytics", "orders")}, None)
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
 
 
 def test_a_schema_query_without_a_table_is_an_introspection_listing() -> None:
     """`schema:` with no `table:` lists tables — it reads no single relation."""
-    read = relations_read_by_facts({"s": _schema("analytics")})
+    read = relations_read_by_facts({"s": _schema("analytics")}, None)
 
     assert read.relations == frozenset()
 
@@ -188,7 +195,7 @@ def test_a_schema_query_without_a_table_is_an_introspection_listing() -> None:
 def test_unparseable_sql_is_reported_not_silently_dropped() -> None:
     """An empty result would read as "nothing to check" and pass a credential
     that can read nothing. The query name has to surface instead."""
-    read = relations_read_by_facts({"broken": _sql("SELECT FROM WHERE ((")})
+    read = relations_read_by_facts({"broken": _sql("SELECT FROM WHERE ((")}, None)
 
     assert read.relations == frozenset()
     assert read.undetermined == ("broken",)
@@ -196,7 +203,9 @@ def test_unparseable_sql_is_reported_not_silently_dropped() -> None:
 
 def test_jinja_bearing_sql_is_reported_as_undetermined() -> None:
     """Unrendered dbt Jinja is not SQL. Guessing past it would invent relations."""
-    read = relations_read_by_facts({"t": _sql("SELECT * FROM {{ ref('orders') }}")})
+    read = relations_read_by_facts(
+        {"t": _sql("SELECT * FROM {{ ref('orders') }}")}, None
+    )
 
     assert read.undetermined == ("t",)
 
@@ -206,7 +215,8 @@ def test_one_unparseable_query_does_not_hide_the_others() -> None:
         {
             "ok": _sql("SELECT 1 FROM analytics.orders"),
             "bad": _sql("SELECT FROM WHERE (("),
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -215,7 +225,7 @@ def test_one_unparseable_query_does_not_hide_the_others() -> None:
 
 def test_undetermined_names_are_sorted_for_a_stable_report() -> None:
     read = relations_read_by_facts(
-        {"z": _sql("SELECT FROM (("), "a": _sql("SELECT FROM ((")}
+        {"z": _sql("SELECT FROM (("), "a": _sql("SELECT FROM ((")}, None
     )
 
     assert read.undetermined == ("a", "z")
@@ -229,7 +239,7 @@ def test_undetermined_names_are_sorted_for_a_stable_report() -> None:
     ],
 )
 def test_relations_are_found_wherever_they_appear(sql: str) -> None:
-    read = relations_read_by_facts({"q": _sql(sql)})
+    read = relations_read_by_facts({"q": _sql(sql)}, None)
 
     assert read.relations == frozenset(
         {
@@ -246,7 +256,7 @@ def test_every_statement_of_a_multi_statement_query_is_read() -> None:
     relations go unprobed while the query reports as fully checked.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT id FROM analytics.orders; SELECT id FROM raw.flags")}
+        {"q": _sql("SELECT id FROM analytics.orders; SELECT id FROM raw.flags")}, None
     )
 
     assert read.relations == frozenset(
@@ -266,7 +276,8 @@ def test_a_table_function_is_not_a_relation() -> None:
     after a name that was never in the warehouse.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM lookback_days(7) JOIN analytics.orders USING (id)")}
+        {"q": _sql("SELECT * FROM lookback_days(7) JOIN analytics.orders USING (id)")},
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -285,7 +296,8 @@ def test_jinja_outside_table_position_still_yields_its_relations() -> None:
                 "LEFT JOIN users u ON d.owner_user_id = u.id "
                 "WHERE {{ filter('owner_plan', plan) }}"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset(
@@ -296,7 +308,7 @@ def test_jinja_outside_table_position_still_yields_its_relations() -> None:
 
 def test_a_database_qualified_name_with_no_schema_keeps_its_database() -> None:
     """`prod..orders` is legal on Snowflake and T-SQL — the database is not a schema."""
-    read = relations_read_by_facts({"q": _sql("SELECT id FROM prod..orders")})
+    read = relations_read_by_facts({"q": _sql("SELECT id FROM prod..orders")}, None)
 
     assert read.relations == frozenset(
         {Relation(name="orders", schema=None, database="prod")}
@@ -311,7 +323,7 @@ def test_a_templated_schema_is_undetermined_not_a_fabricated_relation() -> None:
     reads went unprobed, and the query still reported as fully checked.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM {{ target.schema }}.orders")}
+        {"q": _sql("SELECT * FROM {{ target.schema }}.orders")}, None
     )
 
     assert read.relations == frozenset()
@@ -330,7 +342,8 @@ def test_setup_sql_relations_are_read_and_its_temp_is_not_emitted() -> None:
                 "SELECT * FROM recent",
                 setup_sql="CREATE TEMP VIEW recent AS SELECT * FROM raw.events",
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="raw", name="events")})
@@ -349,7 +362,8 @@ def test_an_if_branch_over_a_join_reports_both_sides() -> None:
                 "SELECT o.id FROM analytics.orders o "
                 "{% if with_users %}JOIN analytics.users u ON u.id = o.user_id{% endif %}"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset(
@@ -367,7 +381,7 @@ def test_a_templated_database_is_undetermined_too() -> None:
     a fabricated relation ships with `undetermined=()`.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM {{ target.database }}.analytics.orders")}
+        {"q": _sql("SELECT * FROM {{ target.database }}.analytics.orders")}, None
     )
 
     assert read.relations == frozenset()
@@ -387,7 +401,8 @@ def test_an_unsupported_jinja_node_is_reported_not_silently_dropped() -> None:
             "q": _sql(
                 "{% macro hidden() %}SELECT * FROM secret.table{% endmacro %}SELECT 1"
             )
-        }
+        },
+        None,
     )
 
     assert read.undetermined == ("q",)
@@ -401,7 +416,7 @@ def test_an_explain_statement_is_undetermined_not_empty() -> None:
     nothing, fully checked" — the exact false clean this module exists to prevent.
     """
     read = relations_read_by_facts(
-        {"q": _sql("EXPLAIN ANALYZE SELECT * FROM analytics.orders")}
+        {"q": _sql("EXPLAIN ANALYZE SELECT * FROM analytics.orders")}, None
     )
 
     assert read.relations == frozenset()
@@ -421,7 +436,8 @@ def test_an_if_else_choosing_between_tables_is_undetermined() -> None:
                 "SELECT * FROM {% if daily %}daily_orders"
                 "{% else %}hourly_orders{% endif %}"
             )
-        }
+        },
+        None,
     )
 
     assert read.undetermined == ("q",)
@@ -437,7 +453,8 @@ def test_a_temp_created_with_a_column_list_is_not_emitted() -> None:
                     "CREATE TEMP VIEW recent (id, ts) AS SELECT id, ts FROM raw.events"
                 ),
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="raw", name="events")})
@@ -455,7 +472,8 @@ def test_a_temp_function_is_not_emitted_as_a_relation() -> None:
                 "SELECT lookback(1) AS d FROM analytics.orders",
                 setup_sql="CREATE TEMP FUNCTION lookback(n INT) AS (n * 2)",
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -474,7 +492,8 @@ def test_a_qualified_table_sharing_a_temp_name_is_kept() -> None:
                 "SELECT * FROM analytics.orders",
                 setup_sql="CREATE TEMP VIEW orders AS SELECT * FROM raw.orders_landing",
             )
-        }
+        },
+        None,
     )
 
     assert Relation(schema="analytics", name="orders") in read.relations
@@ -488,7 +507,7 @@ def test_a_templated_table_alias_is_undetermined() -> None:
     name, schema, and database slots has to cover the one next to them.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM analytics.orders {{ optional_join() }}")}
+        {"q": _sql("SELECT * FROM analytics.orders {{ optional_join() }}")}, None
     )
 
     assert read.undetermined == ("q",)
@@ -507,7 +526,8 @@ def test_a_templated_slot_on_a_table_function_is_still_refused() -> None:
                 "SELECT * FROM lookback_days(7) {{ optional_join() }} "
                 "JOIN analytics.orders USING (id)"
             )
-        }
+        },
+        None,
     )
 
     assert read.undetermined == ("q",)
@@ -516,7 +536,7 @@ def test_a_templated_slot_on_a_table_function_is_still_refused() -> None:
 def test_a_trailing_comment_does_not_make_a_query_undetermined() -> None:
     """`;` plus a trailing comment parses as a bare separator, not a statement."""
     read = relations_read_by_facts(
-        {"q": _sql("SELECT id FROM analytics.orders;  -- daily orders")}
+        {"q": _sql("SELECT id FROM analytics.orders;  -- daily orders")}, None
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -531,7 +551,7 @@ def test_a_macro_supplying_the_whole_from_clause_is_undetermined() -> None:
     macro can supply `FROM secret.audit` and the query reports as clean.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT count(*) {{ from_and_where() }}")}
+        {"q": _sql("SELECT count(*) {{ from_and_where() }}")}, None
     )
 
     assert read.undetermined == ("q",)
@@ -545,7 +565,7 @@ def test_an_unquoted_placeholder_in_a_relation_function_is_undetermined() -> Non
     relation. Ancestry decides, so relation position overrides the carve-out.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM IDENTIFIER({{ table_ref }})")}
+        {"q": _sql("SELECT * FROM IDENTIFIER({{ table_ref }})")}, None
     )
 
     assert read.relations == frozenset()
@@ -559,7 +579,7 @@ def test_a_four_part_name_is_undetermined_rather_than_mis_assigned() -> None:
     lands one position out and `dbo` disappears — a relation that exists nowhere,
     reported as determined, with no grant the user could add to make it pass.
     """
-    read = relations_read_by_facts({"q": _sql("SELECT * FROM srv.db.dbo.orders")})
+    read = relations_read_by_facts({"q": _sql("SELECT * FROM srv.db.dbo.orders")}, None)
 
     assert read.relations == frozenset()
     assert read.undetermined == ("q",)
@@ -572,7 +592,8 @@ def test_a_templated_predicate_value_is_still_determinable() -> None:
     relation is read, so the query stays determinable — the common real board.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT id FROM analytics.orders WHERE {{ filter('plan', p) }}")}
+        {"q": _sql("SELECT id FROM analytics.orders WHERE {{ filter('plan', p) }}")},
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -586,7 +607,7 @@ def test_a_placeholder_inside_a_relation_returning_function_is_undetermined() ->
     the relation — but a check keyed on identifier nodes never sees it.
     """
     read = relations_read_by_facts(
-        {"q": _sql("SELECT * FROM IDENTIFIER('{{ target.table }}')")}
+        {"q": _sql("SELECT * FROM IDENTIFIER('{{ target.table }}')")}, None
     )
 
     assert read.undetermined == ("q",)
@@ -606,7 +627,8 @@ def test_a_quoted_variable_value_keeps_the_query_determinable() -> None:
                 "SELECT id FROM analytics.orders "
                 "WHERE order_date >= '{{ start_date }}' AND region = '{{ region }}'"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
@@ -621,7 +643,8 @@ def test_a_quoted_value_in_a_join_condition_is_still_determinable() -> None:
                 "SELECT o.id FROM analytics.orders o "
                 "JOIN analytics.users u ON u.id = o.user_id AND u.plan = '{{ plan }}'"
             )
-        }
+        },
+        None,
     )
 
     assert read.relations == frozenset(
@@ -629,5 +652,15 @@ def test_a_quoted_value_in_a_join_condition_is_still_determinable() -> None:
             Relation(schema="analytics", name="orders"),
             Relation(schema="analytics", name="users"),
         }
+    )
+    assert read.undetermined == ()
+
+
+def test_backtick_names_are_read_in_the_sources_dialect() -> None:
+    read = relations_read_by_facts(
+        {"q": _sql("SELECT * FROM `my-proj.analytics.orders`")}, "bigquery"
+    )
+    assert read.relations == frozenset(
+        {Relation(name="orders", schema="analytics", database="my-proj")}
     )
     assert read.undetermined == ()

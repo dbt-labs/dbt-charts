@@ -1,7 +1,17 @@
-title: [[ (path.source ~ "/" ~ path.schema ~ "/" ~ path.table) | tojson ]]
+[% set source_url = "/data/" ~ (path.source | urlencode) ~ "/" %]
+[% set schema_url = source_url ~ (path.schema | urlencode) ~ "/" %]
+[% set profile_url = "/inspector/" ~ (path.source | urlencode) ~ "/" ~ (path.schema | urlencode) ~ "/" ~ (path.table | urlencode) ~ "/" %]
+title: [[ ("Table: " ~ path.table) | tojson ]]
+width: 1200
+[% set breadcrumb = "[Sources](/data/) / [" ~ path.source ~ "](" ~ source_url ~ ") / [" ~ path.schema ~ "](" ~ schema_url ~ ") · [Column profile](" ~ profile_url ~ ")" %]
 
 links:
   auto: true
+
+style:
+  variables:
+    collapsed: true
+    position: float
 
 [% set vars = plan_variables(queries.columns.rows) %]
 [% if vars %]
@@ -13,23 +23,249 @@ variables:
 [% endfor %]
 [% endif %]
 
+[% set from_where -%]
+FROM [[ sql_identifier(path.schema) ]].[[ sql_identifier(path.table) ]] WHERE 1=1
+[%- for v in vars %] AND {{ filter('[[ v.name ]]', [[ v.name ]]) }}[% endfor %]
+[%- endset %]
+[% set dated = month_column(queries.columns.rows) %]
+[% set month = month_bucket(dated) if dated else "" %]
+[% set sampled = rows_are_cached() %]
+[% set profile = profile_columns(queries.columns.rows) if sampled else [] %]
+[% set shown = (profile | sort(attribute="bookkeeping"))[:20] %]
+[% set sample = "FROM {{ queries.rows.cache }}" %]
 queries:
+  matching:
+    type: sql
+    source: [[ path.source | tojson ]]
+    sql: >-
+      SELECT COUNT(*) AS row_count,
+      [[ queries.columns.rows | length ]] AS column_count,
+      CASE WHEN COUNT(*) > 500 THEN 1 ELSE 0 END AS is_cut
+      [% if dated %], MIN([[ sql_identifier(dated) ]]) AS earliest,
+      MAX([[ sql_identifier(dated) ]]) AS latest[% endif %]
+
+      [[ from_where ]]
+
+[% if dated %]
+  by_month:
+    type: sql
+    source: [[ path.source | tojson ]]
+    sql: >-
+      SELECT [[ month ]] AS month, COUNT(*) AS row_count
+      [[ from_where ]] AND [[ month ]] IS NOT NULL
+      GROUP BY [[ month ]]
+      ORDER BY 1
+
+[% endif %]
   rows:
     type: sql
     source: [[ path.source | tojson ]]
     sql: >-
-      SELECT * FROM [[ sql_identifier(path.schema) ]].[[ sql_identifier(path.table) ]]
-      WHERE 1=1
-      [% for v in vars %]AND {{ filter('[[ v.name ]]', [[ v.name ]]) }}
-      [% endfor %]LIMIT 500
+      SELECT * [[ from_where ]]
+      LIMIT 500
 
+[% if shown %]
+  column_summary:
+    type: sql
+    source: [[ path.source | tojson ]]
+    sql: >-
+      SELECT COUNT(*) > 0 AS has_rows
+[% for c in shown %]
+[% set column = '"' ~ c.name ~ '"' %]
+      , COUNT(DISTINCT [[ column ]]) AS distinct_[[ loop.index ]],
+      AVG(CASE WHEN [[ column ]] IS NULL THEN 1.0 ELSE 0 END) AS nulls_[[ loop.index ]]
+[% if c.chart in ("month", "histogram") %]
+[% set day = "CAST(%s AS DATE)" if c.chart == "month" else "%s" %]
+      , COUNT([[ c.value ]]) > 0 AS read_[[ loop.index ]],
+      [[ day | format("MIN(" ~ c.value ~ ")") ]] AS low_[[ loop.index ]],
+      [[ day | format("MAX(" ~ c.value ~ ")") ]] AS high_[[ loop.index ]]
+[% elif c.chart == "top" %]
+      , COUNT(DISTINCT [[ column ]]) = 1
+      OR COUNT(DISTINCT [[ column ]]) < COUNT([[ column ]]) AS top_[[ loop.index ]]
+[% endif %]
+[% endfor %]
+      [[ sample ]]
+
+[% endif %]
+[% for c in shown %]
+[% if c.chart %]
+  profile_[[ loop.index ]]:
+    type: sql
+    source: [[ path.source | tojson ]]
+    sql: >-
+[% if c.chart == "month" %]
+      SELECT value, COUNT(*) AS row_count FROM (
+      SELECT CAST(DATE_TRUNC('month', [[ c.value ]]) AS DATE) AS value
+      [[ sample ]]) AS months WHERE value IS NOT NULL GROUP BY 1 ORDER BY 1
+[% elif c.chart == "histogram" %]
+      SELECT value FROM (
+      SELECT [[ c.value ]] AS value
+      [[ sample ]]) AS numbers WHERE value IS NOT NULL
+[% else %]
+      SELECT CASE WHEN CAST([[ c.value ]] AS VARCHAR) = '' THEN '(empty string)'
+      ELSE CAST([[ c.value ]] AS VARCHAR) END AS value, COUNT(*) AS share, COUNT(*) AS row_count
+      [[ sample ]] WHERE [[ c.value ]] IS NOT NULL GROUP BY 1 ORDER BY 3 DESC, 1 LIMIT 5
+[% endif %]
+
+[% endif %]
+[% endfor %]
 charts:
+  row_count:
+    label: Rows matching
+    type: kpi
+    query: matching
+    value: row_count
+    style:
+      value:
+        format: ",.0f"
+
+  column_count:
+    label: Columns
+    type: kpi
+    query: matching
+    value: column_count
+    style:
+      value:
+        format: ",.0f"
+
+[% if dated %]
+  earliest:
+    label: [[ ("First " ~ dated) | tojson ]]
+    type: kpi
+    query: matching
+    value: earliest
+
+  latest:
+    label: [[ ("Latest " ~ dated) | tojson ]]
+    type: kpi
+    query: matching
+    value: latest
+
+  by_month:
+    title: [[ ("Rows by month of " ~ dated) | tojson ]]
+    subtitle: [[ ("Rows with no date in " ~ dated ~ " are not counted") | tojson ]]
+    type: line
+    query: by_month
+    x: month
+    y: row_count
+    height: 110
+
+[% endif %]
   row_data:
-    title: [[ path.table | tojson ]]
     type: table
     query: rows
     style:
       hide_underscore_columns: false
 
+[% for c in shown %]
+[% set i = loop.index %]
+[% set dates = c.chart == "month" %]
+[% set stats = [("distinct", "Distinct", ",.0f", ""), ("nulls", "Nulls", ".1~%", "has_rows")] %]
+[% if c.chart in ("month", "histogram") %]
+[% set stats = stats + [("low", "First" if dates else "Min", "", "read_" ~ i), ("high", "Latest" if dates else "Max", "", "read_" ~ i)] %]
+[% endif %]
+[% for key, label, format, shown_when in stats %]
+  [[ key ]]_[[ i ]]:
+    type: kpi
+    query: column_summary
+    value: [[ key ]]_[[ i ]]
+    label: [[ label | tojson ]]
+[% if shown_when %]
+    visible:
+      query: column_summary
+      column: [[ shown_when ]]
+[% endif %]
+[% if format %]
+    style:
+      value:
+        format: [[ format | tojson ]]
+[% endif %]
+
+[% endfor %]
+[% if c.chart == "top" %]
+  profile_[[ i ]]:
+    type: table
+    query: profile_[[ i ]]
+    visible:
+      query: column_summary
+      column: top_[[ i ]]
+    style:
+      header:
+        visible: false
+      columns:
+        share:
+          spark: bar
+        row_count:
+          format: ",.0f"
+
+[% elif c.chart %]
+  profile_[[ i ]]:
+    query: profile_[[ i ]]
+    x: value
+[% if c.chart == "histogram" %]
+    type: histogram
+    height: 140
+    subtitle: Values that do not read as a number are left out
+[% else %]
+    type: bar
+    y: row_count
+    height: 140
+    subtitle: Values that do not read as a date are left out
+[% endif %]
+
+[% endif %]
+[% endfor %]
+[% set values = [("row_count", 11), ("column_count", 9), ("earliest", 15), ("latest", 15), ("by_month", 23)] if dated else [("row_count", 12), ("column_count", 12)] %]
 rows:
-  - row_data
+  - cols:
+      - width: [[ "27%" if dated else "34%" ]]
+        text: [[ breadcrumb | tojson ]]
+[% for chart, share in values %]
+      - width: "[[ share ]]%"
+        rows:
+          - [[ chart ]]
+[% endfor %]
+  - tabs:
+      Rows:
+        rows:
+          - visible:
+              query: matching
+              column: is_cut
+            text: Showing the first 500 rows. Filter to narrow them.
+          - row_data
+      Profile:
+[% if shown %]
+        text: >-
+          Computed from the first 500 rows the filters match (all of them when
+          there are fewer), not the whole table.
+          [% if profile | length > shown | length %]Only the first [[ shown | length ]] of [[ profile | length ]] columns are shown.[% endif %]
+
+        rows:
+[% for c in shown %]
+[% set i = loop.index %]
+          - cols:
+              - width: "18%"
+                title: [[ c.title | tojson ]]
+                text: [[ (c.type ~ (" · " ~ c.role if c.role else "")) | tojson ]]
+[% if c.chart in ("month", "histogram") %]
+[% set cells = [("distinct", 10), ("nulls", 10), ("low", 14), ("high", 14), ("profile", 34)] %]
+[% elif c.chart == "top" %]
+[% set cells = [("distinct", 10), ("nulls", 10), ("", 28), ("profile", 34)] %]
+[% else %]
+[% set cells = [("distinct", 10), ("nulls", 10)] %]
+[% endif %]
+[% for key, share in cells %]
+              - width: "[[ share ]]%"
+[% if key %]
+                rows:
+                  - [[ key ]]_[[ i ]]
+[% else %]
+                text: ""
+[% endif %]
+[% endfor %]
+[% endfor %]
+[% elif sampled %]
+        text: No column of this table can be profiled.
+[% else %]
+        text: The profile reads the cached rows, and result caching is off for this source.
+[% endif %]

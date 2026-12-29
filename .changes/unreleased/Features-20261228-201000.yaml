@@ -1,0 +1,3 @@
+kind: Features
+body: Agents Schema table and column descriptions are read over one warehouse connection instead of two.
+time: 2026-12-28T20:10:00.000000-06:00

@@ -1,0 +1,3 @@
+kind: Fixes
+body: The inspector's column page now counts rows by month on BigQuery and SQLite instead of failing.
+time: 2026-12-28T20:04:11.642851875Z

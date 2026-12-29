@@ -24,7 +24,11 @@ import pytest
 from jinja2.environment import Template
 
 from dbt_charts.core.dialects import get_dialect
-from dbt_charts.core.registered_views.expander import _TEMPLATE_ENV, render_template
+from dbt_charts.core.registered_views.expander import (
+    _TEMPLATE_ENV,
+    ExpansionError,
+    render_template,
+)
 from dbt_charts.core.template.environment import BoardTemplateEnvironment
 from dbt_charts.core.template.parameterized import (
     make_filter_date_range_helper,
@@ -191,7 +195,7 @@ class TestExpanderTemplateEnvContext:
     def test_environment_adds_or_overrides_no_test(self) -> None:
         assert _new_or_overridden(_TEMPLATE_ENV.tests, _BASELINE_ENV.tests) == {}
 
-    def test_render_context_is_exactly_path_queries_and_the_dialect_helpers(
+    def test_render_context_is_exactly_path_queries_and_the_view_helpers(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured = _capture_render_calls(monkeypatch)
@@ -205,6 +209,10 @@ class TestExpanderTemplateEnvContext:
             "sql_identifier",
             "plan_variables",
             "plan_key_variables",
+            "month_column",
+            "month_bucket",
+            "profile_columns",
+            "rows_are_cached",
         }
 
 
@@ -246,9 +254,11 @@ class TestSurvivorsValidateAndReturnStrings:
         empty-input identity ([] in, [] out regardless of the body)."""
         from dbt_charts.core.registered_views.expander import (
             _column_header_styles,
+            _month_column,
             _pivot_column_profiles,
             _plan_key_variables,
             _plan_variables,
+            _profile_columns,
         )
 
         variables = _plan_variables(
@@ -261,7 +271,38 @@ class TestSurvivorsValidateAndReturnStrings:
             _rows({"name": "id", "actual_type": "integer"}),
             "duckdb",
         )
-        assert key_variables == [{"name": "id", "input": "text"}]
+        assert key_variables == [{"name": "id", "input": "text", "is_key": True}]
+
+        assert _month_column(_rows({"name": "due", "actual_type": "DATE"})) == "due"
+
+        def bucket(column: str) -> str:
+            return render_template(
+                "[[ month_bucket(queries.c.one.name) ]]",
+                path_params={},
+                query_results={"c": QueryResult("c", [{"name": column}])},
+                resolve_dialect=lambda: "duckdb",
+            )
+
+        assert bucket("due") == "CAST(DATE_TRUNC('month', \"due\") AS DATE)"
+        with pytest.raises(ExpansionError):
+            bucket('due"; DROP TABLE x')
+
+        [profile] = _profile_columns(
+            _rows(
+                {"name": "due", "actual_type": "DATE"},
+                {"name": 'x"; DROP TABLE y', "actual_type": "DATE"},
+            ),
+            "duckdb",
+        )
+        assert profile == {
+            "name": "due",
+            "title": "due",
+            "value": 'TRY_CAST(CAST("due" AS VARCHAR) AS TIMESTAMP)',
+            "type": "DATE",
+            "role": "date",
+            "chart": "month",
+            "bookkeeping": False,
+        }
 
         profiles = _pivot_column_profiles(_rows({"name": "region"}), [["Name", "name"]])
         assert profiles == [["Name", "region"]]

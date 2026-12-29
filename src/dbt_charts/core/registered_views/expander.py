@@ -40,7 +40,13 @@ Template context:
   identifier-named columns whose type round-trips exactly through a URL equality
   param (integers, exact decimals, strings). The detail view and the
   index→detail link use this so a numeric ``id`` primary key actually selects one
-  row, where the browse-filter set would have dropped it.
+  row, where the browse-filter set would have dropped it. ``is_key`` marks the
+  ones that name a row.
+- ``profile_columns(rows)`` / ``rows_are_cached()`` — what the table page's
+  Profile tab shows per column, and whether it can read the cached sample.
+- ``month_column(rows)`` / ``month_bucket(name)`` — the date column a table is
+  counted by month on (``None`` when it has none) and its first-of-month SQL in
+  the source's dialect.
 
 Template globals:
 - ``sql_identifier(name)`` — rejects ``name`` if it contains a quote,
@@ -62,6 +68,7 @@ from __future__ import annotations
 
 import functools
 import pathlib
+import re
 from collections.abc import Callable
 from importlib.resources import files
 from typing import TYPE_CHECKING
@@ -73,11 +80,20 @@ from jinja2 import (
 )
 
 from dbt_charts.core.diagnostics.chart_data import ChartDataError
+from dbt_charts.core.dialects import get_dialect
 from dbt_charts.core.dialects.identifier import (
     catalog_name,
+    is_quotable_identifier,
     result_column_name,
     sql_identifier,
 )
+from dbt_charts.core.inspect.db_types import (
+    is_calendar,
+    is_numeric,
+    is_string,
+    unwrap_type,
+)
+from dbt_charts.core.link_keys import identity_key_names, is_identity_keyable
 from dbt_charts.core.query.sql_guard import sqlglot_dialect
 from dbt_charts.core.template.environment import BoardTemplateEnvironment
 
@@ -169,7 +185,7 @@ def _plan_variables(
 def _plan_key_variables(
     rows: list[QueryRow],
     dialect: str | None,
-) -> list[dict[str, str]]:
+) -> list[dict[str, str | bool]]:
     """Like ``plan_variables`` but selects row-identity *key* columns, not filters.
 
     The detail view and the index→detail link need the columns that identify a
@@ -194,9 +210,79 @@ def _plan_key_variables(
         c.name for c in all_cols if c.is_valid_variable_id and c.is_identity_keyable
     }
     variables = plan_entity_variables(all_cols, include=key_names)
+    identity = identity_key_names(list(variables))
     return [
-        {"name": name, "input": input_type} for name, input_type in variables.items()
+        {"name": name, "input": input_type, "is_key": name in identity}
+        for name, input_type in variables.items()
     ]
+
+
+def _month_column(rows: list[QueryRow]) -> str | None:
+    """The column a table's rows are counted by month on: a DATE or TIMESTAMP one
+    whose name can be quoted, a creation time first and a ``_``-prefixed
+    bookkeeping column last.
+    """
+    dated = [
+        row["name"]
+        for row in rows
+        if is_calendar(row["actual_type"]) and is_quotable_identifier(row["name"])
+    ]
+    return min(
+        dated,
+        key=lambda name: ("creat" not in name.lower(), name.startswith("_")),
+        default=None,
+    )
+
+
+def _profile_columns(
+    rows: list[QueryRow], dialect: str | None
+) -> list[dict[str, str | bool | None]]:
+    """What the table page's Profile tab says about each column whose name can be
+    quoted: its name escaped for a Markdown title, its type, its role where name
+    and type give one, the kind of chart its sampled values get (``None`` for a
+    key or a type with none), and the DuckDB expression that reads its value from
+    the sample.
+    """
+    profiles: list[dict[str, str | bool | None]] = []
+    for row in rows:
+        name = result_column_name(row["name"], dialect)
+        if not is_quotable_identifier(name):
+            continue
+        db_type = unwrap_type(row["actual_type"])
+        base = re.match(r"\w*", db_type)
+        assert base is not None
+        label = base[0].upper() + ("[]" if db_type.endswith("]") else "")
+        if identity_key_names([name]) == [name] and is_identity_keyable(db_type):
+            role, chart = "key", None
+        elif is_calendar(db_type):
+            role, chart = "date", "month"
+        elif is_numeric(db_type):
+            role, chart = "number", "histogram"
+        elif is_string(db_type):
+            role, chart = "text", "top"
+        else:
+            role, chart = "", "top" if label in {"BOOL", "BOOLEAN"} else None
+        # Tolerant: a source like SQLite stores a date or number as any text.
+        value = f'"{name}"'
+        if chart in ("month", "histogram"):
+            read_as = "TIMESTAMP" if chart == "month" else "DOUBLE"
+            value = f"TRY_CAST(CAST({value} AS VARCHAR) AS {read_as})"
+        profiles.append(
+            {
+                "name": name,
+                "title": re.sub(
+                    r"[\\`*\[\]<>&~#]|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])",
+                    r"\\\g<0>",
+                    name,
+                ),
+                "value": value,
+                "type": label,
+                "role": role,
+                "chart": chart,
+                "bookkeeping": name.startswith("_"),
+            }
+        )
+    return profiles
 
 
 def _pivot_column_profiles(
@@ -307,6 +393,7 @@ def render_template(
     path_params: dict[str, str],
     query_results: dict[str, QueryResult],
     resolve_dialect: Callable[[], str | None] = lambda: None,
+    rows_are_cached: Callable[[], bool] = lambda: True,
 ) -> str:
     """Render a view template with path params and query results in context.
 
@@ -327,6 +414,8 @@ def render_template(
             first call, so index-level routes with no identifier quoting to
             do stay free). Defaults to a resolver that always returns
             ``None``, for templates and callers that don't quote identifiers.
+        rows_are_cached: Zero-arg callable saying whether the matched source's
+            results are cached, so a query may read another's cached rows.
 
     Returns:
         Rendered YAML string ready to parse as an ``AuthoredBoard``.
@@ -356,7 +445,20 @@ def render_template(
     def _plan_variables_bound(rows: list[QueryRow]) -> list[dict[str, str]]:
         return _plan_variables(rows, sqlglot_dialect(resolve_once()))
 
-    def _plan_key_variables_bound(rows: list[QueryRow]) -> list[dict[str, str]]:
+    def _month_bucket_bound(column: str) -> str:
+        dialect = resolve_once()
+        if dialect is None:
+            raise ExpansionError("month_bucket() needs a source with a SQL dialect")
+        return get_dialect(dialect).month_expr(_sql_identifier_bound(column))
+
+    def _profile_columns_bound(
+        rows: list[QueryRow],
+    ) -> list[dict[str, str | bool | None]]:
+        return _profile_columns(rows, sqlglot_dialect(resolve_once()))
+
+    def _plan_key_variables_bound(
+        rows: list[QueryRow],
+    ) -> list[dict[str, str | bool]]:
         return _plan_key_variables(rows, sqlglot_dialect(resolve_once()))
 
     try:
@@ -366,6 +468,10 @@ def render_template(
             sql_identifier=_sql_identifier_bound,
             plan_variables=_plan_variables_bound,
             plan_key_variables=_plan_key_variables_bound,
+            month_column=_month_column,
+            month_bucket=_month_bucket_bound,
+            profile_columns=_profile_columns_bound,
+            rows_are_cached=rows_are_cached,
         )
     except (UndefinedError, ChartDataError) as exc:
         raise ExpansionError(f"Template rendering failed: {exc}") from exc
@@ -380,12 +486,13 @@ def render_registered_view_yaml(
     match: RouteMatch,
     query_results: dict[str, QueryResult],
     resolve_dialect: Callable[[], str | None] = lambda: None,
+    rows_are_cached: Callable[[], bool] = lambda: True,
 ) -> str:
     """The board YAML a matched registered view renders to.
 
     Loads the template text from the package and renders it with ``path.*`` and
-    ``queries.<name>`` in context. ``resolve_dialect`` is threaded through to
-    ``render_template`` — see its docstring for the laziness contract.
+    ``queries.<name>`` in context. ``resolve_dialect`` and ``rows_are_cached``
+    are threaded through to ``render_template`` — see its docstring.
 
     Raises:
         TemplateLoadError: If the template file cannot be found.
@@ -405,6 +512,7 @@ def render_registered_view_yaml(
             path_params=match.path_params,
             query_results=query_results,
             resolve_dialect=resolve_dialect,
+            rows_are_cached=rows_are_cached,
         )
     except ExpansionError as exc:
         raise ExpansionError(

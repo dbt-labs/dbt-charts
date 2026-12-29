@@ -24,6 +24,8 @@ from dbt_charts.core.query.sql_guard import (
     UnparseableSqlError,
     as_expression,
     build_skeleton,
+    source_dialect,
+    sqlglot_dialect,
 )
 
 # A relation part carrying the skeleton's placeholder prefix is Jinja in a
@@ -60,18 +62,23 @@ class BoardRelations:
     undetermined: tuple[str, ...]
 
 
-def relations_read_by_facts(queries: Mapping[str, HostQuery]) -> BoardRelations:
+def relations_read_by_facts(
+    queries: Mapping[str, HostQuery], source_type: str | None
+) -> BoardRelations:
     """The relations the engine's host facts show the board reads.
 
-    *queries* is keyed as the caller wants undetermined queries named.
+    *queries* is keyed as the caller wants undetermined queries named, and
+    *source_type* is the ``type`` of the source they run on: SQL is read in its
+    dialect, so that BigQuery's backticked ``project.dataset.table`` parses.
     """
+    dialect = sqlglot_dialect(source_dialect(source_type))
     found: set[Relation] = set()
     undetermined: list[str] = []
     for name, query in queries.items():
         if query["type"] == "schema":
             found.update(schema_relations(query["schema"], query["table"]))
         elif query["type"] == "sql":
-            parsed = _sql_query_relations(query["setup_sql"], query["sql"])
+            parsed = _sql_query_relations(query["setup_sql"], query["sql"], dialect)
             if parsed is None:
                 undetermined.append(name)
             else:
@@ -88,7 +95,9 @@ def schema_relations(schema: str | None, table: str | None) -> set[Relation]:
     return {Relation(name=table, schema=schema)} if table else set()
 
 
-def _sql_query_relations(setup_sql: str | None, sql: str) -> set[Relation] | None:
+def _sql_query_relations(
+    setup_sql: str | None, sql: str, dialect: str | None
+) -> set[Relation] | None:
     """Relations the query reads, or None when they cannot be determined.
 
     `setup_sql` runs on the same connection immediately before `sql`, and may
@@ -103,7 +112,7 @@ def _sql_query_relations(setup_sql: str | None, sql: str) -> set[Relation] | Non
     for statement_sql in (setup_sql, sql):
         if not statement_sql:
             continue
-        parsed = _sql_relations(statement_sql, created)
+        parsed = _sql_relations(statement_sql, created, dialect)
         if parsed is None:
             return None
         relations.update(parsed)
@@ -176,7 +185,9 @@ def _under_a_table(node: exp.Expression) -> bool:
     return False
 
 
-def _sql_relations(sql: str, created: set[str]) -> set[Relation] | None:
+def _sql_relations(
+    sql: str, created: set[str], dialect: str | None
+) -> set[Relation] | None:
     """Relations read by *sql*, or None when it cannot be determined.
 
     Records any relation *sql* creates into *created*, so a caller can subtract
@@ -196,7 +207,7 @@ def _sql_relations(sql: str, created: set[str]) -> set[Relation] | None:
         # `parse`, not `parse_one`: a query may carry several statements, and
         # parse_one silently keeps the first — dropping the rest as if they read
         # nothing, which reports a partially-checked query as fully checked.
-        statements = sqlglot.parse(skeleton)
+        statements = sqlglot.parse(skeleton, dialect=dialect)
     except SqlglotError:
         return None
 

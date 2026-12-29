@@ -32,7 +32,9 @@ WarehouseProbeError's docstring for the str(exc)/.detail contract.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection
+import re
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from dbt_charts._install_hint import install_hint
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
 
     from dbt_charts.core.dialects.base import SQLDialect
     from dbt_charts.core.execute.query_result import RowFetchLimit
+    from dbt_charts.core.inspect.agents_schema import AgentsSchemaDocs
     from dbt_charts.core.inspect.bulk_schema import SchemaTree
     from dbt_charts.core.inspect.relations import Relation
     from dbt_charts.core.sources.models import (
@@ -602,13 +605,110 @@ def bulk_schema_for_config(source_config: ResolvedSourceConfig) -> SchemaTree:
     """
     from dbt_charts.core.inspect.bulk_schema import parse_bulk_schema_rows
 
-    rows = _bulk_rows_for_config(
-        source_config,
-        lambda dialect, scope: dialect.bulk_schema_sql(scope),
-        label="bulk_schema_for_config",
-        unit="column",
+    def build_sql(dialect: SQLDialect, scope: str) -> str:
+        return dialect.bulk_schema_sql(scope)
+
+    (rows,) = _bulk_rows_for_config(
+        source_config, [("column", build_sql)], label="bulk_schema_for_config"
     )
     return parse_bulk_schema_rows(rows)
+
+
+def agents_schema_docs_for_config(
+    source_config: ResolvedSourceConfig, tree: SchemaTree
+) -> AgentsSchemaDocs:
+    """Return table and column descriptions from the warehouse's Agents Schema.
+
+    ``tree`` is :func:`bulk_schema_for_config`'s result for the same source, so
+    a warehouse without ``AGENTS.DBT_MODEL`` is known with no query and returns
+    ``{}``. ``DBT_COLUMN`` is read when the tree has it, over the same
+    connection, so a host that checks the address before this call covers both
+    reads. Same failure contract as :func:`bulk_schema_for_config`.
+    """
+    from dbt_charts.core.inspect.agents_schema import match_agents_schema_docs
+
+    # Spelled as the warehouse has them: destinations differ in case folding.
+    schema = next((name for name in tree if name.lower() == "agents"), None)
+    if schema is None:
+        return {}
+    tables = {name.lower(): name for name in tree[schema]}
+    if "dbt_model" not in tables:
+        return {}
+
+    def read(
+        table: str, fields: Mapping[str, str], where: str, unit: str
+    ) -> tuple[str, Callable[[SQLDialect, str], str]]:
+        columns = {name.lower(): name for name in tree[schema][tables[table]]}
+        if missing := [column for column in fields if column not in columns]:
+            raise RuntimeError(
+                f"{schema}.{tables[table]} has no column {', '.join(missing)}"
+            )
+
+        def build_sql(dialect: SQLDialect, scope: str) -> str:
+            selected = ", ".join(
+                f"{dialect.quote(columns[column])} AS {alias}"
+                for column, alias in fields.items()
+            )
+            relation = f"{dialect.quote(schema)}.{dialect.quote(tables[table])}"
+            condition = f" WHERE {dialect.quote(columns[where])} <> ''" if where else ""
+            return f"SELECT {selected} FROM {relation}{condition}"
+
+        return unit, build_sql
+
+    reads = [
+        read(
+            "dbt_model",
+            {
+                "unique_id": "unique_id",
+                "database_name": "database_name",
+                "schema_name": "schema_name",
+                "name": "model_name",
+                "description": "description",
+                "file_path": "file_path",
+            },
+            where="",
+            unit="model",
+        )
+    ]
+    if "dbt_column" in tables:
+        reads.append(
+            read(
+                "dbt_column",
+                {
+                    "model_id": "model_id",
+                    "column_name": "column_name",
+                    "description": "description",
+                },
+                where="description",
+                unit="column",
+            )
+        )
+    model_rows, *column_rows = _bulk_rows_for_config(
+        source_config, reads, label="agents_schema_docs_for_config"
+    )
+    databases = _database_names(source_config)
+    return match_agents_schema_docs(
+        tree, databases, model_rows, column_rows[0] if column_rows else []
+    )
+
+
+def _database_names(source_config: ResolvedSourceConfig) -> set[str]:
+    """What the warehouse calls the database *source_config* opens, lowercased.
+
+    Postgres and Redshift spell it ``dbname``, Databricks ``catalog``, BigQuery
+    ``project``. DuckDB has no such key: it names the catalog after the file
+    name up to its first dot, a MotherDuck ``md:`` path after its database, and
+    an in-memory database ``memory``.
+    """
+    creds = _adapter_credentials(source_config)
+    names = [creds.get(key) for key in ("database", "dbname", "catalog", "project")]
+    if source_config.type == "duckdb":
+        # A dbt profile may name no path; dbt-duckdb then opens ``:memory:``.
+        path = str(creds["path"]) if "path" in creds else ":memory:"
+        location = re.sub(r"^(md|motherduck):", "", path.split("?")[0])
+        file_name = re.split(r"[/\\]", location)[-1]
+        names.append("memory" if path == ":memory:" else file_name.split(".")[0])
+    return {str(name).lower() for name in names if name}
 
 
 def bulk_tables_for_config(
@@ -640,8 +740,8 @@ def bulk_tables_for_config(
     def build_sql(dialect: SQLDialect, scope: str) -> str:
         return dialect.bulk_tables_sql(scope, names)
 
-    rows = _bulk_rows_for_config(
-        source_config, build_sql, label="bulk_tables_for_config", unit="table"
+    (rows,) = _bulk_rows_for_config(
+        source_config, [("table", build_sql)], label="bulk_tables_for_config"
     )
     return parse_bulk_table_rows(rows)
 
@@ -668,12 +768,17 @@ def _bigquery_tables(
 
 def _bulk_rows_for_config(
     source_config: ResolvedSourceConfig,
-    build_sql: Callable[[SQLDialect, str], str],
+    reads: Sequence[tuple[str, Callable[[SQLDialect, str], str]]],
     *,
     label: str,
-    unit: str,
-) -> list[dict[str, Any]]:  # type-state: explicit_any — warehouse row values
-    """Run a whole-source metadata query for *source_config* and return its rows."""
+) -> list[
+    list[dict[str, Any]]  # type-state: explicit_any — warehouse row values
+]:
+    """Run whole-source metadata queries over one connection to *source_config*.
+
+    Each read is ``(unit, build_sql)``; ``unit`` names one row in the truncation
+    error. Returns each read's rows, in order.
+    """
     # Function-local like every other dbt_charts import in this module: keeping
     # the module itself leaf-light is what lets `dbt_charts.cli.main` import
     # without eagerly loading the engine config (pinned by test_lazy_imports).
@@ -693,7 +798,8 @@ def _bulk_rows_for_config(
     creds = _adapter_credentials(source_config)
     source_type = str(creds.get("type"))
     dialect = get_dialect(source_type)
-    sql = build_sql(dialect, bulk_schema_scope(source_type, creds))
+    scope = bulk_schema_scope(source_type, creds)
+    queries = [(unit, build_sql(dialect, scope)) for unit, build_sql in reads]
 
     row_limit = resolve_effective_row_limit(None)
     driver_limit = (
@@ -702,9 +808,10 @@ def _bulk_rows_for_config(
 
     if is_driver_source(source_config):
         return _bulk_rows_via_driver(
-            source_config, sql, source_type, row_limit, label, unit
+            source_config, queries, source_type, row_limit, label
         )
 
+    fetched = []
     try:
         # No macro context: this runs plain metadata SQL on every connection
         # save in a long-lived worker, and register_macros' bootstrap closure
@@ -712,36 +819,39 @@ def _bulk_rows_for_config(
         # sweep.
         adapter = build_adapter(creds, register_macros=False)
         with open_connection(adapter, label):
-            _response, table = adapter.execute(
-                sql, auto_begin=False, fetch=True, limit=driver_limit
-            )
-        reject_duplicate_columns(table.column_names)
-        rows, truncated_reason = take(
-            [tuple(row) for row in table.rows], list(table.column_names), row_limit
-        )
-        result_rows = [dict(zip(table.column_names, row, strict=True)) for row in rows]
+            for unit, sql in queries:
+                _response, table = adapter.execute(
+                    sql, auto_begin=False, fetch=True, limit=driver_limit
+                )
+                reject_duplicate_columns(table.column_names)
+                rows, truncated_reason = take(
+                    [tuple(row) for row in table.rows],
+                    list(table.column_names),
+                    row_limit,
+                )
+                records = [
+                    dict(zip(table.column_names, row, strict=True)) for row in rows
+                ]
+                fetched.append((unit, records, truncated_reason))
     except (
         Exception  # noqa: BLE001 — normalize driver errors to RuntimeError
     ) as e:
         raise RuntimeError(f"{label} query failed: {e}") from e
-    if truncated_reason is not None:
-        raise RuntimeError(
-            f"{label} query for {source_type!r} was truncated to "
-            f"{len(result_rows)} rows by the execution.{truncated_reason} "
-            f"limit, so the result is incomplete. Raise "
-            f"execution.{truncated_reason} in dbt_charts.yml so every {unit} fits."
-        )
-    return result_rows
+    for unit, records, truncated_reason in fetched:
+        if truncated_reason is not None:
+            raise _truncated(label, source_type, len(records), truncated_reason, unit)
+    return [records for _unit, records, _reason in fetched]
 
 
 def _bulk_rows_via_driver(
     source_config: ResolvedSourceConfig,
-    sql: str,
+    queries: Sequence[tuple[str, str]],
     source_type: str,
     row_limit: RowFetchLimit,
     label: str,
-    unit: str,
-) -> list[dict[str, Any]]:  # type-state: explicit_any — warehouse row values
+) -> list[
+    list[dict[str, Any]]  # type-state: explicit_any — warehouse row values
+]:
     """The driver-source arm of :func:`_bulk_rows_for_config`, with its contract."""
     from dbt_charts.core.diagnostics.base import DbtChartsError
     from dbt_charts.core.execute.drivers import open_driver
@@ -750,25 +860,32 @@ def _bulk_rows_via_driver(
     try:
         connection = open_driver(source_config, None, "UTC")
         try:
-            table = connection.execute(sql, row_limit)
+            tables = [connection.execute(sql, row_limit) for _unit, sql in queries]
         finally:
             connection.close()
-        result = arrow_to_query_result(table, row_limit)
+        results = [arrow_to_query_result(table, row_limit) for table in tables]
     except DbtChartsError:
         raise
     except (
         Exception  # noqa: BLE001 — normalize driver errors to RuntimeError
     ) as e:
         raise RuntimeError(f"{label} query failed: {e}") from e
-    if result.truncated_reason is not None:
-        raise RuntimeError(
-            f"{label} query for {source_type!r} was truncated to "
-            f"{len(result.data)} rows by the execution."
-            f"{result.truncated_reason} limit, so the result is incomplete. Raise "
-            f"execution.{result.truncated_reason} in dbt_charts.yml so every "
-            f"{unit} fits."
-        )
-    return list(result.data)
+    for (unit, _sql), result in zip(queries, results, strict=True):
+        if result.truncated_reason is not None:
+            raise _truncated(
+                label, source_type, len(result.data), result.truncated_reason, unit
+            )
+    return [list(result.data) for result in results]
+
+
+def _truncated(
+    label: str, source_type: str, row_count: int, reason: str, unit: str
+) -> RuntimeError:
+    return RuntimeError(
+        f"{label} query for {source_type!r} was truncated to {row_count} rows by "
+        f"the execution.{reason} limit, so the result is incomplete. Raise "
+        f"execution.{reason} in dbt_charts.yml so every {unit} fits."
+    )
 
 
 def probe_relation_readability(
@@ -799,6 +916,14 @@ def probe_relation_readability(
         open_connection,
     )
     from dbt_charts.core.execute.drivers import is_driver_source
+    from dbt_charts.core.sources.models import BigQuerySourceConfig
+
+    # Board queries run with the source's dataset as BigQuery's default, so a
+    # bare name is readable there and has to be spelled out here.
+    if isinstance(source_config, BigQuerySourceConfig) and relation.schema is None:
+        relation = replace(
+            relation, database=source_config.project, schema=source_config.dataset
+        )
 
     if is_driver_source(source_config):
         from dbt_charts.core.dialects import get_dialect

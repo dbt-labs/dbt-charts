@@ -72,6 +72,16 @@ def test_a_nested_board_is_inlined_in_the_layout() -> None:
     ]
 
 
+def test_a_nested_board_with_nothing_in_it_is_left_out() -> None:
+    """A board holding only prose, or one `visible:` hid, is empty in the document,
+    and the compiler refuses an empty board."""
+    hidden = {"type": "board", "board": {"id": "n", "items": []}}
+    item = _chart_item("rev", "q", [{"m": "a", "v": 1}])
+    parsed = yaml.safe_load(board_yaml(_document([hidden, item])))
+
+    assert parsed["rows"] == ["rev"]
+
+
 def test_a_row_cap_is_declared_in_a_comment_header() -> None:
     item = _chart_item(
         "rev",
@@ -128,6 +138,33 @@ def test_a_chart_placed_in_two_boards_is_declared_once_and_named_after() -> None
 
     assert list(parsed["charts"]) == ["rev"]
     assert parsed["rows"] == ["rev", {"title": "Inner", "rows": ["rev"]}]
+
+
+def test_a_query_two_boards_read_is_declared_once() -> None:
+    rows = [{"m": "a", "v": 1}]
+    boards = [
+        {
+            "type": "board",
+            "board": {
+                "id": chart_id,
+                "items": [
+                    _chart_item(
+                        chart_id,
+                        "q",
+                        rows,
+                        rows_truncated={"head": 1, "tail": 0, "total": 9},
+                    )
+                ],
+            },
+        }
+        for chart_id in ("first", "second")
+    ]
+    text = board_yaml(_document(boards))
+    first, second = yaml.safe_load(text)["rows"]
+
+    assert list(first["queries"]) == ["q"]
+    assert "queries" not in second
+    assert text.count("# rows truncated") == 1
 
 
 def _make_executor(data: list[dict]) -> MagicMock:

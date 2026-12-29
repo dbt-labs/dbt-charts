@@ -47,6 +47,15 @@ def project_with_duckdb(
     return local_project(tmp_path)
 
 
+def _declared(board: dict, key: str) -> dict:
+    """The ``charts:`` or ``queries:`` of *board* and every board nested in it."""
+    found = dict(board.get(key, {}))
+    for item in board["rows"]:
+        if isinstance(item, dict):
+            found |= _declared(item, key)
+    return found
+
+
 def _make_env(project: Project) -> object:
     """Build a real exec env for the given project."""
     from dbt_charts.core.execute.env import build_exec_env
@@ -220,6 +229,7 @@ class TestRenderRegisteredViewSourceTypeIsNotADialect:
             match: object,
             query_results: object,
             resolve_dialect: Callable[[], str | None] = lambda: None,
+            rows_are_cached: Callable[[], bool] = lambda: True,
         ) -> object:
             captured["resolve_dialect"] = resolve_dialect
             raise _StopAtExpand
@@ -270,6 +280,7 @@ class TestRenderRegisteredViewResolvesSourceDialect:
             match: object,
             query_results: object,
             resolve_dialect: Callable[[], str | None] = lambda: None,
+            rows_are_cached: Callable[[], bool] = lambda: True,
         ) -> object:
             captured["resolve_dialect"] = resolve_dialect
             raise _StopAtExpand
@@ -432,10 +443,14 @@ class TestRenderRegisteredViewYamlFormat:
 
         output = self._dump(tmp_path, local_project, {})
         found = planned(output)
-        assert set(found.plan["chart_queries"]) == {"row_data"}
+        assert set(found.plan["chart_queries"]) == {
+            "row_count",
+            "column_count",
+            "row_data",
+        }
         board = yaml.load(output, Loader=YAML_LOADER)
-        assert board["charts"]["row_data"]["type"] == "table"
-        assert board["queries"]["rows"]["rows"] == [
+        assert _declared(board, "charts")["row_data"]["type"] == "table"
+        assert _declared(board, "queries")["rows"]["rows"] == [
             {"id": 1, "status": "open"},
             {"id": 2, "status": "closed"},
         ]
@@ -449,7 +464,9 @@ class TestRenderRegisteredViewYamlFormat:
 
         output = self._dump(tmp_path, local_project, {"status": "open"})
         board = yaml.load(output, Loader=YAML_LOADER)
-        assert board["queries"]["rows"]["rows"] == [{"id": 1, "status": "open"}]
+        assert _declared(board, "queries")["rows"]["rows"] == [
+            {"id": 1, "status": "open"}
+        ]
 
 
 class TestRenderRegisteredViewPayloadErrorsGate:

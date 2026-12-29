@@ -1,4 +1,6 @@
-title: [[ (path.source ~ "/" ~ path.schema) | tojson ]]
+title: [[ path.schema | tojson ]]
+width: 1200
+text: [[ ("[Sources](/data/) / [" ~ path.source ~ "](/data/" ~ (path.source | urlencode) ~ "/)") | tojson ]]
 
 queries:
   tables:
@@ -9,7 +11,6 @@ queries:
 
 charts:
   table_list:
-    title: Tables
     type: table
     query: tables
     link: [[ ("/data/" ~ path.source ~ "/" ~ path.schema ~ "/{{ name }}/") | tojson ]]

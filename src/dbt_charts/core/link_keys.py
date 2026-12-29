@@ -92,5 +92,16 @@ def is_identity_keyable(db_type: str) -> bool:
     return False
 
 
+def identity_key_names(keyable: list[str]) -> list[str]:
+    """The columns of *keyable* that name a row: ``id``, else every ``*_id``.
+
+    The engine's ``auto_link::identity_keys`` picks a row link's params by the
+    same rule.
+    """
+    if "id" in keyable:
+        return ["id"]
+    return [name for name in keyable if name.endswith("_id")]
+
+
 def is_valid_column_identifier(name: str) -> bool:
     return bool(_VALID_ID_RE.match(name))

@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+import yaml
 
 from dbt_charts.core.column_types import literal_schema
 from dbt_charts.core.execute.query_result import QueryResult
@@ -410,3 +411,16 @@ def test_pivot_formats_counts_and_percentages() -> None:
         ["Null %", "50.82", "0"],
         ["Distinct", "4,824", "238"],
     ]
+
+
+def test_column_timeline_uses_the_warehouse_month_bucket() -> None:
+    from dbt_charts.core.registered_views.expander import render_registered_view_yaml
+    from dbt_charts.core.template.query_result import QueryResult as TemplateResult
+
+    match = _router().match("/inspector/wh/main/orders/d/")
+    assert match is not None
+    rows = TemplateResult("col", [{"name": "d", "actual_type": "DATE"}])
+    board = yaml.safe_load(
+        render_registered_view_yaml(match, {"col": rows}, lambda: "bigquery")
+    )
+    assert "DATE_TRUNC(CAST(`d` AS DATE), MONTH)" in board["queries"]["monthly"]["sql"]

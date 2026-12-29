@@ -124,6 +124,28 @@ def test_overview_lists_config_sources_boards_and_tables(
     assert all(b.charts == [] for b in overview.boards)
 
 
+def test_table_reads_are_parsed_in_the_sources_dialect(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    """BigQuery's backticked names parse only as BigQuery."""
+    from dbt_charts.agent_api.describe import describe_project
+
+    board = _CUSTOMERS.replace(
+        "SELECT * FROM analytics.orders JOIN analytics.customers USING (id)",
+        "SELECT * FROM `my-proj.analytics.orders`",
+    )
+    config = (
+        "sources:\n  warehouse:\n    type: bigquery\n"
+        "    project: my-proj\n    dataset: analytics\n"
+    )
+    project = _project(tmp_path, local_project, {"b.yml": board}, config)
+
+    overview = describe_project(project)
+
+    assert overview.incomplete == []
+    assert [t.table for t in overview.tables] == ["my-proj.analytics.orders"]
+
+
 def test_incomplete_names_uncompilable_and_undetermined_boards(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:

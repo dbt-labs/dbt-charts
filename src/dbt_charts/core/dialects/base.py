@@ -377,6 +377,14 @@ class SQLDialect(ABC):
         """
         return f"CAST({column} AS DATE)"
 
+    def month_expr(self, column: str) -> str:
+        """Return SQL for the first day of `column`'s month, as a DATE.
+
+        Args:
+            column: A quoted DATE or TIMESTAMP column identifier.
+        """
+        return f"CAST(DATE_TRUNC('month', {column}) AS DATE)"
+
     def zoned_date_expr(self, column: str, time_zone: str) -> str:
         """Return SQL for the calendar date in `time_zone` of naive timestamp `column` storing UTC.
 

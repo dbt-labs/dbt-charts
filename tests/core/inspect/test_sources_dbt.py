@@ -46,6 +46,11 @@ class _FakeColumn:
 
 
 @dataclass
+class _FakeBigQueryColumn(_FakeColumn):
+    mode: str
+
+
+@dataclass
 class _FakeRelation:
     identifier: str
     schema: str
@@ -222,6 +227,25 @@ class TestProfileTableAdapterOnly:
         cols = profile["columns"]
         assert cols["id"]["actual_type"] == "BIGINT"
         assert cols["user_id"]["actual_type"] == "BIGINT"
+
+    def test_a_repeated_bigquery_column_is_an_array(
+        self,
+        adapter_with_orders: FakeAdapter,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+    ) -> None:
+        adapter_with_orders.columns_by_relation[("public", "orders")] = [
+            _FakeBigQueryColumn("seen", "TIMESTAMP", "REPEATED"),
+            _FakeBigQueryColumn("at", "TIMESTAMP", "NULLABLE"),
+        ]
+        src = DbtSchemaSource(
+            adapter=adapter_with_orders, project=local_project(tmp_path)
+        )
+        profile = src.profile_table(schema="public", table="orders")
+        assert profile is not None
+        cols = profile["columns"]
+        assert cols["seen"]["actual_type"] == "ARRAY<TIMESTAMP>"
+        assert cols["at"]["actual_type"] == "TIMESTAMP"
 
     def test_omits_manifest_only_fields_when_no_manifest(
         self,

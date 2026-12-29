@@ -81,6 +81,15 @@ fn render_markdown(text: &str, width: f64, padding: f64, fonts: &crate::render::
     Ok(print::print(&[drawn.svg()]))
 }
 
+/// A board's `thumbnail` drawn `width` by `height` over a footer with its `title` in `ink` on `paper`: the picture
+/// a board card loads when its author wrote no title.
+#[pyfunction]
+#[pyo3(signature = (thumbnail, title, *, width, height, ink, paper, fonts))]
+#[allow(clippy::too_many_arguments)]
+fn titled_thumbnail(thumbnail: Option<&str>, title: &str, width: f64, height: f64, ink: &str, paper: &str, fonts: &crate::render::ShapedFonts) -> PyResult<String> {
+    mdsvg::card::titled_thumbnail(&fonts.0, thumbnail, title, width, height, ink, paper).map_err(PyValueError::new_err)
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(has_chart_fence, m)?)?;
     m.add_function(wrap_pyfunction!(is_markdown_board_content, m)?)?;
@@ -90,5 +99,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(markdown_board_cards, m)?)?;
     m.add_function(wrap_pyfunction!(image_size, m)?)?;
     m.add_function(wrap_pyfunction!(render_markdown, m)?)?;
+    m.add_function(wrap_pyfunction!(titled_thumbnail, m)?)?;
     Ok(())
 }

@@ -13,14 +13,16 @@ use serde::Deserialize;
 
 use crate::bound::Href;
 use crate::run::RunResult;
+use mdparse::types::Thumbnail;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct LinkContext {
     pub root: String,
     pub current_board_slug: String,
     pub origin: String,
-    /// The public origin of a host that serves a picture of each board at `{board url}/t/latest.svg`;
-    /// empty for a host that serves none.
+    /// The public origin of a host that serves a picture of each board at `{board url}/t/latest.svg`,
+    /// one with the board's title below it at `t/card-{width}x{height}-{ink}-{paper}.svg`, and the board as drawn at
+    /// `t/literal.svg`, for the host's page to fade in on hover; empty for a host that serves none.
     #[serde(default)]
     pub thumbnail_origin: String,
 }
@@ -115,9 +117,9 @@ impl LinkContext {
         path.starts_with('/').then(|| path.split_once(&mount))?.map(|(_, slug)| slug)
     }
 
-    /// The picture this host serves of the board at `url`, a resolved board link or a full URL on this
+    /// The pictures this host serves of the board at `url`, a resolved board link or a full URL on this
     /// host: on the page's own origin unless the links carry one.
-    pub fn thumbnail(&self, url: &str) -> Option<String> {
+    pub fn thumbnail(&self, url: &str) -> Option<Thumbnail> {
         if self.thumbnail_origin.is_empty() {
             return None;
         }
@@ -127,8 +129,7 @@ impl LinkContext {
             None => page.to_string(),
         };
         let (path, query) = page.split_once('?').map_or((page.as_str(), None), |(path, query)| (path, Some(query)));
-        let picture = format!("{path}/t/latest.svg");
-        Some(query.map_or(picture.clone(), |query| format!("{picture}?{query}")))
+        Some(Thumbnail { folder: format!("{path}/t"), query: query.map(str::to_string) })
     }
 }
 

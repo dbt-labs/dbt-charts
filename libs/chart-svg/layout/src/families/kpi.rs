@@ -435,7 +435,8 @@ fn newline() -> Run {
 
 /// kpi.rs:`value_tspans`: the glyph, the prefix, the number and the suffix, each in its own face and
 /// on its own baseline. The glyph and prefix take the value's ink, as the slots' fonts link it. A cut
-/// text value draws as cut, its full text on a `<title>`.
+/// text value draws as cut, its full text on a `<title>` and the number's `data-dbt-full`. The prefix,
+/// number and suffix carry their `data-dct-role`, so a host reads the value apart from its neighbors.
 fn value_runs(card: &KpiCard, plan: &Plan, value_baseline: f64, prefix_baseline: f64, glyph_baseline: f64) -> Vec<Run> {
     let (faces, kpi) = (card.faces, card.kpi);
     let ink = |face: &Face| kpi.ink.clone().unwrap_or_else(|| face.color.clone());
@@ -444,12 +445,15 @@ fn value_runs(card: &KpiCard, plan: &Plan, value_baseline: f64, prefix_baseline:
         let glyph = glyph_face(card);
         runs.push(tspan(glyph_baseline, None, face_attrs(glyph).quick("fill", ink(glyph)), &format!("{} ", kpi.glyph)));
     }
+    let role = |role: &str| Attrs::new().quick("data-dct-role", role);
+    let painted = |face: &Face| face_attrs(face).quick("fill", ink(face));
     if !kpi.prefix.is_empty() {
-        runs.push(tspan(prefix_baseline, None, face_attrs(&faces.affix).quick("fill", ink(&faces.affix)), &kpi.prefix));
+        runs.push(tspan(prefix_baseline, None, role("kpi-prefix").extend(painted(&faces.affix)), &kpi.prefix));
     }
-    runs.push(tspan(value_baseline, None, face_attrs(&faces.value).quick("fill", ink(&faces.value)), plan.value_cut.as_deref().unwrap_or(&kpi.number)));
+    let number = role("kpi-number").quick_some("data-dbt-full", plan.value_cut.as_ref().map(|_| kpi.number.as_str()));
+    runs.push(tspan(value_baseline, None, number.extend(painted(&faces.value)), plan.value_cut.as_deref().unwrap_or(&kpi.number)));
     if !kpi.suffix.is_empty() {
-        runs.push(tspan(value_baseline, suffix_kern(faces.affix.size, faces.value.size), face_attrs(&faces.affix).quick("fill", ink(&faces.affix)), &kpi.suffix));
+        runs.push(tspan(value_baseline, suffix_kern(faces.affix.size, faces.value.size), role("kpi-suffix").extend(painted(&faces.affix)), &kpi.suffix));
     }
     runs
 }

@@ -26,12 +26,13 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 
+use crate::card::{self, CARD_FOOTER_HEIGHT, CARD_FOOTER_PADDING_X, CARD_RADIUS};
 use crate::css::css_font_family_stack;
 use crate::highlight::{highlight_code, CodeSegment};
 use crate::images::{data_uri_image_size, is_data_uri, ImageSize};
 use mdparse::parser::{parse as parse_markdown, PY_INT_MAX_STR_DIGITS};
 use crate::style::Style;
-use mdparse::types::{
+use mdparse::types::{is_gallery,
     AnyBlock, Blockquote, Card, CodeBlock, Document, Heading, ImageBlock, ListItem, OrderedList,
     Paragraph, RawHtmlBlock, Span, SpanType, Start, Table, TableCell, TableRow, UnorderedList,
 };
@@ -546,25 +547,28 @@ impl RenderContext {
 const CARD_WIDTH: f64 = 224.0;
 /// A card's picture is this many times wider than tall; a taller board shows its top.
 const CARD_ASPECT_RATIO: f64 = 1.6;
-/// Between a card's picture and its title.
-const CARD_TITLE_GAP: f64 = 4.0;
 /// Right of a card that shares a line of text, before the space that follows it, so a run of cards wraps as a gallery.
 const CARD_GUTTER: f64 = 12.0;
 /// Below such a card, before the line's own descent.
-const CARD_ROW_GUTTER: f64 = 6.0;
+const CARD_ROW_GUTTER: f64 = 12.0;
+/// Between the columns and between the rows of a gallery, as between a folder page's cards.
+const GALLERY_COLUMN_GAP: f64 = 20.0;
+const GALLERY_ROW_GAP: f64 = 24.0;
 
-/// A [`Card`] laid out: its picture's box, and its title wrapped to the picture's width.
+/// A [`Card`] laid out: its picture's box, and its title cut to the one line of its footer.
 #[derive(Debug, Clone)]
 pub struct CardBox {
     card: Card,
     width: f64,
     picture_height: f64,
-    title: Vec<Line>,
+    title: String,
+    /// The part of `title` the footer has room for.
+    shown: String,
 }
 
 impl CardBox {
     fn height(&self) -> f64 {
-        self.picture_height + CARD_TITLE_GAP + py_fsum(&self.title.iter().map(|line| line.height).collect::<Vec<_>>())
+        self.picture_height + CARD_FOOTER_HEIGHT
     }
 }
 
@@ -1612,47 +1616,71 @@ impl<'a> SVGRenderer<'a> {
     /// A card in `available` width (0 for no limit): the authored picture box, else [`CARD_WIDTH`] at
     /// [`CARD_ASPECT_RATIO`], never wider than `available`.
     fn card_box(&self, card: &Card, title: &str, width: Option<f64>, height: Option<f64>, available: f64) -> Result<CardBox, String> {
-        let size = self.style.base_font_size;
         let asked = width.or(height.map(|height| height * CARD_ASPECT_RATIO)).unwrap_or(CARD_WIDTH);
         let width = if available > 0.0 { asked.min(available) } else { asked };
-        // The whole card is one link, so its title only looks like one.
-        let words = TextRun { is_link: true, ..TextRun::plain(title) };
-        let line_height = self.style.line_height;
         Ok(CardBox {
             card: card.clone(),
             width,
             picture_height: height.unwrap_or(width / CARD_ASPECT_RATIO),
-            title: self.layout_lines(&[words], width, size, self.baseline_offset(size, line_height), size * line_height, Some("normal"), false)?,
+            title: title.to_string(),
+            shown: card::cut_title(self.book, title, width)?,
         })
     }
 
-    /// One `<a>` around the static picture, the board's own over it when there is one to load, a hairline
-    /// frame and the title. The static picture stays beneath, so a thumbnail that does not load (an
-    /// export, a board the viewer may not open) leaves it showing.
+    /// One `<a>` around the card a folder page draws: a shadowed rounded frame, the board's picture filling its top and a footer
+    /// with the title. The static picture stays beneath the board's own, so a thumbnail that does not load (an export, a board
+    /// the viewer may not open) leaves it showing.
     fn paint_card(&self, x: f64, y: f64, laid: &CardBox) -> Result<Element, String> {
-        let (width, height) = (laid.width, laid.picture_height);
+        let (width, height, total) = (laid.width, laid.picture_height, laid.height());
         let rect = |x: f64, y: f64, width: f64, height: f64, paint: Vec<(&'static str, AttrValue)>| {
             el("rect", [vec![("x", g(x)), ("y", g(y)), ("width", g(width)), ("height", g(height))], paint].concat(), vec![])
         };
         let ink = &self.style.table_border_color;
-        let mut elements = vec![rect(x, y, width, height, vec![("fill", t(self.style.code_background.clone()))])];
+        let mut picture = vec![rect(x, y, width, height, vec![("fill", t(self.style.code_background.clone()))])];
         let bar = width / 16.0;
         for (index, share) in [0.25, 0.4, 0.3, 0.5, 0.35].iter().enumerate() {
             let bar_height = height * share;
-            elements.push(rect(x + width / 2.0 + (index as f64 * 2.0 - 4.5) * bar, y + height * 0.75 - bar_height, bar, bar_height, vec![("fill", t(ink.clone()))]));
+            picture.push(rect(x + width / 2.0 + (index as f64 * 2.0 - 4.5) * bar, y + height * 0.75 - bar_height, bar, bar_height, vec![("fill", t(ink.clone()))]));
         }
+        // For a card with no title written, a picture that brings the board's own and covers the file name drawn here.
+        let titled = self.style.card_image_colors.as_ref().filter(|_| laid.card.untitled && laid.card.thumbnail.is_some());
         if let Some(thumbnail) = &laid.card.thumbnail {
-            elements.push(el(
+            let (url, tall) = match titled {
+                Some((ink, paper)) => (thumbnail.titled(width, height, ink, paper), total),
+                None => (thumbnail.picture(), height),
+            };
+            picture.push(el(
                 "image",
-                vec![("x", g(x)), ("y", g(y)), ("width", g(width)), ("height", g(height)), ("href", t(collapse_spaces(thumbnail))), ("preserveAspectRatio", t("xMidYMin slice"))],
+                vec![("x", g(x)), ("y", g(y)), ("width", g(width)), ("height", g(tall)), ("href", t(collapse_spaces(&url))), ("preserveAspectRatio", t("xMinYMin slice")), ("data-literal-src", t(collapse_spaces(&thumbnail.literal()))), ("data-literal-height", g(height))],
                 vec![],
             ));
         }
-        elements.push(rect(x, y, width, height, vec![("fill", t("none")), ("stroke", t(ink.clone()))]));
-        let size = self.style.base_font_size;
-        let text_attrs = vec![("font-size", g(size)), ("class", t(self.scoped_class("text")))];
-        self.emit_lines(&mut elements, &laid.title, x, "start", y + height + CARD_TITLE_GAP, size, Some("normal"), false, &text_attrs)?;
-        Ok(el("a", vec![("href", t(collapse_spaces(&safe_href(&laid.card.href))))], elements.into_iter().map(Child::Element).collect()))
+        picture.push(rect(x, y + height - 1.0, width, 1.0, vec![("fill", t(ink.clone())), ("fill-opacity", t("0.5"))]));
+        // The id is the geometry itself: two cards sharing an id share a shape.
+        let clip = format!("md-card-{}", [x, y, width, total].map(print::geometry).join("-"));
+        let shape = rect(x, y, width, total, vec![("rx", g(CARD_RADIUS))]);
+        let mut elements = vec![
+            el("clipPath", vec![("id", t(clip.clone()))], vec![Child::Element(shape)]),
+            rect(x, y, width, total, vec![("rx", g(CARD_RADIUS)), ("fill", t(self.style.card_background.clone())), ("style", t("filter: drop-shadow(0px 1px 1.5px rgba(0, 0, 0, 0.1))")), ("data-card-frame", t(""))]),
+            text_el(
+                vec![
+                    ("x", g(x + CARD_FOOTER_PADDING_X)),
+                    ("y", g(y + height + card::title_baseline(self.book)?)),
+                    ("font-family", t(card::TITLE_FAMILY)),
+                    ("font-size", g(card::TITLE_SIZE)),
+                    ("font-weight", t(card::TITLE_WEIGHT.to_string())),
+                    ("letter-spacing", t(format!("{}em", card::TITLE_TRACKING))),
+                    ("fill", t(self.style.card_ink.clone())),
+                ],
+                vec![quoted(&laid.shown)],
+            ),
+            el("g", vec![("clip-path", t(format!("url(#{clip})")))], picture.into_iter().map(Child::Element).collect()),
+            rect(x + 0.5, y + 0.5, width - 1.0, total - 1.0, vec![("rx", g(CARD_RADIUS - 0.5)), ("fill", t("none")), ("stroke", t(ink.clone()))]),
+        ];
+        if laid.shown != laid.title && titled.is_none() {
+            elements.insert(0, el("title", vec![], vec![quoted(&laid.title)]));
+        }
+        Ok(el("a", vec![("href", t(collapse_spaces(&safe_href(&laid.card.href)))), ("data-embed-card", t(""))], elements.into_iter().map(Child::Element).collect()))
     }
 
     /// One `<image>`, plus a `<title>` for a
@@ -2991,11 +3019,24 @@ impl<'a> SVGRenderer<'a> {
     /// Spans to runs, each inline image sized
     /// for `max_width`.
     fn build_text_runs(&self, spans: &[Span], max_width: f64) -> Result<Vec<TextRun>, String> {
+        let sized = |span: &Span| span.width.is_some() || span.height.is_some();
+        let unsized_gallery = is_gallery(spans) && !spans.iter().any(sized);
+        let fills_rows = max_width > 0.0 && unsized_gallery;
+        let mut gallery = if fills_rows { self.gallery_images(spans, max_width)?.into_iter() } else { Vec::new().into_iter() };
         spans
             .iter()
+            // A gallery's cards carry their own gaps, so the spaces typed between them are dropped.
+            .filter(|span| !fills_rows || span.card.is_some())
             .map(|span| {
-                let image = if span.span_type == SpanType::Image {
-                    Some(self.inline_image(span, max_width)?)
+                let image = if let Some(card) = span.card.as_ref().and_then(|_| gallery.next()) {
+                    Some(card)
+                } else if span.span_type == SpanType::Image {
+                    let mut image = self.inline_image(span, max_width)?;
+                    // Measured on one line, a gallery asks for the gaps its columns take.
+                    if unsized_gallery {
+                        image.width += GALLERY_COLUMN_GAP - CARD_GUTTER;
+                    }
+                    Some(image)
                 } else {
                     None
                 };
@@ -3015,6 +3056,32 @@ impl<'a> SVGRenderer<'a> {
                         None
                     },
                     image,
+                })
+            })
+            .collect()
+    }
+
+    /// A gallery's cards in equal columns that fill `max_width`, as many as fit [`CARD_WIDTH`]. A card carries the gap to
+    /// the next column and to the next row; the last of a row or column carries none.
+    fn gallery_images(&self, spans: &[Span], max_width: f64) -> Result<Vec<InlineImage>, String> {
+        let cards: Vec<(&Span, &Card)> = spans.iter().filter_map(|span| Some((span, span.card.as_ref()?))).collect();
+        let columns = ((max_width + GALLERY_COLUMN_GAP) / (CARD_WIDTH + GALLERY_COLUMN_GAP)).floor().max(1.0);
+        // A hair under its share, so rounding never wraps the last card of a row.
+        let width = ((max_width - (columns - 1.0) * GALLERY_COLUMN_GAP) / columns - 0.01).min(max_width);
+        let columns = columns as usize;
+        let last_row = (cards.len() - 1) / columns;
+        cards
+            .into_iter()
+            .enumerate()
+            .map(|(index, (span, card))| {
+                let laid = self.card_box(card, &span.text, Some(width), None, max_width)?;
+                Ok(InlineImage {
+                    url: span.url.clone().held("Span::new requires an image url"),
+                    alt: span.text.clone(),
+                    width: laid.width + if index % columns == columns - 1 { 0.0 } else { GALLERY_COLUMN_GAP },
+                    height: laid.height() + if index / columns == last_row { 0.0 } else { GALLERY_ROW_GAP },
+                    width_is_int: false,
+                    card: Some(laid),
                 })
             })
             .collect()
@@ -3127,13 +3194,16 @@ impl<'a> SVGRenderer<'a> {
             // An inline image is one unbreakable box in the line, like a long word.
             if let Some(image) = &run.image {
                 let separator_width = separator_width(&pieces, &separator, run)?;
+                // Two cards break between them with no space typed.
+                let after_card = image.card.is_some()
+                    && pieces.last().and_then(|piece| piece.meta).is_some_and(|before| at(runs, before).image.as_ref().is_some_and(|image| image.card.is_some()));
                 pieces.push(WrapPiece {
                     text: run.text.clone(),
                     width: image.width,
                     separator: separator.clone(),
                     separator_width,
                     meta: Some(run_index),
-                    glued: separator.is_empty() && !pieces.is_empty(),
+                    glued: separator.is_empty() && !pieces.is_empty() && !after_card,
                 });
                 separator.clear();
                 continue;

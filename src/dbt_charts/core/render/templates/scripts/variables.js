@@ -330,6 +330,32 @@
         return views;
     }
 
+    /*{# Only a control navigation on this board can carry earlier choices.
+       Downloads and links to other boards must not become a control's base. #}*/
+    var _controlNavigationURL = null;
+    var _pendingNavigation = null;
+    function clearVariableNavigation() {
+        _controlNavigationURL = null;
+        _pendingNavigation = null;
+    }
+    if (!_documentWired && window.navigation) {
+        window.navigation.addEventListener('navigate', function(event) {
+            _pendingNavigation = event.destination.url === _controlNavigationURL
+                && event.downloadRequest === null && !event.hashChange ? event : null;
+            _controlNavigationURL = null;
+        });
+        window.navigation.addEventListener('navigatesuccess', clearVariableNavigation);
+        window.addEventListener('pagehide', clearVariableNavigation);
+    }
+    function variableUrl() {
+        var current = new URL(window.location);
+        if (_pendingNavigation && !_pendingNavigation.signal.aborted) {
+            var pending = new URL(_pendingNavigation.destination.url);
+            if (pending.origin === current.origin && pending.pathname === current.pathname) return pending;
+        }
+        return current;
+    }
+
     /*{# Commit one or more variables in a single URL rewrite, frame-host #}*/
     /*{# message, or navigation. `changes` maps name to value; a null value is #}*/
     /*{# "the default". #}*/
@@ -351,7 +377,7 @@
         /*{# is *set*, not deleted: deleting it collapsed the two, and on any #}*/
         /*{# control with a default, All put the default straight back. Only #}*/
         /*{# null deletes. `false` is a value too — a checkbox's other one. #}*/
-        var url = new URL(window.location);
+        var url = variableUrl();
         names.forEach(function(name) {
             var value = changes[name];
             url.searchParams.delete(name);
@@ -396,6 +422,7 @@
             } catch (e) { /*{# sessionStorage may be unavailable #}*/ }
             document.documentElement.classList.add('dbt-page-loading');
             _armNavigationCancelGuard();
+            _controlNavigationURL = url.href;
             window.location.href = url.toString();
         }
     }
@@ -626,11 +653,13 @@
     /*{# params ourselves and send a single postMessage with the merged variable #}*/
     /*{# snapshot instead of navigating. #}*/
     if (!_documentWired) document.addEventListener('click', function(event) {
-        var link = event.target.closest('a[href]');
+        var link = event.target.closest('a[href], a[data-dbt-segment]');
         if (!link) return;
         if (!link.ownerSVGElement && link.namespaceURI !== 'http://www.w3.org/2000/svg') return;
         var href = link.getAttribute('href');
-        if (!href) return;
+        var segment = link.getAttribute('data-dbt-segment');
+        if (!href && segment === null) return;
+        href = href || '?';
         if (href.charAt(0) !== '?') {
             /*{# The mark has no clearing path outside a board swap, a failed- #}*/
             /*{# render host clear, or the bfcache restore below -- so it must #}*/
@@ -717,17 +746,35 @@
         var inIframe = window.parent !== window;
         var hasHook = typeof window.__dfHandleVariableUpdate === 'function';
         var params = new URLSearchParams(href.slice(1));
-        if (!params.toString()) {
+        if (!params.toString() && segment === null) {
             if (inIframe || hasHook) event.preventDefault();
             return;
         }
 
         /*{# With no host to answer it, a modified click opens the tab elsewhere and this page stays. #}*/
         var leavesPage = inIframe || hasHook || !(event.metaKey || event.ctrlKey || event.shiftKey);
+        /*{# A retained row's clear link describes its drawn selection, not
+           a choice whose native navigation is still waiting for a response. #}*/
+        if (leavesPage && segment !== null) {
+            var control = link.closest('[data-dbt-variable]');
+            var name = control.getAttribute('data-dbt-variable');
+            var selected = control.getAttribute('data-dbt-value');
+            if (!inIframe && !hasHook) {
+                params = variableUrl().searchParams;
+                if (params.has(name)) selected = params.get(name);
+            }
+            if (!link.hasAttribute('href') && selected === segment) return;
+            var value = selected === segment
+                && control.getAttribute('data-dbt-can-unset') === 'true' ? '' : segment;
+            params.set(name, value);
+            link.setAttribute('href', '?' + params.toString());
+            if (inIframe || hasHook) publishCommitted(name, value);
+        }
         var isTab = link.getAttribute('role') === 'tab' && leavesPage;
         if (isTab) showTabSwitch(link);
 
         if (!inIframe && !hasHook) {
+            if (leavesPage) _controlNavigationURL = new URL(link.getAttribute('href'), window.location).href;
             if (isTab) _armNavigationCancelGuard();
             /*{# Standalone dct serve: let the browser navigate, but save scroll #}*/
             /*{# first so restoreScrollIfSaved() can recover position after reload. #}*/
@@ -2288,7 +2335,7 @@
                     segment.setAttribute('tabindex', segment === next ? '0' : '-1');
                 });
                 next.focus();
-            } else if ((e.key === ' ' || e.key === 'Enter') && segments[at].hasAttribute('href')) {
+            } else if (e.key === ' ' || e.key === 'Enter') {
                 e.preventDefault();
                 segments[at].dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
             }

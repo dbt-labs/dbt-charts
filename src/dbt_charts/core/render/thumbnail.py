@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from xml.etree import ElementTree as ET
 
+from dbt_charts import _engine
 from dbt_charts.core.colors import (
     InvalidColorError,
     composite_over,
@@ -39,6 +40,7 @@ from dbt_charts.core.diagnostics import ERR_INPUT_INVALID
 from dbt_charts.core.font_measure import (
     get_weighted_font_measurer,
 )
+from dbt_charts.core.render.engine_cell import shaped_fonts
 from dbt_charts.core.render.errors import RenderError
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -83,6 +85,32 @@ class _Paint:
     color: str
     # Set only on a transparent page: the ink's share, left to the host canvas.
     opacity: float | None = None
+
+
+def titled_thumbnail(
+    thumbnail: str | None,
+    title: str,
+    *,
+    width: float,
+    height: float,
+    ink: str,
+    paper: str,
+) -> str:
+    """The picture a board card loads when its author wrote no title.
+
+    ``thumbnail`` (:func:`cartoonize`'s output) drawn ``width`` by ``height`` over a
+    footer with the board's ``title`` in ``ink`` on ``paper``. The title is outlines:
+    a page's ``<image>`` loads no fonts. None leaves the picture's area clear.
+    """
+    return _engine.titled_thumbnail(
+        thumbnail,
+        title,
+        width=width,
+        height=height,
+        ink=ink,
+        paper=paper,
+        fonts=shaped_fonts(),
+    )
 
 
 def cartoonize(svg: str) -> str:

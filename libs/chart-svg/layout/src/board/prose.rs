@@ -29,7 +29,7 @@ use regex::Regex;
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role};
 use std::sync::LazyLock;
 
-use crate::board::prose_flow::{columns_of, measured, Columns, Stretch, Text};
+use crate::board::prose_flow::{columns_of, is_wide, measured, Columns, Stretch, Text};
 use crate::board::prose_plan::Plan;
 use crate::board::width::IntrinsicWidth;
 use crate::geom::px;
@@ -147,7 +147,8 @@ fn unresolved(url: &str, reason: &str) -> Diagnostic {
 const FOLDER_IMAGE: &str = "the path names a folder, and only a board has a card; write one board's path for each card";
 
 /// The card an image destination stands for: a board path, or the full URL of a board this host serves, in any of its
-/// projects. Its title is the alt text, else the board path's last segment read as words.
+/// projects. Its title is the alt text, else the board's own when the host's
+/// picture carries it, else the board path's last segment read as words.
 fn card(pictures: &Pictures, url: &str, alt: &str) -> Result<Option<Picture>, Diagnostic> {
     let (href, slug) = if is_board_path(url) {
         (pictures.links.map_or_else(|| url.to_string(), |links| links.resolve(url)), url)
@@ -157,9 +158,10 @@ fn card(pictures: &Pictures, url: &str, alt: &str) -> Result<Option<Picture>, Di
             None => return Ok(None),
         }
     };
-    let title = if alt.trim().is_empty() { slug_words(slug)? } else { alt.to_string() };
+    let untitled = alt.trim().is_empty();
+    let title = if untitled { slug_words(slug)? } else { alt.to_string() };
     let thumbnail = pictures.links.and_then(|links| links.thumbnail(&href));
-    Ok(Some(Picture::Card { card: Card { href, thumbnail }, title }))
+    Ok(Some(Picture::Card { card: Card { href, thumbnail, untitled }, title }))
 }
 
 /// `/ops/q1-hiring_plan.yml?team=x` as `Q1 hiring plan`.
@@ -695,8 +697,8 @@ pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, pictures: 
             y += m.space_before;
             let lift = if index == 0 { m.leading_margin } else { 0.0 };
             let (x, block_width) = match (block, flow.table_measure) {
-                (AnyBlock::Table(_), Some(measure)) => (table_x, measure),
-                (AnyBlock::Table(_), None) => return Err(diag::err_internal("a table spans only past the measure, so it has one")),
+                (block, Some(measure)) if is_wide(block) => (table_x, measure),
+                (block, None) if is_wide(block) => return Err(diag::err_internal("a wide block spans only past the measure, so it has one")),
                 _ => (heading_x, flow.spanning_measure),
             };
             let window = windows.of(block, block_width, 0, None)?;

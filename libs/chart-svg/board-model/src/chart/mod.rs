@@ -702,10 +702,10 @@ pub struct CartesianChartFields {
     pub labels: FieldLabelsField,
     #[flatten]
     pub shared: SharedChartFields,
-    /// X-axis column name from the query result.
+    /// The dimension column; on a scatter or heatmap, the horizontal position. On a bar, line or area it is the category, time or number the marks sit along, drawn down the side of a horizontal bar; on a histogram, the number binned.
     #[model(absent = "column not encoded")]
     pub x: Option<Channel>,
-    /// Y-axis column name(s). Accepts a single column or list for multi-series charts.
+    /// The measure column(s); on a scatter or heatmap, the vertical position. A horizontal bar draws it along the bottom. Accepts a single column or list for multi-series charts.
     #[model(absent = "column not encoded")]
     pub y: Option<Columns>,
     /// X axis title, replacing the column-derived one (`model_year` reads "Model year"): set it only to say something different. Quote a number, as in '2013'.

@@ -34,6 +34,21 @@ rows: [t]
 """
 
 
+_SIZED_SVG = (
+    '<svg width="960.5" height="400" viewBox="0 0 960.5 400" '
+    'data-dbt-page-title="T" data-dbt-lang="en" data-dbt-font-family="Inter" '
+    'data-dbt-page-background="#fff"></svg>'
+)
+
+
+def _wrapper_rules(html: str) -> list[str]:
+    """The bodies of every rule whose whole selector is the board wrapper."""
+    return [
+        " ".join(body.split())
+        for body in re.findall(r"(?m)^\s*\.dbt-charts-wrapper \{([^}]*)\}", html)
+    ]
+
+
 @pytest.fixture
 def executor(tmp_path: Path, local_project: Callable[..., Project]) -> Run:
     return Run(_BOARD_YAML, env=build_exec_env(local_project(tmp_path)))
@@ -97,14 +112,14 @@ class TestHtmlPageTemplateStructure:
         self,
     ) -> None:
         svg = (
-            '<svg data-dbt-page-title="T" data-dbt-font-family="Inter" '
+            '<svg width="10" data-dbt-page-title="T" data-dbt-font-family="Inter" '
             'data-dbt-page-background="#fff"></svg>'
         )
         assert "<html>" in to_html(svg)
 
     def test_html_wrapper_emits_font_family_declaration(self) -> None:
         svg = (
-            '<svg data-dbt-page-title="T" data-dbt-lang="en" '
+            '<svg width="10" data-dbt-page-title="T" data-dbt-lang="en" '
             "data-dbt-font-family=\"'Inter', sans-serif\" "
             'data-dbt-page-background="#fff"></svg>'
         )
@@ -112,7 +127,8 @@ class TestHtmlPageTemplateStructure:
 
     def test_html_wrapper_does_not_parse_the_svg_body_as_xml(self) -> None:
         svg = (
-            '<svg data-dbt-page-title="Errors &amp; warnings" data-dbt-lang="en" '
+            '<svg width="10" data-dbt-page-title="Errors &amp; warnings" '
+            'data-dbt-lang="en" '
             'data-dbt-font-family="Inter" data-dbt-page-background="#fff">'
             "<script>if (error && warning) { show(); }</script>"
             "</svg>"
@@ -216,6 +232,48 @@ class TestHtmlPageTemplateStructure:
         rule_start = html.index(".dbt-charts-svg-container > svg")
         rule = html[rule_start : html.index("}", rule_start)]
         assert re.search(r"(?m)^\s*width: 100%;", rule)
+
+    def test_fit_width_stops_at_a_share_of_the_board_width(self) -> None:
+        """Past the ceiling the wrapper stops and its auto margins center the
+        board; the ceiling is the board's own width attribute times the percent
+        the caller passes."""
+        html = to_html(_SIZED_SVG, fit_width_max_percent=150)
+
+        assert _wrapper_rules(html) == [
+            "width: 100%; margin: 0 auto;",
+            "max-width: calc(960.5px * 150 / 100);",
+        ]
+
+    def test_a_project_fit_width_ceiling_reaches_the_rendered_page(
+        self, tmp_path: Path, local_project: Callable[..., Project]
+    ) -> None:
+        """A project's rendering.html.fit_width_max_percent is read from that
+        project on the render path, with no process-wide config loaded."""
+        (tmp_path / "dbt_charts.yml").write_text(
+            "rendering:\n  html:\n    fit_width_max_percent: 200\n"
+        )
+        run = Run(_BOARD_YAML, env=build_exec_env(local_project(tmp_path)))
+
+        html = render(run.ctx, run.ledger, format="html").output
+
+        assert isinstance(html, str)
+        assert any(rule.endswith("* 200 / 100);") for rule in _wrapper_rules(html))
+
+    def test_html_wrapper_rejects_svg_missing_its_width(self) -> None:
+        sizeless = '<svg data-dbt-page-title="T" data-dbt-font-family="Inter" '
+        with pytest.raises(RenderError, match="missing its width"):
+            to_html(sizeless + 'data-dbt-page-background="#fff"></svg>')
+
+    @pytest.mark.parametrize("mode", ["fill", "fit-height", "actual"])
+    def test_other_view_modes_release_the_ceiling(self, mode: str) -> None:
+        """Fill window is fit width with no ceiling, and the two modes that size
+        the SVG themselves need the whole window to center or scroll it in."""
+        html = to_html(_SIZED_SVG)
+
+        released = html[html.index(".dbt-view-fill .dbt-charts-wrapper") :]
+        selectors, body = released[: released.index("}")].split("{")
+        assert f".dbt-view-{mode} .dbt-charts-wrapper" in selectors
+        assert body.strip() == "max-width: none;"
 
     def test_chrome_empty_adds_nothing_before_wrapper(self, executor: Run) -> None:
         result = render(executor.ctx, executor.ledger, format="html")
@@ -340,7 +398,7 @@ class TestHtmlPageEscaping:
 class TestHostilePageBackground:
     def test_css_breaking_page_background_raises(self) -> None:
         svg = (
-            '<svg data-dbt-page-title="t" data-dbt-font-family="serif" '
+            '<svg width="10" data-dbt-page-title="t" data-dbt-font-family="serif" '
             'data-dbt-page-background="red;} body{x:y}"></svg>'
         )
         with pytest.raises(RenderError):
@@ -352,8 +410,8 @@ class TestTruncatedNotice:
     the page shows it above the board."""
 
     _ROOT = (
-        '<svg data-dbt-page-title="T" data-dbt-lang="en" data-dbt-font-family="Inter" '
-        'data-dbt-page-background="#fff"'
+        '<svg width="10" data-dbt-page-title="T" data-dbt-lang="en" '
+        'data-dbt-font-family="Inter" data-dbt-page-background="#fff"'
     )
 
     def test_cut_board_shows_the_notice(self) -> None:

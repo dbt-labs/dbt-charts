@@ -146,6 +146,12 @@ server:
 rendering:
   png:
     scale: 1.0
+  html:
+    # The HTML page (dct serve, dct render --format html) fits a board to the
+    # window but stops enlarging it at this percent of its drawn width and
+    # centers it past that. 100 never enlarges; raise it to let boards grow
+    # further on wide windows.
+    fit_width_max_percent: 125
   thumbnail:
     # render/thumbnail.py: the abstracted, unreadable board picture.
     # Share of the page ink (black on a light page, white on a dark one)

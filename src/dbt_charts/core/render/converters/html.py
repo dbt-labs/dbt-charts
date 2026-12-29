@@ -9,9 +9,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from dbt_charts.core.config import shipped_fit_width_max_percent
 from dbt_charts.core.diagnostics import ERR_INPUT_INVALID
 from dbt_charts.core.render.errors import RenderError
-from dbt_charts.core.render.svg_utils import attr_name, escape_css_string
+from dbt_charts.core.render.svg_utils import (
+    attr_name,
+    escape_css_string,
+    extract_svg_dimensions,
+)
 
 # Not a color validator: rejects only characters that can break out of the CSS
 # declaration or <style> block, so var()/oklch()/color-mix() still pass.
@@ -59,6 +64,7 @@ def to_html(
     svg_content: str,
     livereload: bool = False,
     controls: bool = False,
+    fit_width_max_percent: int | None = None,
     **options: Any,
 ) -> str:
     """Wrap a self-describing canonical SVG in a standalone HTML page.
@@ -69,6 +75,10 @@ def to_html(
 
     Args:
         svg_content: The SVG content to wrap
+        fit_width_max_percent: Percent of the board's drawn width where the
+            fit-width view stops enlarging it; the project's
+            ``rendering.html.fit_width_max_percent``. None is a caller with no
+            project, which gets the value the package ships.
         livereload: When True, embed the ``dct serve`` live-reload script that
             repaints the board in place on a file change; needs ``controls``.
             Off for static render / Cloud / MCP.
@@ -116,6 +126,12 @@ def to_html(
                 message=f"Canonical dashboard SVG is missing data-dbt-{name}",
             )
         metadata[name] = html_module.unescape(match.group(1))
+    board_width = extract_svg_dimensions(opening_tag.group(0)).width
+    if not board_width:
+        raise RenderError.from_code(
+            ERR_INPUT_INVALID,
+            message="Canonical dashboard SVG is missing its width",
+        )
 
     # Absent from renders stored before the engine stamped the board's language.
     lang_attr = re.search(r'\bdata-dbt-lang="([^"]*)"', opening_tag.group(1))
@@ -143,6 +159,12 @@ def to_html(
         lang=lang,
         font_family=font_family,
         bg_style=bg_style,
+        board_width=board_width,
+        fit_width_max_percent=(
+            shipped_fit_width_max_percent()
+            if fit_width_max_percent is None
+            else fit_width_max_percent
+        ),
         svg=svg_content,
         chrome=chrome,
         livereload_script=livereload_source() if livereload else "",

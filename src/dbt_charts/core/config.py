@@ -735,6 +735,29 @@ def get_project_nav_order(project: Project) -> dict[str, NavOrder]:
     }
 
 
+@cache
+def shipped_fit_width_max_percent() -> int:
+    """``rendering.html.fit_width_max_percent`` as the package ships it: the
+    ceiling for an HTML page built with no project at hand."""
+    return Config.model_validate(_load_defaults()).rendering.html.fit_width_max_percent
+
+
+def get_project_fit_width_max_percent(project: Project) -> int:
+    """``rendering.html.fit_width_max_percent`` for *project*.
+
+    Read from the project on every call, like ``get_geo_sources``, so a render
+    never depends on which project the process-wide config was last loaded for.
+    """
+    filename, rendering = _dbt_charts_yml_mapping_section(project, "rendering")
+    if rendering is None or rendering.get("html") is None:
+        return shipped_fit_width_max_percent()
+    html = _as_mapping(rendering["html"], f"{filename} rendering.html section")
+    merged = {"fit_width_max_percent": shipped_fit_width_max_percent(), **html}
+    return RenderingConfig.HtmlRenderingConfig.model_validate(
+        merged
+    ).fit_width_max_percent
+
+
 def get_project_markdown_metadata_table(project: Project) -> bool:
     """Return whether the project has the markdown_metadata_table flag enabled."""
     return get_project_server_config(project).markdown_metadata_table

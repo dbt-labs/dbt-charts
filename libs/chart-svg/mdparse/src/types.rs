@@ -38,13 +38,47 @@ pub struct Span {
     pub card: Option<Card>,
 }
 
-/// A board an image stands for: drawn as the board's picture with the alt text as its title below, both
-/// linked to `href`.
+/// A board an image stands for: drawn as the board's picture with its title below, both linked to `href`. The title is
+/// the alt text, else the board's own.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub href: String,
-    /// The picture to load; none draws the static one alone.
-    pub thumbnail: Option<String>,
+    /// The pictures to load; none draws the static one alone.
+    pub thumbnail: Option<Thumbnail>,
+    /// Whether the author wrote no title, so a picture that carries the board's own is loaded where the theme's colors allow one.
+    pub untitled: bool,
+}
+
+/// Where a host serves one board's pictures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Thumbnail {
+    /// The folder they sit in, `{board url}/t`.
+    pub folder: String,
+    /// The board variables they are drawn for.
+    pub query: Option<String>,
+}
+
+impl Thumbnail {
+    /// The board's picture alone.
+    pub fn picture(&self) -> String {
+        self.file("latest.svg")
+    }
+
+    /// The board as it was last drawn, for a host's page to fade in on hover.
+    pub fn literal(&self) -> String {
+        self.file("literal.svg")
+    }
+
+    /// The board's picture, `width` by `height`, over a footer holding the board's title in `ink` on `paper`, each six
+    /// hex digits. The path holds these because the query holds board variables.
+    pub fn titled(&self, width: f64, height: f64, ink: &str, paper: &str) -> String {
+        self.file(&format!("card-{width:.0}x{height:.0}-{ink}-{paper}.svg"))
+    }
+
+    fn file(&self, name: &str) -> String {
+        let query = self.query.as_ref().map_or(String::new(), |query| format!("?{query}"));
+        format!("{}/{name}{query}", self.folder)
+    }
 }
 
 impl Span {
@@ -82,6 +116,19 @@ impl Span {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paragraph {
     pub spans: Vec<Span>,
+}
+
+impl Paragraph {
+    /// Whether it is nothing but two or more board cards.
+    pub fn is_gallery(&self) -> bool {
+        is_gallery(&self.spans)
+    }
+}
+
+/// [`Paragraph::is_gallery`] of its spans.
+pub fn is_gallery(spans: &[Span]) -> bool {
+    let (cards, words): (Vec<&Span>, Vec<&Span>) = spans.iter().partition(|span| span.card.is_some());
+    cards.len() > 1 && words.iter().all(|span| span.span_type == SpanType::Text && span.text.trim().is_empty())
 }
 
 #[derive(Debug, Clone, PartialEq)]

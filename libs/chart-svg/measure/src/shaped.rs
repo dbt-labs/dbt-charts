@@ -329,6 +329,29 @@ impl FontBook {
         memoized(&self.runs, run_key(text, font), || self.shape(text, font))
     }
 
+    /// `text` set on one line in `font` as SVG path data, its pen starting at the origin on the baseline and `tracking`
+    /// px after each glyph: for a picture that can load no font. None when a character has no glyph in the stack.
+    pub fn outline(&self, text: &str, font: &Font, tracking: f64) -> Result<Option<String>, String> {
+        let held = self.stack(font)?;
+        let faces: Vec<&Face> = held.iter().map(|i| &i.face).collect();
+        let mut path = PathWriter { data: String::new(), pen: (0.0, 0.0), scale: 1.0 };
+        let mut x = 0.0;
+        for (face, segment) in segments(&faces, text) {
+            let glyphs = shaped_glyphs(&held[face], segment, font.features)?;
+            path.scale = font.size / f64::from(faces[face].units_per_em());
+            for (info, at) in glyphs.glyph_infos().iter().zip(glyphs.glyph_positions()) {
+                if info.glyph_id == 0 {
+                    return Ok(None);
+                }
+                path.pen = (x + f64::from(at.x_offset) * path.scale, -f64::from(at.y_offset) * path.scale);
+                // A glyph with no outline, such as a space, only advances.
+                let _ = faces[face].outline_glyph(ttf_parser::GlyphId(info.glyph_id as u16), &mut path);
+                x += f64::from(at.x_advance) * path.scale + tracking;
+            }
+        }
+        Ok(Some(path.data))
+    }
+
     fn shape(&self, text: &str, font: &Font) -> Result<Run, String> {
         let held = self.stack(font)?;
         let faces: Vec<&Face> = held.iter().map(|i| &i.face).collect();
@@ -409,6 +432,11 @@ fn segments<'t>(faces: &[&Face], text: &'t str) -> Vec<(usize, &'t str)> {
 
 /// The shaped advance of `text` in `face`, in font units.
 fn shaped_units(face: &Instance, text: &str, features: &[String]) -> Result<f64, String> {
+    Ok(shaped_glyphs(face, text, features)?.glyph_positions().iter().map(|p| p.x_advance as f64).sum())
+}
+
+/// `text` shaped in `face`.
+fn shaped_glyphs(face: &Instance, text: &str, features: &[String]) -> Result<rustybuzz::GlyphBuffer, String> {
     let carried = crate::gsub::carried(&face.face, features)?;
     let parsed = carried
         .iter()
@@ -430,8 +458,43 @@ fn shaped_units(face: &Instance, text: &str, features: &[String]) -> Result<f64,
             Arc::new(rustybuzz::ShapePlan::new(&face.face, direction, script, None, &parsed))
         })
         .clone();
-    let glyphs = rustybuzz::shape_with_plan(&face.face, &plan, buf);
-    Ok(glyphs.glyph_positions().iter().map(|p| p.x_advance as f64).sum())
+    Ok(rustybuzz::shape_with_plan(&face.face, &plan, buf))
+}
+
+/// Glyph outlines written as SVG path data, each placed by `pen` (px) and scaled from font units.
+struct PathWriter {
+    data: String,
+    pen: (f64, f64),
+    scale: f64,
+}
+
+impl PathWriter {
+    fn command(&mut self, letter: char, points: &[(f32, f32)]) {
+        self.data.push(letter);
+        for (index, (x, y)) in points.iter().enumerate() {
+            let at = (self.pen.0 + f64::from(*x) * self.scale, self.pen.1 - f64::from(*y) * self.scale);
+            let gap = if index == 0 { "" } else { " " };
+            self.data.push_str(&format!("{gap}{:.2} {:.2}", at.0, at.1));
+        }
+    }
+}
+
+impl ttf_parser::OutlineBuilder for PathWriter {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.command('M', &[(x, y)]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.command('L', &[(x, y)]);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.command('Q', &[(x1, y1), (x, y)]);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.command('C', &[(x1, y1), (x2, y2), (x, y)]);
+    }
+    fn close(&mut self) {
+        self.data.push('Z');
+    }
 }
 
 /// `run` widened to `face`'s ascent and descent at `size`.

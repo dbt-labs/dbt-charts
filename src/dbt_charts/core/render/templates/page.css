@@ -38,8 +38,8 @@
         }
         /* View modes, set by the nav's view control on <html>. Fit width is the
            default above, so it needs no class — picking it just removes these.
-           Both alternates release the width and let the SVG's own viewBox ratio
-           size it, then center what is left over. */
+           These two release the width and let the SVG's own viewBox ratio size
+           it, then center what is left over. */
         .dbt-view-fit-height .dbt-charts-svg-container > svg {
             width: auto;
             height: calc(100vh - var(--dbt-view-chrome, 0px));
@@ -48,6 +48,18 @@
         .dbt-view-actual .dbt-charts-svg-container > svg {
             width: auto;
             height: auto;
+            max-width: none;
+        }
+        /* Fit width stops growing at this share of the board's intrinsic width,
+           and the wrapper's auto margins center the board past it: a board drawn
+           for 1200px is not blown up to fill a 2560px monitor. Fill window is fit
+           width without the ceiling; the other modes size the SVG themselves. */
+        .dbt-charts-wrapper {
+            max-width: calc({{ board_width }}px * {{ fit_width_max_percent }} / 100);
+        }
+        .dbt-view-fill .dbt-charts-wrapper,
+        .dbt-view-fit-height .dbt-charts-wrapper,
+        .dbt-view-actual .dbt-charts-wrapper {
             max-width: none;
         }
         /* The board is display:block (set inline by the artifact), so it centers

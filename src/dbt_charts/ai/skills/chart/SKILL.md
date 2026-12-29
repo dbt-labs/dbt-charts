@@ -102,8 +102,8 @@ A source with `metricflow:` carries a semantic bundle: its queries use `AGG()` f
 - `query` ({}|text): Where this chart reads its data
 - `title`: Heading naming what the chart shows, in Title Case like every heading
 - `subtitle`: Supporting text beneath the chart title
-- `x`: X-axis column name from the query result
-- `y` (text|list of text): Y-axis column name(s)
+- `x`: The dimension column; on a scatter or heatmap, the horizontal position
+- `y` (text|list of text): The measure column(s); on a scatter or heatmap, the vertical position
 - `color`: Column that splits the marks into colored series; on heatmap, the measure its cells are shaded by. Bare column name only; a literal color goes on the chart's mark, e.g. `style.marks.bar.color`
 - `sort` ({by, order}): Which column orders the marks, and in which direction (asc/desc)
 - `x_label`: X axis title, replacing the column-derived one (`model_year` reads "Model year")
@@ -135,7 +135,7 @@ Text true of the whole chart (a metric's definition) goes in `subtitle`, a board
 
 Name no channel on a chart whose query no other chart uses: the columns bind in order, dimensions first, measure last: `bar`, `funnel`, `line`, `area`: `x, y` or `x, color, y`; `scatter`: `x, y` or `color, x, y`; `heatmap`: `x, y, color`; `pie`, `donut`: `theta` or `color, theta`; `kpi`: `value`; `histogram`: `x`. A query other charts share stays top-level and its charts name `x`, `y` or `color`; never split a shared query so a chart can skip them.
 
-Bar orientation, table pagination and sort are chosen from the data (horizontal category bars, largest first unless `color` splits them, else in the query's row order; pages only past one page's rows): write `style.orientation`, `style.pagination` or `sort` only to change that.
+Bar orientation, table pagination and sort are chosen from the data (horizontal category bars, largest first unless `color` splits them, else in the query's row order; pages only past one page's rows): write `style.orientation`, `style.pagination` or `sort` only to change that. A horizontal bar turns the chart, not the roles: `x` stays the categories and `y` the values.
 
 Every chart needs `type:`, one of those below.
 
@@ -168,8 +168,8 @@ For a shape no built-in type draws, read the custom-chart-build skill.
 
 `layers[]`:
 - `type` (bar): One of: bar
-- `y`: Y-axis column name for this layer
-- `x`: X-axis column name for this layer
+- `y`: This layer's measure column, on the value axis
+- `x`: This layer's category or time column, on the base chart's category axis
 - `query`: Query for this layer's data (overrides the chart-level query)
 - `label`: Name for this layer's measure wherever the layer is identified
 - `color`: Column whose values split this layer into colored series
@@ -272,7 +272,7 @@ A `rows` or `cols` entry may be an inline board with its own `title`, `variables
 `text:` is markdown. For a landing page, link boards by path, not file:
 
 - `[Spend](/finance/spend?region=West)` links a board; another project's board takes its full URL.
-- `![Spend](/finance/spend)` draws a card: that board's thumbnail and title, linked. In dbt Charts Platform, the full URL of a board in another project is a card too. Cards in one paragraph wrap as a gallery, and one fits in a table cell; size it with `{width=144}`.
+- `![Spend](/finance/spend)` draws a card: that board's thumbnail and title, linked. Leave the title out, `![](/finance/spend)`, and dbt Charts Platform shows the board's own, always current; elsewhere it is the file name as words. In dbt Charts Platform, the full URL of a board in another project is a card too. Cards in one paragraph wrap as a gallery, and one fits in a table cell; size it with `{width=144}`.
 - `![Logo](img/logo.png){width=120}` is an image.
 - For a page of boards, find the boards first, then write one link or card for each, grouped under headings. Copy each path exactly.
 

@@ -300,6 +300,7 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
         .background
         .as_ref()
         .unwrap_or(&style.background);
+    let (card_ink, card_background) = card_colors(text.font.color.as_str(), style.background.as_str()).map_err(diag::err_internal)?;
     Ok(MdsvgStyle {
         font_family: overrides
             .font_family
@@ -359,6 +360,9 @@ pub fn compact_style(style: &Style, overrides: &Overrides) -> Result<MdsvgStyle,
             .map_or(String::new(), |d| d.as_str().to_string()),
         table_border_visible: divider.visible,
         table_header_background: table_header.as_str().to_string(),
+        card_image_colors: opaque_hex(&card_ink, &card_background),
+        card_ink,
+        card_background,
         hr_color: divider.color.as_str().to_string(),
         hr_height: divider.width,
         hr_dasharray: divider
@@ -440,4 +444,29 @@ pub fn mdsvg_error(error: String) -> Diagnostic {
 /// A slot's OpenType tags as mdsvg's style carries them.
 fn tags(features: &[board_model::facet::FontFeature]) -> Vec<String> {
     features.iter().map(|tag| tag.as_ref().to_string()).collect()
+}
+
+/// A card's title ink and footer fill on a board of `background`. A see-through footer casts no shadow, so there the fill is
+/// `background` over white, and the ink moves as far as it must to read on it. A color only a browser can read, such as
+/// `var()`, stays as it is; under such an ink a see-through fill is plain white.
+pub fn card_colors(ink: &str, background: &str) -> Result<(String, String), String> {
+    let as_authored = (ink.to_string(), background.to_string());
+    let Ok(fill) = dbt_charts_color::parse_css_color(background) else { return Ok(as_authored) };
+    if fill.3 >= 1.0 {
+        return Ok(as_authored);
+    }
+    let Some((shown_ink, paper)) = opaque_hex(ink, background) else { return Ok((ink.to_string(), "#ffffff".to_string())) };
+    let (shown_ink, paper) = (format!("#{shown_ink}"), format!("#{paper}"));
+    let readable = dbt_charts_color::readable_ink_on_fill(&shown_ink, &paper, dbt_charts_color::label_ink_min_contrast())?;
+    Ok((if readable == shown_ink { ink.to_string() } else { readable }, paper))
+}
+
+/// `ink` and `paper` as six hex digits each, a see-through one blended onto what is behind it. None for a color only a
+/// browser can read, such as `var()`.
+pub fn opaque_hex(ink: &str, paper: &str) -> Option<(String, String)> {
+    let over = |value: &str, under| Some(dbt_charts_color::composite_over(dbt_charts_color::parse_css_color(value).ok()?, under));
+    let paper = over(paper, (1.0, 1.0, 1.0, 1.0))?;
+    let ink = over(ink, paper)?;
+    let hex = |(r, g, b, _): (f64, f64, f64, f64)| dbt_charts_color::rgb01_to_hex(r, g, b).trim_start_matches('#').to_lowercase();
+    Some((hex(ink), hex(paper)))
 }

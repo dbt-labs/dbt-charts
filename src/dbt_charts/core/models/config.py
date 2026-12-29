@@ -181,7 +181,15 @@ class RenderingConfig(ConfigNode):
         min_glyph_dot_radius: float = Field(gt=0)
         same_line_share: float = Field(gt=0, le=1)
 
+    class HtmlRenderingConfig(ConfigNode):
+        model_config = ConfigDict(extra="forbid")
+
+        # Percent of a board's drawn width past which the HTML page's fit-width
+        # view stops enlarging it and centers it instead.
+        fit_width_max_percent: int = Field(ge=100)
+
     png: PngRenderingConfig
+    html: HtmlRenderingConfig
     thumbnail: ThumbnailConfig
 
 

@@ -177,4 +177,4 @@ def test_a_board_card_reads_no_file_and_is_no_image_error() -> None:
         }
     )
     assert reads == {"logo.svg"}
-    assert '<a href="/finance/spend">' in svg and '<a href="q2">' in svg
+    assert '<a href="/finance/spend" ' in svg and '<a href="q2" ' in svg

@@ -14,6 +14,7 @@
     )
 )]
 
+pub mod card;
 pub mod css;
 pub mod expat;
 mod expat_codecs;

@@ -483,6 +483,20 @@ def has_chart_fence(text: str) -> bool:
     """Whether markdown `text` holds a chart fence, without reading what is in it."""
     ...
 
+def titled_thumbnail(
+    thumbnail: str | None,
+    title: str,
+    *,
+    width: float,
+    height: float,
+    ink: str,
+    paper: str,
+    fonts: ShapedFonts,
+) -> str:
+    """A board's `thumbnail` drawn `width` by `height` over a footer with its `title` in
+    `ink` on `paper`, as outlines: the picture a board card with no written title loads."""
+    ...
+
 def render_markdown(text: str, width: float, padding: float, fonts: ShapedFonts) -> str:
     """Markdown `text` drawn as a standalone `<svg>` `width` wide in the default markdown
     style, with `padding` around it, in the faces of `fonts`."""

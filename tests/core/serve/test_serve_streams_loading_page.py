@@ -84,12 +84,13 @@ class _Recorder:
         await self.app(scope, receive, recording_send)
 
 
+@pytest.mark.parametrize("site", ["none", "cross-site", "same-site"])
 def test_navigation_flushes_nav_and_loading_state_before_rendering(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, site: str
 ) -> None:
     recorder = _Recorder(create_server(_project(tmp_path, _BOARD_YAML)), monkeypatch)
     with TestClient(recorder) as client:
-        response = client.get("/x", headers=_NAVIGATION)
+        response = client.get("/x", headers={**_NAVIGATION, "Sec-Fetch-Site": site})
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("text/html")
@@ -132,9 +133,13 @@ def test_streamed_render_error_follows_the_loading_state(
     ("url", "headers"),
     [
         ("/x", {}),
+        (
+            "/x?region=west",
+            {**_NAVIGATION, "Sec-Fetch-Site": "same-origin"},
+        ),
         ("/x?_embed=1", {"Sec-Fetch-Dest": "iframe"}),
     ],
-    ids=["programmatic-client", "embed-frame"],
+    ids=["programmatic-client", "same-origin-navigation", "embed-frame"],
 )
 def test_other_requests_get_the_whole_page_at_once(
     tmp_path: Path,
@@ -151,10 +156,17 @@ def test_other_requests_get_the_whole_page_at_once(
     assert "dbt-page-pending" not in response.text
 
 
-def test_programmatic_client_keeps_the_error_status(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "headers",
+    [{}, {**_NAVIGATION, "Sec-Fetch-Site": "same-origin"}],
+    ids=["programmatic-client", "same-origin-navigation"],
+)
+def test_completed_page_keeps_the_error_status(
+    tmp_path: Path, headers: dict[str, str]
+) -> None:
     app = create_server(_project(tmp_path, _BROKEN_YAML))
     with TestClient(app) as client:
-        response = client.get("/x")
+        response = client.get("/x", headers=headers)
 
     assert response.status_code >= 400
 

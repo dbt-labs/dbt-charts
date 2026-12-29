@@ -126,6 +126,15 @@ pub struct Style {
     pub table_header_background: String,
     pub table_cell_padding: f64,
 
+    // Board card
+    /// The ink of a card's title.
+    pub card_ink: String,
+    /// The fill of a card's footer.
+    pub card_background: String,
+    /// The title's ink and that fill as six hex digits each, for a picture that carries the title. None when the theme's
+    /// colors have none, which leaves the title to the page.
+    pub card_image_colors: Option<(String, String)>,
+
     // Horizontal rule
     pub hr_color: String,
     pub hr_height: f64,
@@ -228,6 +237,9 @@ impl Default for Style {
             table_border_dasharray: String::new(),
             table_border_visible: true,
             table_header_background: "#f9fafb".to_string(),
+            card_ink: "#1a1a1a".to_string(),
+            card_background: "#ffffff".to_string(),
+            card_image_colors: None,
             table_cell_padding: 8.0,
 
             hr_color: "#e5e7eb".to_string(),
@@ -453,6 +465,8 @@ mod tests {
             ("table_border_dasharray", Box::new(|s| s.table_border_dasharray = evil())),
             ("table_border_color", Box::new(|s| s.table_border_color = evil())),
             ("table_header_background", Box::new(|s| s.table_header_background = evil())),
+            ("card_ink", Box::new(|s| s.card_ink = evil())),
+            ("card_background", Box::new(|s| s.card_background = evil())),
             ("hr_color", Box::new(|s| s.hr_color = evil())),
             ("hr_dasharray", Box::new(|s| s.hr_dasharray = evil())),
             ("image_preserve_aspect_ratio", Box::new(|s| s.image_preserve_aspect_ratio = evil())),

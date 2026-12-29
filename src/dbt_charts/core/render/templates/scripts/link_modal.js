@@ -365,6 +365,9 @@
                 var doc = next.contentDocument;
                 if (!doc || !doc.body) return;
                 doc.addEventListener('wheel', containWheel, { passive: false });
+                /*{# The dialog is sized to the board, so the board fills its #}*/
+                /*{# frame at any width: page.css's fit-width ceiling is off. #}*/
+                doc.documentElement.classList.add('dbt-view-fill');
                 fit(doc);
                 gutter(next);
                 new MutationObserver(function() {

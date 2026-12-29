@@ -638,9 +638,9 @@ def _render_board_file(
     """Render a board file to HTML (or, when download_format is set, as a download).
 
     ``stream`` sends the nav and a loading state before any query runs, then the
-    rendered page in the same response, so a slow board is never a blank tab.
-    Only a browser navigation asks for it: a streamed page is a 200 before its
-    render can fail, and any other client keeps the page's real status.
+    rendered page in the same response.
+    Direct and cross-origin browser visits ask for it: a streamed page is a 200
+    before its render can fail, and other clients keep the page's real status.
     """
     if not file_path.exists():
         raise HTTPException(
@@ -1573,8 +1573,12 @@ def create_server(
         # ?_embed renders the board without nav chrome, for a host's modal iframe.
         embed = raw_params.pop("_embed", None) is not None
         variables = raw_params
-        # A top-level page load; a frame, fetch, or script sends another value.
-        navigation = request.headers.get("sec-fetch-dest") == "document"
+        # Same-origin navigation can retain its current page until rendering
+        # finishes. Direct and external visits need the early loading shell.
+        navigation = (
+            request.headers.get("sec-fetch-dest") == "document"
+            and request.headers.get("sec-fetch-site") != "same-origin"
+        )
 
         resolved = resolve_directory_url(project, board_path)
 

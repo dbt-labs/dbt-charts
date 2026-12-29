@@ -94,7 +94,7 @@ fn group_spans(boxes: &[(f64, f64)], size: usize) -> Vec<(f64, f64)> {
 fn fit_tables(text: &Text, tables: &[AnyBlock], boxes: &[(f64, f64)], slot: f64) -> Result<(Vec<(f64, f64)>, f64), Diagnostic> {
     let pad = text.pad;
     let height = |table: &AnyBlock, width: f64| -> Result<f64, Diagnostic> {
-        Ok(text.metrics(&vec![table.clone()], width)?[0].line_advances[0])
+        Ok(text.metrics(&vec![table.clone()], width)?[0].line_advances.iter().sum())
     };
     // A lone span caps prose, not tables: a table wider than the span keeps the card's slot.
     let whole = [(0.0, slot + 2.0 * pad)];
@@ -102,7 +102,10 @@ fn fit_tables(text: &Text, tables: &[AnyBlock], boxes: &[(f64, f64)], slot: f64)
     let unwrapped = tables.iter().map(|table| height(table, slot)).collect::<Result<Vec<_>, _>>()?;
     let floor = text.renderer.min_content_width(tables).map_err(crate::markdown_style::mdsvg_error)?;
     let text_width = |group: &[(f64, f64)]| group.iter().map(|b| b.1).fold(f64::INFINITY, f64::min) - 2.0 * pad;
-    for capped in [true, false] {
+    // A gallery fills the page's rows, so it takes every span whether or not fewer would hold as many rows. A text's wide
+    // blocks share one width, so a table beside a gallery takes it too.
+    let gallery = tables.iter().any(|block| !matches!(block, AnyBlock::Table(_)));
+    for capped in [true, false].into_iter().filter(|_| !gallery) {
         for size in 1..=boxes.len() {
             let group = group_spans(boxes, size);
             let width = if capped { text.measure(text_width(&group)) } else { text_width(&group) };
@@ -126,7 +129,17 @@ fn fit_tables(text: &Text, tables: &[AnyBlock], boxes: &[(f64, f64)], slot: f64)
     Ok((group, width))
 }
 
-/// Which blocks sit across the columns rather than flow through them. A table only when it
+/// Whether a block takes the width it needs rather than the prose measure: a table, or a gallery (a paragraph of nothing but
+/// two or more board cards), whose cards fill rows across the page.
+pub fn is_wide(block: &AnyBlock) -> bool {
+    match block {
+        AnyBlock::Table(_) => true,
+        AnyBlock::Paragraph(paragraph) => paragraph.is_gallery(),
+        _ => false,
+    }
+}
+
+/// Which blocks sit across the columns rather than flow through them. A table or a gallery only when it
 /// is wider than a column; one that fits is one more unsplittable block of the flow. A heading goes with
 /// what is under it, wherever the flow would have left it: the table it titles, or at the end of the
 /// text, the next row.
@@ -135,7 +148,7 @@ pub fn spanning(blocks: &[AnyBlock], wide_tables: bool) -> Vec<bool> {
     let mut marks: Vec<bool> = blocks
         .iter()
         .map(|block| {
-            opens = (wide_tables && matches!(block, AnyBlock::Table(_))) || (opens && matches!(block, AnyBlock::Heading(_)));
+            opens = (wide_tables && is_wide(block)) || (opens && matches!(block, AnyBlock::Heading(_)));
             opens
         })
         .collect();
@@ -185,7 +198,7 @@ pub fn measured(text: &Text, measure: f64, table_measure: Option<f64>, ceiling: 
     if let Some(table_measure) = table_measure.filter(|&t| t != measure) {
         let at_table_width = text.metrics(blocks, table_measure)?;
         for (i, block) in blocks.iter().enumerate() {
-            if matches!(block, AnyBlock::Table(_)) {
+            if is_wide(block) {
                 metrics[i] = at_table_width[i].clone();
             }
         }
@@ -230,7 +243,7 @@ pub fn columns_of(text: &Text, width: f64, grid: Grid) -> Result<Columns, Diagno
     // Columns share one measure, so a box a hair short of its span sets it.
     let narrowest = boxes.iter().map(|b| b.1).fold(f64::INFINITY, f64::min);
     let measure = text.measure(narrowest - 2.0 * text.pad);
-    let tables: Vec<AnyBlock> = text.blocks.iter().filter(|b| matches!(b, AnyBlock::Table(_))).cloned().collect();
+    let tables: Vec<AnyBlock> = text.blocks.iter().filter(|b| is_wide(b)).cloned().collect();
     let mut table_box = boxes[0];
     let mut table_measure = None;
     if !tables.is_empty() {

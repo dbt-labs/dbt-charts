@@ -55,14 +55,14 @@ def test_get_export_config_strips_trailing_slash_from_project_url(
 
 
 def test_rendering_config_carries_only_live_fields():
-    """RenderingConfig now carries only ``png.scale``; footer/timestamp have
-    moved to the style cascade. Pin that the dead blocks are gone and png survives."""
+    """RenderingConfig carries ``png.scale``, ``html.fit_width_max_percent`` and the
+    thumbnail knobs; footer/timestamp have moved to the style cascade. Pin that the
+    dead blocks are gone and the live ones survive."""
     reset_config()
     data = get_rendering_config().to_plain_dict(exclude_none=False)
     for dead in (
         "svg",
         "pdf",
-        "html",
         "terminal",
         "timestamp",
         "footer_text",
@@ -70,3 +70,4 @@ def test_rendering_config_carries_only_live_fields():
     ):
         assert dead not in data
     assert set(data["png"]) == {"scale"}
+    assert set(data["html"]) == {"fit_width_max_percent"}

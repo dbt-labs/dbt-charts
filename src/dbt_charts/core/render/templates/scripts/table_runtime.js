@@ -18,23 +18,39 @@
         });
     }
 
-    /*{# An anchor affix ($, %) and a conditional glyph are left out: which row #}*/
+    /*{# The stylesheet's rule for a gated affix: a bound table shows the ones the #}*/
+    /*{# runtime marks, an unbound one those the engine did not hide. #}*/
+    function _affixShown(affix) {
+        return affix.closest('[data-dbt-table][data-dbt-bound]')
+            ? affix.classList.contains('dbt-table-affix-shown')
+            : affix.getAttribute('visibility') !== 'hidden';
+    }
+
+    /*{# A gated anchor affix ($, %) and a conditional glyph are left out: which row #}*/
     /*{# shows the affix, and which glyph paints, must not change a value's text. #}*/
-    function _unmarkedText(el) {
-        return Array.prototype.map.call(el.childNodes, function(node) {
-            var isMark = node.nodeType === 1
-                && (node.classList.contains('dbt-table-affix') || node.hasAttribute('data-dbt-glyph'));
-            return isMark ? '' : node.textContent;
+    function _nodeText(node, options) {
+        if (node.nodeType === Node.TEXT_NODE) return node.data;
+        if (node.nodeType !== Node.ELEMENT_NODE || node.hasAttribute('data-dbt-glyph')) return '';
+        if (node.classList.contains('dbt-table-affix')
+            && !(options.includeVisibleAffixes && _affixShown(node))) return '';
+        return Array.prototype.map.call(node.childNodes, function(child) {
+            return _nodeText(child, options);
         }).join('');
     }
 
-    /*{# A wrapped cell is several tspans; joined bare they would run words together. #}*/
-    function _cellText(el) {
-        var lines = Array.prototype.filter.call(el.children, function(child) {
+    /*{# A cell's value as text. `includeVisibleAffixes` reads the gated affixes #}*/
+    /*{# the cell paints, in place. `stripReservations` drops the alignment padding #}*/
+    /*{# (spaces closed by a zero-width guard), for a reader of the number. #}*/
+    function cellText(cell, options) {
+        var opts = options || {};
+        var lines = Array.prototype.filter.call(cell.children, function(child) {
             return child.hasAttribute('y');
         });
-        if (lines.length > 1) return lines.map(_unmarkedText).join(' ');
-        return _unmarkedText(el);
+        /*{# A wrapped cell is several tspans; joined bare they would run words together. #}*/
+        var text = (lines.length > 1 ? lines : [cell]).map(function(line) {
+            return _nodeText(line, opts);
+        }).join(' ');
+        return opts.stripReservations ? text.replace(/\p{Zs}+\u200B/gu, '') : text;
     }
 
     /*{# The engine always publishes these; a missing one is a contract break, #}*/
@@ -93,7 +109,7 @@
             if (cell.hasAttribute('data-dbt-row-number')) return;
             var glyph = cell.querySelector('[data-dbt-glyph]');
             row.cells[cell.getAttribute('data-col')] = {
-                text: _cellText(cell),
+                text: cellText(cell),
                 glyph: glyph ? { text: glyph.textContent.trim(), fill: glyph.getAttribute('fill') } : null,
                 key: cell.hasAttribute('data-dbt-sort') ? cell.getAttribute('data-dbt-sort') : null,
                 day: cell.getAttribute('data-dbt-day'),
@@ -928,7 +944,7 @@
     window.addEventListener('resize', _closeMenu);
 
     window.dbtChartHover.addPictureStep(_pictureRows);
-    window.dbtTableRuntime = { mount: mount, reflow: _reflowBoard };
+    window.dbtTableRuntime = { mount: mount, reflow: _reflowBoard, cellText: cellText };
 
     /*{# A page with no controls runtime (a static export) has no one else to mount it. #}*/
     if (document.readyState === 'loading') {

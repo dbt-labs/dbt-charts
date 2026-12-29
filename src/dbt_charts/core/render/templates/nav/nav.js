@@ -31,7 +31,7 @@ window.addEventListener('resize',queueSync);
 document.querySelectorAll('select.dbt-nav-download').forEach(function(s){s.addEventListener('change',function(){if(s.value){window.location.href=window.location.pathname.replace(/\/$/,'')+'.'+s.value;s.value='';}});});
 (function(){var K='dbt-view',R=document.documentElement;
 function chrome(){var n=document.querySelector('.dbt-nav');if(n)R.style.setProperty('--dbt-view-chrome',n.getBoundingClientRect().height+'px');}
-function apply(v){R.classList.remove('dbt-view-fit-height','dbt-view-actual');if(v!=='fit-width')R.classList.add('dbt-view-'+v);chrome();}
+function apply(v){R.classList.remove('dbt-view-fill','dbt-view-fit-height','dbt-view-actual');if(v!=='fit-width')R.classList.add('dbt-view-'+v);chrome();}
 var saved=null;try{saved=window.localStorage.getItem(K);}catch(e){}
 apply(saved||'fit-width');
 // The nav script is emitted ahead of the board, so everything touching the SVG waits

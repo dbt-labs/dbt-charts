@@ -114,10 +114,10 @@ pub struct LayerBase {
     /// Query for this layer's data (overrides the chart-level query).
     #[model(absent = "the chart's query")]
     pub query: Option<super::LayerQuery>,
-    /// X-axis column name for this layer.
+    /// This layer's category or time column, on the base chart's category axis.
     #[model(absent = "the chart's x column")]
     pub x: Option<String>,
-    /// Y-axis column name for this layer.
+    /// This layer's measure column, on the value axis.
     #[model(absent = "the chart's y column")]
     pub y: Option<String>,
     /// Name for this layer's measure wherever the layer is identified. Defaults to its y column name.

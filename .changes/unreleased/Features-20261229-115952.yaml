@@ -1,0 +1,3 @@
+kind: Features
+body: Boards in `dct serve` and HTML renders now stop growing at 125% of their drawn width and center in wider windows; in `dct serve`, View > Fill window keeps the old size. `rendering.html.fit_width_max_percent` in `dbt_charts.yml` sets the limit.
+time: 2026-12-29T11:59:52.613286-06:00

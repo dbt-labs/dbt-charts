@@ -470,15 +470,27 @@ class TestNavHtml:
         assert "opts(m).forEach" in js
         assert "closeOne(t,m)" in js
 
-    def test_view_control_offers_the_three_modes(self) -> None:
+    def test_view_control_offers_the_four_modes(self) -> None:
         """Fit width is the default because it is what the board does with no
         control present — selecting it must be a no-op, not a mode change."""
         html = (DBT_CHARTS_PKG_DIR / "core/render/templates/nav/nav.html").read_text()
         view_start = html.index('<span class="dbt-nav-view-wrap"')
         view = html[view_start : html.index("</span>", html.index("</select>"))]
-        for value in ("fit-width", "fit-height", "actual"):
+        for value in ("fit-width", "fill", "fit-height", "actual"):
             assert f'value="{value}"' in view
         assert 'value="fit-width" selected' in view
+
+    def test_every_view_mode_clears_the_others(self) -> None:
+        """Each mode but the default is one class on <html>; a class left behind
+        from the last pick would keep that mode's rules in force."""
+        html = (DBT_CHARTS_PKG_DIR / "core/render/templates/nav/nav.html").read_text()
+        js = (DBT_CHARTS_PKG_DIR / "core/render/templates/nav/nav.js").read_text()
+        view = html[html.index('<select class="dbt-nav-view"') :]
+        modes = re.findall(r'<option value="([^"]+)"', view[: view.index("</select>")])
+        removed = js.split("function apply(v){R.classList.remove(")[1].split(")")[0]
+        assert sorted(re.findall(r"'dbt-view-([^']+)'", removed)) == sorted(
+            mode for mode in modes if mode != "fit-width"
+        )
 
     def test_view_control_sits_left_of_download(self) -> None:
         html = (DBT_CHARTS_PKG_DIR / "core/render/templates/nav/nav.html").read_text()

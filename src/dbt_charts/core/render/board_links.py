@@ -74,7 +74,10 @@ class LinkContext:
             absolute prefix.
         thumbnail_origin: The public origin (e.g. ``"https://dbtcharts.com"``)
             of a host that serves a picture of each board at
-            ``{board url}/t/latest.svg``. A board card then loads that picture,
+            ``{board url}/t/latest.svg``, one with the board's own title at
+            ``{board url}/t/card-….svg``, and the board as drawn at
+            ``{board url}/t/literal.svg``. A board card then loads the one it needs
+            and names the last for the host's page to fade in on hover,
             and a full URL of any board on this origin is a card too. Empty for a
             host that serves none: a card draws a static picture.
     """

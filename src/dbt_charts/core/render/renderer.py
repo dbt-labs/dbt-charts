@@ -34,6 +34,7 @@ from typing import Any
 from dbt_charts import _engine
 from dbt_charts.core.config import (
     get_geo_sources,
+    get_project_fit_width_max_percent,
     resolve_max_workers,
 )
 from dbt_charts.core.diagnostics import ERR_INTERNAL, Diagnostic
@@ -727,6 +728,7 @@ def _render(
         html_options = {k: v for k, v in options.items() if k != "background"}
         html_output = to_html(
             svg_content,
+            fit_width_max_percent=get_project_fit_width_max_percent(ctx.env.project),
             **html_options,
         )
         return RenderResult(

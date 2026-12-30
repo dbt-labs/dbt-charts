@@ -15,6 +15,7 @@ from dbt_charts.core.render.errors import RenderError
 from dbt_charts.core.render.rows_cap import (
     MAX_TABLE_COLUMNS_SHOWN,
     kept_rows_phrase,
+    query_rows,
 )
 from dbt_charts.core.text.row_table import row_table
 
@@ -93,10 +94,9 @@ def _collect_query_rows(
 ) -> None:
     """Walk the board tree, collecting each query name's rows exactly once.
 
-    A query shared by
-    several charts (same ``query``) is recorded on first sight and
+    A query shared by several charts or layers is recorded on first sight and
     skipped thereafter, so the appended data section never repeats a row set.
-    Carries the item's own ``rows_truncated`` record alongside its rows —
+    Carries the query's own ``rows_truncated`` record alongside its rows —
     those rows are already head+tail-capped by ``max_rows_per_query``
     by the engine.
     """
@@ -106,17 +106,8 @@ def _collect_query_rows(
             continue
         if "error" in item:
             continue
-        query_name = item["chart"].get("query")
-        if not query_name or query_name in out:
-            continue
-        # A chart that reads a query always carries "data"; rows_truncated is
-        # absent (not {}) on an untruncated item.
-        out[query_name] = (
-            item["data"],
-            item.get(
-                "rows_truncated", {}
-            ),  # type-state: silent_fallback — absent when untruncated
-        )
+        for name, rows, truncated in query_rows(item):
+            out.setdefault(name, (rows, truncated))
 
 
 def _render_include_data(
@@ -282,6 +273,8 @@ def _render_chart(
     layers = words.get(
         "layers", []
     )  # type-state: silent_fallback — a chart authors no overlay layers by default
+    layer_queries = [q for q in query_rows(item) if q[0] != chart.get("query")]
+    layer_names = {name for name, _, _ in layer_queries}
     # A custom chart's template reads its own channels: none is a field mapping.
     fields = [] if chart_type == "custom" else _field_mappings(chart, layers)
     if fields:
@@ -293,6 +286,8 @@ def _render_chart(
             raise RenderError.from_code(
                 ERR_INTERNAL, message=f"the text document has no kinds for {item['id']}"
             )
+        # A layer's columns are summarized from the rows it draws: a query of its own
+        # may hold the same column with other values.
         summary = _data_summary(
             {} if chart_type == "custom" else chart,
             data,
@@ -300,11 +295,32 @@ def _render_chart(
                 "rows_truncated", {}
             ),  # type-state: silent_fallback — the wire dict omits this key when untruncated; {} is the documented "not truncated" sentinel
             words.get("y_range"),
-            layers,
+            [layer for layer in layers if layer.get("query") not in layer_names],
             words["kinds"],
         )
         if summary:
             lines.append(f"- {summary}")
+    for name, rows, truncated in layer_queries:
+        if "layer_kinds" not in words:
+            raise RenderError.from_code(
+                ERR_INTERNAL,
+                message=f"the text document has no layer_kinds for {item['id']}",
+            )
+        # A layer that names no x or y of its own reads the chart's.
+        reading = [
+            {**{key: chart[key] for key in ("x", "y") if key in chart}, **layer}
+            for layer in layers
+            if layer.get("query") == name
+        ]
+        summary = _data_summary(
+            {},
+            rows,
+            truncated,
+            None,
+            reading,
+            words["layer_kinds"][name],
+        )
+        lines.append(f"- {name}: {summary}")
 
     _drawn_lines(words, lines)
 

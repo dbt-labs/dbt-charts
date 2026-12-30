@@ -55,4 +55,8 @@ pub trait EngineFacts {
     fn stylesheet(&self) -> &str;
     /// How the page's background and overlays are painted.
     fn chrome(&self) -> &Chrome;
+    /// The authored path of the board text whose placement the render hands back ([`crate::Rendered::edited_text`]).
+    fn edited_text(&self) -> Option<&str> {
+        None
+    }
 }

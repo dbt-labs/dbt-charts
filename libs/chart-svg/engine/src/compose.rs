@@ -1438,6 +1438,7 @@ pub(crate) fn board<F: EngineFacts>(
         (0.0, 0.0),
         &gap_settings(laid.root.kind, laid.root.gap, laid.root.pitch, false),
     );
+    composer.note_edited_text(&words, &frame.header_path, content_width, &ItemId::root());
     composer.warnings.borrow_mut().extend(header.warnings.iter().cloned());
     if let Some(text) = words.text.filter(|text| !text.is_empty()) {
         composer
@@ -2756,6 +2757,21 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
         .map_err(diag::err_internal)
     }
 
+    /// Reports the placement of the text at `at` when it is the one [`EngineFacts::edited_text`] asks for.
+    fn note_edited_text(&self, words: &Words, header: &HeaderPath, content_width: f64, at: &ItemId) {
+        let owner = self.slots.boards.get(at).map(|body| &body.id).or_else(|| self.slots.panes.get(at).map(|pane| &pane.id));
+        let (Some(wanted), Some(plan), Some(text), Some(board)) = (self.facts.edited_text(), self.prose.get(at), words.text, owner) else { return };
+        let path = match header {
+            HeaderPath::Root => "text".to_string(),
+            HeaderPath::Nested(board) => format!("{board}.text"),
+            HeaderPath::Pathless => return,
+        };
+        if path == wanted {
+            let slot = prose::Slot { width: prose::slot_width(content_width, words.total.frame.card_padding), plan };
+            layout::observed::edited_text(Box::new(prose::Placed { board: board.clone(), words: text.to_string(), style: words.total.clone(), slot, trusted_raw: words.trusted_raw }));
+        }
+    }
+
     fn body(&self, at: &ItemId) -> Result<&'a BoardBody, Diagnostic> {
         self.slots
             .boards
@@ -3070,6 +3086,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     scope: &mut self.scope.borrow_mut(),
                 },
             )?;
+            self.note_edited_text(words, &frame.header_path, content_width, &placed.item);
             self.header_spacing(
                 &frame,
                 content_width,

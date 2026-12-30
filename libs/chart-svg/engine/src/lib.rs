@@ -44,6 +44,7 @@ mod font_faces;
 pub mod stylesheet;
 mod styles;
 mod charges;
+pub mod text_edit;
 mod texts;
 
 pub use facts::{Background, Chrome, EngineFacts};
@@ -75,6 +76,8 @@ pub struct Rendered {
     pub axes: BTreeMap<String, Vec<layout::plot::value_axis::AxisRecord>>,
     /// The painted scene `svg` prints, which only a text document reads again ([`drawn::records`]).
     pub nodes: Vec<scene::Node>,
+    /// The placement of the text [`EngineFacts::edited_text`] names, when the board drew it.
+    pub edited_text: Option<Box<layout::board::prose::Placed>>,
 }
 
 /// What a render says beside its picture.
@@ -196,6 +199,7 @@ fn render_scoped(board: &Board, styles: &ChartStyles, run: &RunResult, book: &Fo
         y_rungs: seen.y_rungs,
         notes: seen.notes,
         axes: seen.axes,
+        edited_text: seen.edited_text,
         nodes,
     })
 }

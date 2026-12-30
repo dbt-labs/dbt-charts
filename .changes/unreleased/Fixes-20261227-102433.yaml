@@ -1,0 +1,3 @@
+kind: Fixes
+body: '`dct render --format yaml` output compiles again when nested boards, or a chart and a variable''s options, share a query'
+time: 2026-12-27T10:24:33.33963-06:00

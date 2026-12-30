@@ -40,6 +40,8 @@ pub struct Facts {
     pub stylesheet: String,
     /// How the page's background and overlays are painted: the board's own, no overlay, until the host sets it.
     pub chrome: crate::Chrome,
+    /// The text being edited, when the render is for [`crate::text_edit`].
+    pub edited_text: Option<String>,
 }
 
 /// The board, its placements' styles, the root's resolved style and each nested board's style by its id.
@@ -162,6 +164,7 @@ impl Facts {
             styles,
             stylesheet,
             chrome: crate::Chrome::own(),
+            edited_text: None,
         }
     }
 }
@@ -188,6 +191,9 @@ impl EngineFacts for Facts {
     }
     fn stylesheet(&self) -> &str {
         &self.stylesheet
+    }
+    fn edited_text(&self) -> Option<&str> {
+        self.edited_text.as_deref()
     }
     fn chrome(&self) -> &crate::Chrome {
         &self.chrome

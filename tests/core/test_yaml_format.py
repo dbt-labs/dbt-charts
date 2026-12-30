@@ -10,6 +10,8 @@ from dbt_charts.core.execute.query_results import QueryResults
 from dbt_charts.core.render.yaml_format import board_yaml
 
 from .._results import rows_schema
+from .._run import Run
+from .._scripted_env import ScriptedBackend, scripted_env
 from ._svg_render import PINNED_RENDER_TIME
 
 
@@ -92,6 +94,95 @@ def test_a_row_cap_is_declared_in_a_comment_header() -> None:
     text = board_yaml(_document([item]))
 
     assert text.startswith("# rows truncated: query q shows first 1 of 9 rows\n")
+
+
+def test_a_layer_s_own_query_is_declared_beside_the_chart_s() -> None:
+    item = _chart_item(
+        "rev",
+        "q",
+        [{"m": "a", "v": 1}],
+        layer_data={
+            "targets": {
+                "rows": [{"m": "a", "t": 2}],
+                "rows_truncated": {"head": 1, "tail": 0, "total": 9},
+            }
+        },
+    )
+    item["chart"]["layers"] = [{"type": "line", "query": "targets", "y": "t"}]
+    text = board_yaml(_document([item]))
+
+    assert text.startswith("# rows truncated: query targets shows first 1 of 9 rows\n")
+    parsed = yaml.safe_load(text)
+    assert parsed["queries"] == {
+        "q": {"type": "values", "rows": [{"m": "a", "v": 1}]},
+        "targets": {"type": "values", "rows": [{"m": "a", "t": 2}]},
+    }
+    assert parsed["charts"]["rev"]["layers"] == item["chart"]["layers"]
+
+
+def test_a_query_a_nested_layer_and_a_variable_read_is_declared_once_and_whole() -> (
+    None
+):
+    item = _chart_item("rev", "q", [{"m": "a", "v": 1}])
+    item["chart"]["layers"] = [{"type": "line", "query": "targets", "y": "t"}]
+    truncated = {"head": 1, "tail": 0, "total": 2}
+    item["layer_data"] = {
+        "targets": {"rows": [{"m": "a", "t": 2}], "rows_truncated": truncated}
+    }
+    nested = {"type": "board", "board": {"id": "n", "title": None, "items": [item]}}
+    every = [{"m": "a", "t": 2}, {"m": "b", "t": 3}]
+    pick = {
+        "input": "select",
+        "options": {"query": "targets", "column": "m"},
+        "options_rows": every,
+        "value": "a",
+    }
+    text = board_yaml(_document([nested], variables={"pick": pick}))
+
+    assert "rows truncated" not in text
+    parsed = yaml.safe_load(text)
+    assert parsed["queries"] == {"targets": {"type": "values", "rows": every}}
+    assert list(parsed["rows"][0]["queries"]) == ["q"]
+
+
+def test_a_chart_with_a_layer_query_renders_the_same_rows_from_its_yaml() -> None:
+    board = """
+queries:
+  q:
+    columns: [m, v]
+    values: [[a, 1]]
+  targets:
+    columns: [m, t]
+    values: [[a, 2]]
+charts:
+  rev:
+    type: bar
+    query: q
+    x: m
+    y: v
+    layers:
+      - type: line
+        query: targets
+        y: t
+  goal:
+    type: line
+    query: targets
+    x: m
+    y: t
+rows:
+  - rows: [goal]
+  - rev
+  - rows: [goal]
+"""
+    env = scripted_env(ScriptedBackend([]))
+
+    def item(text: str) -> dict:
+        return json.loads(Run(text, env=env).render(format="json").output)["items"][1]
+
+    again = item(Run(board, env=env).render(format="yaml").output)
+
+    assert again == item(board)
+    assert again["layer_data"] == {"targets": {"rows": [{"m": "a", "t": 2}]}}
 
 
 def test_variables_keep_their_definition_and_drop_the_value_the_run_used() -> None:

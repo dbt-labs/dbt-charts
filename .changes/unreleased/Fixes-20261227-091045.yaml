@@ -1,0 +1,3 @@
+kind: Fixes
+body: A chart layer with its own `query:` is no longer left out of `dct render`'s `json`, `data`, `yaml`, `text` and `text-data` formats; the JSON lists its rows under `layer_data`
+time: 2026-12-27T09:10:45.582994-06:00

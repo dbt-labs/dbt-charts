@@ -15,6 +15,8 @@ pub struct Seen {
     pub notes: BTreeMap<String, Map<String, Value>>,
     /// What each chart's value axes decided, by chart id.
     pub axes: BTreeMap<String, Vec<crate::plot::value_axis::AxisRecord>>,
+    /// The board text the caller asked for, as it was placed.
+    pub edited_text: Option<Box<crate::board::prose::Placed>>,
 }
 
 thread_local! {
@@ -84,6 +86,15 @@ pub fn note(chart: &str, key: &str, value: Value) {
     SEEN.with(|seen| {
         if let Some(seen) = seen.borrow_mut().as_mut() {
             seen.notes.entry(chart.to_string()).or_default().insert(key.to_string(), value);
+        }
+    });
+}
+
+/// The placement of the board text the caller asked for.
+pub fn edited_text(placed: Box<crate::board::prose::Placed>) {
+    SEEN.with(|seen| {
+        if let Some(seen) = seen.borrow_mut().as_mut() {
+            seen.edited_text = Some(placed);
         }
     });
 }

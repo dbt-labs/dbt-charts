@@ -51,6 +51,38 @@ fn authored(chart: &Map<String, Value>) -> Map<String, Value> {
     out
 }
 
+/// A chart's fields as its author spelled them, each layer that reads a query of its own naming it as the document's `queries` do. A
+/// layer's `style` is left out, as no document carries a chart's.
+fn spelled_chart(document: &Document, board: &Board, chart: &board_model::chart::ChartPatch) -> Result<Map<String, Value>, Diagnostic> {
+    let mut fields = spell_of(chart);
+    if let Some(layers) = fields.get_mut("layers").and_then(Value::as_array_mut) {
+        let authored = chart.layers().zip(chart.query_slots().1);
+        for (layer, (patch, query)) in layers.iter_mut().filter_map(Value::as_object_mut).zip(authored) {
+            layer.shift_remove("style");
+            layer.insert("type".to_string(), json!(patch.family()));
+            if let Some(id) = query {
+                let key = crate::plan::key_of(board, &id);
+                let query = document.queries.iter().find(|q| q.key == key).ok_or_else(|| diag::err_internal(format!("the board holds no query {key}")))?;
+                layer.insert("query".to_string(), Value::String(query.name.clone()));
+            }
+        }
+    }
+    Ok(fields)
+}
+
+/// What kind of cell each column holds, which a summary of the rows reads where the wire's JSON no longer says (a date is text there).
+fn kinds_of(dataset: &column_types::Dataset) -> BTreeMap<String, String> {
+    let kinds = dataset.schema.0.iter().map(|(name, kind)| {
+        let kind = match kind {
+            column_types::ColumnType::Integer | column_types::ColumnType::Float | column_types::ColumnType::Decimal => "number",
+            column_types::ColumnType::String => "text",
+            _ => "other",
+        };
+        (name.to_string(), kind.to_string())
+    });
+    kinds.collect()
+}
+
 /// The rows of a query under a cap: its first and last rows when it holds more, and the record of what was dropped.
 fn capped(rows: &[Map<String, Value>], cap: usize) -> (Vec<Value>, Option<Value>) {
     if rows.len() <= cap {
@@ -173,6 +205,9 @@ pub struct ChartText {
     pub columns: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kinds: Option<BTreeMap<String, String>>,
+    /// `kinds` of each query a layer reads in place of the chart's, by query name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer_kinds: Option<BTreeMap<String, BTreeMap<String, String>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chart_type: Option<String>,
     /// What the chart's picture shows, worded ([`crate::drawn_words::line`]): absent for a chart that was not drawn.
@@ -335,10 +370,18 @@ fn table_preview(table: &bind::bound::Table) -> (Vec<TableRow>, Option<TableRow>
     (rows, (total > TABLE_PREVIEW_ROWS).then(|| row_of(total - 1)))
 }
 
-/// A chart as a document shows it: its authored fields and, when it reads a query, that query's stored name and rows.
+/// A chart as a document shows it: its authored fields and the stored names of the queries it reads, its own and its layers'.
 struct Shown {
     fields: Map<String, Value>,
     query: Option<String>,
+    layer_queries: Vec<String>,
+}
+
+/// The queries `chart`'s layers read in place of `own`, by stored name, each once in layer order.
+fn layer_queries(chart: &Map<String, Value>, own: Option<&str>) -> Vec<String> {
+    let layers = chart.get("layers").and_then(Value::as_array).into_iter().flatten();
+    let names: indexmap::IndexSet<&str> = layers.filter_map(|layer| layer.get("query")?.as_str()).filter(|name| Some(*name) != own).collect();
+    names.into_iter().map(str::to_string).collect()
 }
 
 impl<'a> Built<'a> {
@@ -390,6 +433,15 @@ impl<'a> Built<'a> {
         // Only the text words read the planned colors; the data documents leave them.
         let scales = if texts { scope.within(|| bind::plan_colors_ranked(&named, &styles.focus_siblings, |query| run.datasets.get(query), |query| run.default_datasets.get(query), &bind::category_colors::linked_options(&named, &slotted, &run)?))? } else { Default::default() };
         let aliases = bind::formats::aliases_patch(&host_facts.style(&board.body)?.formats);
+        let spelled = compiled
+            .structure
+            .patch()
+            .body
+            .charts
+            .iter()
+            .filter_map(|(name, chart)| Some((name.as_str(), chart.as_ref()?)))
+            .map(|(name, chart)| Ok((name, spelled_chart(&document, &board, chart)?)))
+            .collect::<Result<IndexMap<_, _>, Diagnostic>>()?;
         let mut derived = BTreeMap::new();
         // Every placed chart is worded, a hidden tab's included: one the draw did not bind is bound alone, as a host's cell binds it.
         for (id, at, _) in bind::placed_charts(&named)?.into_iter().filter(|_| texts) {
@@ -410,11 +462,11 @@ impl<'a> Built<'a> {
                     Err(other) => return Err(other),
                 },
             };
-            let authored = compiled.structure.patch().body.charts.get(id.as_str()).and_then(|chart| Some(spell_of(chart.as_ref()?)));
+            let authored = spelled.get(id.as_str());
             let mut shown = chart.map(derived_of).unwrap_or_default();
             // A chart the engine does not draw yet has no bound words, but its title is filled as any chart's is; a fill that fails is this chart's error.
             if shown.title.is_none() && !failed.contains_key(public) && chart.is_none_or(|chart| chart.family.is_err()) {
-                let title = authored.as_ref().and_then(|fields| fields.get("title")?.as_str());
+                let title = authored.and_then(|fields| fields.get("title")?.as_str());
                 match scope.within(|| bind::display_text::filled_chart_text(context, id, title, &styles, &run, &aliases)) {
                     Ok(filled) => shown.title = filled,
                     Err(error) => {
@@ -423,24 +475,21 @@ impl<'a> Built<'a> {
                     }
                 }
             }
-            let rows = document.charts.iter().find(|c| c.id == public).and_then(|c| c.query.as_ref()).and_then(|name| document.queries.iter().find(|q| &q.name == name)).and_then(|q| datasets.get(&q.key));
+            let own_query = document.charts.iter().find(|c| c.id == public).and_then(|c| c.query.as_deref());
+            let dataset = |name: &str| document.queries.iter().find(|q| q.name == name).and_then(|q| datasets.get(&q.key));
+            let rows = own_query.and_then(dataset);
             if let Some(rows) = rows {
-                // What kind of cell each column holds, which a summary of the rows reads where the wire's JSON no longer says (a date is text there).
-                let kinds = rows.schema.0.iter().map(|(name, kind)| {
-                    let kind = match kind {
-                        column_types::ColumnType::Integer | column_types::ColumnType::Float | column_types::ColumnType::Decimal => "number",
-                        column_types::ColumnType::String => "text",
-                        _ => "other",
-                    };
-                    (name.to_string(), kind.to_string())
-                });
-                shown.kinds = Some(kinds.collect());
+                shown.kinds = Some(kinds_of(rows));
+            }
+            let layer_kinds: BTreeMap<_, _> = authored.map(|fields| layer_queries(fields, own_query)).unwrap_or_default().into_iter().filter_map(|name| Some((kinds_of(dataset(&name)?), name))).map(|(kinds, name)| (name, kinds)).collect();
+            if !layer_kinds.is_empty() {
+                shown.layer_kinds = Some(layer_kinds);
             }
             if let Some(fields) = named.body.charts.get(id.as_str()).and_then(bind::positional::cartesian) {
                 shown.channels = Some(ChannelsText { x: fields.x.as_ref().map(Spell::spell), y: fields.y.as_ref().map(Spell::spell), color: fields.color.as_ref().map(Spell::spell) });
             }
             let rungs = y_rungs.get(id.as_str()).or_else(|| y_rungs.get(public));
-            let y = shown.channels.as_ref().and_then(|channels| channels.y.as_ref()).and_then(Value::as_str).or_else(|| authored.as_ref().and_then(|fields| fields.get("y")).and_then(Value::as_str)).map(str::to_string);
+            let y = shown.channels.as_ref().and_then(|channels| channels.y.as_ref()).and_then(Value::as_str).or_else(|| authored.and_then(|fields| fields.get("y")).and_then(Value::as_str)).map(str::to_string);
             let declared = named.body.charts.get(id.as_str()).and_then(bind::positional::cartesian).and_then(|fields| bind::hoisted(fields.shared.base.query.as_ref()).ok().flatten()).and_then(|query| bind::board::declared_query(&board, query)).and_then(|query| {
                 let formats = match query {
                     board_model::query::Query::Sql(q) => &q.base.formats,
@@ -449,7 +498,7 @@ impl<'a> Built<'a> {
                 };
                 y.as_deref().and_then(|y| formats.get(y)).map(|name| name.as_str().to_string())
             });
-            let declared = declared.or_else(|| authored.as_ref().and_then(|fields| fields.get("style")?.get("axis_y")?.get("labels")?.get("format")?.as_str()).map(str::to_string));
+            let declared = declared.or_else(|| authored.and_then(|fields| fields.get("style")?.get("axis_y")?.get("labels")?.get("format")?.as_str()).map(str::to_string));
             // A scatter the engine does not draw yet (a range frame) words its range only in a format somebody wrote.
             let family = document.charts.iter().find(|c| c.id == public).map(|c| c.family.as_str());
             let wordless = family == Some("scatter") && declared.is_none() && chart.is_some_and(|chart| chart.family.is_err());
@@ -472,7 +521,7 @@ impl<'a> Built<'a> {
                 }
             }
             // What the text formats name beyond the chart's channels: its overlay layers and its table columns' authored labels and formats.
-            if let Some(fields) = &authored {
+            if let Some(fields) = authored {
                 if let Some(layers) = fields.get("layers").filter(|layers| layers.as_array().is_some_and(|layers| !layers.is_empty())) {
                     shown.layers = Some(layers.clone());
                 }
@@ -485,7 +534,7 @@ impl<'a> Built<'a> {
                 // A table the engine does not draw yet is listed as its author styled it, its cells as the query stored them.
                 if family == "table" && shown.table.is_none() {
                     if let Some(rows) = rows {
-                        let styled = authored.as_ref().and_then(|fields| fields.get("style")?.get("columns")?.as_object());
+                        let styled = authored.and_then(|fields| fields.get("style")?.get("columns")?.as_object());
                         let columns: Vec<&String> = rows.rows.first().map(|first| first.keys()).into_iter().flatten().filter(|name| styled.and_then(|styled| styled.get(name.as_str())?.get("visible")?.as_bool()) != Some(false)).take(TABLE_PREVIEW_COLUMNS).collect();
                         let named = columns.iter().map(|name| {
                             let format = styled.and_then(|styled| styled.get(name.as_str())?.get("format")).and_then(|format| format.as_str().or_else(|| format.get("spec")?.as_str()));
@@ -503,7 +552,7 @@ impl<'a> Built<'a> {
             }
             if let Some(record) = drawn.get(public) {
                 let annotations = named.body.charts.get(id.as_str()).map(annotation_phrases).unwrap_or_default();
-                shown.drawn = drawn_line(record, &shown, authored.as_ref(), rows.map(|rows| rows.rows.as_slice()), &annotations).map_err(diag::err_internal)?;
+                shown.drawn = drawn_line(record, &shown, authored, rows.map(|rows| rows.rows.as_slice()), &annotations).map_err(diag::err_internal)?;
             }
             if let Some((layout, focused)) = compiled.structure.focused_from.as_ref().filter(|(_, focused)| focused == id.as_str()) {
                 let name = |key: &str| {
@@ -517,14 +566,6 @@ impl<'a> Built<'a> {
             derived.insert(public.to_string(), shown);
         }
         let board = scope.within(|| crate::texts::filled_everywhere(&board, &styles, &run, &host_facts))?;
-        let spelled = compiled
-            .structure
-            .patch()
-            .body
-            .charts
-            .iter()
-            .filter_map(|(name, chart)| Some((name.as_str(), spell_of(chart.as_ref()?))))
-            .collect();
         let public = compiled.structure.index.public_ids.iter().map(|(id, public)| (id.as_ref(), public.as_str())).collect();
         Ok(Self { compiled, document, board, spelled, public, datasets, failed, derived, values, cap, texts, styles, run })
     }
@@ -535,17 +576,33 @@ impl<'a> Built<'a> {
             return Ok(Err(error));
         }
         let chart = self.document.charts.iter().find(|chart| chart.id == id).ok_or_else(|| diag::err_internal(format!("the board has no chart {id}")))?;
-        let mut fields = self
+        let spelled = self
             .spelled
             .iter()
             .find(|(name, _)| self.public.get(*name).copied().unwrap_or(*name) == id)
-            .map(|(_, fields)| authored(fields))
+            .map(|(_, fields)| fields)
             .ok_or_else(|| diag::err_internal(format!("the chart {id} has no authored fields")))?;
+        let mut fields = authored(spelled);
+        let layer_queries = layer_queries(spelled, chart.query.as_deref());
+        // Layers that all draw the chart's own rows add none to the document, and are not listed.
+        if let Some(layers) = spelled.get("layers").filter(|_| !layer_queries.is_empty()) {
+            fields.insert("layers".to_string(), layers.clone());
+        }
         fields.insert("type".to_string(), Value::String(chart.family.clone()));
         if let Some(name) = &chart.query {
             fields.insert("query".to_string(), Value::String(name.clone()));
         }
-        Ok(Ok(Shown { fields, query: chart.query.clone() }))
+        Ok(Ok(Shown { fields, query: chart.query.clone(), layer_queries }))
+    }
+
+    /// Writes the query `name`'s rows under the cap into `out` as `key`, and what it dropped as `rows_truncated`.
+    fn insert_rows(&self, name: &str, key: &str, out: &mut Map<String, Value>) -> Result<(), Diagnostic> {
+        let (rows, dropped) = self.rows(name)?;
+        out.insert(key.to_string(), Value::Array(rows));
+        if let Some(dropped) = dropped {
+            out.insert("rows_truncated".to_string(), dropped);
+        }
+        Ok(())
     }
 
     /// The query `name`'s rows under the cap, and what it dropped.
@@ -639,19 +696,15 @@ pub fn data(compiled: &CompiledBoard, facts: RunFacts, cap: usize) -> Result<Str
                 charts.insert(chart.id.clone(), json!({"error": error}));
             }
             Ok(shown) => {
-                if let Some(name) = &shown.query {
+                for name in shown.query.iter().chain(&shown.layer_queries) {
                     if !queries.contains_key(name) {
                         let query = built.document.queries.iter().find(|q| &q.name == name).ok_or_else(|| diag::err_internal(format!("no query {name}")))?;
-                        let (rows, dropped) = built.rows(name)?;
                         let mut body = Map::new();
                         body.insert("type".to_string(), json!(query.kind));
                         if let Some(sql) = &query.sql {
                             body.insert("sql".to_string(), Value::String(sql.clone()));
                         }
-                        body.insert("rows".to_string(), Value::Array(rows));
-                        if let Some(dropped) = dropped {
-                            body.insert("rows_truncated".to_string(), dropped);
-                        }
+                        built.insert_rows(name, "rows", &mut body)?;
                         queries.insert(name.clone(), Value::Object(body));
                     }
                 }
@@ -672,7 +725,8 @@ pub fn data(compiled: &CompiledBoard, facts: RunFacts, cap: usize) -> Result<Str
 }
 
 /// The `json` document of `compiled` over `facts`: the board as its layout nests it, `{version, id, title, items, variables}`. A chart
-/// item carries its authored fields and the rows it reads (or its error), a nested board its own `id`, `title` and `items`.
+/// item carries its authored fields and the rows it reads (or its error), each query a layer reads in place of the chart's under
+/// `layer_data` by name; a nested board its own `id`, `title` and `items`.
 pub fn board(compiled: &CompiledBoard, facts: RunFacts, cap: usize) -> Result<String, Diagnostic> {
     board_document(compiled, facts, cap, false, &BTreeMap::new(), &BTreeMap::new())
 }
@@ -763,11 +817,16 @@ fn item_value(built: &Built, item: &LayoutItem) -> Result<Value, Diagnostic> {
                 item.insert("text".to_string(), serde_json::to_value(derived).map_err(|e| diag::err_internal(e.to_string()))?);
             }
             if let Some(name) = &shown.query {
-                let (rows, dropped) = built.rows(name)?;
-                item.insert("data".to_string(), Value::Array(rows));
-                if let Some(dropped) = dropped {
-                    item.insert("rows_truncated".to_string(), dropped);
+                built.insert_rows(name, "data", &mut item)?;
+            }
+            if !shown.layer_queries.is_empty() {
+                let mut layer_data = Map::new();
+                for name in &shown.layer_queries {
+                    let mut query = Map::new();
+                    built.insert_rows(name, "rows", &mut query)?;
+                    layer_data.insert(name.clone(), Value::Object(query));
                 }
+                item.insert("layer_data".to_string(), Value::Object(layer_data));
             }
             Value::Object(item)
         }

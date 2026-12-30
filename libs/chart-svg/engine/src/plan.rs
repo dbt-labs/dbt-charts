@@ -631,7 +631,7 @@ struct Walk<'a> {
 }
 
 /// The key a query holds in `Board.queries`: its name, or `<file>#<name>` from another file.
-fn key_of(board: &Board, id: &QueryId) -> String {
+pub(crate) fn key_of(board: &Board, id: &QueryId) -> String {
     let printed = id.to_string();
     if board.body.queries.contains_key(&printed) {
         printed

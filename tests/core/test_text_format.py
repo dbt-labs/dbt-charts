@@ -1067,6 +1067,71 @@ rows:
         assert "## Warnings" not in result
 
 
+def _layered_board(targets: list[list[Any]]) -> str:
+    """A bar over ``sales`` with two layers over ``targets`` and one over the bar's own rows."""
+    return yaml.safe_dump(
+        {
+            "queries": {
+                "sales": {
+                    "columns": ["month", "n", "low"],
+                    "values": [["Jan", 10, 77], ["Feb", 30, 88]],
+                },
+                "targets": {"columns": ["month", "n", "low"], "values": targets},
+            },
+            "charts": {
+                "c": {
+                    "type": "bar",
+                    "query": "sales",
+                    "x": "month",
+                    "y": "n",
+                    "layers": [
+                        {"type": "line", "query": "targets", "y": "n"},
+                        {"type": "scatter", "query": "targets", "y": "low"},
+                        {"type": "scatter", "y": "n"},
+                    ],
+                }
+            },
+            "rows": ["c"],
+        }
+    )
+
+
+class TestLayerQueries:
+    """A layer that reads a query of its own has that query's rows in the text."""
+
+    def test_each_layer_query_has_its_own_summary_and_rows(self):
+        board = _layered_board([["Jan", 111, 1], ["Feb", 222, 2], ["Mar", 333, 3]])
+
+        result = render_via(_make_executor([]), board, format="text-data").output
+
+        assert "- 2 rows | month: Feb, Jan | n: 10–30\n" in result
+        assert (
+            "- targets: 3 rows | month: Feb, Jan, Mar | n: 111–333 | low: 1–3\n"
+            in result
+        )
+        data = result.split("## Data", 1)[1]
+        assert data.count("### sales") == data.count("### targets") == 1
+        assert "| Mar | 333 | 3 |" in data
+
+    def test_the_row_cap_and_its_note_apply(self):
+        board = _layered_board([[f"m{i}", i, i] for i in range(9)])
+
+        result = render_via(
+            _make_executor([]), board, format="text-data", max_rows_per_query=2
+        ).output
+
+        summary, data = result.split("## Data", 1)
+        assert "- targets: showing first 1 and last 1 of 9 rows" in summary
+        assert "### targets\nshowing first 1 and last 1 of 9 rows" in data
+
+    def test_a_layer_query_with_no_rows_says_so(self):
+        result = render_via(
+            _make_executor([]), _layered_board([]), format="text"
+        ).output
+
+        assert "- targets: 0 rows\n" in result
+
+
 class TestTextDataFormat:
     """``format="text-data"`` appends grouped-by-query row tables to the text
     summary — the exact rows, not just the compact per-chart summary above."""

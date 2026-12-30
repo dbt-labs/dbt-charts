@@ -51,6 +51,7 @@ class ChartText(TypedDict, total=False):
     layers: Any  # type-state: explicit_any — authored JSON
     columns: Any  # type-state: explicit_any — authored JSON
     kinds: dict[str, str]
+    layer_kinds: dict[str, dict[str, str]]
     chart_type: str
     drawn: str
     placed: str

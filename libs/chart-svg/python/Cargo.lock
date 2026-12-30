@@ -492,6 +492,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "layout",
+ "mdparse",
  "mdsvg",
  "measure",
  "migrate",

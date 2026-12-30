@@ -13,6 +13,7 @@
 //! at the columns its plan gives it, aligned in its spans. [`content_box`] is `compute_board_content_box`,
 //! with the band's height, the inline band's in place of the title's and the controls'.
 
+use board_model::ids::BoardId;
 use bind::links::LinkContext;
 use board_model::board::{BoardBody, HtmlPolicy};
 use board_model::primitives::DividerStyle;
@@ -71,11 +72,23 @@ pub struct TextBlock {
 }
 
 /// Where a board's text sits: the width it wraps in and the plan of the run of prose it belongs to.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Slot {
     /// `prose_width`: the content width less the card padding on both sides.
     pub width: f64,
     pub plan: Plan,
+}
+
+/// A drawn text and what it is painted in: kept for the one an author is editing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    /// The board or tab pane whose text it is.
+    pub board: BoardId,
+    /// The words drawn, its templates filled.
+    pub words: String,
+    pub style: Style,
+    pub slot: Slot,
+    pub trusted_raw: bool,
 }
 
 /// `prose_slot_widths`: the width a board's text wraps in, the content width less the card padding on

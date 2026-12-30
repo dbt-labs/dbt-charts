@@ -23,6 +23,7 @@ display-text = { path = "../display-text" }
 indexmap = { version = "2", features = ["serde"] }
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 layout = { path = "../layout" }
+mdparse = { path = "../mdparse" }
 mdsvg = { path = "../mdsvg" }
 measure = { path = "../measure" }
 migrate = { path = "../migrate" }

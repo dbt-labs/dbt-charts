@@ -194,6 +194,16 @@ pub enum CartesianLayer {
 }
 
 impl CartesianLayerPatch {
+    /// The layer's `type:`, which its spelled fields leave out.
+    pub fn family(&self) -> &'static str {
+        match self {
+            Self::Bar(_) => "bar",
+            Self::Line(_) => "line",
+            Self::Area(_) => "area",
+            Self::Scatter(_) => "scatter",
+        }
+    }
+
     /// The fields every layer type shares.
     pub fn base(&self) -> &Patch<LayerBase> {
         match self {

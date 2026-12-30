@@ -12,7 +12,7 @@ from typing import Any
 
 import yaml
 
-from dbt_charts.core.render.rows_cap import kept_rows_phrase
+from dbt_charts.core.render.rows_cap import kept_rows_phrase, query_rows
 
 Json = dict[str, Any]  # type-state: explicit_any — a parsed JSON document, read by key
 
@@ -26,7 +26,8 @@ def _board_to_yaml_dict(
     """The board YAML of one board of the document.
 
     A chart placed more than once is declared where it is first placed and only named
-    after: every board of a file shares one set of chart names, and of query names.
+    after: every board of a file shares one set of chart names. A query is declared
+    once for the same reason.
 
     Row-cap truncations can't live inside the document (an extra query key
     would break the round-trip re-compile contract), so they're reported as
@@ -69,13 +70,14 @@ def _board_to_yaml_dict(
         else:
             chart = item["chart"]
             charts[chart_id] = chart
-            if "query" in chart and chart["query"] not in declared_queries:
-                declared_queries.add(chart["query"])
-                queries[chart["query"]] = {"type": "values", "rows": item["data"]}
-                if "rows_truncated" in item:
+            for name, rows, truncated in query_rows(item):
+                if name in declared_queries:
+                    continue
+                declared_queries.add(name)
+                queries[name] = {"type": "values", "rows": rows}
+                if truncated:
                     truncation_notes.append(
-                        f"query {chart['query']} shows "
-                        f"{kept_rows_phrase(item['rows_truncated'])}"
+                        f"query {name} shows {kept_rows_phrase(truncated)}"
                     )
         layout_refs.append(chart_id)
 
@@ -110,14 +112,18 @@ def board_yaml(document: str) -> str:
     comment header so the output is explicitly partial, never silently so."""
     tree = json.loads(document)
     truncation_notes: list[str] = []
-    yaml_dict = _board_to_yaml_dict(tree, truncation_notes, set(), set())
     declared: Json = tree.get(
         "variables", {}
     )  # type-state: silent_fallback — the document omits an empty variables block
-    queries = yaml_dict.setdefault("queries", {})
+    # A variable's options query is declared first: it holds every row, where a chart's
+    # copy of the same query may be capped.
+    option_queries: Json = {}
     variables = {
-        name: _variable_yaml(shown, queries) for name, shown in declared.items()
+        name: _variable_yaml(shown, option_queries) for name, shown in declared.items()
     }
+    yaml_dict = _board_to_yaml_dict(tree, truncation_notes, set(), set(option_queries))
+    queries = yaml_dict.setdefault("queries", {})
+    queries.update(option_queries)
     if not queries:
         del yaml_dict["queries"]
     if variables:

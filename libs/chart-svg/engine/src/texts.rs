@@ -237,8 +237,8 @@ fn fill_layout(layout: &mut Layout, shown: &BTreeSet<BoardId>, drawn: &DrawnSet,
     Ok(())
 }
 
-/// `text` of the board `board` rendered against the variables, the results of the queries it reads and what its listing calls return.
-fn words(text: &str, board: &BoardId, style: &layout::board::assemble::StylePatch, styles: &ChartStyles, run: &RunResult, ledger: Option<Ledger>) -> Result<String, Diagnostic> {
+/// `text` with its templates filled as the own text of `board` (a board or tab pane, in its `style`): from the variables, the results of the queries it reads and what its listing calls return.
+pub(crate) fn words(text: &str, board: &BoardId, style: &layout::board::assemble::StylePatch, styles: &ChartStyles, run: &RunResult, ledger: Option<Ledger>) -> Result<String, Diagnostic> {
     let context = &styles.context;
     let queries = bind::display_text::text_datasets(text, None, styles, run)?;
     let listings = run.listings.get(board).cloned().unwrap_or_default();

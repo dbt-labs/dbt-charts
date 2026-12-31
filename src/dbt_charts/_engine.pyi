@@ -337,8 +337,7 @@ class Host:
 
 class RunVariables:
     """The values `plan` returned (`{name: tagged value}`, in declaration order), its
-    `variables.presets`, the names the caller set and the names whose value the host
-    dropped as outside their options."""
+    `variables.presets` and the names the caller set."""
 
     values: dict[str, Any]
 
@@ -348,7 +347,6 @@ class RunVariables:
         values: Mapping[str, Any],
         presets: Mapping[str, str],
         overridden: list[str],
-        dropped: list[str],
     ) -> None: ...
 
 class QueryCut:

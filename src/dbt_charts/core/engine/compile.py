@@ -44,6 +44,7 @@ from dbt_charts.core.sources.models import (
     parse_source_config,
     source_cache_layer,
 )
+from dbt_charts.core.utils import check_yaml_bounds
 
 HostArguments = dict[str, object]  # type-state: object_annotation — JSON host arguments
 
@@ -89,6 +90,13 @@ def _raise_unreadable(path: str, error: OSError) -> None:
     raise error
 
 
+def _check_bounds(path: str, text: str) -> None:
+    """The engine reads YAML with its own reader, so a ``.yml`` or ``.yaml`` file
+    it is handed passes the loader's bounds first."""
+    if path.endswith((".yml", ".yaml")):
+        check_yaml_bounds(text)
+
+
 class _Files:
     """`_engine.compile`'s project reader, over a `Project`. A file in `overrides` is served
     from there instead (an unsaved editor buffer).
@@ -103,6 +111,8 @@ class _Files:
 
     def read(self, path: str) -> str | None:
         text = self._read(path)
+        if text is not None:
+            _check_bounds(path, text)
         if (reads := _record.get()) is not None:
             if text is None:
                 reads.absent.add(path)
@@ -297,7 +307,10 @@ class _MapFiles:
         self.files = files
 
     def read(self, path: str, /) -> str | None:
-        return self.files.get(path)
+        text = self.files.get(path)
+        if text is not None:
+            _check_bounds(path, text)
+        return text
 
     def list(self, dir: str, /) -> list[str]:
         prefix = f"{dir}/" if dir else ""

@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Показати всі",
   "controls.show_only_selected": "Показати лише вибрані ({n})",
+  "controls.not_in_list": "{value} (немає в списку)",
   "controls.options_truncated": "Показано {shown} з {total}. Скористайтеся пошуком, щоб знайти інші.",
   "controls.rows_shown": "{shown} із {total} рядків",
   "controls.clear_filters": "× Скинути фільтри",

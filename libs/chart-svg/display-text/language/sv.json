@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Visa alla",
   "controls.show_only_selected": "Visa endast valda ({n})",
+  "controls.not_in_list": "{value} (finns inte i listan)",
   "controls.options_truncated": "Visar {shown} av {total}. Sök för att hitta fler.",
   "controls.rows_shown": "{shown} av {total} rader",
   "controls.clear_filters": "× Rensa filter",

@@ -29,6 +29,7 @@ from pydantic import (
 
 from dbt_charts import _engine
 from dbt_charts.core.colors import is_color_token, is_sanitizable_color
+from dbt_charts.core.utils import YAML_LOADER, short_repr
 
 OptionType = Literal[
     "column", "columns", "string", "number", "integer", "boolean", "color"
@@ -121,10 +122,17 @@ def parse_template(source: str) -> CustomTemplateHeader:
     if match is None:
         return CustomTemplateHeader()
     try:
-        raw = yaml.safe_load(match.group(1))
+        raw = yaml.load(match.group(1), Loader=YAML_LOADER)  # noqa: S506 — BoardLoader, a safe loader
         header = CustomTemplateHeader.model_validate(raw if raw is not None else {})
-    except (yaml.YAMLError, ValidationError) as exc:
+    except yaml.YAMLError as exc:
         raise CustomTemplateError(f"invalid template header: {exc}") from exc
+    except ValidationError as exc:
+        # Pydantic's own text echoes the input it refused.
+        reasons = "; ".join(
+            f"{'.'.join(short_repr(part) for part in error['loc'])}: {error['msg']}"
+            for error in exc.errors(include_url=False, include_input=False)
+        )
+        raise CustomTemplateError(f"invalid template header: {reasons}") from exc
     for name, spec in header.options.items():
         if not spec.required and spec.default is not None:
             _check_value(f"option {name!r}", spec.type, spec.default, where="default")
@@ -148,4 +156,6 @@ def _check_value(
         and (is_color_token(value) or is_sanitizable_color(value)),
     }[kind]
     if not ok:
-        raise CustomTemplateError(f"{label} expects {kind}; {where} {value!r} is not")
+        raise CustomTemplateError(
+            f"{label} expects {kind}; {where} {short_repr(value)} is not"
+        )

@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Vis alle",
   "controls.show_only_selected": "Vis kun valgte ({n})",
+  "controls.not_in_list": "{value} (ikke på listen)",
   "controls.options_truncated": "Viser {shown} af {total}. Søg for at finde flere.",
   "controls.rows_shown": "{shown} af {total} rækker",
   "controls.clear_filters": "× Ryd filtre",

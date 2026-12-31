@@ -135,6 +135,8 @@ pub fn is_gallery(spans: &[Span]) -> bool {
 pub struct Heading {
     pub level: u8,
     pub spans: Vec<Span>,
+    /// The id links reach it by, once a document has given it one ([`crate::anchor::HeadingIds`]).
+    pub id: Option<String>,
 }
 
 impl Heading {
@@ -143,7 +145,7 @@ impl Heading {
         if !(1..=6).contains(&level) {
             broken(&format!("Heading level must be 1-6, got {level}"));
         }
-        Heading { level, spans }
+        Heading { level, spans, id: None }
     }
 }
 

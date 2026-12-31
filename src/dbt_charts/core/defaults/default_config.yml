@@ -85,8 +85,8 @@ execution:
   # Override in dbt_charts.yml under execution.file_source_max_tables.
   file_source_max_tables: 500
   # Safety ceiling on a single file-source relation's uncompressed byte size
-  # (5 GB): the file's own bytes for CSV/JSON, and for Parquet the
-  # uncompressed total its footer records. Deliberately generous — runaway-
+  # (5 GB): the file's own bytes for CSV/JSON, and for Parquet the bytes its
+  # values hold once read. Deliberately generous — runaway-
   # relation protection, not a tight per-file quota. Override in
   # dbt_charts.yml under execution.file_source_max_bytes; a deployment
   # ceiling (DCT_FILE_SOURCE_MAX_BYTES_CEILING) can lower it further.

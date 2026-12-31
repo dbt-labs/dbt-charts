@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Показать все",
   "controls.show_only_selected": "Показать только выбранные ({n})",
+  "controls.not_in_list": "{value} (нет в списке)",
   "controls.options_truncated": "Показано {shown} из {total}. Используйте поиск, чтобы найти остальные.",
   "controls.rows_shown": "{shown} из {total} строк",
   "controls.clear_filters": "× Сбросить фильтры",

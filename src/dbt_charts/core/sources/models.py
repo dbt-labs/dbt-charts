@@ -86,6 +86,7 @@ from dbt_charts.core.models.constraints import (
     ValueIn,
 )
 from dbt_charts.core.project import assert_relpath
+from dbt_charts.core.utils import short_repr
 
 _SQL_IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -172,18 +173,20 @@ def _validate_files_mapping(
     for table_name, file_path in files.items():
         if not _SQL_IDENTIFIER_RE.match(table_name):
             raise ValueError(
-                f"{class_name}: files key {table_name!r} is not a valid SQL identifier. "
+                f"{class_name}: files key {short_repr(table_name)} is not a valid SQL identifier. "
                 "Table names must start with a letter or underscore and contain only "
                 "letters, digits, and underscores."
             )
         try:
             assert_relpath(file_path)
         except ValueError as e:
-            raise ValueError(f"{class_name}: files[{table_name!r}] {e}") from e
+            raise ValueError(
+                f"{class_name}: files[{short_repr(table_name)}] {e}"
+            ) from e
         if not any(file_path.lower().endswith(ext) for ext in exts):
             ext_msg = repr(exts[0]) if len(exts) == 1 else f"one of {list(exts)}"
             raise ValueError(
-                f"{class_name}: files[{table_name!r}] path {file_path!r} must end in "
+                f"{class_name}: files[{short_repr(table_name)}] path {short_repr(file_path)} must end in "
                 f"{ext_msg} to match source type."
             )
 
@@ -503,7 +506,7 @@ class DuckDBSecretConfig(BaseModel):
         for key, value in extra.items():
             if not _is_duckdb_secret_value(value):
                 raise ValueError(
-                    f"DuckDB secret field {key!r} must be a scalar, a list of "
+                    f"DuckDB secret field {short_repr(key)} must be a scalar, a list of "
                     f"scalars, or a flat mapping of scalars; got {type(value).__name__}"
                 )
         return self
@@ -1131,14 +1134,14 @@ def validate_databricks_http_path(v: str) -> str:
     """
     if _DATABRICKS_CLUSTER_HTTP_PATH_RE.match(v):
         raise ValueError(
-            f"http_path {v!r} names an all-purpose cluster, not a SQL warehouse. "
+            f"http_path {short_repr(v)} names an all-purpose cluster, not a SQL warehouse. "
             "dbt charts only supports SQL warehouse compute; use the warehouse's "
             "Connection Details path (/sql/1.0/warehouses/<warehouse-id>)."
         )
     if not _DATABRICKS_WAREHOUSE_HTTP_PATH_RE.match(v):
         raise ValueError(
             f"http_path must be a SQL warehouse path, e.g. "
-            f"/sql/1.0/warehouses/<warehouse-id>: got {v!r}"
+            f"/sql/1.0/warehouses/<warehouse-id>: got {short_repr(v)}"
         )
     return v
 
@@ -1560,7 +1563,7 @@ class DuckDBSourceConfig(DatabaseSourceConfig):
         if not isinstance(v, str) or not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", v):
             raise ValueError(
                 f"schema must be a valid SQL identifier (letters, digits, underscores; "
-                f"no leading digit): got {v!r}"
+                f"no leading digit): got {short_repr(v)}"
             )
         return v
 
@@ -1572,7 +1575,7 @@ class DuckDBSourceConfig(DatabaseSourceConfig):
             unsupported = sorted(UNSUPPORTED_DUCKDB_FIELDS & data.keys())
             if unsupported:
                 raise ValueError(
-                    f"DuckDB source field {unsupported[0]!r} is not supported; "
+                    f"DuckDB source field {short_repr(unsupported[0])} is not supported; "
                     "remove it from the source config."
                 )
         return data
@@ -1895,7 +1898,7 @@ def _lakecompute_method(
     )
     if method not in _LAKECOMPUTE_METHODS:
         raise ValueError(
-            f"Unknown lakecompute method {method!r}; expected one of: "
+            f"Unknown lakecompute method {short_repr(method)}; expected one of: "
             f"{', '.join(_LAKECOMPUTE_METHODS)}."
         )
     return method
@@ -2066,7 +2069,9 @@ def parse_source_config(
     # Sequence[object] is the honest view of keys YAML built; the annotation
     # cannot express it, and this line exists to reject the ones that break it.
     keys: Sequence[object] = list(data)  # type-state: object_annotation — YAML keys
-    non_string_keys = sorted(repr(key) for key in keys if not isinstance(key, str))
+    non_string_keys = sorted(
+        short_repr(key) for key in keys if not isinstance(key, str)
+    )
     if non_string_keys:
         raise ValueError(
             f"Source configuration keys must be strings; got "
@@ -2080,7 +2085,8 @@ def parse_source_config(
     source_type = data["type"]
     if not isinstance(source_type, str):
         raise ValueError(
-            f"Source configuration 'type' must be a string; got {source_type!r}."
+            f"Source configuration 'type' must be a string; got "
+            f"{short_repr(source_type)}."
         )
     reject_retired_source_type(source_type)
     if source_type not in _SOURCE_ADAPTERS:

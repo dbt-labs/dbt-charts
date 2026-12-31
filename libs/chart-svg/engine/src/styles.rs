@@ -8,7 +8,7 @@
 use bind::context::Context;
 use bind::board::{ChartStyles, DetailsFacts, TabsFacts};
 use diagnostic::{diag, Diagnostic};
-use board_model::ids::{ChartId, ItemId};
+use board_model::ids::{ChartId, ItemId, QueryId};
 use normalize::CompiledBoard;
 use std::collections::btree_map::Entry;
 use std::collections::BTreeMap;
@@ -140,16 +140,22 @@ pub fn chart_styles(compiled: &CompiledBoard) -> Result<ChartStyles, Diagnostic>
     styles.imported_charts = compiled.structure.imported_charts.clone();
     styles.imported_variables = compiled.structure.imported_variables.clone();
     styles.tabs = layout.tabs.iter().map(|(at, t)| (at.clone(), TabsFacts { variable: t.variable.clone(), slugs: t.slugs.clone() })).collect();
-    for key in compiled.structure.policies.keys() {
-        let id = normalize::sql::query_id(key, &compiled.structure.file).map_err(|e| diag::err_internal(format!("the root's query {key}: {e:?}")))?;
-        styles.root_queries.insert(key.clone(), id);
-    }
+    styles.root_queries = root_queries(compiled)?;
     for (key, read) in &compiled.structure.index.text_queries {
         let id = ChartId::try_from(key.clone()).map_err(|e| diag::err_internal(format!("{e:?}")))?;
         styles.text_queries.insert(id, read.clone());
     }
     styles.details = layout.details.iter().map(|(at, d)| (at.clone(), DetailsFacts { variable: d.variable.clone(), expanded: d.expanded })).collect();
     Ok(styles)
+}
+
+/// The id of each of the root's queries, by the key the board names it by.
+pub(crate) fn root_queries(compiled: &CompiledBoard) -> Result<BTreeMap<String, QueryId>, Diagnostic> {
+    let ids = compiled.structure.policies.keys().map(|key| {
+        let id = normalize::sql::query_id(key, &compiled.structure.file).map_err(|e| diag::err_internal(format!("the root's query {key}: {e:?}")))?;
+        Ok((key.clone(), id))
+    });
+    ids.collect()
 }
 
 /// A funnel's scope: its bar family with the scope's funnel recipe on top (`funnel_context`), so every family-tier read

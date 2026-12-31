@@ -110,10 +110,6 @@ pub struct RunResult {
     /// (`current_overridden_variables`): the board's reset item is enabled by them. Run input,
     /// keyed like `variables`; the cutover's Python seam must supply it.
     pub overridden: BTreeSet<String>,
-    /// The variables whose value the host dropped because their refreshed options no longer
-    /// held it (`current_dropped_variables`): a live page takes them out of its URL. Run input,
-    /// keyed like `variables`.
-    pub dropped: BTreeSet<String>,
     /// The daterange variables whose value is a preset, by name, to the preset id (`plan`'s
     /// `variables.presets`): what a daterange control publishes and links by. A name with no
     /// entry holds fixed dates. Run input, keyed like `variables`.

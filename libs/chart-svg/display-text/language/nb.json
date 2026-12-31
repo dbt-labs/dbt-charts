@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Vis alle",
   "controls.show_only_selected": "Vis bare valgte ({n})",
+  "controls.not_in_list": "{value} (ikke i listen)",
   "controls.options_truncated": "Viser {shown} av {total}. Søk for å finne flere.",
   "controls.rows_shown": "{shown} av {total} rader",
   "controls.clear_filters": "× Fjern filtre",

@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Mostra tutto",
   "controls.show_only_selected": "Mostra solo selezionati ({n})",
+  "controls.not_in_list": "{value} (non in elenco)",
   "controls.options_truncated": "Visualizzati {shown} di {total}. Cerca per trovarne altri.",
   "controls.rows_shown": "{shown} di {total} righe",
   "controls.clear_filters": "× Cancella filtri",

@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import quote_plus
 
 from dbt_charts.core.sources.dbt_jinja import render_dbt_jinja_in_dict
+from dbt_charts.core.utils import YAML_LOADER
 
 if TYPE_CHECKING:
     from dbt_charts.core.execute.env import ExecEnv
@@ -217,7 +218,7 @@ def detect_dbt_database_type(
 
     try:
         with profiles_path.open(encoding="utf-8") as f:
-            profiles = yaml.safe_load(f)
+            profiles = yaml.load(f.read(), Loader=YAML_LOADER)
 
         if not profiles or profile_name not in profiles:
             return _fallback_info(fallback_type) if fallback_type else None
@@ -358,12 +359,8 @@ def parse_dbt_profiles_yaml(content: str) -> list[dict[str, object]]:
     import yaml
 
     try:
-        profiles = yaml.safe_load(content)
-    except (yaml.YAMLError, RecursionError):
-        # Nesting deep enough to outrun the interpreter stack surfaces as a bare
-        # RecursionError, not a YAMLError — PyYAML's parser recurses per level.
-        # It is a parse failure like any other, and this content is
-        # remote-committed, so degrade rather than 500 the caller.
+        profiles = yaml.load(content, Loader=YAML_LOADER)
+    except yaml.YAMLError:
         return []
     if not isinstance(profiles, dict):
         return []
@@ -508,7 +505,7 @@ def detect_dbt_connection_string(cwd: Path) -> tuple[str, str] | None:
 
     try:
         with dbt_project_path.open(encoding="utf-8") as f:
-            dbt_project = yaml.safe_load(f)
+            dbt_project = yaml.load(f.read(), Loader=YAML_LOADER)
         profile_name = dbt_project.get("profile", "default")
     except (FileNotFoundError, yaml.YAMLError, TypeError):
         return None
@@ -520,7 +517,7 @@ def detect_dbt_connection_string(cwd: Path) -> tuple[str, str] | None:
 
     try:
         with profiles_path.open(encoding="utf-8") as f:
-            profiles = yaml.safe_load(f)
+            profiles = yaml.load(f.read(), Loader=YAML_LOADER)
 
         profile = profiles.get(profile_name, {})
         target_name = profile.get("target", "dev")

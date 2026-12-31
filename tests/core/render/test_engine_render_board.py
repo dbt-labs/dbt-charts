@@ -69,9 +69,7 @@ def run_facts(
         chart_errors=chart_errors or {},
         link_facts={},
         x_date_ranges={},
-        variables=_engine.RunVariables(
-            values={}, presets=presets or {}, overridden=[], dropped=[]
-        ),
+        variables=_engine.RunVariables(values={}, presets=presets or {}, overridden=[]),
         clock=_engine.Clock(
             rendered_at="2026-11-06T00:00:00Z",
             data_as_of=_engine.DataAsOf.NoCacheHit()
@@ -131,7 +129,6 @@ def test_a_preset_that_is_not_text_is_refused_at_the_edge() -> None:
             values={},
             presets={"period": 7},  # pyright: ignore[reportArgumentType] — the wrong type is the case
             overridden=[],
-            dropped=[],
         )
 
 

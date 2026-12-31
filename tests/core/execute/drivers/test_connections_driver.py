@@ -168,12 +168,12 @@ def _limit(effective: int, max_bytes: int = 10_000_000) -> RowFetchLimit:
 
 
 class TestProbeRelationReadability:
-    def test_the_relation_is_quoted_by_the_dialect(self) -> None:
-        relation = Relation(database="lake", schema="main", name="orders")
+    def test_a_part_that_is_not_plain_is_quoted_by_the_dialect(self) -> None:
+        relation = Relation(database="lake", schema="main", name="my orders")
         with fake_lakecompute_driver(pa.table({"x": []})) as (connection, _):
             ok, message = probe_relation_readability(_source(), relation)
         assert (ok, message) == (True, "")
-        assert connection.statements == ['SELECT 1 FROM "lake"."main"."orders" LIMIT 0']
+        assert connection.statements == ['SELECT 1 FROM lake.main."my orders" LIMIT 0']
         assert connection.closed
 
     def test_a_refusal_is_reported_not_raised(self) -> None:

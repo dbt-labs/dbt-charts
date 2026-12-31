@@ -1,8 +1,8 @@
 """Identifier quoting is the dialect's, not the dbt adapter's.
 
-`probe_relation_readability` spells a relation with `adapter.quote()` on the dbt
+`probe_relation_readability` quotes a name part with `adapter.quote()` on the dbt
 arm. A driver has no adapter to ask, so the quoter lives on the dialect, and a
-relation cannot be spelled two ways for one warehouse.
+part cannot be quoted two ways for one warehouse.
 """
 
 from __future__ import annotations

@@ -845,158 +845,112 @@
 
     /*{# The gap the tooltip keeps from the viewport's edges. #}*/
     const TOOLTIP_EDGE_PX = 12;
+    /*{# The gap between the tooltip and the mark it describes. #}*/
+    const TOOLTIP_GAP_PX = 6;
 
-    /*{# The tooltip stands right of the pointer, else left of it; beside the bars it describes (`state.beside`, a #}*/
-    /*{# grouped column's whole group), never over them. It keeps inside its card, in height and in width, where it #}*/
-    /*{# fits there, else inside the viewport. Of the two sides it takes the first that covers none of the chart's #}*/
-    /*{# printed text, else the first that stays in; below the pointer or flipped above it, shifted in where neither fits. #}*/
-    function positionTooltip(state, x, y) {
-        const padding = TOOLTIP_EDGE_PX;
-        const rect = state.tooltip.getBoundingClientRect();
-        let from = x;
-        let to = x;
+    function unionBox(boxes) {
+        return {
+            left: Math.min.apply(null, boxes.map(function (b) { return b.left; })),
+            right: Math.max.apply(null, boxes.map(function (b) { return b.right; })),
+            top: Math.min.apply(null, boxes.map(function (b) { return b.top; })),
+            bottom: Math.max.apply(null, boxes.map(function (b) { return b.bottom; })),
+        };
+    }
+
+    /*{# The bar an invisible hover target stands for: a row's target runs the plot's width, past its bar. #}*/
+    function drawnBar(el) {
+        if (isVisibleAtRest(el)) return el;
+        const label = el.getAttribute('aria-label');
+        return Array.prototype.find.call(panelScope(el, el.closest('.dbt-chart')).querySelectorAll('[data-dct-role="bar"]'), function (bar) {
+            return isVisibleAtRest(bar) && bar.getAttribute('aria-label') === label;
+        }) || el;
+    }
+
+    /*{# What the card must not cover. A bar's is its whole column group (`beside`) with the hovered mark, a line's #}*/
+    /*{# point on a bar's column included. A slice is its box, and its outline (`ink`, sampled only when asked) once #}*/
+    /*{# no side clears the box. A rule, or a mark too big to be a point (a large cell, a map region), is the pointer alone. #}*/
+    function markRegion(state, x, y) {
+        const mark = state.activeMark;
+        const pointer = { left: x - 4, right: x + 4, top: y - 4, bottom: y + 4 };
+        const rect = mark.getBoundingClientRect();
         if (state.beside && state.beside.length) {
-            const boxes = state.beside.map(function (mark) { return mark.getBoundingClientRect(); });
-            from = Math.min.apply(null, boxes.map(function (box) { return box.left; }));
-            to = Math.max.apply(null, boxes.map(function (box) { return box.right; }));
+            const marks = state.beside.concat(mark).map(function (el) { return drawnBar(el).getBoundingClientRect(); });
+            return { box: unionBox(marks) };
         }
-
-        let low = padding;
-        let high = window.innerHeight - padding;
-        let near = padding;
-        let far = window.innerWidth - padding;
-        const card = state.card ? cardBox(state.card).getBoundingClientRect() : null;
-        /*{# Inside the card it keeps the same gap from the card's border as from the viewport's, or sits flush #}*/
-        /*{# where only that fits. #}*/
-        if (card) {
-            const fit = function (lo, hi, size) {
-                return [padding, 0].map(function (gap) { return [Math.max(lo[0] + gap, lo[1]), Math.min(hi[0] - gap, hi[1])]; })
-                    .find(function (range) { return range[1] - range[0] >= size; });
-            };
-            const rows = fit([card.top, low], [card.bottom, high], rect.height);
-            if (rows) { low = rows[0]; high = rows[1]; }
-            const cols = fit([card.left, near], [card.right, far], rect.width);
-            if (cols) { near = cols[0]; far = cols[1]; }
-        }
-        /*{# The box holds still within a column, and panning across columns keeps its height and its side: #}*/
-        /*{# it moves only off text or a line it would cover, and flips sides only where its side won't fit. #}*/
-        /*{# Kept relative to the card, so a scroll moves nothing. #}*/
-        const ox = card ? card.left : 0, oy = card ? card.top : 0;
-        const prev = state.placed && state.placed.card === state.card ? state.placed : null;
-        if (prev && prev.from === from - ox && prev.to === to - ox && prev.width === rect.width && prev.height === rect.height) {
-            state.tooltip.style.left = (prev.left + ox) + 'px';
-            state.tooltip.style.top = (prev.top + oy) + 'px';
-            return;
-        }
-        const clamp = function (top) { return Math.min(Math.max(top, low), high - rect.height); };
-        /*{# Its last height, else below the pointer, then above it; then sliding along the side, nearest first. #}*/
-        const tops = prev ? [clamp(prev.top + oy)] : [clamp(y + padding), clamp(y - rect.height - padding)];
-        const fixed = tops.length;
-        const toward = prev ? prev.top + oy : y;
-        if (rect.height > 0) for (let top = low; top <= high - rect.height; top += rect.height / 2) tops.push(top);
-        tops.sort(function (a, b) { return tops.indexOf(a) < fixed || tops.indexOf(b) < fixed ? 0 : Math.abs(a - toward) - Math.abs(b - toward); });
-        /*{# Its last side while that fits, else the side away from the bars first; where neither side clears #}*/
-        /*{# them, flush with the card's far side, never over the pointer. #}*/
-        let sides = [to + padding, from - rect.width - padding].filter(function (left) {
-            return left >= near && left + rect.width <= far;
-        });
-        if (prev && sides.length === 2) sides = [sides[prev.side === 'left' ? 1 : 0]];
-        const flush = !sides.length;
-        if (flush) sides = [Math.max(near, far - rect.width)];
-        const printed = printedBoxes(state, card, from, to);
-        const lines = card ? linePoints(state) : [];
-        const bars = card ? barBoxes(state) : [];
-        /*{# The marks lit in a small multiple's other panels; `beside` is set only by a mark's card. #}*/
-        const lit = (state.beside ? state.hovers.slice(1) : []).reduce(function (boxes, hover) {
-            return boxes.concat(hover.lit.map(function (m) { return m.mark.getBoundingClientRect(); }));
-        }, []);
-        /*{# A spot's cost, in order: the names and values it covers, then the other panels' lit marks, then #}*/
-        /*{# whether a line runs under it, then the bar ends it covers. A bar's body costs nothing. #}*/
-        const cost = function (left, top) {
-            const inside = function (b) { return b.right > left && b.left < left + rect.width && b.bottom > top && b.top < top + rect.height; };
-            const x0 = left - (card ? card.left : 0);
-            const y0 = top - (card ? card.top : 0);
-            const crossed = lines.some(function (pt) { return pt.x > x0 && pt.x < x0 + rect.width && pt.y > y0 && pt.y < y0 + rect.height; });
-            const ends = bars.filter(function (b) {
-                const overlaps = b.right > x0 && b.left < x0 + rect.width && b.bottom > y0 && b.top < y0 + rect.height;
-                return overlaps && !(b.left <= x0 && b.right >= x0 + rect.width && b.top <= y0 && b.bottom >= y0 + rect.height);
-            }).length;
-            /*{# Once placed in this card, bar ends no longer move it: they change column by column. #}*/
-            return [printed.filter(inside).length, lit.filter(inside).length, crossed ? 1 : 0, prev ? 0 : ends];
-        };
-        const cheaper = function (a, b) { return a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3]; };
-        let best = null;
-        const each = function (left, top) {
-            if (flush && y >= top && y <= top + rect.height && x >= left && x <= left + rect.width) return;
-            const spot = [left, top, cost(left, top)];
-            if (best === null || cheaper(spot[2], best[2]) < 0) best = spot;
-        };
-        tops.forEach(function (top) { sides.forEach(function (left) { each(left, top); }); });
-        const left = Math.max(padding, best ? best[0] : sides[0]);
-        const top = Math.max(padding, best ? best[1] : tops[0]);
-
-        state.tooltip.style.left = left + 'px';
-        state.tooltip.style.top = top + 'px';
-        state.placed = { card: state.card, from: from - ox, to: to - ox, width: rect.width, height: rect.height, left: left - ox, top: top - oy, side: !flush && left + rect.width <= from ? 'left' : 'right' };
-    }
-
-    /*{# A card is its drawn box: the chart's own ink (an x-ray scale, a hanging label) may run past it. #}*/
-    function cardBox(card) {
-        return card.querySelector(':scope > .dbt-box-outer') || card;
-    }
-
-    /*{# Points along the chart's lines relative to the card, measured once per card: a box keeps #}*/
-    /*{# off the lines it describes where it can. #}*/
-    const LINE_SAMPLE_PX = 6;
-    function linePoints(state) {
-        const cache = state.lineCache;
-        if (!cache || cache.card !== state.card) {
-            const card = cardBox(state.card).getBoundingClientRect();
-            const points = [];
-            state.card.querySelectorAll('.mark-line path').forEach(function (path) {
-                const length = path.getTotalLength ? path.getTotalLength() : 0;
-                if (!(length > 0)) return;
-                const m = path.getScreenCTM();
-                const steps = Math.min(400, Math.ceil(length / LINE_SAMPLE_PX));
+        if (mark.getAttribute('data-dct-role') === 'arc') {
+            const ink = function () {
+                const length = mark.getTotalLength();
+                const m = mark.getScreenCTM();
+                const points = [{ x: x, y: y }];
+                const steps = Math.min(400, Math.ceil(length / TOOLTIP_GAP_PX));
                 for (let i = 0; i <= steps; i += 1) {
-                    const p = path.getPointAtLength(length * i / steps);
-                    points.push({ x: m.a * p.x + m.c * p.y + m.e - card.left, y: m.b * p.x + m.d * p.y + m.f - card.top });
+                    const p = mark.getPointAtLength(length * i / steps);
+                    points.push({ x: m.a * p.x + m.c * p.y + m.e, y: m.b * p.x + m.d * p.y + m.f });
                 }
+                return points;
+            };
+            return { box: rect, ink: ink };
+        }
+        const big = rect.width > window.innerWidth / 2 || rect.height > window.innerHeight / 2;
+        return { box: big || mark.closest('[data-dbt-annotation-rule]') ? pointer : rect };
+    }
+
+    /*{# Only the viewport bounds the tooltip, never the chart or the board, so it may run over neighbors. #}*/
+    /*{# It covers its own mark only where no side of the mark has room. #}*/
+    function positionTooltip(state, x, y) {
+        const edge = TOOLTIP_EDGE_PX;
+        const gap = TOOLTIP_GAP_PX;
+        const size = state.tooltip.getBoundingClientRect();
+        const w = size.width;
+        const h = size.height;
+        const room = { left: edge, top: edge, right: window.innerWidth - edge, bottom: window.innerHeight - edge };
+        const region = markRegion(state, x, y);
+        /*{# The controls a host draws on the board (`data-dbt-hover-clear`). One within the card's gap of the mark #}*/
+        /*{# counts as part of it, and the card stands past both. #}*/
+        const controls = Array.prototype.map.call(document.querySelectorAll('[data-dbt-hover-clear]'), function (el) { return el.getBoundingClientRect(); });
+        const box = unionBox([region.box].concat(controls.filter(function (b) {
+            return b.right >= region.box.left - gap && b.left <= region.box.right + gap && b.bottom >= region.box.top - gap && b.top <= region.box.bottom + gap;
+        })));
+        const pin = function (v, lo, hi) { return Math.max(lo, Math.min(v, hi)); };
+        const alongX = pin(pin(x, box.left, box.right) - w / 2, room.left, room.right - w);
+        const alongY = pin(pin(y, box.top, box.bottom) - h / 2, room.top, room.bottom - h);
+        const spots = {
+            above: { left: alongX, top: box.top - gap - h },
+            right: { left: box.right + gap, top: alongY },
+            left: { left: box.left - gap - w, top: alongY },
+            below: { left: alongX, top: box.bottom + gap },
+        };
+        const order = region.box.bottom - region.box.top >= region.box.right - region.box.left ? ['above', 'right', 'left', 'below'] : ['right', 'left', 'above', 'below'];
+        const inRoom = function (spot) {
+            return spot.left >= room.left && spot.top >= room.top && spot.left + w <= room.right && spot.top + h <= room.bottom;
+        };
+        const fits = order.map(function (name) { return spots[name]; }).filter(inRoom);
+        /*{# The controls, and the marks lit in a small multiple's other panels: `beside` is set only by a mark's card. #}*/
+        const others = (state.beside ? state.hovers.slice(1) : []).reduce(function (boxes, hover) {
+            return boxes.concat(hover.lit.map(function (m) { return m.mark.getBoundingClientRect(); }));
+        }, controls);
+        const hits = function (spot) {
+            return others.filter(function (b) { return overlaps(b, { left: spot.left, right: spot.left + w, top: spot.top, bottom: spot.top + h }); }).length;
+        };
+        const clear = fits.filter(function (spot) { return hits(spot) === 0; });
+        let spot = clear[0] || fits[0];
+        if (!spot) {
+            const ink = region.ink ? region.ink() : null;
+            const covered = function (s) {
+                if (ink) return ink.filter(function (p) { return p.x > s.left && p.x < s.left + w && p.y > s.top && p.y < s.top + h; }).length;
+                return Math.max(0, Math.min(s.left + w, box.right) - Math.max(s.left, box.left)) * Math.max(0, Math.min(s.top + h, box.bottom) - Math.max(s.top, box.top));
+            };
+            const kept = order.map(function (name) {
+                return { left: pin(spots[name].left, room.left, room.right - w), top: pin(spots[name].top, room.top, room.bottom - h) };
             });
-            state.lineCache = { card: state.card, points: points };
+            const cost = function (s) { return [hits(s), covered(s)]; };
+            spot = kept.reduce(function (best, next) {
+                const a = cost(next), b = cost(best);
+                return (a[0] - b[0] || a[1] - b[1]) < 0 ? next : best;
+            });
         }
-        return state.lineCache.points;
-    }
-
-    /*{# The chart's bars relative to the card, measured once per card. #}*/
-    function barBoxes(state) {
-        const cache = state.barCache;
-        if (!cache || cache.card !== state.card) {
-            const card = cardBox(state.card).getBoundingClientRect();
-            state.barCache = { card: state.card, boxes: Array.prototype.filter.call(state.card.querySelectorAll('[data-dct-role="bar"]'), isVisibleAtRest).map(function (bar) {
-                const r = bar.getBoundingClientRect();
-                return { left: r.left - card.left, right: r.right - card.left, top: r.top - card.top, bottom: r.bottom - card.top };
-            }) };
-        }
-        return state.barCache.boxes;
-    }
-
-    /*{# The chart's printed text the box keeps off, all of it shown: titles, names, values, the x-ray, the axis #}*/
-    /*{# labels with the bolded hovered category. Measured once per hovered column and kept relative to the card, so moving within a #}*/
-    /*{# column (or scrolling) measures nothing. #}*/
-    function printedBoxes(state, card, from, to) {
-        if (!card) return [];
-        const key = Math.round(from - card.left) + ':' + Math.round(to - card.left);
-        const cache = state.printedCache;
-        if (!cache || cache.card !== state.card || cache.key !== key) {
-            state.printedCache = { card: state.card, key: key, boxes: shownTexts(state.card).map(function (text) {
-                const r = text.getBoundingClientRect();
-                return { left: r.left - card.left, right: r.right - card.left, top: r.top - card.top, bottom: r.bottom - card.top };
-            }) };
-        }
-        return state.printedCache.boxes.map(function (b) {
-            return { left: b.left + card.left, right: b.right + card.left, top: b.top + card.top, bottom: b.bottom + card.top };
-        });
+        state.tooltip.style.left = spot.left + 'px';
+        state.tooltip.style.top = spot.top + 'px';
     }
 
     function hideTooltip(state) {
@@ -4901,11 +4855,12 @@
     /*{# its inner box, so every host puts chart actions in the same corner. #}*/
     /*{# A host fills it through registerChartButton, by slot: info (the #}*/
     /*{# chart's notes; pinned when the chart carries data-chart-notes), #}*/
-    /*{# filter (pinned when filters apply to the chart), share (the host's). #}*/
+    /*{# filter (pinned when filters apply to the chart), comment and share #}*/
+    /*{# (the host's). #}*/
     /*{# A pinned button shows without hover; the rest show on chart hover or #}*/
     /*{# keyboard focus. No registered buttons, no toolbar. Drawn in chart #}*/
     /*{# user space, so it scales with the board and is never re-measured. #}*/
-    const CHART_TOOLBAR_SLOTS = ['info', 'filter', 'share'];
+    const CHART_TOOLBAR_SLOTS = ['info', 'filter', 'comment', 'share'];
     /*{# Glyph and hit target over the tooltip font size. The glyph ends at the #}*/
     /*{# inner box's right edge and rises into the card's top padding, clear of #}*/
     /*{# a title that runs to the same edge; the hit target overhangs it by the #}*/

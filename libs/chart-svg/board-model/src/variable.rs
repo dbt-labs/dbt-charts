@@ -28,6 +28,7 @@ use crate::ids::QueryName;
 use crate::query::Query;
 use crate::rule::Auto;
 use crate::string_enum;
+use d3rs::py_str::py_float;
 use indexmap::IndexMap;
 use regex::Regex;
 use std::sync::OnceLock;
@@ -620,6 +621,21 @@ impl Member {
 
 const SLIDER_MAX_DISTINCT: usize = 200;
 const SLIDER_MAX_RANGE_STEPS: f64 = 1000.0;
+
+/// The boolean `text` spells.
+pub fn bool_of(text: &str) -> Option<bool> {
+    match text.trim().to_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether `value` is one of `options`, each as Python's `str` spells it: by its text, or by its number when both read as one
+/// (`1.0` is `1`).
+pub fn is_option(options: &[String], value: &str) -> bool {
+    options.iter().any(|option| option == value) || py_float(value).is_some_and(|n| options.iter().any(|option| py_float(option) == Some(n)))
+}
 
 /// What Python's `refine_input_type_from_data` settled an auto-detected select
 /// to: its input and, for a slider, the `(min, max, step)` its option values give.

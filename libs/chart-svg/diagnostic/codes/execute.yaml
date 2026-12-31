@@ -73,10 +73,12 @@
     MB cap. Load less into this table — fewer files, fewer columns, or a pre-aggregated extract
     — or use a database connection for data this size.'
   doc: 'Fired when the uncompressed size of a file-source relation (the file(s) backing one
-    `files:` table entry) exceeds the effective `execution.file_source_max_bytes` limit. Every
-    format is measured on the same basis: the file''s own bytes for CSV and JSON, and for
-    Parquet the uncompressed total its footer records, so choosing the compact format is never
-    what gets a relation rejected. The message names no config key deliberately — the effective
+    `files:` table entry) exceeds the effective `execution.file_source_max_bytes` limit. CSV
+    and JSON are measured as the file''s own bytes, and Parquet as the bytes its values hold
+    once read, so the same rows need not measure the same in each format. A Parquet file
+    whose row count alone is over the cap is refused before its values are read. A host that
+    limits the query engine''s memory also raises this code when a load or query needs more
+    than that. The message names no config key deliberately — the effective
     limit is the lower of the project''s own `execution.file_source_max_bytes` and any deployment
     ceiling (`DCT_FILE_SOURCE_MAX_BYTES_CEILING`), so where a ceiling is what fired, raising
     the project setting does nothing. Lower the data volume, or use a database connection
@@ -920,7 +922,8 @@
     A static `options:` list is checked on every render and named-query run. Options that
     come from a query are checked on render only, against the rows that render already ran
     for the control; a named-query run does not execute the option query just to validate,
-    and a query that returned no rows is not checked (a failed one is ERR-VARIABLE-OPTIONS-FAILED).
+    and a query that returned no rows, or whose rows a row or byte limit cut short, is not
+    checked (a failed one is ERR-VARIABLE-OPTIONS-FAILED).
     `identifier()` is stricter. It checks static and query options wherever it renders, and
     an empty options result rejects every value.
     Pick one of the listed options.

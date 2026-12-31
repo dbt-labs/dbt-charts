@@ -1,0 +1,3 @@
+kind: Features
+body: Board search in `dbt_charts.agent_api.search` can take in one extra folder of boards that a host keeps out of the project walk, through `extra_root`.
+time: 2026-12-31T07:06:49.554282256Z

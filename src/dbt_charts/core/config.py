@@ -79,7 +79,7 @@ from dbt_charts.core.sources.models import (
     parse_source_config,
     reject_credential_literals,
 )
-from dbt_charts.core.utils import UniqueKeyLoader, deep_merge_dict
+from dbt_charts.core.utils import UniqueKeyLoader, deep_merge_dict, short_repr
 
 if TYPE_CHECKING:
     from importlib_resources.abc import Traversable
@@ -161,7 +161,7 @@ def _dbt_charts_yml_string_value(project: Project, key: str) -> str | None:
     value = file_data[key]
     if not isinstance(value, str):
         raise TypeError(
-            f"{filename}: {key} must be a string, got {type(value).__name__}: {value!r}"
+            f"{filename}: {key} must be a string, got {type(value).__name__}: {short_repr(value)}"
         )
     return value
 
@@ -398,10 +398,12 @@ def resolve_max_query_duration_seconds(source_config: Mapping[str, Any] | None) 
                 val = int(raw)
             except (TypeError, ValueError) as exc:
                 raise ValueError(
-                    f"max_query_duration_seconds must be a positive integer, got {raw!r}"
+                    f"max_query_duration_seconds must be a positive integer, got {short_repr(raw)}"
                 ) from exc
             if val <= 0:
-                raise ValueError(f"max_query_duration_seconds must be > 0, got {val!r}")
+                raise ValueError(
+                    f"max_query_duration_seconds must be > 0, got {short_repr(val)}"
+                )
             return val
     return get_execution_config().max_query_duration_seconds
 
@@ -908,7 +910,7 @@ def _declared_entry(
             ERR_SOURCE_CONFIG_INVALID,
             source_name=name,
             filename=filename,
-            detail=f"unknown source type: {source_type!r}",
+            detail=f"unknown source type: {short_repr(source_type)}",
         )
     # The one type a wrong `target_path` misleads, and every field of it is optional.
     if source_type == "dbt_profile":
@@ -1103,7 +1105,7 @@ def _warnings_ignore_codes(
         if not isinstance(entry, str):
             raise _project_config_error(
                 f"{filename}: warnings.ignore entries must be "
-                f"strings, got {type(entry).__name__}: {entry!r}"
+                f"strings, got {type(entry).__name__}: {short_repr(entry)}"
             )
     try:
         validate_suppression_codes(raw_ignore, source=f"{filename}: warnings.ignore")
@@ -1144,7 +1146,7 @@ def read_locked_schema_version(
     if value is not None and not isinstance(value, str):
         raise _project_config_error(
             f"{filename}: locked_schema_version must be a string, "
-            f"got {type(value).__name__}: {value!r}"
+            f"got {type(value).__name__}: {short_repr(value)}"
         )
     try:
         return resolve_locked_schema_version(value, source=filename)

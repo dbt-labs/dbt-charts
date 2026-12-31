@@ -106,6 +106,25 @@ fn test_render_heading() {
     assert!(has_md_class(&svg, "heading"));
 }
 
+/// A heading a document gave an id carries it as `data-anchor` on the first line it paints, so a
+/// `#fragment` link lands where the heading starts; a wrapped heading's later lines and a heading
+/// without one carry none. It is never an `id`, which would shadow an element of the page the SVG
+/// is inlined in (`## YAML editor` against Cloud's `#yaml-editor`).
+#[test]
+fn test_heading_anchor_is_on_its_first_line_only_and_is_not_an_id() {
+    let mut blocks = parse("## YAML editor: a heading long enough to wrap onto a second line\n\nBody");
+    let plain = svg_of(&SVGRenderer::new(Style::default(), book()).unwrap(), &blocks, 200.0, 0.0).unwrap();
+    assert!(!plain.contains("data-anchor"), "{plain}");
+
+    mdparse::anchor::HeadingIds::default().assign(&mut blocks);
+    let svg = svg_of(&SVGRenderer::new(Style::default(), book()).unwrap(), &blocks, 200.0, 0.0).unwrap();
+    let texts: Vec<&str> = svg.lines().filter(|line| line.contains("<text") && has_md_class(line, "heading")).collect();
+    assert!(texts.len() > 1, "{svg}");
+    assert!(texts[0].contains(r#" data-anchor="yaml-editor-a-heading-long-enough-to-wrap-onto-a-second-line""#), "{svg}");
+    assert_eq!(svg.matches("data-anchor=").count(), 1, "{svg}");
+    assert!(!svg.contains(" id="), "{svg}");
+}
+
 #[test]
 fn test_render_bold() {
     let svg = render_default("**bold**");

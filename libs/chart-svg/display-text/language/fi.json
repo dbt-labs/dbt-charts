@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Näytä kaikki",
   "controls.show_only_selected": "Näytä vain valitut ({n})",
+  "controls.not_in_list": "{value} (ei luettelossa)",
   "controls.options_truncated": "Näytetään {shown}/{total}. Hae löytääksesi lisää.",
   "controls.rows_shown": "{shown} / {total} riviä",
   "controls.clear_filters": "× Tyhjennä suodattimet",

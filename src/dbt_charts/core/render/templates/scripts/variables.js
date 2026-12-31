@@ -832,16 +832,6 @@
         return allVars;
     }
 
-    /*{# The server dropped these values because their refreshed options no #}*/
-    /*{# longer hold them; out of the URL, the next commit cannot carry them back. #}*/
-    function dropStaleParams(el) {
-        var url = new URL(window.location);
-        JSON.parse(el.getAttribute('data-dbt-dropped')).forEach(function(name) {
-            url.searchParams.delete(name);
-        });
-        if (url.href !== window.location.href) history.replaceState(history.state, '', url);
-    }
-
     /*{# Restore scroll position saved before a standalone page reload (dct serve). #}*/
     function restoreScrollIfSaved() {
         try {
@@ -1045,7 +1035,8 @@
         /*{# true as "true" or "True", and 1.0, which JSON reads as 1, as "1.0". #}*/
         var named = new Map();
         if (parsed.some(function(v) { return typeof v === 'number' || typeof v === 'boolean'; })) {
-            _parseOptions(el, 'data-dbt-options').forEach(function(o) {
+            var noted = _parseOptions(el, 'data-dbt-unlisted').map(function(pair) { return pair[0]; });
+            _parseOptions(el, 'data-dbt-options').concat(noted).forEach(function(o) {
                 var word = o.toLowerCase();
                 named.set(word === 'true' || word === 'false' ? word === 'true' : Number(o), o);
             });
@@ -1092,15 +1083,17 @@
         return raw ? JSON.parse(raw) : [];
     }
 
-    /*{# What a value reads as: its label when the options carry labels, else #}*/
-    /*{# the value. Only text drawn goes through it; what is committed, matched #}*/
-    /*{# or keyed on stays the value. #}*/
+    /*{# What a value reads as: its label when the options carry labels, the #}*/
+    /*{# render's note when it is not one of them, else the value. Only text #}*/
+    /*{# drawn goes through it; what is committed, matched or keyed on stays #}*/
+    /*{# the value. #}*/
     function _optionText(el) {
         var labels = _parseOptions(el, 'data-dbt-option-labels');
         var byValue = new Map();
         _parseOptions(el, 'data-dbt-options').forEach(function(v, i) {
             if (i < labels.length) byValue.set(String(v), labels[i]);
         });
+        _parseOptions(el, 'data-dbt-unlisted').forEach(function(pair) { byValue.set(pair[0], pair[1]); });
         return function(value) {
             var text = String(value);
             return byValue.has(text) ? byValue.get(text) : text;
@@ -3085,7 +3078,6 @@
         if (scope.matches && scope.matches('[data-dbt-board]')) boards.unshift(scope);
         boards.forEach(function(board) {
             board.querySelectorAll('[data-dbt-fold-start]').forEach(_foldUnit);
-            board.querySelectorAll('[data-dbt-dropped]').forEach(dropStaleParams);
             bound += _bindIn(board);
             /*{# The affordance switch: a stylesheet rule under this class #}*/
             /*{# outranks the render's stroke="none" presentation attribute. #}*/

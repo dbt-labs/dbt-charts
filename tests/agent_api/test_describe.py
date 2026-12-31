@@ -835,6 +835,38 @@ class TestDescribeTemplates:
         assert result.errors[0].code == "ERR-CUSTOM-TEMPLATE"
         assert "templates/bad.svg.j2" in result.errors[0].message
 
+    @pytest.mark.parametrize(
+        ("header", "reason"),
+        [
+            (
+                "a0: &a0 [x, x, x, x, x, x, x, x, x, x]\n"
+                + "".join(
+                    f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 10) + "]\n"
+                    for i in range(1, 8)
+                )
+                + "description: *a7",
+                "aliases repeat",
+            ),
+            ("options: {n: {type: integer, default: " + "s" * 5000 + "}}", "expects"),
+        ],
+        ids=["an alias bomb", "a wrong default"],
+    )
+    def test_a_refused_header_does_not_echo_it(
+        self, tmp_path: Path, header: str, reason: str
+    ) -> None:
+        from dbt_charts.agent_api.describe import describe_paths
+
+        project = _template_project(tmp_path)
+        (tmp_path / "templates" / "bad.svg.j2").write_text(
+            f"{{#---\n{header}\n---#}}<g/>"
+        )
+
+        (result,) = describe_paths([Path("templates/bad.svg.j2")], project=project)
+
+        assert not result.success
+        assert reason in result.errors[0].message
+        assert len(result.errors[0].message) < 1000
+
     def test_board_describe_names_the_charts_template(self, tmp_path: Path) -> None:
         from dbt_charts.agent_api.describe import describe_board
 

@@ -711,7 +711,7 @@ pub fn band(
         Attrs::new().set("data-dbt-variables-static", "true"),
         drawn,
     );
-    let attrs = Attrs::new().set("data-dbt-variables", "true").set_if(controls.language.is_some(), "data-dbt-language", controls.language.clone().unwrap_or_default()).set_if(controls.dropped.is_some(), "data-dbt-dropped", controls.dropped.clone().unwrap_or_default());
+    let attrs = Attrs::new().set("data-dbt-variables", "true").set_if(controls.language.is_some(), "data-dbt-language", controls.language.clone().unwrap_or_default());
     let attrs = match reset {
         Some((words, _)) => attrs.set("data-dbt-reset-all-text", words).set_if(controls.reset_enabled, "data-dbt-reset-all-set", "true"),
         None => attrs,
@@ -907,6 +907,10 @@ fn control_group(
     if !control.option_counts.is_empty() {
         let pairs = control.option_counts.iter().map(|(n, text)| format!("[{n}, {}]", d3rs::py_str::json_string(text))).collect::<Vec<_>>().join(", ");
         attrs = attrs.set("data-dbt-option-counts", format!("[{pairs}]"));
+    }
+    if !control.unlisted.is_empty() {
+        let pairs = control.unlisted.iter().map(|(value, text)| format!("[{}, {}]", d3rs::py_str::json_string(value), d3rs::py_str::json_string(text))).collect::<Vec<_>>().join(", ");
+        attrs = attrs.set("data-dbt-unlisted", format!("[{pairs}]"));
     }
     attrs = attrs
         .set("data-dbt-x", px(x))

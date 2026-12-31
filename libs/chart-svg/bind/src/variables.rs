@@ -22,8 +22,8 @@ use board_model::ids::QueryId;
 use column_types::Dataset;
 use board_model::preset::{self, Kind, Preset};
 use board_model::style::variables::PresetsDisplay;
-use indexmap::IndexSet;
-use board_model::variable::{refine_options, DefaultValue, Enabled, InputType, OptionsQuery, StaticOptions, Variable, VariableQuery};
+use indexmap::{IndexMap, IndexSet};
+use board_model::variable::{bool_of, is_option, refine_options, DefaultValue, Enabled, InputType, OptionsQuery, Refinement, StaticOptions, Variable, VariableQuery};
 use std::collections::BTreeMap;
 use board_model::variable_value::{Atom, VariableValue};
 use pyrepr::float_repr;
@@ -34,7 +34,7 @@ use model_core::Engine;
 use crate::board::ChartStyles;
 use crate::run::RunResult;
 
-/// A chart's legend view lives in the variable `_dct_legend_<chart-id>` (`board_variables.py`'s
+/// A chart's legend view lives in the variable `_dct_legend_<chart-id>` (`engine_router.py`'s
 /// `LEGEND_VIEW_PREFIX`); a board's reset item clears it.
 pub const LEGEND_VIEW_PREFIX: &str = "_dct_legend_";
 
@@ -194,6 +194,8 @@ pub struct Control {
     /// Each option's count (`options.count_column`) as the number a count sort compares and the text the menu draws, aligned with
     /// `options`; empty unless the variable declares one and the board is live.
     pub option_counts: Vec<(i64, String)>,
+    /// Each held value that is not among the options, and the text it draws as ([`unlisted`]).
+    pub unlisted: IndexMap<String, String>,
     /// What a live calendar opens with; None for a control with no calendar, or a render no runtime opens.
     pub calendar: Option<Calendar>,
 }
@@ -217,9 +219,6 @@ pub struct Controls {
     /// The words the controls runtime prints itself, as the JSON `controls_language()` writes it: the page cannot fetch
     /// the catalog. Only a live board carries it.
     pub language: Option<String>,
-    /// The variables the host dropped as outside their refreshed options, as a JSON list of names: the runtime takes
-    /// them out of the page URL. Only a live board that dropped one carries it.
-    pub dropped: Option<String>,
     /// The board is drawn for a page that runs the variables runtime (`RenderEnv::interactive_controls`), which overlays
     /// the fields and folds the strip. An export has neither: it reads the filters out in one line.
     pub live: bool,
@@ -319,15 +318,10 @@ pub fn controls(context: &Context, drawn: &Drawn, run: &RunResult, style: &Style
             .iter()
             .any(|name| name.starts_with(LEGEND_VIEW_PREFIX));
     let language = if run.env.interactive_controls { Some(controls_language()?) } else { None };
-    let dropped = (run.env.interactive_controls && !run.dropped.is_empty()).then(|| {
-        let names: Vec<String> = run.dropped.iter().map(|name| d3rs::py_str::json_string(name)).collect();
-        format!("[{}]", names.join(", "))
-    });
     Ok(Controls {
         list,
         reset_enabled,
         language,
-        dropped,
         live: run.env.interactive_controls,
     })
 }
@@ -370,16 +364,9 @@ fn control(context: &Context,
         }),
         _ => None,
     };
-    // `_refine`: a select whose input was left to detection draws as the control its option values call for.
     let mut refined_slider = None;
-    let refined = match (styles.input_auto_detected.contains(name), variable.static_options()) {
-        (false, _) => None,
-        (true, Some(statics)) => statics.refined(),
-        (true, None) => options.as_deref().and_then(refine_options),
-    };
-    let widget = match refined {
-        // A slider always holds a value, so options a query answers stay a select, where "All" can mean no bound.
-        Some(refined) if refined.input == InputType::Slider && (options_queried(variable) || variable.options.as_ref().is_some_and(|o| o.query.is_some())) => widget,
+    let auto_detected = styles.input_auto_detected.contains(name);
+    let widget = match options.as_deref().and_then(|options| refinement(variable, auto_detected, options)) {
         Some(refined) => {
             refined_slider = refined.slider;
             match refined.input {
@@ -451,7 +438,11 @@ fn control(context: &Context,
         Vec::new()
     };
     let labels = option_labels(variable);
-    let shown = |value: String| labels.get(&value).cloned().unwrap_or(value);
+    let unlisted = match widget {
+        Widget::Select | Widget::Radio | Widget::Multiselect => unlisted(name, variable, auto_detected, run, &styles.root_queries)?,
+        _ => IndexMap::new(),
+    };
+    let shown = |value: String| labels.get(&value).or_else(|| unlisted.get(&value)).cloned().unwrap_or(value);
     let mut control = Control {
         name: name.to_string(),
         elsewhere: elsewhere_listed || styles.imported_variables.contains(name),
@@ -471,6 +462,7 @@ fn control(context: &Context,
         option_labels: if labels.is_empty() { Vec::new() } else { option_list.iter().cloned().map(shown).collect() },
         options: option_list,
         option_counts: if run.env.interactive_controls { option_counts } else { Vec::new() },
+        unlisted: unlisted.clone(),
         calendar: None,
     };
     match widget {
@@ -543,8 +535,9 @@ fn control(context: &Context,
             let statics = variable.static_options();
             if widget == Widget::Radio {
                 // `_segments`: a radio draws buttons with static options and a field otherwise, and
-                // `_refine` leaves it as it is whatever its options are.
-                if let Some(statics) = statics {
+                // `_refine` leaves it as it is whatever its options are. No button reads a value outside
+                // the options, so one is drawn as the field, which does.
+                if let Some(statics) = statics.filter(|_| unlisted.is_empty()) {
                     let options = statics.spelled();
                     let chosen = if blank { None } else { Some(held_text(variable, current.expect("not blank"))) };
                     let mut seen = std::collections::BTreeSet::new();
@@ -1057,7 +1050,8 @@ fn query_option_counts(context: &Context, name: &str, variable: &Variable, run: 
 
 /// What variable `name` adds to the filters of a chart with nothing to show: the text its control displays for the value it
 /// holds, or `None` when the variable is unset or holds its default (no filter). A scalar widget handed a list is refused.
-pub fn filter_text(context: &Context, name: &str, variable: &Variable, run: &RunResult) -> Result<Option<String>, Diagnostic> {
+/// `auto_detected` as [`ChartStyles::input_auto_detected`] holds it.
+pub fn filter_text(context: &Context, name: &str, variable: &Variable, auto_detected: bool, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Result<Option<String>, Diagnostic> {
     let Engine::Value(input) = &variable.input else {
         return Err(diag::err_internal(format!("variable `{name}` reached the empty filters with `input: auto`, which compile settles")));
     };
@@ -1071,7 +1065,7 @@ pub fn filter_text(context: &Context, name: &str, variable: &Variable, run: &Run
         if chosen.is_empty() || chosen.iter().map(member_text).collect::<Vec<_>>() == default_members(variable.default.as_ref()) {
             return Ok(None);
         }
-        let labels = option_labels(variable);
+        let labels = drawn_texts(name, variable, auto_detected, run, queries)?;
         return Ok(Some(chosen.iter().map(|member| member_option_text(variable, member)).map(|value| labels.get(&value).cloned().unwrap_or(value)).collect::<Vec<_>>().join(", ")));
     }
     let placeholder = variable.placeholder.as_deref().filter(|p| !p.is_empty());
@@ -1127,7 +1121,7 @@ pub fn filter_text(context: &Context, name: &str, variable: &Variable, run: &Run
         InputType::Date | InputType::Datepicker => date_label(context, &text_of(atom))?,
         InputType::Select | InputType::Radio => {
             let value = held_text(variable, atom);
-            option_labels(variable).get(&value).cloned().unwrap_or(value)
+            drawn_texts(name, variable, auto_detected, run, queries)?.get(&value).cloned().unwrap_or(value)
         }
         _ => text_of(atom),
     }))
@@ -1145,9 +1139,69 @@ fn held_text(variable: &Variable, atom: &Atom) -> String {
     text_of(atom)
 }
 
+/// `_refine`: the control the option values of a select whose input was left to detection call for.
+fn refinement(variable: &Variable, auto_detected: bool, options: &[String]) -> Option<Refinement> {
+    if !auto_detected {
+        return None;
+    }
+    let refined = variable.static_options().map_or_else(|| refine_options(options), StaticOptions::refined)?;
+    // A slider always holds a value, so options a query answers stay a select, where "All" can mean no bound.
+    let queried = options_queried(variable) || variable.options.as_ref().is_some_and(|o| o.query.is_some());
+    (refined.input != InputType::Slider || !queried).then_some(refined)
+}
+
 /// The labels of `variable`'s written-out options, by value.
-fn option_labels(variable: &Variable) -> indexmap::IndexMap<String, String> {
+fn option_labels(variable: &Variable) -> IndexMap<String, String> {
     variable.static_options().map(StaticOptions::labels).unwrap_or_default()
+}
+
+/// The values of choice variable `name` that draw as other text: a labeled option's label, and a held value's note.
+fn drawn_texts(name: &str, variable: &Variable, auto_detected: bool, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Result<IndexMap<String, String>, Diagnostic> {
+    let mut texts = unlisted(name, variable, auto_detected, run, queries)?;
+    texts.extend(option_labels(variable));
+    Ok(texts)
+}
+
+/// Each value the caller set choice variable `name` to that is neither one of its options nor its default, and the text it
+/// draws as: the value, noted as not in the list. It still filters. A select that draws as a calendar, a checkbox or a slider
+/// shows no list.
+fn unlisted(name: &str, variable: &Variable, auto_detected: bool, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Result<IndexMap<String, String>, Diagnostic> {
+    if !run.overridden.contains(name) {
+        return Ok(IndexMap::new());
+    }
+    let Some(mut listed) = whole_options(name, variable, run, queries) else { return Ok(IndexMap::new()) };
+    if refinement(variable, auto_detected, &listed).is_some() {
+        return Ok(IndexMap::new());
+    }
+    listed.extend(default_members(variable.default.as_ref()));
+    // A boolean column's options are `True` and `False`, and a link writes `true`.
+    let booleans = variable.static_options().is_none() && query_option_cells(name, variable, run, queries)?.iter().any(|cell| cell.is_boolean());
+    let as_option = |value: &str| match bool_of(value).filter(|_| booleans) {
+        Some(on) => is_option(&listed, &text_of(&Atom::Bool(on))),
+        None => is_option(&listed, value),
+    };
+    selection(run.variables.get(name))
+        .iter()
+        .map(|member| member_option_text(variable, member))
+        .filter(|value| !as_option(value))
+        .map(|value| {
+            let noted = tr("controls.not_in_list", None, &[("value", &value)]).map_err(diag::err_internal)?;
+            Ok((value, noted))
+        })
+        .collect()
+}
+
+/// Every option of choice variable `name`; None when it declares none, when its options query failed (its control's error) or
+/// never ran (it draws no control), and when a fetch limit cut the rows, where a value outside them may be past the cut.
+fn whole_options(name: &str, variable: &Variable, run: &RunResult, queries: &BTreeMap<String, QueryId>) -> Option<Vec<String>> {
+    if let Some(statics) = variable.static_options() {
+        return Some(statics.spelled());
+    }
+    let (key, _) = option_rows(name, variable, run, queries).ok()??;
+    if run.truncations.contains_key(queries.get(&key)?) {
+        return None;
+    }
+    query_option_values(name, variable, run, queries).ok()
 }
 
 /// A multiselect default as the members it chooses, as text: unset, blank text or `null` choose none.

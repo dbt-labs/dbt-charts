@@ -11,14 +11,18 @@ reads, which the board itself knows, and a manifest dependency would tie this to
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import re
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 import sqlglot
 from sqlglot import exp
 from sqlglot.errors import SqlglotError
 
 from dbt_charts.core.engine.host_facts import HostQuery
+from dbt_charts.core.execute.plan_reader import local_name
+from dbt_charts.core.query.refs import QUERY_EMBED_RE
 from dbt_charts.core.query.sql_guard import (
     SKELETON_PLACEHOLDER_PREFIX,
     UnparseableSqlError,
@@ -27,11 +31,20 @@ from dbt_charts.core.query.sql_guard import (
     source_dialect,
     sqlglot_dialect,
 )
+from dbt_charts.core.template.jinja import dependencies_first, query_dependencies
 
 # A relation part carrying the skeleton's placeholder prefix is Jinja in a
 # position that decides which relation is read — the one place this module
 # must not guess.
 _JINJA_PREFIX = SKELETON_PLACEHOLDER_PREFIX
+
+# The table name `{{ queries.x }}` is read as while one query's own text is
+# parsed. The embedded query's reads come from its own entry.
+_EMBED_PREFIX = "__dct_embed_"
+
+
+_Part = Literal["name", "schema", "database"]
+_PLAIN_IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
 @dataclass(frozen=True)
@@ -47,6 +60,25 @@ class Relation:
     name: str
     schema: str | None = None
     database: str | None = None
+    # The parts the warehouse must match exactly as written, folding no case.
+    quoted: frozenset[_Part] = frozenset()
+
+    def spelled(self, quote: Callable[[str], str]) -> str:
+        """The name as SQL. A plain identifier the board left unquoted goes bare,
+        so the warehouse folds its case as in the board's own query; every other
+        part is quoted."""
+        parts: dict[_Part, str | None] = {
+            "database": self.database,
+            "schema": self.schema,
+            "name": self.name,
+        }
+        return ".".join(
+            part
+            if field not in self.quoted and _PLAIN_IDENTIFIER.fullmatch(part)
+            else quote(part)
+            for field, part in parts.items()
+            if part
+        )
 
 
 @dataclass(frozen=True)
@@ -63,27 +95,87 @@ class BoardRelations:
 
 
 def relations_read_by_facts(
-    queries: Mapping[str, HostQuery], source_type: str | None
+    queries: Mapping[str, HostQuery],
+    source_type: str | None,
+    only: Collection[str] | None = None,
 ) -> BoardRelations:
     """The relations the engine's host facts show the board reads.
 
-    *queries* is keyed as the caller wants undetermined queries named, and
-    *source_type* is the ``type`` of the source they run on: SQL is read in its
-    dialect, so that BigQuery's backticked ``project.dataset.table`` parses.
+    *queries* is the board's queries as the host facts key them, and *only* the
+    keys to report on (None for all): the rest are there for a
+    ``{{ queries.x }}`` to resolve against. Undetermined queries are named by
+    key. *source_type* is the ``type`` of the source the reported queries run
+    on: SQL is read in its dialect, so that BigQuery's backticked
+    ``project.dataset.table`` parses.
+
+    A query that embeds another runs the embedded SQL itself, so it reads what
+    the embedded query reads. It is undetermined when the embedded query is, or
+    when the facts lack it.
     """
     dialect = sqlglot_dialect(source_dialect(source_type))
+    # A query embeds the queries of its own file, by the names its SQL spells.
+    files: dict[str, dict[str, HostQuery]] = {}
+    for key, query in queries.items():
+        files.setdefault(key.removesuffix(local_name(key)), {})[local_name(key)] = query
+    embeds = {
+        file + name: [file + embedded for embedded in names]
+        for file, registry in files.items()
+        for name, names in query_dependencies(registry).items()
+    }
+
     found: set[Relation] = set()
     undetermined: list[str] = []
-    for name, query in queries.items():
+    reads: dict[str, _ChainRead | None] = {}
+    reported = queries if only is None else only
+    # Leaves first, so a query's embeds are read before it. A query in a cycle,
+    # or one embedding a name the facts lack, finds an embed unread.
+    for key in dependencies_first(embeds, reported):
+        query = queries[key]
+        if query["type"] == "sql":
+            own = _sql_query_relations(query["setup_sql"], query["sql"], dialect)
+            reads[key] = (
+                None
+                if own is None
+                else _chain_read(own, [reads.get(e) for e in embeds[key]])
+            )
+    for key in reported:
+        query = queries[key]
         if query["type"] == "schema":
             found.update(schema_relations(query["schema"], query["table"]))
         elif query["type"] == "sql":
-            parsed = _sql_query_relations(query["setup_sql"], query["sql"], dialect)
-            if parsed is None:
-                undetermined.append(name)
+            read = reads[key]
+            if read is None:
+                undetermined.append(key)
             else:
-                found.update(parsed)
+                found.update(read.relations)
     return BoardRelations(frozenset(found), tuple(sorted(undetermined)))
+
+
+def _chain_read(own: _OwnRead, embedded: list[_ChainRead | None]) -> _ChainRead | None:
+    """*own* with what each query it embeds reads, or None when one is unread."""
+    relations = set(own.relations)
+    created = set(own.created)
+    for read in embedded:
+        # Inside this query's statement, a bare name the embedded SQL reads
+        # could be this query's CTE of that name or the table.
+        if read is None or any(
+            _is_bare(r) and r.name.casefold() in own.ctes for r in read.relations
+        ):
+            return None
+        relations |= read.relations
+        created |= read.created
+    # A temp created by setup_sql is not a warehouse relation. Every
+    # `setup_sql` down the chain runs on the one connection first, so a temp
+    # any of them creates is a temp to all of them — subtract at the end so
+    # order of appearance cannot matter. By bare name only, like the CTE
+    # gate: a qualified `analytics.orders` is a real relation even when a
+    # temp happens to share its name.
+    return _ChainRead(
+        frozenset(
+            r for r in relations if not (_is_bare(r) and r.name.casefold() in created)
+        ),
+        frozenset(created),
+    )
 
 
 def schema_relations(schema: str | None, table: str | None) -> set[Relation]:
@@ -92,13 +184,40 @@ def schema_relations(schema: str | None, table: str | None) -> set[Relation]:
     Without a `table` it is an introspection listing (every table in a schema, or
     every schema), which lists the schema rather than reading a relation.
     """
-    return {Relation(name=table, schema=schema)} if table else set()
+    if not table:
+        return set()
+    # The board looks these up exactly as written, folding no case.
+    return {Relation(name=table, schema=schema, quoted=frozenset({"name", "schema"}))}
+
+
+@dataclass(frozen=True)
+class _OwnRead:
+    """What one query's own text reads: its relations, temps included, and the
+    names it defines itself, casefolded: the temps its `setup_sql` creates and
+    its CTEs."""
+
+    relations: frozenset[Relation]
+    created: frozenset[str]
+    ctes: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ChainRead:
+    """What a query reads with every query it embeds, and the temps their
+    `setup_sql` creates between them."""
+
+    relations: frozenset[Relation]
+    created: frozenset[str]
+
+
+def _is_bare(relation: Relation) -> bool:
+    return relation.schema is None and relation.database is None
 
 
 def _sql_query_relations(
     setup_sql: str | None, sql: str, dialect: str | None
-) -> set[Relation] | None:
-    """Relations the query reads, or None when they cannot be determined.
+) -> _OwnRead | None:
+    """What the query's own text reads, or None when it cannot be determined.
 
     `setup_sql` runs on the same connection immediately before `sql`, and may
     create temporary views over real relations (`validate_setup_sql` accepts
@@ -107,27 +226,36 @@ def _sql_query_relations(
     relation no credential can ever be granted.
     """
     created: set[str] = set()
+    ctes: set[str] = set()
     relations: set[Relation] = set()
 
     for statement_sql in (setup_sql, sql):
         if not statement_sql:
             continue
-        parsed = _sql_relations(statement_sql, created, dialect)
+        parsed = _sql_relations(
+            QUERY_EMBED_RE.sub(rf"{_EMBED_PREFIX}\1 AS \1", statement_sql),
+            created,
+            ctes,
+            dialect,
+        )
         if parsed is None:
             return None
         relations.update(parsed)
 
-    # A temp created by setup_sql is not a warehouse relation, and may be read by
-    # either statement — subtract at the end so order of appearance cannot matter.
-    # By bare name only, like the CTE gate: a qualified `analytics.orders` is a
-    # real relation even when a temp happens to share its name.
-    return {
-        r
-        for r in relations
-        if not (
-            r.schema is None and r.database is None and r.name.casefold() in created
-        )
-    }
+    # An embed is read only where `sql` names it and it parsed as a bare table.
+    # Anywhere else the query was not understood.
+    embed_tables = {r for r in relations if r.name.startswith(_EMBED_PREFIX)}
+    if {
+        (r.name.removeprefix(_EMBED_PREFIX), r.schema, r.database) for r in embed_tables
+    } != {(name, None, None) for name in QUERY_EMBED_RE.findall(sql)}:
+        return None
+    relations -= embed_tables
+
+    return _OwnRead(
+        relations=frozenset(relations),
+        created=frozenset(created),
+        ctes=frozenset(ctes),
+    )
 
 
 def _placeholder_decides_a_read(tree: exp.Expression) -> bool:
@@ -186,12 +314,13 @@ def _under_a_table(node: exp.Expression) -> bool:
 
 
 def _sql_relations(
-    sql: str, created: set[str], dialect: str | None
+    sql: str, created: set[str], ctes: set[str], dialect: str | None
 ) -> set[Relation] | None:
     """Relations read by *sql*, or None when it cannot be determined.
 
     Records any relation *sql* creates into *created*, so a caller can subtract
-    session-local temporaries the same way CTE aliases are subtracted.
+    session-local temporaries the same way CTE aliases are subtracted, and its
+    CTE aliases into *ctes*.
 
     None means "this query was not understood" and must not be conflated with an
     empty set: an empty set reads as "nothing to check", which would pass a
@@ -252,6 +381,7 @@ def _sql_relations(
         # CTE-bearing board reports a phantom relation whose probe fails against
         # a name that was never in the warehouse.
         cte_aliases = {cte.alias.casefold() for cte in tree_expr.find_all(exp.CTE)}
+        ctes.update(cte_aliases)
         for table in tree_expr.find_all(exp.Table):
             # sqlglot fills the two qualifier slots from the first two dots and
             # folds every remaining part into `this` as a Dot, whose `name` is
@@ -273,7 +403,20 @@ def _sql_relations(
             # Only an *unqualified* name can be a CTE reference. Subtracting by
             # bare name would also drop `analytics.orders` from a query whose CTE
             # happens to be called `orders`.
-            if schema is None and database is None and name.casefold() in cte_aliases:
+            parts: tuple[tuple[_Part, exp.Expression | None], ...] = (
+                ("name", table.this),
+                ("schema", table.args.get("db")),
+                ("database", table.args.get("catalog")),
+            )
+            quoted: frozenset[_Part] = frozenset(
+                field
+                for field, part in parts
+                if isinstance(part, exp.Identifier) and part.quoted
+            )
+            relation = Relation(
+                name=name, schema=schema, database=database, quoted=quoted
+            )
+            if _is_bare(relation) and name.casefold() in cte_aliases:
                 continue
-            relations.add(Relation(name=name, schema=schema, database=database))
+            relations.add(relation)
     return relations

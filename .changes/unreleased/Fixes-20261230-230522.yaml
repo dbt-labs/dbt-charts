@@ -1,0 +1,3 @@
+kind: Fixes
+body: 'A dropdown value outside its options list still filters a live board and reads `Ontario (not in list)`, instead of being dropped and drawing unfiltered numbers; `dct render` accepts one past a row limit.'
+time: 2026-12-30T23:05:22.856055266Z

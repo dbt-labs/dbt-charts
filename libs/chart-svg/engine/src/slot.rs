@@ -956,8 +956,8 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
             }
             let geometry = board_geometry(self.facts.pane_style(&pane.id)?)?;
             let frame = HeaderFrame::nested(&geometry, self.slots.card_gap()?, has_items, self.slots.opens_with_text(at), self.slots.title_kind(at, false)?, TitleShift::default(), HeaderPath::Root);
-            let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None, live: true };
-            let header = Header::of(&Words { title, text, total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, controls.unwrap_or(&none), content_width, None, HeaderProse { plan: prose.get(at), pictures: self.pictures, scope: &mut mdsvg::StyleScope::default() })?;
+            let none = Controls { list: Vec::new(), reset_enabled: false, language: None, live: true };
+            let header = Header::of(&Words { title, text, total: pane.total, trusted_raw: prose::trusts_raw_html(pane.body) }, &frame, self.book, controls.unwrap_or(&none), content_width, None, HeaderProse { plan: prose.get(at), pictures: self.pictures, scope: &mut mdsvg::StyleScope::default(), heading_ids: &mut Default::default() })?;
             return Ok(NestedBand { band: header.band(), title: Title::None });
         }
         let Some(body) = self.slots.boards.get(at) else { return Ok(NestedBand::NONE) };
@@ -974,8 +974,8 @@ impl<F: EngineFacts> Facts for Adapter<'_, '_, F> {
         let kind = self.slots.title_kind(at, false)?;
         let total = total_style(body)?;
         let frame = HeaderFrame::nested(&geometry, self.slots.card_gap()?, has_items, self.slots.opens_with_text(at), kind, TitleShift::default(), HeaderPath::Root);
-        let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None, live: true };
-        let header = Header::of(&Words { title: title_text(body), text: prose::board_text(body), total, trusted_raw: prose::trusts_raw_html(body) }, &frame, self.book, controls.unwrap_or(&none), content_width, Some(MEASURE_ONLY_CANVAS), HeaderProse { plan: prose.get(at), pictures: self.pictures, scope: &mut mdsvg::StyleScope::default() })?;
+        let none = Controls { list: Vec::new(), reset_enabled: false, language: None, live: true };
+        let header = Header::of(&Words { title: title_text(body), text: prose::board_text(body), total, trusted_raw: prose::trusts_raw_html(body) }, &frame, self.book, controls.unwrap_or(&none), content_width, Some(MEASURE_ONLY_CANVAS), HeaderProse { plan: prose.get(at), pictures: self.pictures, scope: &mut mdsvg::StyleScope::default(), heading_ids: &mut Default::default() })?;
         let title = match title_text(body) {
             // A title that shares a band with its controls sizes itself and is not aligned.
             Some(_) if header.inline => Title::None,

@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Tümünü göster",
   "controls.show_only_selected": "Yalnızca seçilenleri göster ({n})",
+  "controls.not_in_list": "{value} (listede yok)",
   "controls.options_truncated": "{total} değerden {shown} tanesi gösteriliyor. Daha fazlası için arayın.",
   "controls.rows_shown": "{total} satırın {shown} tanesi",
   "controls.clear_filters": "× Filtreleri temizle",

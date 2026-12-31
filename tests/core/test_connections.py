@@ -446,8 +446,8 @@ def test_probe_never_raises_on_a_driver_error(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     ("relation", "expected"),
     [
-        (Relation(name="orders"), "`my-proj`.`analytics`.`orders`"),
-        (Relation(name="orders", schema="raw"), "`raw`.`orders`"),
+        (Relation(name="orders"), "`my-proj`.analytics.orders"),
+        (Relation(name="orders", schema="raw"), "raw.orders"),
     ],
 )
 def test_a_bigquery_probe_resolves_a_bare_name_in_the_default_dataset(
@@ -500,8 +500,10 @@ def column_granted_pg(
     with _pg_connect(pg_cluster, "probe_wh") as con:
         con.execute("CREATE SCHEMA analytics")
         con.execute("CREATE TABLE analytics.orders (id INTEGER, secret TEXT)")
+        con.execute('CREATE TABLE analytics."Mixed" (id INTEGER)')
         con.execute(f"GRANT USAGE ON SCHEMA analytics TO {', '.join(roles)}")
         con.execute("GRANT SELECT (id) ON analytics.orders TO probe_id_only")
+        con.execute('GRANT SELECT ON analytics."Mixed" TO probe_id_only')
 
     def _as(role: str) -> PostgresSourceConfig:
         return PostgresSourceConfig(
@@ -530,6 +532,27 @@ class TestProbeUnderColumnGrants:
             column_granted_pg("probe_id_only"),
             Relation(name="orders", schema="analytics"),
         ) == (True, "")
+
+    def test_a_name_is_folded_as_the_boards_query_would_fold_it(
+        self, column_granted_pg: Callable[[str], PostgresSourceConfig]
+    ) -> None:
+        assert probe_relation_readability(
+            column_granted_pg("probe_id_only"),
+            Relation(name="Orders", schema="ANALYTICS"),
+        ) == (True, "")
+
+    def test_a_name_the_board_quoted_keeps_its_case(
+        self, column_granted_pg: Callable[[str], PostgresSourceConfig]
+    ) -> None:
+        source_config = column_granted_pg("probe_id_only")
+        quoted = Relation(name="Mixed", schema="analytics", quoted=frozenset({"name"}))
+
+        assert probe_relation_readability(source_config, quoted) == (True, "")
+        success, message = probe_relation_readability(
+            source_config, Relation(name="Mixed", schema="analytics")
+        )
+        assert success is False
+        assert 'relation "analytics.mixed" does not exist' in message
 
     def test_no_grant_still_reads_as_unreadable(
         self, column_granted_pg: Callable[[str], PostgresSourceConfig]

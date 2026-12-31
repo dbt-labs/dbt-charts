@@ -155,7 +155,7 @@ def controls_language() -> dict[str, str]:
 
 @cache
 def page_runtime_source() -> str:
-    """The board runtimes that need no host (the English controls words, the calendar, chart hover, then table scroll, sort/filter/paging and the reveal card) as JS.
+    """The board runtimes that need no host (the English controls words, the calendar, chart hover, then table scroll, sort/filter/paging, the reveal card and heading links) as JS.
 
     Everything a page can do with the board it already holds: a static HTML
     export ships exactly this. Strips the ``/*{# ... #}*/``-fenced comments,
@@ -172,6 +172,7 @@ def page_runtime_source() -> str:
             strip_js_comments(_read_script("table_scroll.js")),
             strip_js_comments(_read_script("table_runtime.js")),
             strip_js_comments(_read_script("reveal_card.js")),
+            strip_js_comments(_read_script("heading_anchors.js")),
         ]
     )
 

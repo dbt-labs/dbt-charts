@@ -631,21 +631,6 @@ def render_dashboard(
             else None
         )
 
-    def plan_job() -> Planned:
-        return plan_for_board(
-            board,
-            project,
-            variables,
-            _builtin_variables,
-            clock(),
-            strict_variables,
-            format not in EVERY_TAB_FORMATS,
-            only_charts=[chart] if chart is not None else only_charts,
-            sources=env_sources(env),
-            markdown_metadata_table=markdown_metadata_table,
-            focus=_focus(chart, item),
-        )
-
     # The engine's compile findings come with its plan, which is not in until the try below.
     compile_active: list[Diagnostic] = []
     compile_suppressed: list[Diagnostic] = []
@@ -656,7 +641,19 @@ def render_dashboard(
     ledger = Ledger()
     try:
         try:
-            planned = plan_job()
+            planned = plan_for_board(
+                board,
+                project,
+                variables,
+                _builtin_variables,
+                clock(),
+                strict_variables,
+                format not in EVERY_TAB_FORMATS,
+                only_charts=[chart] if chart is not None else only_charts,
+                sources=env_sources(env),
+                markdown_metadata_table=markdown_metadata_table,
+                focus=_focus(chart, item),
+            )
         except _engine.CompileError as refusal:
             return _refused(
                 refusal,
@@ -675,20 +672,17 @@ def render_dashboard(
             _warnings_ignore,
         )
 
-        def context_of(planned: Planned) -> ExecContext:
-            # A stored board's file slug goes on every cache entry it writes.
-            return make_context(
-                planned,
-                env,
-                use_cache=use_cache,
-                result_cache=result_cache,
-                clock=clock,
-                board_slug=board_identity(file_path.relpath)
-                if file_path is not None
-                else None,
-            )
-
-        ctx = context_of(planned)
+        # A stored board's file slug goes on every cache entry it writes.
+        ctx = make_context(
+            planned,
+            env,
+            use_cache=use_cache,
+            result_cache=result_cache,
+            clock=clock,
+            board_slug=board_identity(file_path.relpath)
+            if file_path is not None
+            else None,
+        )
         # Category colors rank on the board's default view, so a filtered render
         # needs its plan under the defaults too.
         default_view_ctx: ExecContext | None = None
@@ -717,49 +711,31 @@ def render_dashboard(
         if link_context is not None:
             render_options["link_context"] = link_context
         _t_execute_start = time.perf_counter()
-        dropped: list[str] = []
-        while True:
-            # The style's expressions compile again with the run's values, which can refuse.
-            try:
-                with image_scope(project):
-                    render_result = render(
-                        ctx,
-                        ledger,
-                        format=format,
-                        variables=variables
-                        or {},  # type-state: silent_fallback — no values is an empty mapping, not masked bad input
-                        ignore_codes=ignore_codes,
-                        builtin_variables=_builtin_variables,
-                        max_workers=max_workers,
-                        warnings_ignore=_warnings_ignore,
-                        max_rows_per_query=max_rows_per_query,
-                        strict_variables=strict_variables,
-                        default_view_ctx=default_view_ctx,
-                        dropped=frozenset(dropped),
-                        **render_options,
-                    )
-            except _engine.CompileError as refusal:
-                return _refused(
-                    refusal,
-                    None if file_path is None else file_path.relpath,
-                    ignore_codes,
-                    _warnings_ignore,
+        # The style's expressions compile again with the run's values, which can refuse.
+        try:
+            with image_scope(project):
+                render_result = render(
+                    ctx,
+                    ledger,
+                    format=format,
+                    variables=variables
+                    or {},  # type-state: silent_fallback — no values is an empty mapping, not masked bad input
+                    ignore_codes=ignore_codes,
+                    builtin_variables=_builtin_variables,
+                    max_workers=max_workers,
+                    warnings_ignore=_warnings_ignore,
+                    max_rows_per_query=max_rows_per_query,
+                    strict_variables=strict_variables,
+                    default_view_ctx=default_view_ctx,
+                    **render_options,
                 )
-            stale = render_result.stale_variable
-            if stale is None:
-                break
-            # Each pass drops one value the caller set, so the loop ends. The
-            # plan is redrawn without it, and a fresh ledger keeps no row read
-            # under it.
-            dropped.append(stale)
-            kept = (
-                variables
-                or {}  # type-state: silent_fallback — a stale value implies values were set
+        except _engine.CompileError as refusal:
+            return _refused(
+                refusal,
+                None if file_path is None else file_path.relpath,
+                ignore_codes,
+                _warnings_ignore,
             )
-            variables = {name: value for name, value in kept.items() if name != stale}
-            planned = plan_job()
-            ctx = context_of(planned)
-            ledger = Ledger()
         _t_done = time.perf_counter()
         # Render-side diagnostics (a chart runtime error's path, a from-query warning's
         # queries.<name> path, ...) are located by the engine's compile of the board file.

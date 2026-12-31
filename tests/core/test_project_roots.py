@@ -235,3 +235,23 @@ def test_resolve_dbt_project_dir_defaults_to_sibling_when_no_config(
     tmp_path: Path,
 ) -> None:
     assert resolve_dbt_project_dir(tmp_path, None) == tmp_path
+
+
+def test_implicit_dbt_source_refuses_an_alias_bomb_and_echoes_short() -> None:
+    levels = ["a0: &a0 [" + ", ".join(["x"] * 10) + "]"]
+    levels += [
+        f"a{i}: &a{i} [" + ", ".join([f"*a{i - 1}"] * 10) + "]" for i in range(1, 8)
+    ]
+    text = "\n".join(["name: x", *levels, "profile: *a7"]) + "\n"
+
+    with pytest.raises(CompilationError, match="aliases repeat") as exc_info:
+        implicit_dbt_source({}, text)
+    assert len(str(exc_info.value)) < 2000
+
+
+def test_a_refused_profile_is_echoed_short() -> None:
+    text = "profile: [" + ", ".join(["x" * 100] * 1000) + "]\n"
+
+    with pytest.raises(CompilationError, match="non-empty string") as exc_info:
+        implicit_dbt_source({}, text)
+    assert len(str(exc_info.value)) < 2000

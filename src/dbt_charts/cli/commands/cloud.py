@@ -3983,7 +3983,8 @@ def _print_comments(result: CommentList) -> None:
     for thread in result.threads:
         state = f"resolved by {thread.resolved_by}" if thread.resolved_at else "open"
         where = "detached" if thread.detached else thread.anchor.owner_label
-        typer.echo(f'{thread.id}  {state}  "{thread.anchor.quote}" in {where}')
+        quote = f'"{thread.anchor.quote}" ' if thread.anchor.quote else ""
+        typer.echo(f"{thread.id}  {state}  {quote}in {where}")
         for comment in [thread, *thread.replies]:
             who = (
                 "Wizard"

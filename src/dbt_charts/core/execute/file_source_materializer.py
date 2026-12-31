@@ -9,7 +9,7 @@ import json
 import re
 import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from pathlib import Path  # noqa: TID251 — scratch files for DuckDB's readers
 from typing import TYPE_CHECKING, Any, TypeAlias
@@ -57,6 +57,28 @@ if TYPE_CHECKING:
 _JsonRow: TypeAlias = dict[str, Any]
 _FileSource = CsvSourceConfig | JsonSourceConfig | ParquetSourceConfig
 _BYTES_PER_MB = 1_000_000
+# Bytes one value of each fixed-width DuckDB type holds, by the first word of its
+# name ("TIMESTAMP WITH TIME ZONE", "TIME_NS"). Every other type is measured.
+_TYPE_BYTES = {
+    "BOOLEAN": 1,
+    "TINYINT": 1,
+    "UTINYINT": 1,
+    "SMALLINT": 2,
+    "USMALLINT": 2,
+    "INTEGER": 4,
+    "UINTEGER": 4,
+    "FLOAT": 4,
+    "DATE": 4,
+    "BIGINT": 8,
+    "UBIGINT": 8,
+    "DOUBLE": 8,
+    "TIME": 8,
+    "TIMESTAMP": 8,
+    "HUGEINT": 16,
+    "UHUGEINT": 16,
+    "INTERVAL": 16,
+    "UUID": 16,
+}
 
 
 def _bindable_value(
@@ -132,13 +154,39 @@ class FileSourceMaterializer:
         self._conn: duckdb.DuckDBPyConnection | None = None
         self._loaded: dict[tuple[str, str], str] = {}
 
+    def _memory_config(self) -> dict[str, str | bool | int | float | list[str]]:
+        """DuckDB settings for the host's memory bound, if it sets one. Nothing
+        spills to disk past it: the load or query fails."""
+        limit = self._project.file_source_memory_limit
+        if limit is None:
+            return {}
+        return {"memory_limit": limit, "temp_directory": ""}
+
+    @contextlib.contextmanager
+    def _reporting_out_of_memory(self) -> Generator[None]:
+        import duckdb
+
+        try:
+            yield
+        except duckdb.OutOfMemoryException as exc:
+            limit = self._project.file_source_memory_limit
+            if limit is None:
+                raise
+            # Not a code a render caches as the statement's verdict: the other
+            # tables loaded on this connection count toward the limit too.
+            raise QueryError(
+                f"This board's file sources together need more than the {limit} "
+                "of memory a query may use. Load fewer rows or columns, or aggregate the files first.",
+                code=ERR_FILE_SOURCE_TOO_LARGE,
+            ) from exc
+
     def _connection(self) -> duckdb.DuckDBPyConnection:
         if self._conn is None:
             import duckdb
 
             self._conn = duckdb.connect(
                 ":memory:",
-                config={"enable_external_access": "false"},
+                config={"enable_external_access": "false", **self._memory_config()},
             )
         return self._conn
 
@@ -223,7 +271,9 @@ class FileSourceMaterializer:
         else:
             resolved_sql, resolved_params = sql, params
 
-        with self._lock:
+        import duckdb
+
+        with self._lock, self._reporting_out_of_memory():
             conn = self._connection()
             conn.execute("SET TimeZone = ?", [time_zone])
             for table_name, version, relpaths in table_specs:
@@ -250,6 +300,11 @@ class FileSourceMaterializer:
             except DbtChartsError:
                 raise
             except Exception as exc:  # noqa: BLE001 — DuckDB exposes many execution exception classes at this boundary
+                if (
+                    isinstance(exc, duckdb.OutOfMemoryException)
+                    and self._project.file_source_memory_limit is not None
+                ):
+                    raise  # _reporting_out_of_memory names the limit
                 code = duckdb_error_code(exc)
                 advice = (
                     duckdb_unknown_column_advice(conn, resolved_sql, str(exc))
@@ -318,7 +373,9 @@ class FileSourceMaterializer:
             tempfile.TemporaryDirectory(  # noqa: TID251 — DuckDB's readers take a path; the copies die with the load
                 prefix="dct_file_"
             ) as tmp,
-            contextlib.closing(duckdb.connect(":memory:")) as scratch,
+            contextlib.closing(
+                duckdb.connect(":memory:", config=self._memory_config())
+            ) as scratch,
         ):
             scratch.execute("SET TimeZone='UTC'")
             # Keeps DuckDB-only types (JSON, UUID) intact across the Arrow hop.
@@ -326,6 +383,7 @@ class FileSourceMaterializer:
             shards: list[_Shard] = []
             merged: dict[str, str | None] = {}
             materialized_bytes = 0
+            parquet_rows = 0
             for index, relpath in enumerate(load.relpaths):
                 file_bytes = self._project.read_bytes(relpath)
                 path = str(Path(tmp) / str(index))
@@ -335,6 +393,9 @@ class FileSourceMaterializer:
                     size = len(file_bytes)
                 else:
                     Path(path).write_bytes(file_bytes)
+                    # Before the size is measured, which reads the file.
+                    load.check_decimals(scratch, path, relpath)
+                    parquet_rows = load.check_rows(scratch, path, relpath, parquet_rows)
                     size = _parquet_bytes(scratch, path)
                 materialized_bytes += size
                 load.check_size(relpath, len(file_bytes), materialized_bytes)
@@ -344,7 +405,6 @@ class FileSourceMaterializer:
                         relpath, _csv_header(scratch, path, source.delimiter)
                     )
                 else:
-                    load.check_decimals(scratch, path, relpath)
                     top = _parquet_columns(scratch, path)
                     load.check_unique(relpath, [name for name, _ in top])
                     null_typed = {name for name, is_null in top if is_null}
@@ -486,6 +546,34 @@ class TableLoad:
                 cap_mb=self.byte_cap / _BYTES_PER_MB,
             )
 
+    def check_rows(
+        self,
+        scratch: duckdb.DuckDBPyConnection,
+        path: str,
+        relpath: str,
+        rows_before: int,
+    ) -> int:
+        """The table's rows through this Parquet file, refused past one per byte
+        of the cap before its values are read: run-length encoding makes any
+        count of them small."""
+        footer = _first_row(
+            scratch,
+            "SELECT coalesce(sum(num_rows), 0) FROM parquet_file_metadata($1)",
+            [path],
+        )
+        assert footer is not None
+        rows = rows_before + int(footer[0])
+        if rows > self.byte_cap:
+            raise QueryError(
+                f"File source {self.source_name!r}, table {self.table_name!r}: "
+                f"{rows} rows through {relpath!r}, exceeding what the "
+                f"{self.byte_cap / _BYTES_PER_MB:.1f} MB cap could hold at a byte "
+                "each. Load fewer rows, or a pre-aggregated extract, or use a "
+                "database connection for data this size.",
+                code=ERR_FILE_SOURCE_TOO_LARGE,
+            )
+        return rows
+
     def check_header(
         self,
         relpath: str,
@@ -593,17 +681,50 @@ def _first_row(
     return rows[0] if rows else None
 
 
+def _value_bytes(type_: str) -> int | None:
+    """What one value of DuckDB type *type_* holds; None when values differ."""
+    decimal = re.fullmatch(r"DECIMAL\((\d+),\d+\)", type_)
+    if decimal is not None:
+        # The integer DuckDB stores a DECIMAL of this precision in.
+        precision = int(decimal[1])
+        return next(
+            w
+            for digits, w in ((4, 2), (9, 4), (18, 8), (38, 16))
+            if precision <= digits
+        )
+    if "[" in type_:
+        return None
+    return _TYPE_BYTES.get(re.split("[ _]", type_)[0])
+
+
 def _parquet_bytes(scratch: duckdb.DuckDBPyConnection, path: str) -> int:
-    """A Parquet file's uncompressed size from its footer: the quantity
-    ``len()`` gives for CSV and JSON, so one byte cap means one thing."""
+    """What a Parquet file's values hold once read.
+
+    Measured by streaming the values: a footer's sizes are of the encoded
+    pages, and a dictionary or run-length encoding makes gigabytes look like
+    kilobytes. This runs before the load because DuckDB's memory limit does not
+    count the Arrow buffers the load crosses into.
+    """
+    described = scratch.execute(
+        "DESCRIBE SELECT * FROM read_parquet($1)", [path]
+    ).fetchall()
+    widths = []
+    for name, type_, *_ in described:
+        column = quote_identifier(name)
+        width = _value_bytes(type_)
+        if width is not None:
+            widths.append(f"{width} * count({column})")
+        else:
+            value = column if type_ == "BLOB" else f"{column}::VARCHAR"
+            length = "octet_length" if type_ == "BLOB" else "strlen"
+            widths.append(f"coalesce(sum({length}({value})), 0)")
+    # One column per width, summed here: a single SQL sum nests a level per
+    # column and passes DuckDB's expression depth limit on a wide file.
     row = _first_row(
-        scratch,
-        "SELECT coalesce(sum(row_group_bytes), 0) FROM "
-        "(SELECT DISTINCT row_group_id, row_group_bytes FROM parquet_metadata($1))",
-        [path],
+        scratch, f"SELECT {', '.join(widths)} FROM read_parquet($1)", [path]
     )
     assert row is not None
-    return int(row[0])
+    return sum(int(width) for width in row)
 
 
 def _csv_header(

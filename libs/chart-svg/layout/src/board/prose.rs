@@ -25,6 +25,7 @@ use d3rs::py_float::py_fsum;
 use diagnostic::{diag, Diagnostic};
 use mdsvg::renderer::{BlockMetrics, SVGRenderer};
 use measure::shaped::FontBook;
+pub use mdparse::anchor::HeadingIds;
 use mdparse::types::{is_board_path, is_folder_path, is_project_image, AnyBlock, Card, Document, Heading, SpanType};
 use regex::Regex;
 use scene::{Attrs, Chars, Child, Element, Escape, Node, Role};
@@ -676,9 +677,12 @@ fn flowed(text: &Text, flow: &Flow, stretch: &Stretch, insets: &[f64], plan: Pla
     Ok((parts, tallest))
 }
 
-/// `render_prose_svg`: the text flowed across the spans its plan gives it, aligned in each.
-pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, pictures: Pictures<'_>, trusted_raw: bool, scope: &mut mdsvg::StyleScope) -> Result<TextBlock, Diagnostic> {
-    let text = text_setup(style, source, book, pictures, trusted_raw)?;
+/// `render_prose_svg`: the text flowed across the spans its plan gives it, aligned in each. Its
+/// headings take their ids from `ids`, the ones the whole drawn board shares.
+#[allow(clippy::too_many_arguments)]
+pub fn text(style: &Style, source: &str, book: &FontBook, slot: Slot, pictures: Pictures<'_>, trusted_raw: bool, scope: &mut mdsvg::StyleScope, ids: &mut HeadingIds) -> Result<TextBlock, Diagnostic> {
+    let mut text = text_setup(style, source, book, pictures, trusted_raw)?;
+    ids.assign(&mut text.blocks);
     let flow = flow(&text, slot)?;
     let (pad, align) = (text.pad, style.text.align);
     let insets: Vec<f64> = flow.boxes.iter().map(|&(x, width)| x + measure_offset(align, width - 2.0 * pad, flow.measure)).collect();

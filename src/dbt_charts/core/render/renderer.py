@@ -27,7 +27,7 @@ import contextvars
 import json
 import logging
 import time
-from collections.abc import Generator
+from collections.abc import Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
@@ -57,9 +57,6 @@ from dbt_charts.core.execute.result_refs import result_refs
 from dbt_charts.core.execute.rows_wire import JsonDict, dataset_wire, json_default
 from dbt_charts.core.execute.run import Failed, run_misses
 from dbt_charts.core.render.board_facts import BoardFacts
-from dbt_charts.core.render.board_variables import (
-    dropped_variables,
-)
 from dbt_charts.core.render.boards import (
     engine_board_svg,
 )
@@ -94,10 +91,10 @@ from dbt_charts.core.render.variables_resolve import host_option_cells
 from dbt_charts.core.template.absent import variable_value_is_absent
 from dbt_charts.core.template.daterange import board_clock
 from dbt_charts.core.template.variables import (
+    OptionCell,
     VariableValues,
     check_option_values,
     parse_variable_json_strings,
-    stale_option_values,
 )
 
 _logger = logging.getLogger(__name__)
@@ -208,15 +205,10 @@ def render(
     max_rows_per_query: int = NO_ROW_CAP,
     strict_variables: bool = True,
     default_view_ctx: ExecContext | None = None,
-    dropped: frozenset[str] = frozenset(),
     **options: Any,
 ) -> RenderResult:
     facts = BoardFacts.of(ctx.compiled)
-    with (
-        facts.language(),
-        dropped_variables(dropped),
-        board_clock(plan_clock(ctx.plan)),
-    ):
+    with facts.language(), board_clock(plan_clock(ctx.plan)):
         return _render(
             facts,
             ctx,
@@ -359,13 +351,14 @@ def _render(
         for name, var in variable_registry.items()
         if name not in tab_variables and name in ctx.plan["variable_queries"]
     }
-    # An override of a variable is checked against its options, so the
-    # query behind them is collected too.
-    query_names |= {
-        option_query
-        for name, var in choice_registry.items()
-        if name in parsed_variables and (option_query := var["options_query"])
-    }
+    if strict_variables:
+        # An override of a variable is checked against its options, so the
+        # query behind them is collected too.
+        query_names |= {
+            option_query
+            for name, var in choice_registry.items()
+            if name in parsed_variables and (option_query := var["options_query"])
+        }
     query_started = time.perf_counter()
 
     # Partition: hits are served from the memo or store, only misses go to the
@@ -376,22 +369,6 @@ def _render(
         capture.refs = result_refs(ctx, query_names)
     outcomes = run_misses(ctx, ledger, found, resolved_max_workers)
     results = collect(ctx, ledger, found, outcomes, merged_variables)
-    if not strict_variables:
-        # A live host's dependent select keeps its value when the parent
-        # changes. The caller drops the last one its refreshed options no longer
-        # hold and renders again, so an earlier select wins over a later one.
-        try:
-            stale = stale_option_values(
-                {name: var["input"] for name, var in choice_registry.items()},
-                parsed_variables,
-                lambda name: host_option_cells(
-                    name, choice_registry[name], results, merged_variables
-                ),
-            )
-        except DbtChartsError as e:
-            return RenderResult(output=None, board_error=e.to_diagnostic())
-        if stale:
-            return RenderResult(stale_variable=stale[-1])
     results = with_link_schema(results, ctx, facts, merged_variables)
     # Neither read needs the other's rows, so they share one round trip.
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -411,12 +388,19 @@ def _render(
     # variable's options are its tabs: an unknown tab is ERR-TAB-UNKNOWN, raised
     # by the plan with the slugs.
     if strict_variables:
+
+        def known_options(name: str) -> Sequence[OptionCell]:
+            # A list cut at a fetch cap cannot tell a wrong value from one past the cut.
+            variable = choice_registry[name]
+            query = variable["options_query"]
+            if query is not None and results.key_of(query) in results.truncations:
+                return ()
+            return host_option_cells(name, variable, results, merged_variables)
+
         check_option_values(
             {name: var["input"] for name, var in choice_registry.items()},
             parsed_variables,
-            lambda name: host_option_cells(
-                name, choice_registry[name], results, merged_variables
-            ),
+            known_options,
         )
 
     render_sinks = contextlib.ExitStack()

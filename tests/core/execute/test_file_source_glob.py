@@ -492,6 +492,51 @@ class TestFileSourceMaxBytesCap:
                 source, "SELECT * FROM events", {}, "evals", time_zone="UTC"
             )
 
+    @pytest.mark.parametrize(
+        "select",
+        [
+            "repeat('x', 1000) AS note FROM range(200000)",
+            "[repeat('x', 1000)] AS note FROM range(200000)",
+            "NULL::BIGINT AS note FROM range(20000000)",
+        ],
+        ids=["a repeated string", "a repeated list", "more rows than bytes"],
+    )
+    def test_an_encoding_cannot_shrink_what_a_parquet_file_measures(
+        self,
+        tmp_path: Path,
+        local_project: Callable[..., FilesystemProject],
+        monkeypatch: pytest.MonkeyPatch,
+        select: str,
+    ) -> None:
+        """Dictionary and run-length encoding leave a footer's uncompressed
+        size meaningless: these are kilobytes on disk and far past the cap."""
+        import duckdb
+
+        from dbt_charts.core.sources.models import ParquetSourceConfig
+
+        (tmp_path / "data").mkdir()
+        path = tmp_path / "data" / "events.parquet"
+        duckdb.connect().execute(
+            f"COPY (SELECT {select}) TO '{path}' (COMPRESSION zstd)"
+        )
+        assert path.stat().st_size < 1_000_000
+        monkeypatch.setenv("DCT_FILE_SOURCE_MAX_BYTES_CEILING", "10000000")
+
+        with pytest.raises(DbtChartsError, match="exceeding") as refused:
+            _mat(local_project(tmp_path)).materialize_and_run(
+                ParquetSourceConfig(
+                    type="parquet", files={"events": "data/events.parquet"}
+                ),
+                "SELECT count(*) FROM events",
+                {},
+                "evals",
+                time_zone="UTC",
+            )
+
+        if "BIGINT" in select:
+            assert "20000000 rows" in str(refused.value)
+            assert "20.0 MB" not in str(refused.value)
+
     def test_parquet_and_csv_of_the_same_rows_are_measured_alike(
         self,
         tmp_path: Path,
@@ -930,3 +975,99 @@ class TestExecutorGlobErrorCodes:
         assert exc_info.value.code == ERR_GLOB_SCHEMA_MISMATCH
         assert "'detail'" not in str(exc_info.value)
         assert "on column names or types" in str(exc_info.value)
+
+
+def test_a_wide_parquet_file_loads(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    import duckdb
+
+    from dbt_charts.core.sources.models import ParquetSourceConfig
+
+    columns = ", ".join(f"{i} AS c{i}" for i in range(1100))
+    duckdb.connect().execute(
+        f"COPY (SELECT {columns}) TO '{tmp_path / 'wide.parquet'}'"
+    )
+
+    rows = _mat(local_project(tmp_path)).materialize_and_run(
+        ParquetSourceConfig(type="parquet", files={"wide": "wide.parquet"}),
+        "SELECT c1099 FROM wide",
+        {},
+        "files",
+        time_zone="UTC",
+    )[0]
+
+    assert rows == [{"c1099": 1099}]
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows", "ceiling"),
+    [
+        # 15 bytes a row, so 1.5 MB; counting every value as 8 would make it 4.
+        (
+            "i::INTEGER AS a, (i % 100)::SMALLINT AS b, true AS c, "
+            "i::DECIMAL(8, 2) AS d, DATE '2026-01-01' AS e",
+            100_000,
+            2_000_000,
+        ),
+        # 4 bytes a value; its text is 8.
+        ("i::DECIMAL(8, 2) AS d", 100_000, 600_000),
+        # 1 MB of bytes; their text is 4 MB.
+        ("encode(repeat(chr(1), 10000)) AS f", 100, 2_000_000),
+    ],
+    ids=["mixed", "decimal", "blob"],
+)
+def test_a_parquet_value_measures_at_its_own_width(
+    tmp_path: Path,
+    local_project: Callable[..., FilesystemProject],
+    monkeypatch: pytest.MonkeyPatch,
+    columns: str,
+    rows: int,
+    ceiling: int,
+) -> None:
+    import duckdb
+
+    from dbt_charts.core.sources.models import ParquetSourceConfig
+
+    duckdb.connect().execute(
+        f"COPY (SELECT {columns} FROM range({rows}) t(i)) "
+        f"TO '{tmp_path / 'narrow.parquet'}'"
+    )
+    monkeypatch.setenv("DCT_FILE_SOURCE_MAX_BYTES_CEILING", str(ceiling))
+
+    loaded = _mat(local_project(tmp_path)).materialize_and_run(
+        ParquetSourceConfig(type="parquet", files={"narrow": "narrow.parquet"}),
+        "SELECT count(*) AS n FROM narrow",
+        {},
+        "files",
+        time_zone="UTC",
+    )[0]
+
+    assert loaded == [{"n": rows}]
+
+
+def test_parquet_rows_are_counted_across_a_tables_files(
+    tmp_path: Path,
+    local_project: Callable[..., FilesystemProject],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Nulls hold no bytes, so only the row count stops them."""
+    import duckdb
+
+    from dbt_charts.core.sources.models import ParquetSourceConfig
+
+    for name in ("a", "b"):
+        duckdb.connect().execute(
+            "COPY (SELECT NULL::INTEGER AS v FROM range(600000)) "
+            f"TO '{tmp_path / name}.parquet'"
+        )
+    monkeypatch.setenv("DCT_FILE_SOURCE_MAX_BYTES_CEILING", "1000000")
+
+    with pytest.raises(QueryError, match="1200000 rows"):
+        _mat(local_project(tmp_path)).materialize_and_run(
+            ParquetSourceConfig(type="parquet", files={"t": "*.parquet"}),
+            "SELECT count(*) AS n FROM t",
+            {},
+            "files",
+            time_zone="UTC",
+        )

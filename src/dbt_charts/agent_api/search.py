@@ -48,6 +48,7 @@ from dbt_charts.core.project import (
     glob_to_regex,
     parse_board_content,
     read_board_content,
+    read_board_label,
     read_board_text,
 )
 
@@ -427,13 +428,15 @@ def search_file_hits(
     tags: list[str] | None = None,
     visible: PathVisibility | None = None,
     cards_for: int = MAX_PARSED_BOARDS,
+    extra_board_root: str | None = None,
 ) -> list[BoardMatch | BoardListing | FileHit | FileEntry]:
     """Every hit for the search, in result order, unlimited.
 
     ``visible`` is the host's access model, applied to the candidate files
     before any cut, so a caller who cannot see the top hits still gets the next
     ones rather than a false empty result. ``cards_for`` is how many leading board
-    hits get their cards built: the caller's page end.
+    hits get their cards built: the caller's page end. ``extra_board_root`` is
+    ``search_boards_hits``'s, for ``kind`` ``boards`` only.
     """
     if path is not None:
         in_scope = glob_to_regex(path)
@@ -448,7 +451,12 @@ def search_file_hits(
     if kind == "boards":
         return list(
             search_boards_hits(
-                text or "", project, tags=tags, visible=visible, cards_for=cards_for
+                text or "",
+                project,
+                tags=tags,
+                visible=visible,
+                cards_for=cards_for,
+                extra_root=extra_board_root,
             )
         )
     if kind not in _KIND_GLOBS:
@@ -566,12 +574,17 @@ def search_boards_hits(
     tags: list[str] | None = None,
     visible: PathVisibility | None = None,
     cards_for: int = MAX_PARSED_BOARDS,
+    extra_root: str | None = None,
 ) -> list[BoardMatch | BoardListing]:
     """Every board matching ``query``, best first, unlimited; an empty ``query`` lists
     every board in path order. Cards are built for the first ``cards_for`` hits only.
 
     A host with an access model passes ``visible``, which narrows the boards before
     any hit is built, so truncating to a page afterward never under-fills it.
+
+    ``extra_root`` is a folder under a board root that a host keeps out of the
+    project's own board walk, which this search takes in as well. Its boards are
+    labeled from their text.
     """
     query_stripped = query.strip()
     words = query_words(query_stripped)
@@ -579,9 +592,28 @@ def search_boards_hits(
         return []
     required_tags = {t.lower() for t in tags or []}
     labels = project.board_labels()
+    labeled = {label.file_path for label in labels}
+    extra_files = (
+        []
+        if extra_root is None
+        else [
+            pf.relpath
+            for pf in project.iter_boards(under=extra_root)
+            if not pf.is_meta and pf.relpath not in labeled
+        ]
+    )
 
     if not query_stripped:
-        kept = _keep_visible([label.file_path for label in labels], visible)
+        kept = _keep_visible(
+            [*(label.file_path for label in labels), *extra_files], visible
+        )
+        labels = sorted(
+            [
+                *labels,
+                *(read_board_label(project.path(p)) for p in extra_files if p in kept),
+            ],
+            key=lambda label: label.file_path,
+        )
         return [
             BoardListing(
                 title=label.title,
@@ -594,14 +626,24 @@ def search_boards_hits(
         ]
 
     board_files = _keep_visible(
-        [pf.relpath for pf in project.iter_boards() if not pf.is_meta], visible
+        [
+            *(pf.relpath for pf in project.iter_boards() if not pf.is_meta),
+            *extra_files,
+        ],
+        visible,
     )
     found: dict[str, _Found] = {}
-    for root in board_roots(project):
+    extra = set(extra_files)
+    roots = [root.relpath for root in board_roots(project)]
+    for root in roots if extra_root is None else [*roots, extra_root]:
         for hit in project.files.grep_terms(
-            words, glob=f"{root.relpath}/**/*", ignore_case=True
+            words, glob=f"{root}/**/*", ignore_case=True
         ):
-            if hit.relpath in board_files:
+            # An extra board's lines come from the extra root's grep alone: a
+            # project root's walk can hold another copy of the file.
+            if hit.relpath in board_files and not (
+                hit.relpath in extra and root != extra_root
+            ):
                 board_found = found.setdefault(hit.relpath, _Found())
                 board_found.lines[hit.line_number] = (hit.line, set(hit.terms))
                 board_found.mentioned.update(hit.terms)
@@ -673,7 +715,7 @@ def search_boards_hits(
     # the boards whose cards repeat its own; then the parsed boards without one.
     with_cards: list[tuple[str, list[CardKey], BoardReads, list[str]]] = []
     without_cards: list[BoardMatch] = []
-    seen: dict[frozenset[tuple[str, str]], int] = {}
+    seen: dict[tuple[bool, frozenset[tuple[str, str]]], int] = {}
     for relpath in ordered[:MAX_PARSED_BOARDS]:
         board_file = project.path(relpath)
         content = read_board_content(board_file)
@@ -698,7 +740,8 @@ def search_boards_hits(
                 )
             )
             continue
-        signature = frozenset((k.query, k.sql) for k in keys)
+        # An extra board and a project board never fold into one another.
+        signature = (relpath in extra, frozenset((k.query, k.sql) for k in keys))
         if signature in seen:
             with_cards[seen[signature]][3].append(matched[relpath].label.board_path)
         else:

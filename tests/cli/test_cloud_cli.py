@@ -7182,6 +7182,16 @@ class TestComments:
         request = api.requests[-1]
         assert dict(request.url.params) == {"status": "open"}
 
+    def test_list_leaves_out_an_empty_quote(self, api: FakeApi) -> None:
+        thread = _thread()
+        thread["anchor"] = {"owner": "rev", "owner_label": "a bar chart", "quote": ""}
+        api.add("GET", _COMMENTS, {"threads": [thread]})
+
+        result = runner.invoke(app, ["cloud", "comments", "list", *_SCOPE])
+
+        assert result.exit_code == 0, out(result)
+        assert "c-1  open  in a bar chart" in out(result)
+
     def test_list_names_a_wizard_reply_as_wizard(self, api: FakeApi) -> None:
         thread = _thread(replies=1)
         replies = thread["replies"]

@@ -65,7 +65,7 @@ fn main() {
             .collect();
         let run = json!({
             "datasets": datasets, "truncations": {}, "chart_errors": {}, "link_facts": {}, "x_date_ranges": {},
-            "variables": {"values": planned["variables"]["render"], "presets": planned["variables"]["presets"], "overridden": [], "dropped": []},
+            "variables": {"values": planned["variables"]["render"], "presets": planned["variables"]["presets"], "overridden": []},
             "clock": {"rendered_at": RENDERED_AT},
             "host": {"page_runtime": false, "interactive_controls": false, "template_output_bytes": 10_000_000, "template_output_consumed": 0},
             "images": {}, "image_failures": {}, "builtins": {}, "derived_formats": {}, "derived_descriptions": {}, "geo": {}, "default_view": {"kind": "same_as_run"}, "linked_legends": {}

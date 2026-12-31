@@ -775,8 +775,11 @@
     visibility: hidden;
 }
 
+{# Opaque, with its own ink: a label sits on a mark of any color, and a tint
+   over a dark bar shows nothing. #}
 .dbt-chart text::selection {
-    background: rgba(102, 126, 234, 0.25);
+    background: var(--dbt-system-accent, #667eea);
+    fill: #fff;
 }
 
 {# Chart highlight overlay when hovering over dependent variable.

@@ -37,6 +37,7 @@ from dbt_charts.agent_api.source_bundle import (
     staged_bundle,
     url_origin,
 )
+from dbt_charts.core.utils import YAML_LOADER
 
 DEFAULT_API_BASE = "https://app.hex.tech/api/v1"
 RAW = "project.hex.yaml"
@@ -400,7 +401,7 @@ def import_hex(
             body={"projectId": project_id, "version": "latest"},
         )
     )
-    document = yaml.safe_load(exported["content"])
+    document = yaml.load(exported["content"], Loader=YAML_LOADER)
     run = _latest_run(hex_api, project_id)
     if ref.startswith("http"):
         url = public_url(ref)

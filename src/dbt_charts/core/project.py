@@ -905,6 +905,13 @@ class Project(ABC):
     ``FilesystemProject``-only edge currency, not part of the abstract seam.
     """
 
+    #: The most memory one file-source DuckDB may hold, in DuckDB's own spelling
+    #: (``"1GB"``), with nothing spilled to disk past it; None leaves DuckDB's
+    #: defaults.
+    file_source_memory_limit: str | None = (
+        None  # type-state: optional — unset is no bound
+    )
+
     @abstractmethod
     def exists(self, relpath: str) -> bool:
         """Return True if a project-relative path exists in the backing store.

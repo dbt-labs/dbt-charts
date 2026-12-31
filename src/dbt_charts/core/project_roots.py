@@ -18,6 +18,7 @@ from pathlib import Path  # noqa: TID251 — walks disk to find the project root
 import yaml
 
 from dbt_charts.core.project import PROJECT_CONFIG_NAME
+from dbt_charts.core.utils import YAML_LOADER, short_repr
 
 logger = logging.getLogger(__name__)
 
@@ -90,7 +91,7 @@ def _has_render_project_config(path: Path) -> bool:
     if not config_path.exists():
         return False
     try:
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = yaml.load(config_path.read_text(encoding="utf-8"), Loader=YAML_LOADER)  # noqa: S506 — BoardLoader, a safe loader
     except yaml.YAMLError:
         return True
     return not (
@@ -220,13 +221,13 @@ def resolve_dbt_project_dir(project_dir: Path, explicit: Path | None) -> Path:
 
     config_path = project_dir / PROJECT_CONFIG_NAME
     if config_path.exists():
-        data = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        data = yaml.load(config_path.read_text(encoding="utf-8"), Loader=YAML_LOADER)  # noqa: S506 — BoardLoader, a safe loader
         if isinstance(data, dict) and data.get("dbt_project_dir") is not None:
             raw_dbt_dir = data["dbt_project_dir"]
             if not isinstance(raw_dbt_dir, str):
                 raise TypeError(
                     f"{config_path}: dbt_project_dir must be a string, got "
-                    f"{type(raw_dbt_dir).__name__}: {raw_dbt_dir!r}"
+                    f"{type(raw_dbt_dir).__name__}: {short_repr(raw_dbt_dir)}"
                 )
             if not raw_dbt_dir.strip():
                 raise TypeError(f"{config_path}: dbt_project_dir must not be blank")
@@ -258,14 +259,16 @@ def parse_dbt_project_profile(text: str) -> str | None:
             non-empty string. The message omits the file name; callers add it.
     """
     try:
-        dbt_config = yaml.safe_load(text)
+        dbt_config = yaml.load(text, Loader=YAML_LOADER)  # noqa: S506 — BoardLoader, a safe loader
     except yaml.YAMLError as exc:
         raise ValueError(f"not valid YAML: {exc}") from exc
     if not isinstance(dbt_config, dict) or "profile" not in dbt_config:
         return None
     profile_name = dbt_config["profile"]
     if not isinstance(profile_name, str) or not profile_name:
-        raise ValueError(f"`profile:` must be a non-empty string, got {profile_name!r}")
+        raise ValueError(
+            f"`profile:` must be a non-empty string, got {short_repr(profile_name)}"
+        )
     return profile_name
 
 
@@ -371,8 +374,6 @@ def infer_dialect_from_dbt(
 
     Returns ``None`` when the dbt project or profile cannot be resolved.
     """
-    import yaml
-
     try:
         profile_name = resolve_dbt_profile_name(None, project_dir)
     except ValueError:
@@ -384,7 +385,10 @@ def infer_dialect_from_dbt(
         return None
 
     try:
-        profiles = yaml.safe_load(profiles_path.read_text(encoding="utf-8")) or {}
+        profiles = (
+            yaml.load(profiles_path.read_text(encoding="utf-8"), Loader=YAML_LOADER)  # noqa: S506 — BoardLoader, a safe loader  # type-state: silent_fallback — empty profiles.yml names no profile
+            or {}
+        )
     except Exception:  # noqa: BLE001
         return None
 

@@ -1266,7 +1266,12 @@ class CommentAnchor(ContractModel):
     owner_label: str = Field(
         description="The owner's title or block label when the thread was posted."
     )
-    quote: str = Field(description="The quoted text, whitespace collapsed.")
+    quote: str = Field(
+        description=(
+            "The quoted text, whitespace collapsed; empty where there is none to "
+            "read, as on a whole chart with no title."
+        )
+    )
 
 
 class CommentSummary(ContractModel):

@@ -210,8 +210,7 @@ impl Host {
     }
 }
 
-/// The values `plan` returned (`{name: tagged value}`, in declaration order), its `variables.presets`, the names the caller set and the
-/// names whose value the host dropped as outside their options.
+/// The values `plan` returned (`{name: tagged value}`, in declaration order), its `variables.presets` and the names the caller set.
 #[pyclass(frozen, from_py_object, module = "dbt_charts._engine")]
 #[derive(Clone)]
 pub struct RunVariables(run_input::Variables);
@@ -219,8 +218,8 @@ pub struct RunVariables(run_input::Variables);
 #[pymethods]
 impl RunVariables {
     #[new]
-    #[pyo3(signature = (*, values, presets, overridden, dropped))]
-    fn new(values: &Bound<'_, pyo3::types::PyDict>, presets: IndexMap<String, String>, overridden: Vec<String>, dropped: Vec<String>) -> PyResult<Self> {
+    #[pyo3(signature = (*, values, presets, overridden))]
+    fn new(values: &Bound<'_, pyo3::types::PyDict>, presets: IndexMap<String, String>, overridden: Vec<String>) -> PyResult<Self> {
         let values = values
             .iter()
             .map(|(name, wire)| {
@@ -229,7 +228,7 @@ impl RunVariables {
                 Ok((name, value))
             })
             .collect::<PyResult<_>>()?;
-        Ok(Self(run_input::Variables { values, presets, overridden, dropped }))
+        Ok(Self(run_input::Variables { values, presets, overridden }))
     }
 
     #[getter]

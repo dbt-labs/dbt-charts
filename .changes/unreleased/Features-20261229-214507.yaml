@@ -1,0 +1,3 @@
+kind: Features
+body: A host can add a `comment` button to a chart's toolbar with `registerChartButton`; it sits between `filter` and `share`.
+time: 2026-12-29T21:45:07.105523-06:00

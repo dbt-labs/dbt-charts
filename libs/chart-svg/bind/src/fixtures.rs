@@ -22,7 +22,6 @@ pub fn run_result(datasets: IndexMap<QueryId, Dataset>) -> RunResult {
         linked_legends: IndexMap::new(),
         variables: IndexMap::new(),
         overridden: Default::default(),
-        dropped: Default::default(),
         presets: Default::default(),
         chart_errors: IndexMap::new(),
         empty_filters: IndexMap::new(),

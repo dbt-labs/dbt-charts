@@ -2032,7 +2032,7 @@ impl<'a> SVGRenderer<'a> {
 
         let font_weight = &self.style.heading_font_weight;
         let (lines, shift, box_height) = self.heading_lines(heading, ctx.width)?;
-        let (elements, _) = self.paint_text_lines(
+        let (mut elements, _) = self.paint_text_lines(
             &lines,
             &ctx.with_offset(margin_top + shift),
             font_size,
@@ -2040,6 +2040,11 @@ impl<'a> SVGRenderer<'a> {
             font_weight,
             true,
         )?;
+        // The first line's text is where a `#fragment` link lands. Not an `id`: the SVG is inlined in
+        // pages whose own elements have ids, and a heading's words must not take one of them.
+        if let (Some(id), Some(first)) = (&heading.id, elements.iter_mut().find(|element| element.tag == "text")) {
+            first.attrs = std::mem::take(&mut first.attrs).set("data-anchor", id.as_str());
+        }
 
         Ok((elements, margin_top + box_height + margin_bottom))
     }

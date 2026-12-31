@@ -928,13 +928,9 @@ def probe_relation_readability(
     if is_driver_source(source_config):
         from dbt_charts.core.dialects import get_dialect
 
-        # The dialect spells the relation: a driver has no adapter to ask.
+        # The dialect quotes: a driver has no adapter to ask.
         dialect = get_dialect(source_config.type)
-        qualified = ".".join(
-            dialect.quote(part)
-            for part in (relation.database, relation.schema, relation.name)
-            if part
-        )
+        qualified = relation.spelled(dialect.quote)
         try:
             _send_one_statement(source_config, f"SELECT 1 FROM {qualified} LIMIT 0")
         except (
@@ -945,11 +941,7 @@ def probe_relation_readability(
 
     try:
         adapter = build_adapter(_adapter_credentials(source_config))
-        qualified = ".".join(
-            adapter.quote(part)
-            for part in (relation.database, relation.schema, relation.name)
-            if part
-        )
+        qualified = relation.spelled(adapter.quote)
         with open_connection(adapter, "probe_relation_readability"):
             adapter.execute(
                 f"SELECT 1 FROM {qualified} LIMIT 0", auto_begin=False, fetch=True

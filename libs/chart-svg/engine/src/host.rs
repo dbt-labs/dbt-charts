@@ -303,7 +303,6 @@ pub struct RunFacts {
     pub variables: IndexMap<String, VariableValue>,
     pub presets: IndexMap<String, String>,
     pub overridden: Vec<String>,
-    pub dropped: Vec<String>,
     pub derived_formats: IndexMap<String, IndexMap<String, String>>,
     /// Plain-text descriptions proven to pass through each query unchanged, by plan key and output column.
     pub derived_descriptions: IndexMap<String, IndexMap<String, String>>,
@@ -332,7 +331,6 @@ impl RunFacts {
             variables: IndexMap::new(),
             presets: IndexMap::new(),
             overridden: Vec::new(),
-            dropped: Vec::new(),
             derived_formats: IndexMap::new(),
             derived_descriptions: IndexMap::new(),
             geo: IndexMap::new(),
@@ -437,7 +435,6 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, mut facts:
         variables: facts.variables,
         presets: facts.presets,
         overridden: facts.overridden.into_iter().collect::<BTreeSet<_>>(),
-        dropped: facts.dropped.into_iter().collect::<BTreeSet<_>>(),
         chart_errors,
         empty_filters: IndexMap::new(),
         automatic_links: IndexMap::new(),
@@ -485,7 +482,7 @@ pub fn run_result(compiled: &normalize::CompiledBoard, board: &Board, mut facts:
     let mut host = compiled.host_facts(String::new()).map_err(|e| format!("run facts: {e:?}"))?;
     positional(&mut host, compiled, board);
     let document = compiled.document().map_err(|e| format!("run facts: {e:?}"))?;
-    run.empty_filters = scope.within(|| empty_filters(&context, board, &host, &document, &run))?;
+    run.empty_filters = scope.within(|| empty_filters(&context, compiled, board, &host, &document, &run))?;
     run.preset_windows = preset_windows(board, &host, &document, &run)?;
     let links = auto_links(compiled, &host, &document, &run, &link_facts)?;
     run.automatic_links = links.automatic;
@@ -553,13 +550,14 @@ fn auto_links(compiled: &normalize::CompiledBoard, host: &normalize::host_facts:
 
 /// For each chart, by its public id, the filters that reach it and hold a value: each variable its query or text reads that is not
 /// at its default, as the variable bar's label and the text it displays (`bind::variables::filter_text`), in declaration order.
-fn empty_filters(context: &Context, board: &Board, host: &normalize::host_facts::HostFacts, document: &normalize::document::Document, run: &RunResult) -> Result<IndexMap<String, Vec<(String, String)>>, String> {
+fn empty_filters(context: &Context, compiled: &normalize::CompiledBoard, board: &Board, host: &normalize::host_facts::HostFacts, document: &normalize::document::Document, run: &RunResult) -> Result<IndexMap<String, Vec<(String, String)>>, String> {
     let variables: BTreeMap<&str, &board_model::variable::Variable> = board.body.declared_variables().into_iter().collect();
     let depended: BTreeSet<&str> = document.charts.iter().flat_map(|chart| chart.variable_dependencies.iter().map(String::as_str)).collect();
+    let queries = crate::styles::root_queries(compiled).map_err(|e| format!("empty filters: {e:?}"))?;
     let mut held: Vec<(&str, String, String)> = Vec::new();
     for variable in &host.variables {
         let Some(declaration) = variables.get(variable.name.as_str()).filter(|_| depended.contains(variable.name.as_str())) else { continue };
-        if let Some(text) = bind::variables::filter_text(context, &variable.name, declaration, run).map_err(|e| format!("empty filters: variable {}: {e:?}", variable.name))? {
+        if let Some(text) = bind::variables::filter_text(context, &variable.name, declaration, compiled.structure.index.input_auto_detected.contains(&variable.name), run, &queries).map_err(|e| format!("empty filters: variable {}: {e:?}", variable.name))? {
             held.push((variable.name.as_str(), variable.display_label.clone(), text));
         }
     }

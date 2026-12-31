@@ -136,7 +136,7 @@ fn linked_legends<'de, D: Deserializer<'de>>(deserializer: D) -> Result<IndexMap
         .collect()
 }
 
-/// The values `plan` returned, its `variables.presets`, the names the caller set and the names whose value the host dropped as outside their options.
+/// The values `plan` returned, its `variables.presets` and the names the caller set.
 #[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -147,7 +147,6 @@ pub struct Variables {
     pub values: IndexMap<String, VariableValue>,
     pub presets: IndexMap<String, String>,
     pub overridden: Vec<String>,
-    pub dropped: Vec<String>,
 }
 
 /// When the render ran: RFC 3339 instants. `data_as_of` is the oldest cache hit among the board's queries, absent when none hit.
@@ -203,7 +202,6 @@ impl RunInput {
         facts.variables = self.variables.values;
         facts.presets = self.variables.presets;
         facts.overridden = self.variables.overridden;
-        facts.dropped = self.variables.dropped;
         facts.derived_formats = self.derived_formats;
         facts.derived_descriptions = self.derived_descriptions;
         facts.geo = self.geo;

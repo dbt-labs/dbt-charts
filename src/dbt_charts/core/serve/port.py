@@ -114,12 +114,13 @@ def _read_port_from_config(project_dir: Path) -> int | None:
     import yaml
 
     from dbt_charts.core.project import PROJECT_CONFIG_NAME
+    from dbt_charts.core.utils import YAML_LOADER
 
     cfg_path = project_dir / PROJECT_CONFIG_NAME
     if not cfg_path.exists():
         return None
     try:
-        parsed = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        parsed = yaml.load(cfg_path.read_text(encoding="utf-8"), Loader=YAML_LOADER)
         data = parsed or {}  # type-state: silent_fallback — empty config, not a bug
     except yaml.YAMLError as e:
         raise ValueError(f"Invalid YAML in {cfg_path}: {e}") from e

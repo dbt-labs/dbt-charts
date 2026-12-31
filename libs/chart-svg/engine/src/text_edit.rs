@@ -78,6 +78,6 @@ impl TextEdit {
         }
         let pictures = Pictures { uris: &self.run.images, failures: &failures, templated: &BTreeMap::new(), links: self.run.env.link_context.as_ref(), unfilled: false };
         let Placed { style, slot, trusted_raw, .. } = &*self.placed;
-        crate::scope::of(self.regional.as_ref())?.within(|| prose::text(style, markdown, book, *slot, pictures, *trusted_raw, &mut mdsvg::StyleScope::default()))
+        crate::scope::of(self.regional.as_ref())?.within(|| prose::text(style, markdown, book, *slot, pictures, *trusted_raw, &mut mdsvg::StyleScope::default(), &mut Default::default()))
     }
 }

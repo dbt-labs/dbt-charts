@@ -39,10 +39,6 @@ from dbt_charts.core.execute.result_refs import ResultRef
 from dbt_charts.core.execute.rows_wire import JsonDict, dumps_rows, json_default
 from dbt_charts.core.fonts import served_font_files
 from dbt_charts.core.render.board_facts import BoardFacts
-from dbt_charts.core.render.board_variables import (
-    LEGEND_VIEW_PREFIX,
-    current_dropped_variables,
-)
 from dbt_charts.core.render.chart.table_text_lines import record_table_text_lines
 from dbt_charts.core.render.chart_diagnostics import stamp_chart_diagnostic
 from dbt_charts.core.render.controls import (
@@ -79,6 +75,11 @@ from dbt_charts.core.template.variables import VariableValues, coerce_multiselec
 logger = logging.getLogger(__name__)
 
 
+# A chart's legend view lives in the variable `_dct_legend_<chart-id>`; the engine
+# (`legend_view.rs`) reads it, and a board's Reset clears it.
+LEGEND_VIEW_PREFIX = "_dct_legend_"
+
+
 class ClockFacts(TypedDict):
     rendered_at: str
     data_as_of: str | None
@@ -102,7 +103,6 @@ class RunVariablesFacts(TypedDict):
     values: JsonDict
     presets: dict[str, str]
     overridden: list[str]
-    dropped: list[str]
 
 
 class HostFacts(TypedDict):
@@ -785,7 +785,6 @@ def host_facts(
             },
             presets=engine.plan["variables"]["presets"],
             overridden=sorted(engine.overridden),
-            dropped=sorted(current_dropped_variables()),
         ),
         clock=ClockFacts(
             rendered_at=engine.rendered_at.isoformat(),

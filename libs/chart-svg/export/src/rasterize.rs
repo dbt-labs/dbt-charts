@@ -6,6 +6,9 @@ use std::path::Path;
 
 use usvg::fontdb::Database;
 
+/// The emoji face a board's painted font stacks carry second (`style.font.emoji`).
+const EMOJI_FAMILY: &str = "Noto Emoji";
+
 /// Load `fonts_dir` plus the host's fonts (non-Latin scripts fall back to those).
 ///
 /// Refuses a directory with no faces: an empty database paints every glyph invisible
@@ -49,6 +52,12 @@ pub fn parse_svg(svg: &str, fonts_dir: &Path) -> Result<usvg::Tree, String> {
 /// usvg's own selector, except that `Inter` is the bundled Inter Variable (the face
 /// `measure` lays it out with, never a host copy) and a stack with no served family
 /// ends on the bundled sans rather than serif, as the measurer assumes.
+///
+/// The emoji face and the families after it are skipped unless the emoji face is asked for alone, as usvg asks for each family
+/// of the stack to draw a glyph the line's own face lacks. A stack that carries it lists it second, so an unserved first
+/// family would otherwise make it the line's face, and it shapes a table number's U+2007 U+200B padding as one missing cluster
+/// that no text face's two glyphs can replace. The families after it are dropped too because a host font's U+2007 may not be a
+/// digit wide.
 fn select_font(
     font: &usvg::Font,
     fontdb: &mut std::sync::Arc<Database>,
@@ -59,6 +68,7 @@ fn select_font(
     let mut families: Vec<Family> = font
         .families()
         .iter()
+        .take_while(|family| font.families().len() == 1 || !matches!(family, FontFamily::Named(name) if name == EMOJI_FAMILY))
         .map(|family| match family {
             FontFamily::Named(name) if name == "Inter" => Family::Name("Inter Variable"),
             FontFamily::Named(name) => Family::Name(name),

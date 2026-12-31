@@ -1,0 +1,3 @@
+kind: Fixes
+body: Parquet files count their decoded values against `file_source_max_bytes`, so a compactly encoded file (dictionary or run-length) can now be refused as too large.
+time: 2026-12-24T10:30:37.388653449Z

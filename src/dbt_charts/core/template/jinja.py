@@ -8,7 +8,9 @@ references in query SQL as text. Board text and SQL render elsewhere
 Entry Points:
     - extract_variable_dependencies(template: str) -> Set[str]
     - extract_sql_variable_dependencies(sql, setup_sql) -> Set[str]
+    - query_dependencies(queries) -> dict[str, list[str]]
     - detect_query_dependencies(queries) -> dict[str, list[str]]
+    - dependencies_first(dependencies, names) -> list[str]
     - expand_query_refs(query_name, queries) -> str
 
 Dependencies:
@@ -22,6 +24,7 @@ Errors:
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from jinja2 import (
@@ -257,22 +260,13 @@ def extract_sql_variable_dependencies(sql: str, setup_sql: str | None) -> set[st
     return deps
 
 
-def detect_query_dependencies(queries: dict[str, Any]) -> dict[str, list[str]]:
-    """Detect dependencies between queries for circular reference detection.
+_Queries = Mapping[str, Any]  # type-state: explicit_any — a query model or its dict
 
-    Scans query SQL for {{ queries.* }} references and builds a dependency graph.
-    Raises an error if circular dependencies are detected.
 
-    Args:
-        queries: Dictionary of query definitions
-
-    Returns:
-        Dictionary mapping query name to list of dependencies
-
-    Raises:
-        JinjaError: If circular dependencies detected
-        CompilationError: If a referenced query name is a reserved SQL word
-    """
+def query_dependencies(queries: _Queries) -> dict[str, list[str]]:
+    """Each query's dependencies: the names its SQL reads as ``{{ queries.NAME }}``
+    or ``{{ queries.NAME.cache }}``. Checks nothing: a name may be missing from
+    *queries*, and the graph may hold a cycle."""
     dependencies: dict[str, list[str]] = {}
 
     for name, query in queries.items():
@@ -293,16 +287,34 @@ def detect_query_dependencies(queries: dict[str, Any]) -> dict[str, list[str]]:
             # semantics: NAME must exist and must be executed before the composer.
             cache_matches = _CACHE_REF_RE.findall(sql)
             deps.extend(cache_matches)
-            # Every referenced name becomes a SQL table alias — fail fast on
-            # reserved-word names before they reach the database.
-            for ref_name in deps:
-                _validate_query_ref_name(ref_name)
-
         dependencies[name] = deps
 
-    # Check for circular dependencies
-    _detect_circular(dependencies)
+    return dependencies
 
+
+def detect_query_dependencies(queries: _Queries) -> dict[str, list[str]]:
+    """Detect dependencies between queries for circular reference detection.
+
+    Scans query SQL for {{ queries.* }} references and builds a dependency graph.
+    Raises an error if circular dependencies are detected.
+
+    Args:
+        queries: Dictionary of query definitions
+
+    Returns:
+        Dictionary mapping query name to list of dependencies
+
+    Raises:
+        JinjaError: If circular dependencies detected
+        CompilationError: If a referenced query name is a reserved SQL word
+    """
+    dependencies = query_dependencies(queries)
+    # Every referenced name becomes a SQL table alias — fail fast on
+    # reserved-word names before they reach the database.
+    for deps in dependencies.values():
+        for ref_name in deps:
+            _validate_query_ref_name(ref_name)
+    _detect_circular(dependencies)
     return dependencies
 
 
@@ -341,14 +353,18 @@ def _detect_circular(dependencies: dict[str, list[str]]) -> None:
         dfs(query_name, [])
 
 
-def _topological_sort(dependencies: dict[str, list[str]]) -> list[str]:
-    """Return query names in topological order (dependencies first).
+def dependencies_first(
+    dependencies: Mapping[str, list[str]], names: Iterable[str]
+) -> list[str]:
+    """*names* and everything they depend on, each after its dependencies.
 
     Args:
-        dependencies: Dependency graph from detect_query_dependencies()
+        dependencies: Dependency graph from query_dependencies()
+        names: The queries to order
 
     Returns:
-        List of query names with leaf nodes first
+        List of query names with leaf nodes first. In a cycle no such order
+        exists: one of its queries comes before a dependency of its own.
     """
     visited: set[str] = set()
     order: list[str] = []
@@ -362,7 +378,7 @@ def _topological_sort(dependencies: dict[str, list[str]]) -> list[str]:
                 visit(dep)
         order.append(name)
 
-    for name in dependencies:
+    for name in names:
         visit(name)
 
     return order
@@ -436,7 +452,7 @@ def expand_query_refs(query_name: str, queries: dict[str, Any]) -> str:
     deps = detect_query_dependencies(queries)
 
     expanded: dict[str, str] = {}
-    for name in _topological_sort(deps):
+    for name in dependencies_first(deps, deps):
         if name not in queries:
             continue
         raw_sql = _get_query_sql(queries[name])

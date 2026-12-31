@@ -146,6 +146,24 @@ def test_table_reads_are_parsed_in_the_sources_dialect(
     assert [t.table for t in overview.tables] == ["my-proj.analytics.orders"]
 
 
+def test_table_reads_follow_an_embedded_query(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+) -> None:
+    from dbt_charts.agent_api.describe import describe_project
+
+    board = _SALES.replace(
+        "queries:\n",
+        "queries:\n  top:\n    sql: SELECT * FROM {{ queries.revenue }}\n"
+        "    source: warehouse\n",
+    ).replace("query: revenue", "query: top")
+    project = _project(tmp_path, local_project, {"sales.yml": board})
+
+    overview = describe_project(project)
+
+    assert overview.incomplete == []
+    assert [t.table for t in overview.tables] == ["analytics.orders"]
+
+
 def test_incomplete_names_uncompilable_and_undetermined_boards(
     tmp_path: Path, local_project: Callable[..., FilesystemProject]
 ) -> None:

@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Alles tonen",
   "controls.show_only_selected": "Alleen geselecteerde tonen ({n})",
+  "controls.not_in_list": "{value} (niet in de lijst)",
   "controls.options_truncated": "{shown} van {total} getoond. Zoek om meer te vinden.",
   "controls.rows_shown": "{shown} van {total} rijen",
   "controls.clear_filters": "× Filters wissen",

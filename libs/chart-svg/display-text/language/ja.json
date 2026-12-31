@@ -74,6 +74,7 @@
   "controls.selection_summary": "（{n}）{first}",
   "controls.show_all": "すべて表示",
   "controls.show_only_selected": "選択済みのみ表示（{n}）",
+  "controls.not_in_list": "{value}（リストにありません）",
   "controls.options_truncated": "{total} 件中 {shown} 件を表示。検索して他の値を探せます。",
   "controls.rows_shown": "{total} 行中 {shown} 行",
   "controls.clear_filters": "× フィルターをクリア",

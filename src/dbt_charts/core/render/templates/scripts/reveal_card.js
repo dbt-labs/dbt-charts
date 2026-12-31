@@ -348,7 +348,7 @@
         pinned: function() { return true; },
         onActivate: function(chart, button) { toggle(button); },
     });
-    window.dbtRevealCard = { show: show, pin: pin, hide: hide, mount: mount };
+    window.dbtRevealCard = { show: show, pin: pin, hide: hide, mount: mount, titled: titled };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', function() { mount(document); }, { once: true });
     else mount(document);
 })();

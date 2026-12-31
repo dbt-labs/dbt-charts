@@ -6,6 +6,7 @@ import pytest
 
 from dbt_charts.core.engine.host_facts import (
     DataHostQuery,
+    HostQuery,
     SchemaHostQuery,
     SqlHostQuery,
 )
@@ -179,10 +180,12 @@ def test_a_values_query_contributes_nothing() -> None:
 
 
 def test_a_schema_query_yields_its_literal_table() -> None:
-    """A schema query names its relation in fields and forbids Jinja — no parsing needed."""
-    read = relations_read_by_facts({"s": _schema("analytics", "orders")}, None)
+    """A schema query names its relation in fields, as exact catalog spellings:
+    no parsing, and the board's lookup folds no case."""
+    read = relations_read_by_facts({"s": _schema("analytics", "Orders")}, None)
 
-    assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
+    (relation,) = read.relations
+    assert relation.spelled(lambda part: f'"{part}"') == '"analytics"."Orders"'
 
 
 def test_a_schema_query_without_a_table_is_an_introspection_listing() -> None:
@@ -661,6 +664,219 @@ def test_backtick_names_are_read_in_the_sources_dialect() -> None:
         {"q": _sql("SELECT * FROM `my-proj.analytics.orders`")}, "bigquery"
     )
     assert read.relations == frozenset(
-        {Relation(name="orders", schema="analytics", database="my-proj")}
+        {
+            Relation(
+                name="orders",
+                schema="analytics",
+                database="my-proj",
+                quoted=frozenset({"name", "schema", "database"}),
+            )
+        }
     )
     assert read.undetermined == ()
+
+
+def test_an_embedded_query_is_read_through_to_its_tables() -> None:
+    read = relations_read_by_facts(
+        {
+            "base": _sql("SELECT * FROM analytics.orders"),
+            "top": _sql("SELECT * FROM {{ queries.base }} WHERE total > 0"),
+        },
+        None,
+        ["top"],
+    )
+
+    assert read.relations == frozenset({Relation(schema="analytics", name="orders")})
+    assert read.undetermined == ()
+
+
+def test_a_chain_of_embedded_queries_is_read_to_the_end() -> None:
+    read = relations_read_by_facts(
+        {
+            "base": _sql("SELECT * FROM analytics.orders"),
+            "mid": _sql("SELECT * FROM {{ queries.base }} JOIN raw.regions USING (id)"),
+            "top": _sql("SELECT * FROM {{ queries.mid }}"),
+        },
+        None,
+        ["top"],
+    )
+
+    assert read.relations == frozenset(
+        {
+            Relation(schema="analytics", name="orders"),
+            Relation(schema="raw", name="regions"),
+        }
+    )
+    assert read.undetermined == ()
+
+
+def test_a_query_of_another_file_embeds_its_own_files_queries() -> None:
+    """Both files name a `base`; each `{{ queries.base }}` is its own file's."""
+    queries = {
+        "base": _sql("SELECT * FROM raw.events"),
+        "top": _sql("SELECT * FROM {{ queries.base }}"),
+        "charts/shared.yml#base": _sql("SELECT * FROM analytics.orders"),
+        "charts/shared.yml#top": _sql("SELECT * FROM {{ queries.base }}"),
+    }
+
+    own = relations_read_by_facts(queries, None, ["top"])
+    imported = relations_read_by_facts(queries, None, ["charts/shared.yml#top"])
+
+    assert own.relations == frozenset({Relation(schema="raw", name="events")})
+    assert imported.relations == frozenset(
+        {Relation(schema="analytics", name="orders")}
+    )
+
+
+def test_an_embedded_querys_setup_temp_is_not_a_relation() -> None:
+    read = relations_read_by_facts(
+        {
+            "base": _sql(
+                "SELECT * FROM recent",
+                setup_sql="CREATE TEMP VIEW recent AS SELECT * FROM raw.events",
+            ),
+            "top": _sql("SELECT * FROM {{ queries.base }}"),
+        },
+        None,
+        ["top"],
+    )
+
+    assert read.relations == frozenset({Relation(schema="raw", name="events")})
+    assert read.undetermined == ()
+
+
+@pytest.mark.parametrize(
+    "top",
+    [
+        "SELECT v FROM t, {{ queries.base }}",
+        "SELECT * FROM {{ queries.base }} JOIN {{ queries.sibling }} USING (v)",
+    ],
+    ids=["embedding-query", "sibling-embed"],
+)
+def test_an_embedded_querys_setup_temp_is_a_temp_to_the_whole_chain(top: str) -> None:
+    read = relations_read_by_facts(
+        {
+            "base": _sql(
+                "SELECT * FROM raw.events",
+                setup_sql="CREATE TEMP TABLE t AS SELECT 5 AS v",
+            ),
+            "sibling": _sql("SELECT * FROM t"),
+            "top": _sql(top),
+        },
+        None,
+        ["top"],
+    )
+
+    assert read.relations == frozenset({Relation(schema="raw", name="events")})
+    assert read.undetermined == ()
+
+
+def test_an_embedded_querys_cte_does_not_hide_the_embedding_querys_table() -> None:
+    read = relations_read_by_facts(
+        {
+            "base": _sql(
+                "WITH customers AS (SELECT * FROM raw.customers) SELECT * FROM customers"
+            ),
+            "top": _sql("SELECT * FROM {{ queries.base }} JOIN customers USING (id)"),
+        },
+        None,
+        ["top"],
+    )
+
+    assert read.relations == frozenset(
+        {Relation(schema="raw", name="customers"), Relation(name="customers")}
+    )
+
+
+def test_a_cte_wrapped_around_an_embed_does_not_hide_the_embedded_table() -> None:
+    """Inside `top`'s statement the embedded `orders` could be the CTE or the
+    table, so neither is claimed."""
+    read = relations_read_by_facts(
+        {
+            "base": _sql("SELECT * FROM orders"),
+            "top": _sql(
+                "WITH orders AS (SELECT * FROM {{ queries.base }} WHERE x) "
+                "SELECT * FROM orders"
+            ),
+        },
+        None,
+        ["top"],
+    )
+
+    assert read.relations == frozenset()
+    assert read.undetermined == ("top",)
+
+
+@pytest.mark.parametrize(
+    "queries",
+    [
+        {
+            "base": _sql("SELECT * FROM {{ table_macro() }}"),
+            "top": _sql("SELECT * FROM {{ queries.base }} JOIN raw.regions USING (id)"),
+        },
+        {"top": _sql("SELECT * FROM {{ queries.gone }}")},
+        {"top": _sql("SELECT * FROM {{ queries.top }}")},
+        {
+            "base": _sql("SELECT * FROM {{ queries.top }}"),
+            "top": _sql("SELECT * FROM {{ queries.base }}"),
+        },
+        {
+            "base": _sql("SELECT 1", setup_sql="SELECT * FROM {{ queries.other }}"),
+            "other": _sql("SELECT * FROM raw.events"),
+            "top": _sql("SELECT * FROM {{ queries.base }}"),
+        },
+        {"v": _values(), "top": _sql("SELECT * FROM {{ queries.v }}")},
+        {
+            "base": _sql("SELECT * FROM raw.events"),
+            "top": _sql("SELECT ({{ queries.base }}) FROM raw.regions"),
+        },
+    ],
+    ids=[
+        "undetermined",
+        "missing",
+        "itself",
+        "cycle",
+        "in-setup-sql",
+        "not-sql",
+        "not-a-table",
+    ],
+)
+def test_an_embed_that_cannot_be_read_is_undetermined(
+    queries: dict[str, HostQuery],
+) -> None:
+    read = relations_read_by_facts(queries, None, ["top"])
+
+    assert read.relations == frozenset()
+    assert read.undetermined == ("top",)
+
+
+def test_a_name_the_board_quoted_is_recorded_as_quoted() -> None:
+    read = relations_read_by_facts(
+        {"q": _sql('SELECT 1 FROM analytics."Orders" JOIN Customers USING (id)')},
+        None,
+    )
+
+    assert read.relations == frozenset(
+        {
+            Relation(schema="analytics", name="Orders", quoted=frozenset({"name"})),
+            Relation(name="Customers"),
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("relation", "expected"),
+    [
+        (Relation(name="Orders", schema="analytics"), "analytics.Orders"),
+        (
+            Relation(name="Orders", schema="analytics", quoted=frozenset({"name"})),
+            'analytics."Orders"',
+        ),
+        (Relation(name="my table", database="prod"), 'prod."my table"'),
+        (Relation(name="orders", schema="2024"), '"2024".orders'),
+    ],
+)
+def test_a_relation_is_spelled_bare_unless_quoted_or_not_plain(
+    relation: Relation, expected: str
+) -> None:
+    assert relation.spelled(lambda part: f'"{part}"') == expected

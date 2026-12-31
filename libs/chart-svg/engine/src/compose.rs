@@ -640,11 +640,13 @@ pub(crate) fn title_text(body: &BoardBody) -> Option<&str> {
     body.title.as_ref().map(|title| title.as_str())
 }
 
-/// The prose plan, pictures and style scope a header's text is built with.
+/// The prose plan, pictures, style scope and heading ids a header's text is built with.
 pub(crate) struct HeaderProse<'a, 's> {
     pub plan: Option<Plan>,
     pub pictures: prose::Pictures<'a>,
     pub scope: &'s mut mdsvg::StyleScope,
+    /// The ids the drawn board's headings have taken; a measuring pass hands a set of its own.
+    pub heading_ids: &'s mut prose::HeadingIds,
 }
 /// The board's own title and text above its layout: their nodes, in
 /// the page's frame, and the height they stack to.
@@ -801,7 +803,7 @@ impl Header {
         canvas: Option<&str>,
         prose: HeaderProse<'_, '_>,
     ) -> Result<Self, Diagnostic> {
-        let HeaderProse { plan, pictures, scope } = prose;
+        let HeaderProse { plan, pictures, scope, heading_ids } = prose;
         let Words {
             title: title_words,
             text: text_words,
@@ -867,6 +869,7 @@ impl Header {
                     pictures,
                     trusted_raw,
                     scope,
+                    heading_ids,
                 )
             })
             .transpose()?;
@@ -1326,6 +1329,9 @@ struct Composer<'a, F> {
     prose: &'a ProsePlans,
     /// The markdown rules written so far into the `<svg>` being composed.
     scope: RefCell<mdsvg::StyleScope>,
+    /// The heading ids the board has given out, shared by every text it draws: a nested board is an
+    /// `<svg>` of its own, and an id is still the whole document's.
+    heading_ids: RefCell<prose::HeadingIds>,
     /// Where the board or card being drawn has its origin on the page, which the spacing boxes are recorded against.
     origin: Cell<(f64, f64)>,
     /// The spacing boxes drawn so far; recorded only under `Chrome::spacing`.
@@ -1378,11 +1384,12 @@ pub(crate) fn board<F: EngineFacts>(
         plot_heights: RefCell::new(BTreeMap::new()),
         prose: &laid.prose,
         scope: RefCell::default(),
+        heading_ids: RefCell::default(),
         origin: Cell::new((0.0, 0.0)),
         spacing: RefCell::new(Vec::new()),
     };
     let content_width = (laid.width - 2.0 * page_padding).max(0.0);
-    let none = Controls { list: Vec::new(), reset_enabled: false, language: None, dropped: None, live: run.env.interactive_controls };
+    let none = Controls { list: Vec::new(), reset_enabled: false, language: None, live: run.env.interactive_controls };
     let controls = slots.controls.get(&ItemId::root()).unwrap_or(&none);
     // The root's layout keeps the items it hides and then draws as an empty rectangle
     // with the gap before it: a layout "has items" when it authors any, hidden ones included.
@@ -1418,6 +1425,7 @@ pub(crate) fn board<F: EngineFacts>(
             plan: laid.prose.get(&ItemId::root()),
             pictures,
             scope: &mut composer.scope.borrow_mut(),
+            heading_ids: &mut composer.heading_ids.borrow_mut(),
         },
     )?;
     if let Some(ink) = slots.styles.board_inks.get(&ItemId::root()) {
@@ -3075,7 +3083,6 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     list: Vec::new(),
                     reset_enabled: false,
                     language: None,
-                    dropped: None,
                     live: true,
                 }),
                 content_width,
@@ -3084,6 +3091,7 @@ impl<'a, F: EngineFacts> Composer<'a, F> {
                     plan: self.prose.get(&placed.item),
                     pictures: self.pictures,
                     scope: &mut self.scope.borrow_mut(),
+                    heading_ids: &mut self.heading_ids.borrow_mut(),
                 },
             )?;
             self.note_edited_text(words, &frame.header_path, content_width, &placed.item);

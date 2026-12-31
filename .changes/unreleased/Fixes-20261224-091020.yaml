@@ -1,0 +1,3 @@
+kind: Fixes
+body: A `.yml` or `.yaml` board or config is refused with an error when its aliases repeat more than 100,000 values or 10 million characters or refer to themselves, or the file nests deeper than 100 levels.
+time: 2026-12-24T09:10:20.693134292Z

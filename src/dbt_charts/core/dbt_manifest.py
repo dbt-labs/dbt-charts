@@ -166,7 +166,7 @@ def _project_target_path(manifest_project: Project) -> str | None:
         raise ExecutionError.from_code(
             ERR_DBT_TARGET_PATH_INVALID,
             origin="dbt_project.yml",
-            detail=f"dbt_project.yml is not valid YAML: {exc}",
+            detail=f"dbt_project.yml cannot be read: {exc}",
         ) from exc
     if not isinstance(config, dict):
         return None

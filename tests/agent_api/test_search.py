@@ -7,7 +7,8 @@ Covers:
 - Relevance against a small fixture corpus (golden-query ranking + cache).
 """
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from functools import cached_property
 from pathlib import Path
 
 import pytest
@@ -30,10 +31,18 @@ from dbt_charts.agent_api.search import (
     search_files,
     tokenize,
 )
-from dbt_charts.cli.filesystem_project import FilesystemProject
+from dbt_charts.cli.filesystem_project import (
+    FilesystemFileQueries,
+    FilesystemProject,
+)
 from dbt_charts.core.diagnostics import Diagnostic
 from dbt_charts.core.parse.board_text import BoardText
-from dbt_charts.core.project import Project, ProjectPath
+from dbt_charts.core.project import (
+    Project,
+    ProjectFileQueries,
+    ProjectPath,
+    TermsHit,
+)
 
 SOURCES = """\
 sources:
@@ -1206,6 +1215,136 @@ class TestSearchDashboardsProjectScope:
         assert result.success is True
         assert len(result.results) == 1
         assert result.results[0].title == "Real Dashboard"
+
+
+class _HoldsBack(FilesystemProject):
+    """A project that keeps ``charts/_held`` out of every walk not rooted in it."""
+
+    def iter_files(
+        self,
+        under: str,
+        *,
+        recursive: bool,
+        onerror: Callable[[str, OSError], None] | None = None,
+    ) -> Iterator[str]:
+        for relpath in super().iter_files(under, recursive=recursive, onerror=onerror):
+            if under.startswith("charts/_held") or "/_held/" not in relpath:
+                yield relpath
+
+    @cached_property
+    def files(self) -> ProjectFileQueries:
+        return _StaleHeldCopies(self)
+
+
+class _StaleHeldCopies(FilesystemFileQueries):
+    """A grep of ``charts`` also reads another copy of the held files, whose
+    matching lines sit elsewhere."""
+
+    def grep_terms(
+        self, terms: Sequence[str], glob: str = "**/*", ignore_case: bool = False
+    ) -> Iterator[TermsHit]:
+        yield from super().grep_terms(terms, glob, ignore_case)
+        if glob == "charts/**/*":
+            for hit in super().grep_terms(terms, "charts/_held/**/*", ignore_case):
+                yield hit._replace(line_number=hit.line_number + 100)
+
+
+class TestExtraRoot:
+    """A folder of boards a host keeps out of the project's walk joins the search."""
+
+    @pytest.fixture
+    def project(self, tmp_path: Path) -> Project:
+        for folder, name, title in (
+            ("charts", "support", "Support Trends"),
+            ("charts/_held/mine", "untitled", "Support Scratch"),
+            ("charts/_held/theirs", "untitled", "Support Secret"),
+        ):
+            (tmp_path / folder).mkdir(parents=True, exist_ok=True)
+            (tmp_path / folder / f"{name}.yml").write_text(
+                f"title: {title}\nnotes: Zendesk metrics\n"
+                "queries:\n  q:\n    sql: SELECT 1\n"
+                "charts:\n  c:\n    query: q\n    type: kpi\n    value: v\n"
+                "rows:\n  - c\n"
+            )
+        return _HoldsBack(tmp_path)
+
+    @pytest.mark.parametrize("query", ["", "zendesk"])
+    def test_its_boards_are_listed_and_matched_beside_the_projects(
+        self, project: Project, query: str
+    ) -> None:
+        hits = search_boards_hits(query, project, extra_root="charts/_held")
+
+        assert {(hit.board_path, hit.title) for hit in hits} == {
+            ("support.yml", "Support Trends"),
+            ("_held/mine/untitled.yml", "Support Scratch"),
+            ("_held/theirs/untitled.yml", "Support Secret"),
+        }
+
+    @pytest.mark.parametrize("query", ["", "zendesk", "secret"])
+    def test_the_hosts_access_filter_decides_which_of_them_come_back(
+        self, project: Project, query: str
+    ) -> None:
+        hits = search_boards_hits(
+            query,
+            project,
+            extra_root="charts/_held",
+            visible=lambda paths: [p for p in paths if "theirs" not in p],
+        )
+
+        assert "Secret" not in " ".join(hit.model_dump_json() for hit in hits)
+        assert [hit.board_path for hit in hits if "_held" in hit.board_path] == (
+            [] if query == "secret" else ["_held/mine/untitled.yml"]
+        )
+
+    @pytest.mark.parametrize("query", ["", "zendesk"])
+    def test_without_it_the_folder_is_not_searched(
+        self, project: Project, query: str
+    ) -> None:
+        hits = search_boards_hits(query, project)
+
+        assert [hit.board_path for hit in hits] == ["support.yml"]
+
+    def test_its_board_never_stands_in_for_a_project_board_with_the_same_sql(
+        self, tmp_path: Path, project: Project
+    ) -> None:
+        sql = "queries:\n  q:\n    sql: SELECT churned FROM t\n"
+        (tmp_path / "charts/zz_saved.yml").write_text(f"title: Saved\n{sql}")
+        (tmp_path / "charts/_held/mine/copy.yml").write_text(f"title: Copy\n{sql}")
+
+        hits = _matches(
+            search_boards_hits("churned", project, extra_root="charts/_held")
+        )
+
+        assert [hit.board_path for hit in hits] == [
+            "_held/mine/copy.yml",
+            "zz_saved.yml",
+        ]
+        assert all(hit.cards and not hit.also_in for hit in hits)
+
+    def test_its_boards_lines_come_from_its_own_grep_alone(
+        self, project: Project
+    ) -> None:
+        hits = _matches(
+            search_boards_hits("scratch", project, extra_root="charts/_held")
+        )
+
+        (hit,) = hits
+        assert hit.match_count == 1
+        assert [line.line for line in hit.lines or []] == [1]
+
+    def test_a_root_the_walk_already_covers_matches_each_board_as_before(
+        self, project: Project
+    ) -> None:
+        (hit,) = _matches(search_boards_hits("trends", project, extra_root="charts"))
+
+        assert (hit.board_path, hit.match_count) == ("support.yml", 1)
+
+    def test_a_root_the_walk_already_covers_lists_each_board_once(
+        self, project: Project
+    ) -> None:
+        hits = search_boards_hits("", project, extra_root="charts")
+
+        assert [hit.board_path for hit in hits] == ["support.yml"]
 
 
 class TestSearchHitPathCoordinateSystems:

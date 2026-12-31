@@ -4,17 +4,21 @@ Tests the feature where variables can depend on other variables through
 their options queries, enabling cascading dropdowns (e.g., Country → State → City).
 """
 
+import html
+import json
 import re
 from collections.abc import Callable
 from pathlib import Path
 
 import duckdb
+import pytest
 
 from dbt_charts.agent_api import ProjectSession
 from dbt_charts.agent_api.query import query_board
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.board import BoardRenderResult
 from dbt_charts.core.project import InMemoryBoard
+from dbt_charts.core.render_format import RenderFormat
 
 _CYCLE = """
 title: Circular Dependency Test
@@ -221,12 +225,57 @@ _PLACES = (
 )
 
 
-def _live_render(
+_STATIC_PRODUCT = """
+title: Fixed list
+variables:
+  product:
+    input: select
+    options:
+      static: [Hammer, Ball]
+queries:
+  picked:
+    source: db
+    sql: SELECT category, product FROM items WHERE {{ filter('product', product) }}
+charts:
+  c:
+    query: picked
+    type: table
+rows:
+  - c
+"""
+
+_ONE_COLUMN = """
+title: One column
+variables:
+  v:
+    input: select
+    options:
+      query: v_options
+queries:
+  v_options:
+    source: db
+    sql: SELECT v FROM t
+  picked:
+    source: db
+    sql: SELECT v FROM t WHERE {{ filter('v', v) }}
+charts:
+  c:
+    query: picked
+    type: table
+rows:
+  - c
+"""
+
+
+def _render(
     tmp_path: Path,
     local_project: Callable[..., FilesystemProject],
     board: str,
     seed: str,
     variables: dict[str, str],
+    strict_variables: bool = False,
+    format: RenderFormat = "json",
+    controls: bool = False,
 ) -> BoardRenderResult:
     duckdb.connect(str(tmp_path / "w.duckdb")).execute(seed).close()
     (tmp_path / "dbt_charts.yml").write_text(
@@ -239,83 +288,145 @@ def _live_render(
         return session.render_board(
             board=InMemoryBoard(board, path=project.path("charts/b.yml")),
             variables=variables,
-            strict_variables=False,
+            strict_variables=strict_variables,
+            format=format,
+            controls=controls,
         )
 
 
-def test_a_live_host_drops_a_value_its_refreshed_options_no_longer_hold(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+@pytest.mark.parametrize(
+    ("board", "seed", "variables", "rows"),
+    [
+        pytest.param(
+            _COUNTRY_STATE,
+            _PLACES,
+            {"country": "Mexico", "state": "Ontario"},
+            [],
+            id="options-refreshed-without-it",
+        ),
+        pytest.param(
+            _CROSS_FILTER,
+            _ITEMS,
+            {"category": "Tools", "product": "Ball"},
+            [],
+            id="two-dropdowns-exclude-each-other",
+        ),
+        pytest.param(
+            _CROSS_FILTER.replace("ORDER BY product", "ORDER BY product LIMIT 1"),
+            _ITEMS,
+            {"product": "Saw"},
+            [{"category": "Tools", "product": "Saw"}],
+            id="past-the-options-querys-own-limit",
+        ),
+        pytest.param(
+            _STATIC_PRODUCT,
+            _ITEMS,
+            {"product": "Saw"},
+            [{"category": "Tools", "product": "Saw"}],
+            id="off-a-fixed-list",
+        ),
+    ],
+)
+def test_a_live_host_filters_by_a_value_outside_its_options(
+    tmp_path: Path,
+    local_project: Callable[..., FilesystemProject],
+    board: str,
+    seed: str,
+    variables: dict[str, str],
+    rows: list[dict[str, str]],
 ) -> None:
-    result = _live_render(
+    result = _render(tmp_path, local_project, board, seed, variables)
+    assert result.status == "ok", result
+    assert isinstance(result.data, dict)
+    held = {n: v["value"] for n, v in result.data["variables"].items()}
+    assert {name: held[name] for name in variables} == variables
+    assert result.data["items"][0]["data"] == rows
+
+
+@pytest.mark.parametrize("strict_variables", [False, True], ids=["live", "strict"])
+def test_a_value_missing_from_a_cut_options_list_still_filters(
+    tmp_path: Path,
+    local_project: Callable[..., FilesystemProject],
+    monkeypatch: pytest.MonkeyPatch,
+    strict_variables: bool,
+) -> None:
+    monkeypatch.setenv("DCT_MAX_ROWS_CEILING", "1")
+    result = _render(
+        tmp_path,
+        local_project,
+        _CROSS_FILTER,
+        _ITEMS,
+        {"product": "Saw"},
+        strict_variables,
+    )
+    assert result.status == "ok", result
+    assert isinstance(result.data, dict)
+    assert result.data["variables"]["product"]["value"] == "Saw"
+    assert result.data["items"][0]["data"] == [{"category": "Tools", "product": "Saw"}]
+
+
+@pytest.mark.parametrize(
+    ("ceiling", "noted"), [("", True), ("1", False)], ids=["whole-list", "cut-list"]
+)
+def test_a_live_page_notes_a_value_that_is_not_in_its_list(
+    tmp_path: Path,
+    local_project: Callable[..., FilesystemProject],
+    monkeypatch: pytest.MonkeyPatch,
+    ceiling: str,
+    noted: bool,
+) -> None:
+    if ceiling:
+        monkeypatch.setenv("DCT_MAX_ROWS_CEILING", ceiling)
+    result = _render(
         tmp_path,
         local_project,
         _COUNTRY_STATE,
         _PLACES,
         {"country": "Mexico", "state": "Ontario"},
+        format="svg",
+        controls=True,
     )
-    assert result.status == "ok", result
-    assert isinstance(result.data, dict)
-    assert result.data["variables"]["state"]["value"] == "All states"
-    assert result.data["items"][0]["data"] == [
-        {"country": "Mexico", "state": "Jalisco"}
-    ]
+    assert isinstance(result.data, str)
+    note = "Ontario (not in list)"
+    # The control, and the filters the empty table names.
+    assert (f">{note}</text>" in result.data) is noted
+    assert (f"State: {note}" in result.data) is noted
 
 
-def test_a_later_dropdown_gives_way_to_an_earlier_one(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
+@pytest.mark.parametrize(
+    "sql_type",
+    ["BOOLEAN", "INTEGER", "DOUBLE", "DECIMAL(9,2)", "DATE", "TIMESTAMP", "VARCHAR"],
+)
+def test_an_option_the_page_offers_is_never_noted_as_missing(
+    tmp_path: Path, local_project: Callable[..., FilesystemProject], sql_type: str
 ) -> None:
-    result = _live_render(
-        tmp_path,
-        local_project,
-        _CROSS_FILTER,
-        _ITEMS,
-        {"category": "Tools", "product": "Ball"},
+    value = {
+        "BOOLEAN": "true",
+        "DATE": "2026-01-02",
+        "TIMESTAMP": "2026-01-02 03:04:05",
+    }
+    seed = (
+        f"CREATE TABLE t AS SELECT CAST('{value.get(sql_type, '7')}' AS {sql_type}) v"
     )
-    assert result.status == "ok", result
-    assert isinstance(result.data, dict)
-    assert result.data["variables"]["category"]["value"] == "Tools"
-    assert result.data["variables"]["product"]["value"] is None
-    assert [row["product"] for row in result.data["items"][0]["data"]] == [
-        "Hammer",
-        "Saw",
-    ]
 
-
-def test_a_live_page_names_the_value_it_dropped(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    duckdb.connect(str(tmp_path / "w.duckdb")).execute(_PLACES).close()
-    (tmp_path / "dbt_charts.yml").write_text(
-        "sources:\n  db:\n    type: duckdb\n    path: w.duckdb\n"
-    )
-    (tmp_path / "charts").mkdir()
-    project = local_project(tmp_path)
-    board = InMemoryBoard(_COUNTRY_STATE, path=project.path("charts/b.yml"))
-    with ProjectSession.from_project(project) as session:
-        result = session.render_board(
-            board=board,
-            variables={"country": "Mexico", "state": "Ontario"},
-            strict_variables=False,
+    def svg(at: str, variables: dict[str, str]) -> str:
+        (tmp_path / at).mkdir()
+        rendered = _render(
+            tmp_path / at,
+            local_project,
+            _ONE_COLUMN,
+            seed,
+            variables,
             format="svg",
             controls=True,
         )
-    assert isinstance(result.data, str)
-    assert re.findall(r'data-dbt-dropped="([^"]*)"', result.data) == [
-        "[&quot;state&quot;]"
-    ]
+        assert isinstance(rendered.data, str), rendered
+        return rendered.data
 
-
-def test_a_required_value_dropped_with_no_default_reports_it_needs_one(
-    tmp_path: Path, local_project: Callable[..., FilesystemProject]
-) -> None:
-    board = _COUNTRY_STATE.replace("    default: All states\n", "")
-    result = _live_render(
-        tmp_path,
-        local_project,
-        board,
-        _PLACES,
-        {"country": "Mexico", "state": "Ontario"},
-    )
-    assert result.status == "failed"
-    assert result.board_error is not None
-    assert "state" in result.board_error.message
+    published = re.search(r'data-dbt-options="([^"]*)"', svg("unset", {}))
+    assert published is not None
+    (option,) = json.loads(html.unescape(published.group(1)))
+    # A chart's link writes a boolean as JavaScript does.
+    spellings = [option, "true"] if sql_type == "BOOLEAN" else [option]
+    for at, held in enumerate(spellings):
+        assert "not in list" not in svg(f"picked{at}", {"v": held})

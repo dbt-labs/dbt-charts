@@ -32,6 +32,7 @@ from dbt_charts.core.models.constraints import (
 )
 from dbt_charts.core.models.primitives import HtmlPolicyCeiling
 from dbt_charts.core.project import assert_relpath
+from dbt_charts.core.utils import short_repr
 
 # The shape `published_to:` must take. Cloud mounts a project at
 # `/<org>/<project>/`, and the trailing slash is what makes the recorded URL
@@ -225,8 +226,8 @@ class ExecutionConfig(ConfigNode):
         description="Max tables in a files: map (must be > 0).",
     )
     # Safety ceiling on a file-source table's uncompressed bytes: the file's
-    # own bytes for CSV/JSON, and for Parquet the uncompressed total its
-    # footer records, so one cap means one thing across formats. Checked while
+    # own bytes for CSV/JSON, and for Parquet the bytes its values hold once
+    # read, so an encoding cannot hide a relation's size. Checked while
     # reading, before the cache backend is written, so a runaway relation
     # fails fast. A deployment ceiling (DCT_FILE_SOURCE_MAX_BYTES_CEILING) can
     # only lower it, never raise it — so a message about this limit must not
@@ -502,7 +503,7 @@ class Config(ConfigMappingBase):
         ):
             raise ValueError(
                 "published_to must be an absolute URL of the form "
-                f"{PUBLISHED_TO_FORM}, got {value!r}"
+                f"{PUBLISHED_TO_FORM}, got {short_repr(value)}"
             )
         return value
 

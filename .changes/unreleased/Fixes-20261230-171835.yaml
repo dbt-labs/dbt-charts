@@ -1,0 +1,3 @@
+kind: Fixes
+body: PNG and PDF exports no longer print empty boxes after a table's trimmed decimals when the board's font is one dbt Charts does not ship; `WARN-FONT-NOT-SHIPPED` now also says what an export draws.
+time: 2026-12-30T17:18:35.655874-06:00

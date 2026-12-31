@@ -16,9 +16,16 @@ def test_chart_text_cursor_is_text() -> None:
 
 
 def test_chart_text_selection_highlight_present() -> None:
+    """Opaque, with its own ink: a tint over a dark mark shows nothing."""
     styles = controls_stylesheet()
-    assert ".dbt-chart text::selection" in styles
-    assert "background:" in styles
+    start = styles.index(".dbt-chart text::selection")
+    body = styles[styles.index("{", start) + 1 : styles.index("}", start)]
+    declarations = dict(
+        line.strip().rstrip(";").split(": ", 1) for line in body.strip().splitlines()
+    )
+
+    assert declarations["background"] == "var(--dbt-system-accent, #667eea)"
+    assert declarations["fill"] == "#fff"
 
 
 def test_clickable_chart_text_shows_the_pointer_over_the_text_cursor() -> None:

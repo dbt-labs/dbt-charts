@@ -13,7 +13,7 @@ use crate::daterange;
 use d3rs::py_str::py_float;
 use board_model::preset::{self, Preset, GRAMMAR};
 use board_model::variable::{
-    DefaultValue, InputType, Member, OptionValues, StaticOptions, Variable, VariableDataType,
+    bool_of, is_option, DefaultValue, InputType, Member, OptionValues, StaticOptions, Variable, VariableDataType,
 };
 use board_model::variable_value::{Atom, VariableValue};
 use diagnostic::{diag, Diagnostic};
@@ -364,19 +364,17 @@ fn coerce_number(d: &Declared, v: &Val) -> Result<Val, Diagnostic> {
 }
 
 fn coerce_bool(d: &Declared, v: &Val) -> Result<Val, Diagnostic> {
-    let text = match v {
-        Val::Bool(_) => return Ok(v.clone()),
-        Val::Str(s) => s.trim().to_lowercase(),
-        _ => String::new(),
+    let on = match v {
+        Val::Bool(on) => Some(*on),
+        Val::Str(s) => bool_of(s),
+        _ => None,
     };
-    match text.as_str() {
-        "true" | "1" | "yes" | "on" => Ok(Val::Bool(true)),
-        "false" | "0" | "no" | "off" => Ok(Val::Bool(false)),
-        _ => Err(invalid(
+    on.map(Val::Bool).ok_or_else(|| {
+        invalid(
             d,
             format!("checkbox value must be a boolean, got {}", v.repr()),
-        )),
-    }
+        )
+    })
 }
 
 fn coerce_member(d: &Declared, v: &Val) -> Result<Val, Diagnostic> {
@@ -620,14 +618,7 @@ fn check_options(d: &Declared, given: &Val) -> Result<(), Diagnostic> {
         vec![given.clone()]
     };
     for member in listed {
-        let text = member.text();
-        let known = d.options.contains(&text)
-            || py_float(&text).is_some_and(|n| {
-                d.options
-                    .iter()
-                    .any(|o| py_float(o).is_some_and(|f| f == n))
-            });
-        if !known {
+        if !is_option(&d.options, &member.text()) {
             return Err(diag::err_variable_value_not_in_options(
                 d.name.as_str(),
                 value_of(&member),

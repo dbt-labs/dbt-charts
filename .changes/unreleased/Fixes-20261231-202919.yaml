@@ -1,0 +1,3 @@
+kind: Fixes
+body: The readability probe sends a plain table name unquoted, so Snowflake, Postgres and Redshift fold its case as they do for the board's query; a name the board quoted stays quoted.
+time: 2026-12-31T20:29:19.160912136Z

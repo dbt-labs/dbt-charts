@@ -20,7 +20,10 @@ import pytest
 
 from dbt_charts.cli.filesystem_project import FilesystemProject
 from dbt_charts.core.diagnostics.base import DbtChartsError
-from dbt_charts.core.diagnostics.codes import ERR_RESULT_DUPLICATE_COLUMN
+from dbt_charts.core.diagnostics.codes import (
+    ERR_FILE_SOURCE_TOO_LARGE,
+    ERR_RESULT_DUPLICATE_COLUMN,
+)
 from dbt_charts.core.diagnostics.execution import QueryError
 from dbt_charts.core.execute.file_source_materializer import FileSourceMaterializer
 from dbt_charts.core.execute.trivial_local_cache import TrivialDuckDBCache
@@ -659,7 +662,7 @@ class TestExternalAccessBlocked:
             config: DuckDBConfig | None = None,
         ) -> RecordingConnection:
             sandboxed = (
-                config is not None and config["enable_external_access"] == "false"
+                config is not None and config.get("enable_external_access") == "false"
             )
             log = statements["sandboxed" if sandboxed else "scratch"]
             return RecordingConnection(real_connect(database, config=config or {}), log)
@@ -1703,3 +1706,100 @@ class TestParquetTypesDuckDBRefuses:
         assert exc.value.code is not None
         assert exc.value.code.code == "ERR-FILE-SOURCE-DUPLICATE-COLUMN"
         assert "'dup'" in str(exc.value)
+
+
+class _LimitedProject(FilesystemProject):
+    """A host that bounds what one file-source DuckDB may hold."""
+
+    file_source_memory_limit = "20MB"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    ["SELECT * FROM rows", "SELECT list(i) FROM range(20000000) t(i)"],
+    ids=["loading", "querying"],
+)
+def test_a_load_or_query_past_the_memory_limit_is_refused(
+    tmp_path: Path, sql: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import duckdb
+
+    rows = 2_000_000 if sql == "SELECT * FROM rows" else 3
+    duckdb.connect().execute(
+        f"COPY (SELECT md5(i::VARCHAR) AS h FROM range({rows}) t(i)) "
+        f"TO '{tmp_path / 'rows.parquet'}'"
+    )
+    real_connect = duckdb.connect
+    configs: list[dict[str, str]] = []
+
+    def recording_connect(database: str, config: dict[str, str]) -> object:
+        configs.append(config)
+        return real_connect(database, config=config)
+
+    monkeypatch.setattr(duckdb, "connect", recording_connect)
+    materializer = FileSourceMaterializer(_LimitedProject(tmp_path))
+    source = ParquetSourceConfig(type="parquet", files={"rows": "rows.parquet"})
+
+    with pytest.raises(QueryError, match="more than the 20MB") as refused:
+        materializer.materialize_and_run(source, sql, {}, "files", time_zone="UTC")
+
+    # A code a render does not cache as the statement's own verdict: other
+    # tables on the same connection count toward the limit.
+    assert refused.value.code is ERR_FILE_SOURCE_TOO_LARGE
+    # The query connection and the scratch one that reads the files.
+    assert [config["memory_limit"] for config in configs] == ["20MB", "20MB"]
+
+
+@pytest.mark.parametrize("mode", [0o700, 0o500], ids=["writable", "read-only"])
+def test_a_query_past_the_memory_limit_does_not_spill(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: int
+) -> None:
+    """A sort DuckDB would otherwise finish on disk, under ``./.tmp``."""
+    (tmp_path / "t.json").write_text('[{"a": 1}]')
+    materializer = FileSourceMaterializer(_LimitedProject(tmp_path))
+    cwd = tmp_path / "cwd"
+    cwd.mkdir(mode=mode)
+    monkeypatch.chdir(cwd)
+
+    with pytest.raises(QueryError, match="more than the 20MB"):
+        materializer.materialize_and_run(
+            _json_source({"t": "t.json"}),
+            "SELECT i FROM range(3000000) r(i) ORDER BY hash(i)",
+            {},
+            "files",
+            time_zone="UTC",
+        )
+
+    assert not list(cwd.iterdir())
+
+
+def test_running_out_of_memory_with_no_limit_set_reports_duckdbs_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DuckDB has a limit of its own, which a local run can reach."""
+    import duckdb
+
+    real_connect = duckdb.connect
+
+    def small_connect(database: str, config: dict[str, str]) -> object:
+        return real_connect(
+            database,
+            config={**config, "memory_limit": "20MB", "max_temp_directory_size": "0B"},
+        )
+
+    monkeypatch.setattr(duckdb, "connect", small_connect)
+    (tmp_path / "t.json").write_text('[{"a": 1}]')
+    materializer = FileSourceMaterializer(FilesystemProject(tmp_path))
+    sql = "SELECT list(i) FROM range(20000000) t(i)"
+
+    with pytest.raises(QueryError) as refused:
+        materializer.materialize_and_run(
+            _json_source({"t": "t.json"}),
+            sql,
+            {},
+            "files",
+            time_zone="UTC",
+        )
+
+    assert "Out of Memory" in str(refused.value)
+    assert sql in str(refused.value)

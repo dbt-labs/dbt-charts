@@ -31,7 +31,6 @@ from dbt_charts.core.fonts import get_fonts_dir
 from dbt_charts.core.image_assets import image_anchor, resolve_image_ref
 from dbt_charts.core.models.config import ConfigNode
 from dbt_charts.core.render.board_links import LinkContext
-from dbt_charts.core.render.board_variables import current_dropped_variables
 from dbt_charts.core.render.controls import ships_page_runtime
 from dbt_charts.core.render.errors import RenderError
 
@@ -260,7 +259,6 @@ class EngineBoard:
                 },
                 presets=self.plan["variables"]["presets"],
                 overridden=sorted(self.overridden),
-                dropped=sorted(current_dropped_variables()),
             ),
             clock=_engine.Clock(
                 rendered_at=self.rendered_at.isoformat(),

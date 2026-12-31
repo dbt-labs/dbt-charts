@@ -74,6 +74,7 @@
   "controls.selection_summary": "({n}) {first}",
   "controls.show_all": "Zobrazit vše",
   "controls.show_only_selected": "Zobrazit jen vybrané ({n})",
+  "controls.not_in_list": "{value} (není v seznamu)",
   "controls.options_truncated": "Zobrazeno {shown} z {total}. Další najdete vyhledáváním.",
   "controls.rows_shown": "{shown} z {total} řádků",
   "controls.clear_filters": "× Zrušit filtry",

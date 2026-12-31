@@ -1,0 +1,3 @@
+kind: Features
+body: Link to a heading in a board's text with `[label](#heading-words)`, or open a board at a heading with a URL ending in `#heading-words`.
+time: 2026-12-29T13:41:16.766729-06:00

@@ -37,10 +37,11 @@ def _read_profiles_yml(
             already resolved. None means use the standard resolution order.
     """
     from dbt_charts.core.project_roots import resolve_profiles_path
+    from dbt_charts.core.utils import YAML_LOADER
 
     candidate = resolve_profiles_path(dbt_project_path, profiles_dir=profiles_dir)
     with candidate.open(encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+        data = yaml.load(f.read(), Loader=YAML_LOADER)
     if not isinstance(data, dict):
         raise ValueError(
             f"profiles.yml at {candidate} did not parse to a mapping. "

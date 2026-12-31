@@ -41,6 +41,7 @@ from pydantic import (
 
 from dbt_charts.agent_api.skill_render import SkillSurface, render_skill_body
 from dbt_charts.core.project import Project
+from dbt_charts.core.utils import YAML_LOADER
 
 # Anchored on the top-level `dbt-charts` package (not `dbt_charts.ai`, its sibling):
 # `dbt_charts.ai.prompts` imports from this module at its own import time, so
@@ -245,7 +246,7 @@ def _parse_skill_frontmatter(
     parts = raw.split("---", 2)
     if len(parts) < 3:
         raise ValueError(f"{label}: malformed frontmatter")
-    frontmatter = yaml.safe_load(parts[1]) or {}
+    frontmatter = yaml.load(parts[1], Loader=YAML_LOADER) or {}
     body = parts[2].lstrip("\n")
 
     name = frontmatter.get("name")
